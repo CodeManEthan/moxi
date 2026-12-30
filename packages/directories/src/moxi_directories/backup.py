@@ -30,7 +30,8 @@ A pass looks after one kind, K. It has two locks in directories' runtime directo
    run on an empty or new folder it would leave the destination as bare. So:
    - a root that is the root of the last taken state but no longer holds the marker that
      state recorded (an unmounted disk can leave an empty folder in its place) is
-     refused: that records a failure, with the fix `marker_fix` gives;
+     refused: that records a failure, with `MARKER_PROBLEM` and the words
+     `marker_words` gives, and no command;
    - with no taken state, a taken state of another root, or a state file that can't be
      read, it runs nothing and records that as `asked` in K's state (not over a file
      that can't be read). That is no failure: there is no retry and no doctor record,
@@ -43,7 +44,8 @@ A pass looks after one kind, K. It has two locks in directories' runtime directo
 7. It reads K's settings again. Exit 0 records the walk as the last taken state (with the
    run's start time, the root, the command as set and the marker) and clears K's doctor
    record, `backup.<K>`. A failure (a non-zero exit, the deadline, a program not found)
-   records it in K's state and as that doctor record, unless K no longer runs a command,
+   records it in K's state and as that doctor record, whose command is a run by hand,
+   unless K no longer runs a command,
    and then the pass waits `backup_retry_minutes` (read again) and goes again from step 4
    without the retry-wait skip, at most `RETRIES` more times.
 
@@ -296,15 +298,36 @@ def marker_refusal(kind) -> str:
 def new_root_fix(kind) -> str:
     """The words for backing up kind `kind`'s root as it is: what the flag does, then the
     command."""
+    from moxi.terminal import pasted_line
+
+    command = pasted_line(["moxi", "directories", "backup", kind.name, NEW_ROOT_FLAG])
     return ("back it up as it is now, so that a command that deletes at the destination "
-            "(such as rclone sync) leaves only its files there: moxi directories backup "
-            f"{kind.name} {NEW_ROOT_FLAG}")
+            f"(such as rclone sync) leaves only its files there: {command}")
 
 
 def marker_fix(kind) -> str:
-    """The fix for a root missing its marker, the refusal's and doctor's alike."""
+    """The fix for a root missing its marker, as the refusal of a run by hand prints it."""
     return f"mount the disk that holds the root; if this folder is the root now, " \
            f"{new_root_fix(kind)}"
+
+
+#: The sentence for a root missing its marker, doctor's row and the failure record alike.
+MARKER_PROBLEM = ("The root folder is not the folder last backed up, perhaps a disk not "
+                  "mounted, so passes run nothing")
+
+
+def marker_words(kind) -> str:
+    """What to do about a root missing its marker, in words that hold the command whole:
+    the command alone backs up whatever the folder holds now, so it is no fix's command."""
+    return ("Mount the disk that holds the root, or, if this folder is the root now, "
+            f"{new_root_fix(kind)}")
+
+
+def root_gone_words(kind) -> str:
+    """What to do about a root that was backed up and is gone, in words that hold the
+    command whole, as `marker_words` does."""
+    return ("Mount the disk that holds the root, or, if you removed it on purpose, make "
+            f"the folder and {new_root_fix(kind)}")
 
 
 def unproven(held: Mapping, kind) -> str | None:
@@ -453,7 +476,8 @@ def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
         why = unproven(held, kind)
         if why == MARKER_GONE:
             reason = marker_refusal(kind)
-            _failed(kind.name, reason, now, fix=marker_fix(kind))
+            _failed(kind.name, reason, now, problem=MARKER_PROBLEM,
+                    fix_words=marker_words(kind))
             return Outcome("refused", reason)
         if why is not None:
             detail = _asked_detail(kind, held, why)
@@ -488,7 +512,10 @@ def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
     if after is None or not after.runs_command:
         return Outcome("skipped", f"the backup failed ({reason}), and the kind no longer "
                                   "runs a command, so nothing is recorded")
-    _failed(kind.name, reason, _now())
+    _failed(kind.name, reason, _now(),
+            problem="The last backup run of this directory kind failed",
+            fix_words="Mend what the reason names, then back it up again by hand",
+            fix_command=["moxi", "directories", "backup", kind.name])
     return Outcome("failed", reason)
 
 
@@ -503,9 +530,11 @@ def _measured(kind, found: Walk, now: float) -> None:
         state.note_seen(kind.name, kind.root)
 
 
-def _failed(name: str, reason: str, now: float, *, fix: str | None = None) -> None:
+def _failed(name: str, reason: str, now: float, *, problem: str, fix_words: str,
+            fix_command: list[str] | None = None) -> None:
     """Record a failed attempt in kind `name`'s state (not over a file that can't be
-    read) and as its doctor record, with `fix` (default: a run by hand)."""
+    read) and as its doctor record, with the caller's `problem`, `fix_words` and
+    `fix_command`."""
     import moxi.doctor
 
     try:
@@ -513,7 +542,8 @@ def _failed(name: str, reason: str, now: float, *, fix: str | None = None) -> No
     except state.Unreadable:
         pass
     moxi.doctor.record(MODULE, f"directory kind {name}: the backup failed: {reason}",
-                       key=f"backup.{name}", fix=fix or f"moxi directories backup {name}")
+                       key=f"backup.{name}", problem=problem, fix_words=fix_words,
+                       fix_command=fix_command)
 
 
 def _asked(kind, detail: str, now: float) -> None:
@@ -726,5 +756,6 @@ __all__ = ["SCRIPT", "SETTLE_S", "STALE_S", "RETRIES", "NEW_ROOT_FLAG", "NO_RECO
            "OTHER_ROOT", "MARKER_GONE", "UNREADABLE", "Walk", "Outcome", "NewRoot", "walk",
            "wait_lock", "run_lock", "wait_lock_held", "current", "command", "pass_block",
            "unchanged", "marker_gone", "marker_refusal", "new_root_fix", "marker_fix",
+           "MARKER_PROBLEM", "marker_words", "root_gone_words",
            "unproven", "new_root_notice", "go_round", "run_pass", "start_all", "fire",
            "by_hand", "main"]
