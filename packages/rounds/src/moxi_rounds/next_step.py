@@ -113,10 +113,13 @@ holds on its stage. **A later step's lines** are a row of `LINES`: the step's na
 a function `(found, step) -> dict` that gives the group's `reads`, `write` and `then`,
 and any key of its own; the head of the group and its waits are filled in for it. A
 command step of the user's own has its lines from `_command`. The render step's
-lines (`_render`) hold the judge's `criteria` (`RENDER_CRITERIA`), its report, the
-newest set's folder and index, and the project's `render.brief` lines as `brief`; its
-`then` says what comes next while the step is owed (`render_step.move`): the judge's
-verdict on a set that waits for it, `moxi rounds render ROUND B<n> --at base` with a fix
+lines (`_render`) hold the judge's `criteria` (`RENDER_CRITERIA`), its report, what it
+reads of the newest set (the pictures `render_step.looked_at` gives, each beside its
+base picture, or the whole set where it has no compare), and the project's
+`render.brief` lines as `brief`; its `then` says what comes next while the step is owed
+(`render_step.move`): the judge's verdict on a set that waits for it, with the commit
+it was shot at as the report's head where the tip moved on since, after the line that
+names its failed base half and the command that tries it again where it has one, `moxi rounds render ROUND B<n> --at base` with a fix
 only for the findings that do not ask for base pictures (after the base run that failed,
 named with its two ways past, when the newest did), a fix first when the last render verdict read
 the tip, or the verb.
@@ -508,13 +511,33 @@ RENDER_CRITERIA = (
 )
 
 
-def _set_read(run: Mapping) -> str:
-    """What the judge reads of the set a `render.ran` took."""
+def _set_read(run: Mapping, found: showing.Shown, build) -> list[str]:
+    """What the judge reads of the set a `render.ran` took: with a compare, only the
+    pictures that differ from the base, are new or are gone, each beside its base
+    picture, and every picture of the page of each open render finding
+    (`render_step.looked_at`); with none, the whole set."""
     shots_dir = places.expand_home(str(run.get("folder")))
     base = run.get(render_step.SHOT_AT) == render_step.AT_BASE
     at = " at the build's merge base" if base else ""
-    return (f"the set{at} in {shots_dir}: {shots_dir}/{render_step.INDEX_FILE} and the images it "
-            "names")
+    whole = (f"the set{at} in {shots_dir}: {shots_dir}/{render_step.INDEX_FILE} and the "
+             "images it names")
+    looked = None if base else render_step.looked_at(found.state, build, run)
+    if looked is None:
+        return [whole]
+    if not looked:
+        return [f"the set in {shots_dir}: every picture is the same as at the build's "
+                "merge base and no render finding is open, so no picture is looked at"]
+    said = [f"the set in {shots_dir}: only the pictures below, of the "
+            f"{len(looked)} that {shots_dir}/{render_step.COMPARE_FILE} reads differs, "
+            "new or gone or that show the page of an open render finding; each base "
+            f"picture is in {shots_dir}/{render_step.BASE_DIR}"]
+    for one in looked:
+        files = ", ".join(one.get("files") or ()) or "none at the tip"
+        bases = ", ".join(one.get("base_files") or ()) or "none at the base"
+        said.append(f"{one['page']} ({one['data']}, {one['width']} px, band "
+                    f"{one['band']}, {one['theme']}): {one['compare']}: {files}; base: "
+                    f"{bases}")
+    return said
 
 
 def _render(found: showing.Shown, step: steps.Step) -> dict:
@@ -538,7 +561,8 @@ def _render(found: showing.Shown, step: steps.Step) -> dict:
                               render_step.newest_set(found.state, build,
                                                      at=render_step.AT_BASE))
               if one is not None]
-    said["reads"] = [*(_set_read(one) for one in newest), *said["reads"]]
+    said["reads"] = [*(line for one in newest for line in _set_read(one, found, build)),
+                     *said["reads"]]
     lines = own.render_settings(_settings(found), build.repo).get("brief") or ()
     if lines:
         said["brief"] = [str(line) for line in lines]
@@ -566,6 +590,22 @@ def _failed_base(run: Mapping, name: str, stage: str, repo: str) -> str:
             f"{skips.item(render_step.RENDER, stage)} --record PTR; then run it again")
 
 
+def _failed_half(run: Mapping, half: Mapping, name: str, stage: str) -> str:
+    """The line naming the run at line `run`'s whose base half `half` took no set: the
+    tip's set is judged with every fault as the build's own, and the command that tries
+    the base again."""
+    code = half.get("exit_code")
+    why = ("it did not end within render.timeout_s" if code is None
+           else f"exit {code}" if code != 0
+           else f"its index failed a check: {'; '.join(map(str, half.get('problems')))}"
+           if half.get("problems") else "it wrote no index the judge can read")
+    output = places.expand_home(str(half.get("output")))
+    return (f"the base half of the run at line {run['n']} took no set at "
+            f"{str(half.get('head'))[:12]} ({why}, see {output}), so the set at the tip "
+            "is judged with every fault as the build's own; to try the base again: "
+            f"moxi rounds render {name} {stage}")
+
+
 def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> None:
     """`then` of an owed render step, from what comes next (`render_step.move`): the
     judge's verdict on a set that waits for it, the run at the base, a fix first, or
@@ -581,9 +621,14 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
     move = render_step.move(found.state, build, owed, tip)
     if move.what == render_step.JUDGE:
         shots_dir = places.expand_home(str(move.run.get("folder")))
+        shot = str(move.run.get("tip"))
+        head = "," if shot == tip else f" with head {shot}, the commit it was shot at,"
         group["then"] = [f"the judge reads the set in {shots_dir} and writes "
-                         f"render-{stage}.md, then: moxi rounds verdict {name} "
+                         f"render-{stage}.md{head} then: moxi rounds verdict {name} "
                          f"{found.round_dir}/render-{stage}.md"]
+        failed = render_step.failed_base(move.run)
+        if failed is not None:
+            group["then"].insert(0, _failed_half(move.run, failed, name, stage))
     elif move.what == render_step.BASE_RUN:
         group["then"] = [f"moxi rounds render {name} {stage} --at base: the pages of "
                          f"{', '.join(move.before)}, marked before, at the build's merge "

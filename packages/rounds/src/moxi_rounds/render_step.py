@@ -13,9 +13,11 @@ open), or (2) a commit since `A`, the last render verdict, changes a path the re
 (`render_pages`), which makes every commit since `A` owe it. Nothing else owes it.
 
 `A` is the newer by log line of the head the newest render verdict read
-(`drift.newest_verdict` of the step `render`) and the tip of the newest empty set: a
+(`drift.newest_verdict` of the step `render`) and the tip of the newest set read with no
+judge (`is_read_set`), recorded while no render finding was open: an empty set (a
 `render.ran` of the build with `shot_at = "tip"`, exit 0, no page, no missing page and no
-problem, recorded while no render finding was open. With neither it is the build's base.
+problem) or an equal one (a set whose compare reads every picture `same`). With neither
+it is the build's base.
 The commits since `A` are those of `git rev-list --first-parent A..T`, each read by the
 paths it changes against its first parent. A merge of the target into the branch (a
 merge with a parent past the first that is the target's head or under it) is read by
@@ -26,6 +28,15 @@ ancestor of it, the commits can't be read and the step is owed.
 
 `owed` reads this from git into an `Owed`, which `checking.seen_of` keeps as
 `steps.Seen.render`; `logged` gives the log-only reading `numbers` counts time by.
+
+**Which set serves the tip.** A set belongs to the commit `S` it was shot at. The newest
+set of the build at the tip serves the tip `T` (`Owed.serves`, asked through `serving`,
+the one question `next` and the verb ask) where `S` is `T`, or an ancestor of it from
+which no commit of `git rev-list --first-parent S..T` owes pictures by the rule above:
+a repair that touches no page file keeps the set, judged or not, and the judge's report
+names `S` as its `head`. While a set serves the tip the verb shoots nothing, also while
+its judge is still to come, unless the set's base half failed (`failed_base`), which a
+run tries again.
 
 **The verb** (`render`, `moxi rounds render`) runs the project's
 `projects.<key>.render.command` twice, at the build's tip `S` and at its merge base `M`,
@@ -112,13 +123,17 @@ one that names the page missing answers it at once, and the finding is new. A fa
 (a non-zero exit, a time-out or an invalid index) answers nothing.
 
 **What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
-waits for the judge (the newest run at `T` took a set the judge reads and the newest
-render verdict did not read `T`, or a set at the base of the page of a finding that
-asks for base pictures is newer than the newest render verdict); the base pictures are
-to be taken (an open finding asks for them), with a fix only for the open findings that
-do not ask, and the base run that failed, when the newest since they were marked did; a fix is to be committed first (only open findings owe the
-step and the newest render verdict read `T`, so shooting `T` again shows the same
-pages); else the verb is to run.
+waits for the judge (the set that serves the tip is neither read with no judge nor read
+by the newest render verdict, or a set at the base of the page of a finding that asks
+for base pictures is newer than the newest render verdict); the base pictures are to
+be taken (an open finding asks for them), with a fix only for the open findings that do
+not ask, and the base run that failed, when the newest since they were marked did; a
+fix is to be committed first (only open findings owe the step and the newest render
+verdict read the tip or the set that serves it, so shooting again shows the same
+pages); else the verb is to run. The judge reads of the set (`looked_at`) only the
+pictures its compare reads `differs`, `new` or `gone`, each with its base picture, and
+every picture of the page of each open render finding; a set with no compare is read
+whole.
 
 **The owed item** (`owed_item`, `owed_question`): in a round whose flow has a `render`
 step, a build whose commission recorded
@@ -223,6 +238,7 @@ class Owed:
     open: tuple[str, ...] = ()
     command: bool = False
     touches: tuple[str, ...] = ()
+    serves: Mapping | None = None
 
 
 def recorded(state: states.State, build: builds.Build) -> Mapping | None:
@@ -268,6 +284,32 @@ def is_empty_set(event: Mapping) -> bool:
             and not event.get("problems") and bool(event.get("tip")))
 
 
+def is_equal_set(event: Mapping) -> bool:
+    """Whether the `render.ran` `event` is an equal set: a set at the tip whose compare
+    with its base reads every picture `same`."""
+    counts = event.get("compare")
+    return (event.get(SHOT_AT) == AT_TIP and made_set(event) and bool(event.get("tip"))
+            and isinstance(counts, Mapping) and counts.get(SAME, 0) > 0
+            and all(counts.get(word, 0) == 0 for word in (DIFFERS, NEW, GONE)))
+
+
+def is_read_set(event: Mapping) -> bool:
+    """Whether the `render.ran` `event` counts as read with no judge while no render
+    finding is open: an empty set or an equal one."""
+    return is_empty_set(event) or is_equal_set(event)
+
+
+def failed_base(event: Mapping) -> Mapping | None:
+    """The base half of the `render.ran` `event` where it was run and took no set, else
+    None."""
+    half = event.get("base_half")
+    if not isinstance(half, Mapping):
+        return None
+    took = (half.get("exit_code") == 0 and not half.get("problems")
+            and half.get("pages") is not None)
+    return None if took else half
+
+
 def is_base_set(event: Mapping, page: str | None) -> bool:
     """Whether the `render.ran` `event` is a set shot at the build's base that holds
     `page`: exit 0, an index with no problem that lists pages, and `page` not among its
@@ -296,7 +338,7 @@ def last_verdict(state: states.State, build: builds.Build) -> tuple[int, str] | 
     if verdict is not None and verdict.n is not None and verdict.head:
         found.append((verdict.n, str(verdict.head)))
     for event in reversed(runs(state, build)):
-        if is_empty_set(event) and not open_findings(state, build, before=event["n"]):
+        if is_read_set(event) and not open_findings(state, build, before=event["n"]):
             found.append((event["n"], str(event["tip"])))
             break
     return max(found, default=None)
@@ -354,10 +396,14 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
     opened = open_findings(state, build)
     said = [] if not opened else [
         f"{_plural(len(opened), 'render finding')} open: {', '.join(opened)}"]
+    stage = stages.find(state, build.stage)
+    pages = tuple(stage.render_pages) if stage is not None else ()
+    serves = None if head is None else _serving(
+        state, build, git, head=head, owes=(lambda _commit: True) if pages else owes)
 
     def answer(*, owed_: bool, commits: tuple[str, ...] = ()) -> Owed:
         return Owed(owed=owed_, why="; ".join(said), since=since, commits=commits,
-                    open=opened, command=command, touches=touches)
+                    open=opened, command=command, touches=touches, serves=serves)
 
     if head is None:
         said.append(f"{build.stage} has no tip to read")
@@ -367,18 +413,47 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
                     "commits since the last render verdict can't be read")
         return answer(owed_=True)
     commits = () if since == head else tuple(git.between(since, head, first_parent=True))
-    stage = stages.find(state, build.stage)
-    pages = tuple(stage.render_pages) if stage is not None else ()
     owing = commits if pages else tuple(one for one in commits if owes(one))
     if owing:
         what = (f"{build.stage} names pages ({', '.join(pages)})" if pages
                 else "each changes a path render.paths matches")
         said.append(f"{_plural(len(owing), 'commit')} since {since[:12]}: {what}")  # noqa: MX7 -- since is a commit
+        if serves is not None and serves.get("tip") != head:
+            said.append(f"the set at {str(serves['tip'])[:12]} serves {head[:12]}: no "
+                        "commit since it owes pictures")
     elif not said:
         said.append(f"the last render verdict read {head[:12]}" if since == head
                     else f"no commit since {since[:12]} changes a path render.paths "  # noqa: MX7 -- since is a commit
                     "matches")
     return answer(owed_=bool(owing or opened), commits=owing)
+
+
+def _serving(state: states.State, build: builds.Build, git: Git, *, head: str,
+             owes: Callable[[str], bool]) -> Mapping | None:
+    """The newest `render.ran` of `build` that took a set at a tip `S` that serves
+    `head`: `S` is `head`, or an ancestor of it from which no commit of
+    `git rev-list --first-parent S..head` owes pictures (`owes`). A newer set that does
+    not serve `head` ends the search: an older one never serves past it."""
+    for event in reversed(runs(state, build)):
+        if not (event.get(SHOT_AT) == AT_TIP and made_set(event) and event.get("tip")):
+            continue
+        shot = str(event["tip"])
+        if shot == head:
+            return event
+        if not _readable(git, shot, head):
+            return None
+        if any(owes(one) for one in git.between(shot, head, first_parent=True)):
+            return None
+        return event
+    return None
+
+
+def serving(owed_: Owed) -> Mapping | None:
+    """The one question `next`, the verb and the driver ask of a build's render step:
+    the `render.ran` whose set serves the tip the owed rule `owed_` read, or None. While
+    one does, nothing is shot, whether or not its judge has read it, unless its base
+    half failed (`failed_base`), which the verb tries again."""
+    return owed_.serves
 
 
 def _readable(git: Git, since: str, head: str) -> bool:
@@ -400,7 +475,8 @@ def logged(state: states.State, build: builds.Build) -> Owed:
         return Owed(owed=True, why=f"{_plural(len(opened), 'render finding')} open: "
                     f"{', '.join(opened)}", open=opened, command=True)
     shot = [event for event in runs(state, build)
-            if event.get(SHOT_AT) == AT_TIP and event.get("pages")]
+            if event.get(SHOT_AT) == AT_TIP and event.get("pages")
+            and not is_equal_set(event)]
     verdict = drift.newest_verdict(state, build, RENDER)
     if shot and (verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n):
         tip = str(shot[-1].get("tip"))[:12]
@@ -446,14 +522,15 @@ def move(state: states.State, build: builds.Build, owed_: Owed,
     (the module's docstring says the order)."""
     verdict = drift.newest_verdict(state, build, RENDER)
     verdict_n = -1 if verdict is None or verdict.n is None else verdict.n
-    read_tip = verdict is not None and tip is not None and verdict.head == tip
+    serves = serving(owed_)
+    read_tip = verdict is not None and tip is not None and (
+        verdict.head == tip or (serves is not None and verdict.head == serves.get("tip")
+                                and verdict_n > serves["n"]))
     every = runs(state, build)
-    at_tip = next((event for event in reversed(every)
-                   if event.get(SHOT_AT) == AT_TIP and event.get("tip") == tip), None)
-    if (at_tip is not None and made_set(at_tip) and not read_tip
-            and not (is_empty_set(at_tip)
-                     and not open_findings(state, build, before=at_tip["n"]))):
-        return Move(JUDGE, run=at_tip)
+    if (serves is not None and not read_tip
+            and not (is_read_set(serves)
+                     and not open_findings(state, build, before=serves["n"]))):
+        return Move(JUDGE, run=serves)
     asking = _asking(state, build)
     at_base = next((event for event in reversed(every)
                     if event["n"] > verdict_n
@@ -469,9 +546,25 @@ def move(state: states.State, build: builds.Build, owed_: Owed,
                   and not made_set(last) else None)
         return Move(BASE_RUN, before=before, failed=failed,
                     fix=tuple(one for one in owed_.open if one not in before))
-    if owed_.open and not owed_.commits and read_tip:
+    if owed_.open and read_tip and (not owed_.commits or serves is not None):
         return Move(FIX, fix=owed_.open)
     return Move(RUN)
+
+
+def looked_at(state: states.State, build: builds.Build,
+              event: Mapping) -> tuple[dict, ...] | None:
+    """The pictures the judge reads of the set the `render.ran` `event` took, from the
+    compare in its folder: each that reads `differs`, `new` or `gone`, and every picture
+    of the page of each open render finding, in the compare's order. None where the set
+    has no compare (one taken before the compare was made, or whose base half failed):
+    the judge reads the whole set."""
+    compared = read_compare(Path(places.expand_home(str(event.get("folder")))))
+    if compared is None or compared.get("tip") != event.get("tip"):
+        return None
+    pages = set(finding_pages(state, build))
+    return tuple(dict(one) for one in compared.get("pictures") or ()
+                 if isinstance(one, Mapping)
+                 and (one.get("compare") != SAME or one.get("page") in pages))
 
 
 # -- the pages a run asks for ----------------------------------------------------------
@@ -1194,6 +1287,15 @@ def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
         found.unmet.append(Unmet(
             f"{stage} owes no render step at {tip[:12]}: {is_owed.why}", show))
         return found
+    served = serving(is_owed)
+    if served is not None and failed_base(served) is None and not at_base:
+        shot = str(served.get("tip"))
+        how = ("" if shot == tip else
+               f", and no commit since {shot[:12]} owes pictures")  # noqa: MX7 -- shot is a commit
+        found.unmet.append(Unmet(
+            f"the set of {stage} at {shot[:12]} serves its tip {tip[:12]}{how}, so "
+            "nothing is shot: its judge reads it, or has read it", f"moxi rounds next {name}"))
+        return found
     found.since = is_owed.since or build.base
     found.base = bases[0] if len(bases) == 1 else build.base
     if at_base:
@@ -1603,14 +1705,18 @@ __all__ = [
     "compare",
     "compare_name",
     "copy_name",
+    "failed_base",
     "fill",
     "finding_pages",
     "half_problem",
     "index_problems",
     "is_base_set",
     "is_empty_set",
+    "is_equal_set",
+    "is_read_set",
     "last_verdict",
     "logged",
+    "looked_at",
     "made_set",
     "move",
     "newest_set",
@@ -1627,6 +1733,7 @@ __all__ = [
     "remove_worktree",
     "render",
     "runs",
+    "serving",
     "set_dir",
     "store_dir",
     "write_half",

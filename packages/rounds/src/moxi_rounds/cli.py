@@ -3270,6 +3270,9 @@ def _render(args, out) -> int:
             print("compare: " + ", ".join(f"{count} {word}" for word, count in
                                           ran.compare.items()) + f" ({ran.compare_copy})",
                   file=out)
+            if render_step.is_equal_set(ran.event):
+                print("read: every picture is the same as at the merge base, so no judge "
+                      "looks unless a render finding is open", file=out)
         elif ran.base_half is not None:
             from . import places
 

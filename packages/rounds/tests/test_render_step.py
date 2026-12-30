@@ -26,7 +26,8 @@ from moxi_rounds.errors import Refused, RoundsError
 ROUND = "proj-a/a-round"
 
 #: The stand-in command: it writes one shot of each page asked for (or of `rounds`),
-#: and an index, as the mode named last says.
+#: and an index, as the mode named last says. Its pictures hold the commit shot, so the
+#: halves differ, but in the mode `same`.
 STAND_IN = r'''
 import json, pathlib, sys
 
@@ -52,7 +53,7 @@ if mode != "empty":
         stem = page.replace(":", "_").replace("/", "_")
         name = f"{stem}-390-shown.png"
         (folder / name).write_bytes(b"\x89PNG\r\n\x1a\n" + page.encode()
-                                    + (tip.encode() if mode == "by-head" else b""))
+                                    + (b"" if mode == "same" else tip.encode()))
         index["pages"].append({
             "page": page, "stem": stem, "module": page.split(":")[0], "route": "",
             "data": "fixture", "why": "changed",
@@ -373,7 +374,9 @@ def kept_worktree(path: Path) -> Path:
     return scratch.expanduser() / render_step.WORKTREE
 
 
-def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, repo):
+def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, repo,
+                                                                command):
+    command["now"] = "same"
     base, tip = repo.rev("main"), work.rev()
     (work.root / "loose.txt").write_text("not committed")
     (work.root / "page.html").write_text("<p>changed, not committed</p>")
@@ -580,6 +583,7 @@ def hold_lock(holder) -> None:
 def test_a_run_refused_for_a_busy_lock_leaves_the_last_set(opened, work, holder):
     shots_dir = shoot().shots_dir
     before = sorted(one.name for one in shots_dir.iterdir())
+    work.commit("page.html", "<p>the page again</p>")
     hold_lock(holder)
 
     with pytest.raises(Refused, match="run it again once those are done"):
@@ -849,8 +853,10 @@ def test_next_sends_a_set_that_waits_to_its_judge(opened, work):
 
     group = render_group()
 
-    assert group["reads"][0] == (f"the set in {shots_dir}: {shots_dir}/index.json and the "
-                                 "images it names")
+    assert group["reads"][0] == (
+        f"the set in {shots_dir}: only the pictures below, of the 2 that "
+        f"{shots_dir}/compare.json reads differs, new or gone or that show the page of an "
+        f"open render finding; each base picture is in {shots_dir}/base")
     assert group["then"] == [f"the judge reads the set in {shots_dir} and writes "
                              f"render-B1.md, then: moxi rounds verdict {ROUND} "
                              f"{opened.parent}/render-B1.md"]
@@ -1080,3 +1086,120 @@ def _build(path: Path):
     from moxi_rounds import builds
 
     return builds.current(folded(path), "B1")
+
+
+# -- which set serves the tip -----------------------------------------------------------
+
+def test_an_equal_set_is_read_with_no_judge(opened, work, command):
+    command["now"] = "same"
+
+    rendered = shoot()
+
+    assert rendered.compare == {"same": 2, "differs": 0, "new": 0, "gone": 0}
+    event = ran(opened)[-1]
+    assert render_step.is_equal_set(event) and render_step.is_read_set(event)
+    assert not render_step.is_empty_set(event)
+    assert render_step.last_verdict(folded(opened), _build(opened)) == (
+        event["n"], work.rev())
+    assert row(opened).state == steps.DONE
+
+
+def test_an_equal_set_with_a_finding_open_goes_to_the_judge_with_its_page(
+        opened, work, command):
+    judged(opened, work.rev(), page="rounds")
+    work.commit("page.html", "<p>a fix of the page</p>")
+    command["now"] = "same"
+    shots_dir = shoot().shots_dir
+
+    group = render_group()
+
+    assert group["then"][0].startswith(f"the judge reads the set in {shots_dir}")
+    assert any(line.startswith("rounds (fixture, 390 px, band shown, light): same: "
+                               "rounds-390-shown.png; base: base/rounds-390-shown.png")
+               for line in group["reads"])
+
+
+def test_the_judge_reads_only_what_differs_each_beside_its_base(opened, work, command):
+    command["now"] = "by-head"
+    shots_dir = shoot().shots_dir
+
+    reads = render_group()["reads"]
+
+    assert reads[0].startswith(f"the set in {shots_dir}: only the pictures below")
+    assert reads[1] == ("rounds (fixture, 390 px, band shown, light): differs: "
+                        "rounds-390-shown.png; base: base/rounds-390-shown.png")
+    assert reads[2] == ("rounds (fixture, 1280 px, band hidden, dark): differs: "
+                        "rounds-390-shown.png; base: base/rounds-390-shown.png")
+
+
+def test_a_set_with_no_compare_is_read_whole(opened, work, command):
+    shots_dir = shoot().shots_dir
+    (shots_dir / render_step.COMPARE_FILE).unlink()
+
+    assert render_group()["reads"][0] == (f"the set in {shots_dir}: {shots_dir}/index.json "
+                                          "and the images it names")
+
+
+def test_a_later_tip_that_owes_no_pictures_keeps_its_set_unjudged(opened, work):
+    shot = work.rev()
+    shots_dir = shoot().shots_dir
+    work.commit("fix.py", "a fix outside the page paths")
+
+    group = render_group()
+
+    assert group["then"] == [f"the judge reads the set in {shots_dir} and writes "
+                             f"render-B1.md with head {shot}, the commit it was shot at, "
+                             f"then: moxi rounds verdict {ROUND} {opened.parent}/render-B1.md"]
+    with pytest.raises(Refused, match=f"the set of B1 at {shot[:12]} serves its tip"):
+        shoot()
+    assert len(ran(opened)) == 1
+
+
+def test_a_later_tip_keeps_a_judged_set_and_the_verdict_at_its_head(opened, work):
+    shot = work.rev()
+    shoot()
+    work.commit("fix.py", "a fix outside the page paths")
+    log.append(opened, "verdict.recorded",
+               {"kind": report_block.STEP, "step": "render", "verdict": "publishable",
+                "pass": report_block.FULL, "stage": "B1", "head": shot, "by": "judge",
+                "findings": []}, by="judge")
+
+    assert row(opened).state == steps.DONE
+
+
+def test_a_later_tip_that_changes_a_page_owes_a_new_set(opened, work):
+    first = shoot()
+    work.commit("page.html", "<p>the page again</p>")
+
+    again = shoot()
+
+    assert again.has_set and again.tip != first.tip and again.compare is not None
+
+
+def test_the_verb_shoots_nothing_while_a_set_serves_the_tip(opened, work):
+    shoot()
+
+    with pytest.raises(Refused, match="so nothing is shot"):
+        shoot()
+    assert len(ran(opened)) == 1
+
+
+def test_a_failed_base_half_is_named_with_the_command_that_tries_it_again(
+        opened, work, command):
+    command["now"] = "fail-base"
+    shots_dir = shoot().shots_dir
+    line = ran(opened)[-1]["n"]
+
+    group = render_group()
+
+    assert group["then"][0].startswith(f"the base half of the run at line {line} took no "
+                                       "set at")
+    assert group["then"][0].endswith(f"is judged with every fault as the build's own; to "
+                                     f"try the base again: moxi rounds render {ROUND} B1")
+    assert group["reads"][0] == (f"the set in {shots_dir}: {shots_dir}/index.json and the "
+                                 "images it names")
+    command["now"] = "by-head"
+
+    again = shoot()
+
+    assert again.compare is not None
