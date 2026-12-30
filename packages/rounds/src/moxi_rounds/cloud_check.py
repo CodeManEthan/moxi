@@ -39,7 +39,8 @@ path, the round's lock held only to read and to append:
    recorded.
 3. **Read.** Else it reads the newest request at `T` and `B`, with the round's lock
    released: the branch's head on `cloud_check.remote` (`git ls-remote`, then `git
-   fetch` of that branch alone into the worktree's `FETCH_HEAD`), and the result there
+   fetch` of that branch alone when the worktree lacks the head ls-remote named, with no
+   `FETCH_HEAD` written), and the result at that commit
    (`read_result`). No branch yet, or the branch at a commit with the tip's tree and no
    result file: pending. A result counts only when its commit has one parent, that
    parent's tree is the tip's tree, the commit changes `CLOUD-CHECK.json` and nothing
@@ -458,7 +459,7 @@ def storable(value):
 def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
                 within_s: float | None = None) -> Read:
     """Read the result of the request at `tip` and `base` from `branch` on `remote`,
-    fetched into the repo at `cwd` (a build's worktree, whose `FETCH_HEAD` it is).
+    fetched into the repo at `cwd` (a build's worktree) as `read_branch` says.
     Raises `ReadFailed` when git can't read the remote.
 
     With `within_s`, the read of the remote and of what it fetched shares that many
@@ -480,13 +481,18 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
 
 def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
                 within_s: float | None = None) -> Read:
-    """What `branch` on `remote` holds of a session's result in `file`, fetched into the
-    repo at `cwd` and read by the commit the fetch gave: pending with no branch or with
+    """What `branch` on `remote` holds of a session's result in `file`, read by the one
+    commit id `git ls-remote` names for it, fetched into the repo at `cwd` when the repo
+    lacks it. The fetch writes no `FETCH_HEAD` and names no ref to write, so two reads in
+    one repo don't see each other's fetch; a branch that moved since still brings that
+    commit, as its new head's ancestor, and the next read sees the newer head. Pending
+    with no branch or with
     the tip's tree and no `file`; else unusable, said with why, unless the head's one
     parent holds the tip's tree, the head changes `file` alone, its message holds `[skip
     ci]` and `file` is a JSON object, which is then the read's `data` (its state
     `RESULT` with nothing found against it, its fields not read). Raises `ReadFailed`
-    when git can't read the remote; `within_s` as `read_result` says."""
+    when git can't read the remote, or the commit isn't in the repo after the fetch;
+    `within_s` as `read_result` says."""
     ends_s = None if within_s is None else _monotonic() + within_s
 
     def git_(argv: list[str], *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
@@ -498,12 +504,24 @@ def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
         return _git(argv, cwd, ok=ok, timeout_s=min(float(FETCH_TIMEOUT_S), left_s))
 
     ref = f"refs/heads/{branch}"
-    code, _out = git_(["git", "ls-remote", "--exit-code", remote, ref], ok=(0, 2))
+    code, out = git_(["git", "ls-remote", "--exit-code", remote, ref], ok=(0, 2))
     if code == 2:
         return Read(PENDING, why=(f"{branch} is not on {remote} yet: the check's code has "
                                   "not been pushed",))
-    git_(["git", "fetch", "--no-tags", "--quiet", remote, ref])
-    head = git_(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"])[1].strip()
+    heads = [line.split()[0] for line in out.splitlines() if line.split()[1:] == [ref]]
+    if len(heads) != 1 or not gitreads.is_id(heads[0]):
+        raise ReadFailed(["git", "ls-remote", remote, ref],
+                         f"named {len(heads)} heads of {ref}, not one commit")
+    head = heads[0]
+
+    def held() -> bool:
+        return git_(["git", "cat-file", "-e", f"{head}^{{commit}}"], ok=(0, 1, 128))[0] == 0
+
+    if not held():
+        git_(["git", "fetch", "--no-tags", "--quiet", "--no-write-fetch-head", remote, ref])
+        if not held():
+            raise ReadFailed(["git", "fetch", remote, ref],
+                             f"left {head[:12]}, the head {remote} named, not in the repo")
     git = Git(cwd)
     try:
         tip_tree = git.tree(tip)
