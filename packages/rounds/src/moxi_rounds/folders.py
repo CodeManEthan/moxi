@@ -242,6 +242,12 @@ def _settings(settings):
     return own.load()
 
 
+def leads() -> list[tuple[str, str | None]]:
+    """Each project of the projects list, by key, with the lead its record names, or
+    None where it names none."""
+    return [(record.key, record.lead) for record in _records(_projects())]
+
+
 def _projects():
     """The projects module's read API: the one way rounds reads the projects registry.
 

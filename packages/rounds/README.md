@@ -440,6 +440,16 @@ so a new project of that name starts untracked; its own `[projects.<key>]` table
 yours and stays. Where the list can't be changed, the remove stands and its answer names
 the command that takes the key off. Without projects, nothing asks.
 
+**The lead of a tracked project.** `is_tracked_lead(env)` in `tracked_leads.py` says
+whether a session's agent is the lead of a project in `tracked_projects`, for what a
+session's start tells that lead. It asks about the agent's name alone, never about the
+session's folder: the name is the session's comms name, read as the start lines read it,
+and the answer is yes when a tracked project's `lead` in projects' registry is that name.
+Any `@scope` is left off on both sides, so a lead recorded as `name@scope` is yes, and
+the two names are then compared as written. A lead working in another folder is still
+yes. It is no without comms or a comms name, without projects, for a project off the
+list and for a tracked project with no lead. It writes nothing.
+
 `track` has no design step, so in a project whose `small_fixes` is `"grouped"` its
 rounds meet what one at `fix` meets (see Small fixes): an opening is refused unless a
 group makes it, or `--broken` and `--proof` open it, and one whose checklist marks step
