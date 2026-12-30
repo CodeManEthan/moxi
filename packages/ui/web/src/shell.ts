@@ -29,7 +29,8 @@
 // route in the page of the window that opened this one, if that window is still there,
 // and closes this one; else it opens the page here.
 //
-// On Home, a side is drawn only while a section fills it. With none, nothing of either
+// On Home at the desk, a side is drawn only while a section fills it; on the phone no side
+// is mounted at any width, and Home counts what needs you for itself. With none, nothing of either
 // side is in the document and the page is as it is without them. A section is a module's
 // block that declares `panel`: the shell places each once per visit to Home and removes
 // it on leaving Home or when the module goes. A left section draws its rows under its
@@ -1107,6 +1108,9 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   return { draw, seat };
 }
 
+/** The side panels where none are mounted: nothing to seat or draw. */
+const NO_SIDES = { draw: (): void => {}, seat: (): void => {} };
+
 export function boot(deps: ShellDeps): void {
   const root = document.getElementById("moxi-shell") as HTMLElement;
   const top = root.querySelector(".moxi-top") as HTMLElement;
@@ -1120,7 +1124,8 @@ export function boot(deps: ShellDeps): void {
   const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
-  const sides = mountPanels(root, top, panel, settings, deps);
+  // On the phone no side panel is mounted, at any width: Home counts for itself there.
+  const sides = deps.gateway ? NO_SIDES : mountPanels(root, top, panel, settings, deps);
   let shown = "";
   let reviews = 0;
   let pageTitle: string | null = null;

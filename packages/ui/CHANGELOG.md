@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On the phone the shell mounts no side panel at any width, and Home counts what needs you
+  for itself there.
 - On the phone the band holds only the pages a paired phone reads (with the full install,
   Home, Sessions, Services and Modules), and another installed module's page says it
   opens at the desk, with a link to Home, in place of a page of failed reads.

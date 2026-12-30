@@ -914,6 +914,9 @@ its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every ot
 on the gateway comes without it: the gateway takes the header out of every answer a
 module or the shell itself sends there.
 
+On the phone the shell mounts no side panel, at any width, so a tablet gets none either;
+Home counts what needs you for itself there, as it does with no shell.
+
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
 shell's logon task starts it at every logon either way. Changing it never restarts a running
