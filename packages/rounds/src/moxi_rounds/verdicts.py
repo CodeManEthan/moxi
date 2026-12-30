@@ -46,7 +46,11 @@ finishes. A finding a report of the older form raised marked `before` is set
 base (a `render.ran` with `shot_at = "base"`, exit 0, no problem, some pages and not
 the finding's among its missing ones) is recorded since it was raised. A defect the
 base picture does not show, on a page with no base picture, or in a set whose base half
-failed, is the build's own, and the report keeps it open.
+failed, is the build's own, and the report keeps it open. A render report may name the
+`set` its judge read by its mark (`render_step.set_mark`); a mark that no `render.ran` of
+the build recorded is refused, and its verdict event keeps the mark as `set`. Once it
+is recorded, the verb says what the verdict counts for (`render_step.mark_said`): the
+set of its mark alone, that a newer set waits for a judge, or that it names no set.
 
 **Where a finding goes.** The event of a build or step report keeps each open
 finding's `goes`, the checker's word for who takes it next (`report_block`); a finding
@@ -192,6 +196,8 @@ class Recorded:
     #: For a report of a build: each switch on record whose `how` one of its rows
     #: changed, with the text it held before (`switches.hows_changed`).
     hows: tuple[switches.HowChange, ...] = ()
+    #: For a render report: what it says of the set it names (`render_step.mark_said`).
+    set_said: str | None = None
 
 
 @dataclass
@@ -382,6 +388,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     unmet += _render_states(block, held, step=step)
     if step == report_block.RENDER:
         unmet += _before_unmet(state, build, block, held, name=name)
+        unmet += _set_unmet(state, build, block, name=name)
     own_ids = {one.id for one in held}
     used = findings.taken(state, stage) - own_ids
     for one in block.findings:
@@ -470,6 +477,8 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
         "stage": stage, "head": block.head, "merge_base": merge_base,
         "model": block.model, "by": block.by,
         "report": report, "sha256": block.sha256}
+    if block.set_mark is not None:
+        fields["set"] = block.set_mark
     fields |= lists(block)
     fields |= done_when.fields(state, block, fields.get("waits"), build)
     noted = model_tiers.flags(settings["models"], state.steps, step,
@@ -477,6 +486,20 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     if noted:
         fields["flags"] = noted
     return fields
+
+
+def _set_unmet(state: states.State, build, block: report_block.ReportBlock, *,
+               name: str) -> list[Unmet]:
+    """What refuses a render report's `set`: a mark that no `render.ran` of the build
+    recorded."""
+    if block.set_mark is None or any(
+            event.get(render_step.MARK) == block.set_mark
+            for event in render_step.runs(state, build)):
+        return []
+    return [Unmet(
+        f"the report names the set {block.set_mark}, and no set of {block.stage} on "
+        "record has that mark", f"give set the mark moxi rounds next {name} gives for the "
+        "set the judge read, or take set out")]
 
 
 def _switches_unmet(state: states.State, block: report_block.ReportBlock, *,
@@ -1003,8 +1026,11 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
         raise NoRound(name) from None
     after = states.fold(written.round_events)
     one = after.verdicts[-1]
-    held, finish, opened, hows = (), (), (), ()
+    held, finish, opened, hows, set_said = (), (), (), (), None
     if one.kind in (report_block.BUILD, report_block.STEP):
+        build = builds.current(after, one.stage)
+        if build is not None:
+            set_said = render_step.mark_said(after, build, one)
         held = findings.of_stage(after, one.stage)
         finish = finish_waits(after, one.stage, name=name, settings=settings)
         opened = tuple(wait for wait in waits.of_round(after) if wait.raised == one.n)
@@ -1021,7 +1047,7 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
     return Recorded(name=name, verdict=one, standing=versions.standing(after),
                     event=written.events[0], failed=written.failed, findings=held,
                     waits=finish, opened=opened, decisions=declared, open_as=open_as,
-                    hows=hows)
+                    hows=hows, set_said=set_said)
 
 
 def finish_waits(state: states.State, stage: str, *, name: str,

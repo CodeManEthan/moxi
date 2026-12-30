@@ -68,7 +68,9 @@ pictures of a build's pages. Each of its findings names the page it was seen on,
 finding's picture in the set the report read. It may say `before = true` when the base
 picture of the same key shows the defect too, with `base` naming that base picture's
 file. It takes `[[wait]]` entries, which a report of any other step does not. `page`,
-`picture`, `before` and `base` are keys of a render report's findings only.
+`picture`, `before` and `base` are keys of a render report's findings only. It may name
+the set its judge read by the set's mark, `set` (16 hex digits, as `moxi rounds next`
+gives it), a key of a render report only.
 
 **A build report's switches** are what must be done after landing before the work runs
 as built (`switches`): `switches = "listed"` with a `[[switch]]` row for each, or
@@ -183,6 +185,8 @@ NEEDS = ("lead", "operator", "none")
 
 #: A commit as a report names it: its whole hash.
 HEAD = re.compile(r"[0-9a-f]{40}")
+#: A render set's mark as a report names it (`render_step.set_mark`).
+SET_MARK = re.compile(r"[0-9a-f]{16}")
 
 #: Where an open finding of a build or step report goes, and what an open finding that
 #: says none reads as on a reread: the lead's.
@@ -296,6 +300,8 @@ class ReportBlock(Entry):
     switch_rows: tuple[Switch, ...] = ()
     #: A build or retro report's answer to a done-when line, None where it gives none.
     done_when: DoneWhen | None = None
+    #: A render report's mark of the set its judge read; None where it gives none.
+    set_mark: str | None = None
     #: A design report's word that the code was searched for what the design adds,
     #: `exists.SEARCHED`; None where it gives none.
     exists: str | None = None
@@ -449,6 +455,10 @@ def _keys(kind: str) -> tuple[Key, ...]:
         keys += [ident("stage", questions.STAGE, "B<n>", "the one build the pass read"),
                  ident("head", HEAD, "a commit's whole hash, 40 hex digits",
                        "the tip the pass read: the commit's whole hash")]
+    if kind == STEP:
+        keys.append(ident("set", SET_MARK, "a set's mark, 16 hex digits",
+                          f"a {RENDER} report only: the mark of the set the judge read, "
+                          "as moxi rounds next gives it", required=False))
     if kind == BUILD:
         keys.append(word("switches", SWITCHES, "what must be done after landing, read "
                                                "from the code; blank is refused"))
@@ -541,7 +551,8 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
         file=found.file, sha256=found.sha256, kind=kind, by=data["by"],
         model=data["model"], verdict=data.get("verdict"), pass_=data.get("pass"),
         design=data.get("design"), stage=data.get("stage"), head=data.get("head"),
-        step=data.get("step"), stages=tuple(data.get("stages", ())),
+        step=data.get("step"), set_mark=data.get("set"),
+        stages=tuple(data.get("stages", ())),
         findings=tuple(
             Finding(id=one["id"], severity=one["severity"], state=one["state"],
                     text=one["text"], page=one.get("page"),
@@ -743,6 +754,11 @@ def _of_step(found: Found) -> list[Problem]:
     listed = data.get("finding", ())
     problems: list[Problem] = []
     if step != RENDER:
+        if "set" in data:
+            problems.append(Problem(
+                found.line_of("set"),
+                f"the report is of the step {step} and gives `set`: `set` names the "
+                f"set a {RENDER} report's judge read", "take set out of it"))
         for number, finding in enumerate(listed):
             for name in _RENDER_ONLY:
                 if name in finding:
@@ -803,9 +819,9 @@ __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLI
            "MINOR", "NOTE", "SEVERITIES", "OPEN", "FIXED", "NO_ACTION", "STATES",
            "WEIGHTS", "ANSWER_YES", "ANSWER_NO", "ANSWER_WAIT", "ANSWERS", "DONE_WHEN",
            "DoneWhen", "FINDING_ID", "WAIT_ID", "DECISION_ID", "SWITCH_ID", "SWITCH_KEY",
-           "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "HEAD", "STEP_NAME", "RENDER",
-           "FIX", "GOES_DESIGN", "GOES_QUESTION", "LATER", "GOES", "LEAD", "BUILD_FINDING",
-           "DESIGN_FINDING",
+           "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "HEAD", "SET_MARK", "STEP_NAME",
+           "RENDER", "FIX", "GOES_DESIGN", "GOES_QUESTION", "LATER", "GOES", "LEAD",
+           "BUILD_FINDING", "DESIGN_FINDING",
            "Finding", "Wait", "Decision", "Switch", "ReportBlock", "FINDING",
            "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "SWITCH", "MAJORS_DECISION",
            "SCHEMAS", "empty", "read"]
