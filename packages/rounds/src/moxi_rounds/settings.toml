@@ -500,10 +500,10 @@ line = "Off, every sweep is a dry run: moxi rounds drop --leftovers shows what i
 [sweep.at_start]
 type = "bool"
 default = true
-doc = "With turns installed and the sweep armed, sweep leftover folders at each session's start. Set it to false to run the sweep only by hand."
+doc = "With the sweep armed, sweep leftover folders by itself: every hour by the sweep timer (moxi-rounds-sweep), and with turns installed at each session's start too. Set it to false to run the sweep only by hand."
 read = "use"
-label = "Sweep at each session's start"
-line = "With turns installed and the sweep armed. Off, the sweep runs only by hand."
+label = "Sweep by itself, hourly and at each session's start"
+line = "With the sweep armed: the hourly timer, and with turns each session's start. Off, the sweep runs only by hand."
 
 [sweep.grace_hours]
 type = "int"
