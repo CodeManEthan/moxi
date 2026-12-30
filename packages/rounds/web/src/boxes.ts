@@ -1,5 +1,7 @@
-// The rounds section: a sentence, a row of boxes for each round with a build left, and two
-// shared lines under them. The open part of a row is the page's, passed in as `body`.
+// The rounds section: its heading, the sentence with the round icon, with the link to the
+// usual times, Expand all, Collapse all and the project picker at its right; then a row of
+// boxes for each round with a build left, and two shared lines under them. The open part
+// of a row is the page's, passed in as `body`.
 //
 // A row's header line is its button, which opens and closes the row, and after it ui's
 // `<moxi-ui-pin>`, which pins the round and does not open or close the row. The control
@@ -35,6 +37,10 @@ export interface BoxHands {
   body: (name: string) => TemplateResult | typeof nothing;
   /** The closed rounds, drawn under the shared lines. */
   closed: TemplateResult | typeof nothing;
+  /** The link to the usual times, the first of the heading's acts. */
+  usualLink: TemplateResult | typeof nothing;
+  /** The box of usual times, between the heading and the rows while it is open. */
+  usualBox: TemplateResult | typeof nothing;
 }
 
 const partId = (name: string): string => `round-part-${name.replace(/[^A-Za-z0-9]+/g, "-")}`;
@@ -104,23 +110,24 @@ function names(list: readonly SharedName[], hands: BoxHands): TemplateResult {
   return html`${list.map((one, at) => html`${at ? ", " : ""}${nameButton(one, hands)}`)}`;
 }
 
-/** The sentence, the controls and the rows, one board. */
+/** The heading with its acts, the box of usual times and the rows, one board. */
 export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult {
   const doneText = doneLine(view.doneCount, view.doneWaiting);
-  return html`
-    <div class="roundsbar">
-      <p class="sentence">${view.sentence}</p>
-      <span class="grow"></span>
-      <button type="button" class="btn" @click=${() => hands.onExpand()}>Expand all</button>
-      <button type="button" class="btn" @click=${() => hands.onCollapse()}>Collapse all</button>
+  return html`<section class="moxi-section roundsarea" aria-labelledby="rounds-head">
+    <div class="moxi-section-head roundsbar">
+      <h2 class="sentence" id="rounds-head"><moxi-ui-icon name="round"></moxi-ui-icon><span>${view.sentence}</span></h2>
+      <div class="moxi-section-acts">${hands.usualLink}
+      <button type="button" class="btn moxi-button" @click=${() => hands.onExpand()}>Expand all</button>
+      <button type="button" class="btn moxi-button" @click=${() => hands.onCollapse()}>Collapse all</button>
       <select aria-label="Project" @change=${(event: Event) => {
         const picked = (event.target as HTMLSelectElement).value;
         hands.onProject(picked === "" ? null : picked);
       }}>
         <option value="" .selected=${hands.project === null}>${ALL_PROJECTS}</option>
         ${hands.projects.map((name) => html`<option value=${name} .selected=${name === hands.project}>${name}</option>`)}
-      </select>
+      </select></div>
     </div>
+    ${hands.usualBox}
     <div class="board"><div class="inner">
       ${repeat(view.rows, (row) => row.name, (row) => planRow(row, hands))}
       ${view.unreadable.map((one) => html`<div class="roundrow unread" data-round-row=${one.name}>
@@ -135,16 +142,18 @@ export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult 
         ${hands.showDone ? html`<span class="shared-names">${names(view.doneNames, hands)}</span>` : nothing}</p>` : nothing}
       ${repeat(view.doneRows, (row) => row.name, (row) => planRow(row, hands))}
       ${hands.closed}
-    </div></div>`;
+    </div></div></section>`;
 }
 
 export const BOX_STYLES = css`
-  .roundsbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; margin: 0 0 12px; }
-  .roundsbar .sentence { margin: 0; flex: 1 1 16em; }
+  /* The acts wrap whole under the sentence when the line is too narrow for both. */
+  .roundsbar .sentence { flex: 1 1 16em; min-width: 0; align-items: flex-start; font-weight: 600; overflow-wrap: anywhere; }
+  .roundsbar .sentence moxi-ui-icon { flex: none; margin-top: 2px; }
+  .roundsbar .moxi-section-acts { flex: none; max-width: 100%; }
+  .roundsarea > .board { min-width: 0; }
   .roundrow { display: grid; grid-template-columns: subgrid; box-sizing: border-box;
-              border: 1px solid var(--moxi-border); border-radius: 8px; margin: 0 0 8px;
+              border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); margin: 0 0 8px;
               --row-room: calc(var(--board-room, 100%) - 2px); }
-  .roundrow.open { border-color: var(--moxi-border-strong); }
   .roundrow > .span, .door, .door > *, .shared { grid-column: 1 / -1; }
   .roundrow > .span, .door > .span, .shared { min-width: 0; }
   .roundrow > h3.span, .doorhead, .shared, .unrow { position: sticky; left: 0; min-width: 0;
