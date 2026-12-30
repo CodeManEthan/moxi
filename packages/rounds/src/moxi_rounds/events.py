@@ -66,6 +66,12 @@ TYPES = _types(
     EventType("finished.line", ("line", "by", "source", "version", "record", "missing",
                                 "self_start"),
               required=("by",)),
+    # The one request for the round's missing finished line went out, to the names
+    # `to` (its lead and the queue keeper, each once).
+    EventType("finished.asked", ("to",), required=("to",)),
+    # In a project's own log, its first use of the list of finished lines: the slugs of
+    # the rounds ready then (`historical`), which are not announced.
+    EventType("finished.began", ("historical",), required=("historical",)),
     # The round moved to another flow: the name it had, the new name and its steps, and
     # who moved it. The operator's move is a ruling, and that ruling's own event
     # holds the same three. `marked`, the checklist marks a round was opened with, says

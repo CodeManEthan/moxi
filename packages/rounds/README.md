@@ -147,8 +147,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
-| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME --kind KIND [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]... [--rank N] [--unblocks REF] [--reason TEXT]` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
-| `moxi rounds commission ROUND B<n> --builder NAME --kind KIND [--record PTR] [--existing] [--rank N] [--unblocks REF] [--reason TEXT]` | build a stage, at the level its kind gives (see Urgency levels and kinds): cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build with the project's render settings as they stand (`render.enabled`, `paths`, `widths`, `dark_widths`, `pages` and `max_pages`, and whether it sets `render.command`), which the build keeps whatever the config says later; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
+| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME --kind KIND [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]... [--rank N] [--unblocks REF] [--reason TEXT] [--finished-line TEXT]` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
+| `moxi rounds commission ROUND B<n> --builder NAME --kind KIND [--record PTR] [--existing] [--rank N] [--unblocks REF] [--reason TEXT] [--finished-line TEXT]` | a round's first commission typed without its finished line, with none recorded and none in the design, is refused before a build is made, printing the same command with `--finished-line TEXT` (see Finished lines); build a stage, at the level its kind gives (see Urgency levels and kinds): cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build with the project's render settings as they stand (`render.enabled`, `paths`, `widths`, `dark_widths`, `pages` and `max_pages`, and whether it sets `render.command`), which the build keeps whatever the config says later; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--goes fix] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs); `--goes fix`, with `--role fix` only, holds only the findings the checker sent to a fixer |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE] [--no-session]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none. With `--step STEP` for a round's own step it makes that step's scratch folder and prints `scratch folder for STEP: <path>` (or `no scratch folder for STEP: <why>`) before the act line. `--no-session` records the claim for a builder working where this machine can't see it, in the role of the flow's `build` step, with no session, and prints `claimed B<n> of ROUND as ROLE, with no session; act <id>` (see A claim for a builder elsewhere, under Who works on a build); it is refused with `--step`, and with a `--role` other than the build step's |
 | `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--here \| --lane NAME] [--if-due [--early]] [--first] [--again] [--wait] [--local] [--systems]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its `place` (`here`, a lane's name, `ci` or `cloud`), the words the settings gave for a check here before anything was filled in (`declared`), its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first, then by the build's urgency level and rank. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` or `--if-due` waiting for the result (and sending the check to a cloud session where `cloud_check.start` is set), and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--here` (or `--urgent`, its other name, which has nothing to do with a build's urgency level) keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project that sets `check_places` a check goes to the first place of that list, a machine or a cloud session, that fits the build and can take it, one check at a time for each build, and `--local` keeps it here (see A project's own order, under Lanes). The check of a parked build, one whose level never runs, is refused before anything runs, is pushed or is asked, with the fix to release it; a waiting check whose build is parked leaves the line until it is released (see Urgency levels and kinds). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when the build is finished or a run recorded at the tip stands, green or red: the newest one that ran to its end, wherever it ran, or the newest of all where every one was cut. A green here that no longer counts, because the project's command has changed since, doesn't stand (What a green counts for, under The merge queue); for `--step NAME` and a check by CI the newest run at the tip stands, whatever it gave. The check reads this before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip. In a project with a pre-check it first runs every part the build owes, one after another, then the check; `--early` runs only the parts that may run before the build's verification and never the check (see The pre-check, under Config). `--first` puts the run's tickets ahead of every check of its own level and rank waiting in the line, a lander's aside, and in a project checked in a cloud session its ticket in the line of the checks that wait to be sent there too. For a stage that names target systems, a check that finds the tip checked also prints the commands that push the tip to its proof ref and remove it, and `--systems` runs no check: it reads that proof run on each target system and records the read (see Target systems) |
@@ -159,7 +159,10 @@ lower-case letters, digits and `-`.
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files` or `settled_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted and settling the files of `settled_files` both sides changed; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
-| `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
+| `moxi rounds installed` | close the install steps this environment carries: first check each queue landing no finish can follow, as a finish checks it; then, when its source record's state is done, mark done each open install step of every round, open, dropped or closed, whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
+| `moxi rounds finished [PROJECT] [--historical] [--json]` | the finished rounds ready to use, in every project or in PROJECT, oldest first: each round's finished line, or its description where none came, and its switches still open; then the rounds admitted from before the list's first use, under `Also available`, and the rounds that need their line. `--historical` also lists the rounds ready at the first use, not listed until admitted. It reads the index, ended rounds included, and consumes nothing (see Finished lines) |
+| `moxi rounds finished ROUND --line TEXT` | record the round's finished line, one sentence of at most 320 characters, or `quiet`; from the round's opening on, also once it closed or was dropped; a later line replaces it |
+| `moxi rounds finished ROUND --backfill --line TEXT --record PTR` | admit a round that was ready at the list's first use, with its line and the pointer that says why it is owed; refused unless the round's landings and installs are on record |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
 | `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
@@ -1982,9 +1985,14 @@ director, the `director` setting, or by the round's lead when that name is empty
 record could not be read, `how` is `update this environment once its source record can
 be read`. A finish is never refused because the step could not be checked.
 
-`moxi rounds installed` reads this environment's source record. When that record's
-state is `done`, it marks done each open install step of every open round whose prefix
-and host are this environment's and whose landing the record carries. It prints each
+`moxi rounds installed` first checks each queue landing no finish can follow: the
+lander's `queue.landed` of a build that was dropped, or whose round ended, before its
+finish. It runs the check a finish runs and records `install.checked`, with the install
+step owed in the same write; a round holding such a landing is not ready before that.
+Then it reads this environment's source record. When that record's
+state is `done`, it marks done each open install step of every round, open, dropped or
+closed, whose prefix and host are this environment's and whose landing the record
+carries. It prints each
 step it closed (`closed alpha/search N3 B1: the install at /opt/app on build-host is
 at abcdef123456`) and `nothing closed` when it closed none. A missing, unreadable or
 not-done record closes nothing. A run that closes steps sends one `Installed:` line to
@@ -1993,7 +2001,22 @@ the source commit each was closed at. It sends no separate `On:` line for a stag
 switch was that install step. The notices timer runs the same close on each pass.
 `mark ROUND N1 --done` on an install step does that read and refuses while this
 environment does not carry the landing, naming the record's commit. `--record PTR`
-marks a landing that was installed elsewhere and does not read the record.
+marks a landing that was installed elsewhere and does not read the record. An install
+step is marked in a dropped or closed round too, and that reopens nothing and admits
+no other work; it stays owed when its stage leaves the plan.
+
+A finish appends the install step it owes before `finish.done`, in the same write under
+the round's lock, for a plain finish and a queue member's alike: a write cut between the
+two leaves the finish undone, and its retry reuses the step for that stage and landing,
+open or closed.
+
+A project deployed outside managed sources sets `projects.<key>.manual_install = true`.
+Each landing of that project then records a manual install step, whatever the source
+record says, naming the stage and the landing: `how` ends with `moxi rounds mark ROUND
+N<n> --done --record PTR`, PTR naming the installation and showing it carries the
+landing. The sweep never closes it. A project with no managed source and no
+`manual_install` owes no install step, so its rounds are told once they land; its lead
+sets `manual_install` to hold the line until the deploy is marked.
 
 The merge comes first, since the key has to exist before it can be set, so a switch
 holds no finish. It holds the round's close: the close waits for every open switch, due
@@ -2075,6 +2098,57 @@ unless another stage's open switch names it. That scan reads only the settings o
 `moxi.modules` entry point, with the core's own reader. The commission block and `next`
 at the design step name `moxi rounds switch`, and `next` gives a group, `switch N<n>`,
 for each due step the lead owes, with its mark command.
+
+### Finished lines
+
+A round's finished line is the one sentence that tells the operator what they can use
+once the round's work has landed and is installed, and where: one line of at most 320
+characters, or `quiet` for a round that changes nothing they use. A switched feature's
+line says what it enables; the list adds its switch's state. It comes from the first of
+three that is there: `--finished-line TEXT` on `moxi rounds commission`; the line
+recorded with `moxi rounds finished ROUND --line TEXT`, from the round's opening on
+and also after it closed or was dropped; and `finished_line` in the frozen design's data
+block. A design frozen without the key stays valid; `fold` prints a note and refuses
+nothing. Whichever counts is recorded with who gave it, as a `finished.line` event; a
+line given later replaces it.
+
+Only a typed `moxi rounds commission` is refused for want of a line, at a round's first
+commission, before a build is made, and the refusal prints the same command with
+`--finished-line TEXT`. A program never is: the self-start and any other caller that
+gives none goes ahead and records the line missing, the small-fix maker gives `quiet`,
+and a round whose first commission is on record is refused nowhere. Finish, the queue
+and the lander never ask.
+
+**When it is due.** A round is ready once it has a landing of its own (a finish whose
+merge put its build on its target, or the lander's `queue.landed` with its landing),
+the current build of every build stage still in its plan has landed, no install step is
+open and no queue landing waits for its install check. A dropped round's unlanded work
+falls out with the drop, and its landed work counts once its installs are done. A stage
+that left the plan owes no landing, and a child round tells its own line. A waiting
+item, a retro or a close holds nothing.
+
+**The list.** `moxi rounds finished [PROJECT]` lists the ready rounds, oldest first,
+each with its line and each switch still open as rounds reads it now, `still open:`
+with a pointer to `list --waiting` for its step. A round with no line shows its
+description, labelled `the round's description:`, and for a dropped round `Landed part
+of:`. A `quiet` round is counted, not listed. It reads the index, ended rounds
+included, and consumes nothing; `--json` gives the same. `list --waiting` ends with a
+line pointing to it while any round is ready.
+
+**The request for a missing line.** A round that went ahead without a line asks its
+lead and the queue keeper (comms' queue owner) for one, each once: at the commission
+for a round a program commissioned, and once it is ready for a round commissioned
+before lines were asked for. One send under one key for the round, and a
+`finished.asked` event once it went; the list names each round that still needs its
+line, `(asked)` once asked. Without comms nothing is sent, and the list keeps it.
+
+**Rounds ready before the first use.** The first time a project's list is read, or a
+finish or the install sweep runs there, the rounds ready then are recorded as
+historical, in one `finished.began` event of the project's own log. They are not
+listed and not asked for a line; `--historical` names them. `moxi rounds finished
+ROUND --backfill --line TEXT --record PTR` admits one, with the pointer that says why
+its line is owed, and is refused unless its landings and installs are on record; it is
+then listed under `Also available`.
 
 ## Questions
 

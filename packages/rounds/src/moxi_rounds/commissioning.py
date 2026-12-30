@@ -108,8 +108,8 @@ from pathlib import Path
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
                finished, fix_step, folders, freezing, index, kind_guards, level_asks, levels,
                on_hold, open_builds, paths, places, pointers, private_files, sizing,
-               skips, small_fixes, stages, start_kinds, stepping, steps, tracing,
-               versions, write)
+               skips, small_fixes, stages, start_kinds, stepping, steps, telling,
+               tracing, versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -364,7 +364,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                caller_: acts.Caller | None = None,
                self_start: bool = False, kind: str | None = None, rank=None,
                unblocks: str | None = None, reason: str | None = None,
-               finished_line: str | None = None) -> Commissioned:
+               finished_line: str | None = None, comms=telling.LOAD) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
@@ -406,7 +406,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
       (`finished.problem`), recorded with the build. Without it a round's first
       commission records the design's `finished_line`, or that the sentence is
       missing, and goes ahead: only the typed command refuses for want of one
-      (`finished.typed_unmet`).
+      (`finished.typed_unmet`). A commission that records it missing asks the
+      round's lead and the queue keeper for it once (`finished.ask`), through `comms`,
+      comms' API (`telling.LOAD` loads it, None sends nothing).
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch, slices, render pages or systems, for no stage without both a repo and a
@@ -703,6 +705,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             f"operator as {asked}, and nothing is commissioned yet",
             f"after a yes to {asked}: {again}")])
     one = next(event for event in written.events if event["type"] == "build.commissioned")
+    if any(event["type"] == finished.EVENT and event.get("missing")
+           for event in written.events):
+        # It went ahead without a sentence: its lead and the queue keeper are asked once.
+        finished.ask(name, by=by, settings=settings, comms=comms)
     if act is not None:
         acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
                            verb="commission", caller_=caller_)

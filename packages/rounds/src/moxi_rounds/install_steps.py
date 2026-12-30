@@ -620,6 +620,15 @@ def _checked(rounds: list[tuple[str, object]], skipped: list[str], *, by: str,
     return found
 
 
+def _asked(close: Close, *, by: str, settings, comms: Any) -> Close:
+    """`close`, once each round the sweep left ready without its sentence has asked
+    for it (`finished.ask_owed`)."""
+    from . import finished
+
+    finished.ask_owed(by=by, settings=settings, comms=comms)
+    return close
+
+
 def installed(*, by: str, prefix: str | None = None, settings=None,
               comms: Any = telling.LOAD, opened=None) -> Close:
     """Mark done each open install switch this environment carries, in open, dropped
@@ -634,9 +643,17 @@ def installed(*, by: str, prefix: str | None = None, settings=None,
     already is written once. Raises `UnfencedTest`. One round that can't be
     written is named in `skipped` and the walk goes on. `opened` is the open rounds
     already read, each `(name, state)`; with it given, those are the open rounds
-    walked, with the ended ones the index says owe an install step or a check."""
+    walked, with the ended ones the index says owe an install step or a check. Before
+    the walk each project's first use of finished lines is recorded where it is not yet
+    (`finished.first_use`); after it each round left ready with no line asks for one
+    (`finished.ask_owed`)."""
+    from . import finished
+
     settings = own.load() if settings is None else settings
     held = _held(prefix)
+    homes, _failed = folders.homes(settings)
+    for home in homes:
+        finished.first_use(home, by=by)
     if opened is None:
         rounds, skipped = _rounds(settings)
     else:
@@ -649,13 +666,14 @@ def installed(*, by: str, prefix: str | None = None, settings=None,
     except UnfencedTest:
         raise
     except source.SourceError as exc:
-        return Close(marked=(), pending=_one_line(str(exc)), skipped=tuple(skipped))
-    if record is None:
-        return Close(marked=(), pending="this environment has no source record",
-                     skipped=tuple(skipped))
-    if record.get("state") != source.DONE:
-        return Close(marked=(), pending=f"the source record is {record.get('state')}",
-                     skipped=tuple(skipped))
+        pending = _one_line(str(exc))
+    else:
+        pending = ("this environment has no source record" if record is None else
+                   None if record.get("state") == source.DONE
+                   else f"the source record is {record.get('state')}")
+    if pending is not None:
+        return _asked(Close(marked=(), pending=pending, skipped=tuple(skipped)), by=by,
+                      settings=settings, comms=comms)
     marked: list[Closed] = []
     recipients: list[str] = []
     for name, state in rounds:
@@ -693,7 +711,8 @@ def installed(*, by: str, prefix: str | None = None, settings=None,
         except Exception as exc:  # noqa: BLE001 -- one round cannot hide the others
             skipped.append(f"{name}: {_one_line(str(exc)) or type(exc).__name__}")
     _tell_installed(marked, list(dict.fromkeys(recipients)), comms=comms)
-    return Close(marked=tuple(marked), skipped=tuple(skipped))
+    return _asked(Close(marked=tuple(marked), skipped=tuple(skipped)), by=by,
+                  settings=settings, comms=comms)
 
 
 __all__ = ["CHECKED", "HOW_UNREAD", "Carry", "Close", "Closed", "Outcome", "Unchecked",
