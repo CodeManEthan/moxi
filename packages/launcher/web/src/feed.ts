@@ -116,6 +116,9 @@ export interface LaunchRow {
   /** The title the user gave its session; null for none, absent from a launcher that sends
    * none. */
   title?: string | null;
+  /** The reader may run this launch again from Home's box; absent from a launcher that
+   * sends none, which reads as false. */
+  again?: boolean;
 }
 
 /** The value of `/api/launches` and of the topic `launches`. */

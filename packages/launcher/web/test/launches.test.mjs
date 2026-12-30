@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  endedFromRunning, hasMore, headWords, homeLaunch, keptOlder, launchTime, listState, olderSessionsPath, onePath,
+  againRequest, endedFromRunning, hasMore, headWords, homeLaunch, keptOlder, launchTime, listState, olderSessionsPath, onePath,
   oneSessionPath, PAGE, pastByRequest, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords,
   todayWords, unseenLaunches, withoutRequests,
 } from "../src/launches-model.ts";
@@ -248,6 +248,32 @@ test("Resume shows only on an ended launch whose joined entry says resumable", (
   // No joined entry (not yet read, or `/api/sessions` failed).
   assert.equal(homeLaunch(item({ request_id: "unjoined" }), TIMES, NOW, joined).resume, null);
   assert.equal(resumeSession(item({ request_id: "r1" }), undefined), null);
+});
+
+// --- run again -----------------------------------------------------------------------------
+
+test("Run again shows only on an ended launch whose row says it can run again", () => {
+  const ended = homeLaunch(item({ again: true }), TIMES, NOW);
+  assert.equal(ended.again, "r1");
+  assert.equal(againRequest(item({ again: true })), "r1");
+  // A gone run reads ended too.
+  assert.equal(homeLaunch(item({ again: true, run: "gone" }), TIMES, NOW).again, "r1");
+  // The row says no, or says nothing, as an older launcher's does.
+  assert.equal(homeLaunch(item({ again: false }), TIMES, NOW).again, null);
+  assert.equal(homeLaunch(item(), TIMES, NOW).again, null);
+  assert.equal(homeLaunch(item({ again: "yes" }), TIMES, NOW).again, null);
+  // A launch that still runs or starts, or whose run isn't known, has none even when it says so.
+  assert.equal(homeLaunch(item({ again: true, run: "running" }, live("r1")), TIMES, NOW).again, null);
+  assert.equal(homeLaunch(item({ again: true, run: "running" }), TIMES, NOW).again, null);
+  assert.equal(homeLaunch(item({ again: true, state: "spawning", run: "-" }), TIMES, NOW).again, null);
+  assert.equal(homeLaunch(item({ again: true, state: "ready", run: "-" }), TIMES, NOW).again, null);
+  assert.equal(homeLaunch(item({ again: true, run: null }), TIMES, NOW).again, null);
+  // Run again stands beside Resume, each by its own facts.
+  const joined = pastByRequest([{ request_id: "r1", session_id: "s-r1", resumable: true }]);
+  const both = homeLaunch(item({ again: true }), TIMES, NOW, joined);
+  assert.deepEqual([both.resume, both.again], ["s-r1", "r1"]);
+  const resumeOnly = homeLaunch(item({ again: false }), TIMES, NOW, joined);
+  assert.deepEqual([resumeOnly.resume, resumeOnly.again], ["s-r1", null]);
 });
 
 test("older pages pair launches and sessions on the same before and keep earlier joins", () => {
