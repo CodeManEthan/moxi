@@ -265,7 +265,7 @@ def test_interface_2_holds_its_names():
         "LEAD_ENV", "MESSAGE_FILE_DIR_ENV", "message_file_dir", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS",
         "COMMS_TOOLS_WRAPPERS",
         "chat_activity", "ChatActivity", "ChatCall", "ChatReceipt", "RECEIPT_BY",
-        "session_place", "SESSION_INSIDE", "SESSION_UNPLACED"}
+        "session_place", "SESSION_INSIDE", "SESSION_UNPLACED", "Fresh"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -325,7 +325,7 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
         "split": False, "expires": None, "steer": False,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
         "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
-        "dry_run": False, "replies_until": None}
+        "dry_run": False, "replies_until": None, "held": False, "recheck": None}
     params = inspect.signature(api.retry_told).parameters
     assert list(params) == ["module", "prefix", "recheck", "hold_s"]
     assert list(inspect.signature(api.told_records).parameters) == ["module", "key",

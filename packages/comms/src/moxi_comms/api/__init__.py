@@ -191,7 +191,10 @@ every other refusal and comms' `unknown` end the send.
   call trying (waits of 2 s, doubling, up to 60 s), and a hold equal to `bound_s` ends
   what is left before it returns. `retry_reserved` also tries again after
   `name-reserved`. `keep_days` is how long the key is remembered after its last line.
-  `fields` is the caller's JSON object, kept on the record. `dry_run` takes no lock and
+  `fields` is the caller's JSON object, kept on the record. `held` (interface 16) sends
+  `[held]` mail, tried only from a process outside every session (`session_place`), and
+  `recheck` runs before the call's tries as `retry_told`'s does, before every try of a
+  held key. `dry_run` takes no lock and
   writes nothing to the record: it resolves the recipients and runs comms' own check of
   each send (as `moxi comms send --check`), in state `would-send`. Raises `ValueError`
   for an argument it refuses and, before anything is written, `OSError` when the record
@@ -204,7 +207,8 @@ every other refusal and comms' `unknown` end the send.
   still owed a try, and ends those past their bound; `prefix`, a tuple of whole
   segments, selects the keys whose leading segments equal it. `recheck(told, fields)`
   runs before a key's try with the record's lock free (it may call `tell`): it returns
-  why the message is no longer owed (the send ends `unsent`) or None, and may change
+  why the message is no longer owed (the send ends `unsent`), None, or `Fresh(text)`, the
+  text the send now goes with, which its try keeps (interface 16), and may change
   `fields`, which the try records. Returns the `Told` of each key it wrote to.
 * `told_records(module, *, key, prefix)` reads the record, newest key last; it writes
   nothing and asks no daemon.
@@ -574,7 +578,8 @@ def _texts(value, name: str) -> list:
 
 def send_as(module: str, name: str, to, text: str, *, expires=None,
             steer: bool = False, interrupt: bool = False,
-            replies_until: float | None = None, timeout_s: float = 30.0) -> SendResult:
+            replies_until: float | None = None, timeout_s: float = 30.0,
+            held: bool = False) -> SendResult:
     """Send `text` to `to` under `name`, a send-only name reserved for `module`, as that
     module's own code: its token is read through this process's credential chain and
     presented to the daemon, which refuses a sender inside a live session. The posture is
@@ -589,10 +594,12 @@ def send_as(module: str, name: str, to, text: str, *, expires=None,
     result's `outcome` and `refusal` (`credential` when the token can't be read: run
     `moxi doctor`; `not-reserved` for a name a program registered), as for `send`; it
     raises only for arguments `send` would refuse. `steer` asks to steer, as for `send`;
-    `interrupt` is its older spelling."""
+    `interrupt` is its older spelling. `held` (interface 16) sends `[held]` mail, as
+    `moxi comms send --held` does: it waits for each recipient's next turn and never
+    steers, so with `steer` it is refused `interrupt-with-held`."""
     return _send_only("send_as", str(module), name, to, text, expires=expires,
                       interrupt=interrupt or steer, replies_until=replies_until,
-                      timeout_s=timeout_s)
+                      timeout_s=timeout_s, held=held)
 
 
 def send_under(name: str, to, text: str, *, expires=None, steer: bool = False,
@@ -614,13 +621,15 @@ def send_under(name: str, to, text: str, *, expires=None, steer: bool = False,
 
 def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
                timeout_s: float, replies_until: float | None = None,
-               check: bool = False) -> SendResult:
+               check: bool = False, held: bool = False) -> SendResult:
     """`send_as` (with `module`) and `send_under` (without): one send under a send-only
-    name, with no reply unless `replies_until` marks it. With `check`, every check and
-    no post (`moxi comms send --check`), as the teller's dry run runs it."""
+    name, with no reply unless `replies_until` marks it, `[held]` with `held`. With
+    `check`, every check and no post (`moxi comms send --check`), as the teller's dry run
+    runs it."""
     args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt,
                            replies_until=replies_until)
     args.check = bool(check)
+    args.held = bool(held)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
         return _sending.run_reserved(ctx, args, module=module, name=str(name), tags=tags)
@@ -713,6 +722,7 @@ SEND_STATES = _teller.SEND_STATES
 RETRIED = _teller.RETRIED
 
 Told = _teller.Told
+Fresh = _teller.Fresh
 Send = _teller.Send
 Try = _teller.Try
 
@@ -723,7 +733,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
-         replies_until: float | None = None) -> Told:
+         replies_until: float | None = None, held: bool = False, recheck=None) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -755,6 +765,15 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     neither name is set, to the recipient itself, or to a name this tell already sent
     to. A send posted by a later `retry_told` gets its heads-up there.
 
+    `held` (interface 16) sends each try as `[held]` mail (`send_as`'s `held`), which
+    waits for its recipient's next turn; with `steer` it raises `ValueError`. Before every
+    try of a held key, this call's and each later `retry_told`'s, comms asks where the
+    process stands (`session_place`): inside a live session, or where it can't tell, it
+    tries nothing and the send stays owed for a `retry_told` from outside. `recheck`
+    (interface 16) runs before this call's tries as `retry_told`'s does, and for a held
+    key before every try, the first included. A recheck may answer `Fresh(text)`: the
+    send goes with that text, which its try keeps, and `Told.text` is the newest.
+
     Raises `ValueError` for an argument it refuses, and, before the key is recorded,
     `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
     process holds it; nothing is then written or sent. Once the key is recorded it
@@ -765,7 +784,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         interrupt=interrupt or steer, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
                         fields=fields, why_nobody=why_nobody, heads_up=heads_up,
-                        dry_run=dry_run, replies_until=replies_until)
+                        dry_run=dry_run, replies_until=replies_until, held=held,
+                        recheck=recheck)
 
 
 def queue_owner() -> str:
@@ -803,7 +823,9 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     bound: with `prefix` (whole leading segments), only the keys it selects.
     `recheck(told, fields)` runs before a key's try with the record's lock free and may
     call `tell`: it returns why the message is no longer owed (the send ends `unsent`
-    with that reason) or None to try it, and may change `fields`, which the try records.
+    with that reason), None to try it, or `Fresh(text)` to try it with new text (interface
+    16; a held key's recheck runs before every try), and may change `fields`, which the
+    try records.
     `hold_s` keeps trying that long. Then it sends each heads-up the keys it selects owe
     (`tell`'s `heads_up`); a heads-up's own key is tried with no `recheck` and left out
     of what it returns. Returns the record of each key it wrote to; raises
@@ -1769,6 +1791,7 @@ __all__ = [
     "RECEIPT_BY",
     "SESSION_INSIDE",
     "SESSION_UNPLACED",
+    "Fresh",
     "chat_activity",
     "session_place",
 ]

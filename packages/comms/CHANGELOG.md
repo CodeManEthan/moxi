@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Comms keeps a record of the calls of its four tools in a chat app and of the mail they
+  handed the chat, ids, names and times only. Comms' API reads it with `chat_activity()`,
+  and says with `session_place()` whether a process is inside a live session. The teller
+  can send held mail: `tell(held=True)` waits for the recipient's next turn, is tried only
+  from outside every session, and reads its text afresh before every try through its
+  `recheck`, which may answer `Fresh(text)`; `send_as` takes `held` too. A send that names
+  questions hands the module that keeps them every recipient it resolved (`to`), and that
+  module may ask to be called after each completed call. A module that does neither works
+  as before.
 - The Python API exposes the message character cap, including the routing line.
 - When you reply to a message that put questions to you, the answer to your reply now
   says what became of them wherever you sent it from. `moxi comms reply` prints the same
