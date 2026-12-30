@@ -24,7 +24,19 @@
 // What is shown is what `moxi sessions read` prints for that session, run from this
 // session: its rows, as plain text rows, under one header row that names the session and
 // the time of its last row shown, and the lines the reader said on stderr (a read not
-// redacted says so). Nothing of it is markup, nothing of it is run, and none of it reaches
+// redacted says so).
+//
+// One page is drawn at a time, never two. A page is the whole turns, counted back from a
+// position, whose rows fit in `PAGE_CHARS` characters: the plugin asks the reader for a
+// number of turns (`--turns`, at most 50) and asks again with fewer or more until the most
+// that fit are found, in at most `FIT_READS` reads, so no read asks for the whole session.
+// A single turn longer than a page shows its last `PAGE_CHARS` characters under a line that
+// says its start is cut and names the `moxi sessions read` command that prints it whole.
+// The panel opens on the session's last page. A row at its top, "Earlier turns", and
+// `/previous earlier` put the page before it in its place, scrolled to its end, where it
+// meets the page left; a row at its bottom, "Later turns", goes back one page, scrolled to
+// its top. Paging reads the session the panel opened on, whatever the current session is
+// by then: a /clear meanwhile changes nothing of it. Nothing of it is markup, nothing of it is run, and none of it reaches
 // the model: the command answers with its own line and starts no turn. The panel holds no
 // input field. Whether it is open is asked of Claude Code ($.ui.panes()) each time, since
 // the person can close it by its mark or by ctrl+x x; what it shows is kept here, in the
@@ -57,13 +69,22 @@ export const LEARN_TRIES = 60
 export const LEARN_EVERY_MS = 500
 /** The bound on each program the plugin runs, under Claude Code's own cap of 30 s. */
 export const RUN_MS = 30_000
-/** The turns a read asks for. */
-export const PAGE_TURNS = 5
+/** A page's rows hold at most this many characters. */
+export const PAGE_CHARS = 80_000
+/** The turns the first read of a page asks for, and the most the reader gives. */
+export const FIRST_TURNS = 5
+export const TURNS_MAX = 50
+/** The most reads one page takes to fit. */
+export const FIT_READS = 6
+/** The $.state value the pane reads, written at each change of page so it is drawn again. */
+const DRAWN = { plugin: 'moxi-turns-previous', key: 'drawn' } as const
 
-export const USAGE = 'Type /previous to open or close the session this one replaced.'
+export const USAGE = 'Type /previous to open or close the session this one replaced, or /previous earlier for the page before.'
 export const ORDER_UNKNOWN = 'The session this one replaced is not known, so nothing is opened.'
 export const NONE_KNOWN = 'No earlier session of this seat is known.'
 export const CLOSED = 'Closed the previous session.'
+export const NOT_OPEN = 'The panel is not open: type /previous to open it.'
+export const FIRST_PAGE = 'This is the first page of the session: no turns are earlier.'
 export const MAIN_SCREEN =
   'It is a box above the prompt because this session is on Claude Code\'s main screen; ' +
   '"tui": "fullscreen" in your Claude Code settings.json puts it beside the transcript from the next start.'
@@ -71,16 +92,14 @@ export const MAIN_SCREEN =
 type Programs = { moxi: string; launcher: boolean; memory: boolean }
 type Run = { exitCode: number; stdout: string; stderr: string }
 
-/** The session the panel shows: fixed when it opens. */
-type Shown = {
-  sessionId: string
-  harness: string | null
-  /** The header row: the session's line from the read, and the time of its last row. */
-  header: string
-  /** The reader's own lines on stderr, and its size-limit line. */
-  notes: string[]
-  /** The rows, as the reader printed them, one line each. */
-  lines: string[]
+/** The session the panel shows, fixed when it opens, and its one page. */
+type Shown = Which & Page & {
+  /** The position this page was read before, null for the session's last page. */
+  before: string | null
+  /** The `before` of each later page this one was reached from, the nearest last. */
+  later: (string | null)[]
+  /** Bumped at each change of page. */
+  seq: number
 }
 
 let programs: Programs | undefined
@@ -205,7 +224,18 @@ function rowTime(line: string): string | null {
   return cut > 0 ? line.slice(0, cut) : null
 }
 
-type Page = { header: string; notes: string[]; lines: string[] }
+type Page = {
+  /** The header row: the session's line from the read, and the time of its last row. */
+  header: string
+  /** The reader's own lines on stderr, and its size-limit line. */
+  notes: string[]
+  /** The rows, as the reader printed them, one line each. */
+  lines: string[]
+  /** Where these rows start, for the page before; null when no turn is earlier. */
+  position: string | null
+  /** The line over a turn longer than a page, else null. */
+  cut: string | null
+}
 
 /** What the reader printed, as the panel draws it: the header row, the reader's notes and
  *  the rows. The lines before the first blank one are the read's header. */
@@ -218,17 +248,96 @@ export function page(stdout: string, stderr: string): Page {
   notes.push(...head.filter(line => line.startsWith('The read stopped')))
   const last = [...lines].reverse().map(rowTime).find(time => time !== null)
   const header = (head[0] ?? 'A session') + (last ? ` · last row ${last}` : '')
-  return { header, notes, lines }
+  const at = head.find(line => line.startsWith('position: '))
+  return { header, notes, lines, position: at === undefined ? null : at.slice('position: '.length), cut: null }
 }
 
-/** One read of the session, or the one line the reader answered with instead. */
-async function read($: Dollar, have: Programs, at: Which): Promise<Page | string> {
-  const argv = [have.moxi, 'sessions', 'read', at.sessionId, '--turns', String(PAGE_TURNS)]
+/** The characters a page's rows hold, a line break between each two. */
+export const size = (lines: string[]): number => lines.reduce((sum, line) => sum + line.length, 0) + Math.max(0, lines.length - 1)
+
+/** The command that prints one turn whole, the one before `before` (the last with none). */
+export function wholeTurn(at: Which, before: string | null): string {
+  return ['moxi sessions read', at.sessionId, '--turns 1', ...(before === null ? [] : [`--before-position ${before}`]),
+    ...(at.harness === null ? [] : [`--harness ${at.harness}`])].join(' ')
+}
+
+/** A single turn longer than a page: its last `PAGE_CHARS` characters, from a line's start,
+ *  under the line that says its start is cut. */
+export function cutTurn(got: Page, at: Which, before: string | null): Page {
+  const text = got.lines.join('\n')
+  const kept = text.slice(text.length - PAGE_CHARS)
+  const lines = kept.split('\n')
+  if (text.length > PAGE_CHARS && !text.slice(0, text.length - PAGE_CHARS).endsWith('\n')) lines.shift()
+  const cut = `The start of this turn is cut: it holds ${text.length.toLocaleString('en-US')} characters, and the last ` +
+    `${size(lines).toLocaleString('en-US')} are shown. ${wholeTurn(at, before)} prints it whole.`
+  return { ...got, lines, cut }
+}
+
+/** One read of `turns` turns before `before`, or the one line the reader answered with. */
+async function read($: Dollar, have: Programs, at: Which, turns: number, before: string | null): Promise<Page | string> {
+  const argv = [have.moxi, 'sessions', 'read', at.sessionId, '--turns', String(turns)]
+  if (before !== null) argv.push('--before-position', before)
   if (at.harness !== null) argv.push('--harness', at.harness)
   const done = await run($, argv)
   if (typeof done === 'string') return done
   if (done.exitCode !== 0) return refused("Moxi's sessions reader", done)
   return page(done.stdout, done.stderr)
+}
+
+/** The page before `before`: the most whole turns that fit in `PAGE_CHARS`, found in at
+ *  most `FIT_READS` reads, or a single longer turn cut; else the reader's one line. */
+export async function fit($: Dollar, have: Programs, at: Which, before: string | null): Promise<Page | string> {
+  let turns = FIRST_TURNS
+  let best: { turns: number; got: Page } | null = null
+  let over = TURNS_MAX + 1                  // the fewest turns known not to fit
+  for (let reads = 0; reads < FIT_READS; reads += 1) {
+    const got = await read($, have, at, turns, before)
+    if (typeof got === 'string') return got
+    const chars = size(got.lines)
+    if (chars > PAGE_CHARS) {
+      if (turns === 1) return best?.got ?? cutTurn(got, at, before)
+      over = turns
+      turns = Math.max(best === null ? 1 : best.turns + 1, Math.min(turns - 1, Math.floor(turns * PAGE_CHARS / chars)))
+      if (best !== null && turns >= over) break
+      continue
+    }
+    best = { turns, got }
+    // Every turn there is fits, or one more is known not to.
+    if (got.position === null || turns >= TURNS_MAX || turns + 1 >= over) break
+    turns = Math.min(over - 1, TURNS_MAX, Math.max(turns + 1, Math.floor(turns * PAGE_CHARS / Math.max(chars, 1))))
+  }
+  if (best !== null) return best.got
+  // Out of reads with nothing that fit: the last turn alone, cut where it is too long.
+  const one = await read($, have, at, 1, before)
+  if (typeof one === 'string') return one
+  return size(one.lines) > PAGE_CHARS ? cutTurn(one, at, before) : one
+}
+
+/** The panel's page, put in its place and drawn again. */
+async function show($: Dollar, next: Shown): Promise<void> {
+  shown = next
+  try {
+    await $.state.set(DRAWN, next.seq)
+  } catch (err) {
+    log($, `the panel was not asked to draw again: ${String(err)}`)
+  }
+}
+
+/** One page earlier or later, on the session the panel opened on, or the line that says
+ *  why not. */
+async function turn($: Dollar, have: Programs, way: 'earlier' | 'later'): Promise<string | null> {
+  const now = shown
+  if (now === null) return NOT_OPEN
+  if (way === 'earlier' && now.position === null) return FIRST_PAGE
+  if (way === 'later' && now.later.length === 0) return 'This is the last page of the session.'
+  const before = way === 'earlier' ? now.position : now.later[now.later.length - 1]!
+  const got = await fit($, have, now, before)
+  if (typeof got === 'string') return got
+  const later = way === 'earlier' ? [...now.later, now.before] : now.later.slice(0, -1)
+  await show($, { sessionId: now.sessionId, harness: now.harness, ...got, before, later, seq: now.seq + 1 })
+  if (way === 'earlier') await toEnd($)
+  else await toTop($)
+  return null
 }
 
 async function isOpen($: Dollar): Promise<boolean> {
@@ -244,20 +353,34 @@ async function toEnd($: Dollar): Promise<void> {
   }
 }
 
+/** To the panel's top row. */
+async function toTop($: Dollar): Promise<void> {
+  try {
+    await $.ui.scroll({ in: PANE, to: { key: 'top' } })
+  } catch (err) {
+    log($, `the panel was not scrolled to its top: ${String(err)}`)
+  }
+}
+
 type Presentation = { isFullscreen?: boolean; columns?: number } | undefined
 
 /** /previous's answer, and what it does to the panel. */
 async function previous($: Dollar, have: Programs, args: string, presentation: Presentation): Promise<string> {
-  if (args.trim() !== '') return USAGE
+  const word = args.trim().toLowerCase()
+  if (word === 'earlier') {
+    if (!(await isOpen($)) || shown === null) return NOT_OPEN
+    return (await turn($, have, 'earlier')) ?? 'The page before is in the panel.'
+  }
+  if (word !== '') return USAGE
   if (await isOpen($)) {
     await $.ui.close({ id: PANE })
     return CLOSED
   }
   const at = await which($, have)
   if (typeof at === 'string') return at
-  const got = await read($, have, at)
+  const got = await fit($, have, at, null)
   if (typeof got === 'string') return got
-  shown = { sessionId: at.sessionId, harness: at.harness, ...got }
+  await show($, { ...at, ...got, before: null, later: [], seq: (shown?.seq ?? 0) + 1 })
   await $.ui.open({ id: PANE, title: TITLE })
   await toEnd($)
   const opened = `Opened session ${at.sessionId} in the panel at its end; type /previous again to close it.`
@@ -278,14 +401,25 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    await $.state.get(DRAWN)                // read, so a change of page draws it again
     const now = shown
     if (now === null) return <Text dimColor>No session is shown.</Text>
+    const go = (way: 'earlier' | 'later') => async () => {
+      const have = programs
+      const why = have === undefined ? NOT_OPEN : await turn($, have, way)
+      if (why !== null) log($, why)
+    }
     return (
       <Box flexDirection="column">
-        <Text bold>{now.header}</Text>
-        {now.notes.map(note => <Text dimColor>{note}</Text>)}
+        <Box key="top" flexDirection="column">
+          <Text bold>{now.header}</Text>
+          {now.notes.map(note => <Text dimColor>{note}</Text>)}
+          {now.position !== null && <Button key="earlier" label="Earlier turns" onPress={go('earlier')} />}
+        </Box>
+        {now.cut !== null && <Text dimColor>{now.cut}</Text>}
         {now.lines.map(line => <Text>{line === '' ? ' ' : line}</Text>)}
+        {now.later.length > 0 && <Button key="later" label="Later turns" onPress={go('later')} />}
       </Box>
     )
   })
