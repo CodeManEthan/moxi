@@ -1107,3 +1107,19 @@ def test_an_older_rounds_reads_a_new_equal_set_as_one_for_its_judge(opened, work
     assert render_step.is_equal_set(event)
     assert render_step.made_set(old) and not render_step.is_empty_set(old)
     assert not render_step.is_equal_set(old)
+
+
+def test_a_base_that_cant_be_checked_out_is_a_failed_base_half(opened, work, monkeypatch):
+    from moxi_rounds.gitreads import GitError
+
+    def refuse(*_args):
+        raise GitError(["git", "checkout"], "failed: no such commit")
+
+    monkeypatch.setattr(render_step, "prepare_base", refuse)
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.compare is None
+    assert rendered.base_half["exit_code"] is None
+    assert "could not be checked out" in Path(
+        places.expand_home(rendered.base_half["output"])).read_text()
