@@ -1813,7 +1813,7 @@ def test_the_table_bounds_group_1_everywhere_and_group_2_on_windows_alone():
     held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
     held["windows-latest", "group-2"] = 1800
     assert bounds == {(system, group): held.get((system, group))
-                      for system in PICK.SYSTEMS for group in PICK.GROUPS}
+                      for system in PICK.SYSTEMS for group in PICK.group_legs(system)}
 
 
 def rounds_args(job: str) -> dict[str, list[str]]:
@@ -1843,9 +1843,14 @@ def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
     # Every group leg of a whole pick, on each system, runs the group's packages.
     assert [(row["os"], row["group"], row["packages"])
             for row in PICK.rows(workspace)["other"]] == [
-        (system, group, names) for system in PICK.SYSTEMS for group, names in groups.items()]
-    for names in groups.values():
-        assert names == [name for name in workspace if name in names]
+        (system, group, list(names)) for system in PICK.SYSTEMS
+        for group, names in PICK.group_legs(system).items()]
+    for system in PICK.SYSTEMS:
+        legs = PICK.group_legs(system)
+        held = [name for names in legs.values() for name in names]
+        assert sorted(held) == sorted(grouped) and all(legs.values())
+        for names in legs.values():
+            assert list(names) == [name for name in workspace if name in names]
     [group_step] = [step for step in steps(other) if check_args(step) is not None]
     assert check_args(group_step)[:2] == ["--full", "--package"]
     assert "${{ join(matrix.packages, ' --package ') }}" in group_step
@@ -1926,9 +1931,10 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
     systems = list(PICK.SYSTEMS)
     groups = group_packages()
     assert all(system is None or system in systems for system, _group in bounds)
-    assert all(group in groups for _system, group in bounds)
+    assert all(any(group in PICK.group_legs(system) for system in systems)
+               for _system, group in bounds)
     for system in systems:
-        for group in groups:
+        for group in PICK.group_legs(system):
             bound = bounds.get((system, group), bounds.get((None, group),
                                                            check.SUITE_BOUND_S))
             assert bound <= other_max
@@ -2023,7 +2029,7 @@ def test_the_release_gate_names_every_job_of_a_whole_run_but_pick_and_linux():
     # Each package's Windows and macOS check is in one of the jobs the gate names.
     for system in PICK.SYSTEMS:
         assert f"{PICK.ROUNDS_JOBS[system]} (rest)" in full_jobs
-        for group in PICK.GROUPS:
+        for group in PICK.group_legs(system):
             assert f"other ({system}, {group})" in full_jobs
 
 
