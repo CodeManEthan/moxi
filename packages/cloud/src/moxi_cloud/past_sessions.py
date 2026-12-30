@@ -592,6 +592,165 @@ def list_sessions(env: Mapping[str, str] | None = None, *, cwd: str | None = Non
     return found
 
 
+@dataclass
+class Pull:
+    """What a pull did: the sessions it asked for, each part's line, the archive folders
+    sessions reads them from, and the line that says why those weren't set, if any."""
+
+    found: Found
+    asked: list[Listed] = field(default_factory=list)
+    parts: list[str] = field(default_factory=list)
+    archives: list[str] = field(default_factory=list)
+    archives_why: str = ""
+
+
+def resolve(asked: Sequence[str], rows: Sequence[Listed], listed: Sequence[Listed],
+            *, project_dirs: Sequence[str], days: int) -> list[Listed]:
+    """The listed rows `asked` names, each an id or a start of one that fits only one
+    row of the list file, in the order asked and each once; `Refused` with every reason
+    when one fits none, fits two, belongs to another project or is older than the
+    limit."""
+    from moxi import times
+
+    allowed = {r.session for r in listed}
+    out: list[Listed] = []
+    why = []
+    for text in asked:
+        exact = [r for r in rows if r.session == text]
+        fits = exact or [r for r in rows if r.session.startswith(text)]
+        if not text or not fits:
+            why.append(f"{text or 'an empty id'} is no session in the repo's list")
+        elif len({r.session for r in fits}) > 1:
+            why.append(f"{text} is the start of more than one session: "
+                       + ", ".join(sorted({r.session for r in fits})))
+        elif fits[0].session not in allowed:
+            row = fits[0]
+            if not inside(row.folder, project_dirs):
+                why.append(f"{row.session} is another project's: it was started outside "
+                           "this project's sessions_folders")
+            else:
+                why.append(f"{row.session} is older than the limit of {days} days (its last "
+                           f"line is from {times.moment(row.changed)}); sessions_days in "
+                           "the project's repos row sets the limit")
+        elif fits[0].session not in {r.session for r in out}:
+            out.append(next(r for r in listed if r.session == fits[0].session))
+    if why:
+        raise Refused("; ".join(why))
+    return out
+
+
+def parts_of(rows: Sequence[Listed], part_bytes: int) -> list[list[Listed]]:
+    """`rows` in parts of about `part_bytes` by their sizes, in order; a session larger
+    than a part is a part alone."""
+    out: list[list[Listed]] = []
+    size = 0
+    for row in rows:
+        if out and size + row.size_bytes <= part_bytes:
+            out[-1].append(row)
+            size += row.size_bytes
+        else:
+            out.append([row])
+            size = row.size_bytes
+    return out
+
+
+def archive_dirs(clone: Path, pulled: Iterable[Pulled]) -> list[str]:
+    """The folders above the project folders of `pulled`, each once, in order."""
+    out = []
+    for item in pulled:
+        parts = item.path.split("/")[:-2]
+        path = os.fspath(clone.joinpath(*parts)) if parts else os.fspath(clone)
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def add_archives(paths: Sequence[str]) -> tuple[list[str], str]:
+    """Add `paths` to sessions' `claude.archives`, keeping what is there; the folders it
+    then holds, and the reason when it couldn't be set."""
+    from moxi import config, modules
+
+    found = modules.load("sessions")
+    if not found.ok:
+        return [], (f"sessions is {found.state} ({found.reason}), so moxi sessions read "
+                    "can't open them; the setup script installs it")
+    try:
+        held_now = list(config.load("sessions", config.schema_for(found))[ARCHIVES_KEY])
+        wanted = held_now + [p for p in paths if p not in held_now]
+        if wanted != held_now:
+            config.set_value("sessions", ARCHIVES_KEY, wanted, by=BY)
+    except Exception as exc:  # noqa: BLE001 -- any failure is said, the pull stands
+        return [], f"sessions' {ARCHIVES_KEY} can't be set: {exc}"
+    return wanted, ""
+
+
+def pull(asked: Sequence[str] = (), *, every: bool = False,
+         env: Mapping[str, str] | None = None, cwd: str | None = None,
+         now: float | None = None, say: Callable[[str], object] | None = None) -> Pull:
+    """Bring the clone to the newest state, then pull the sessions `asked` names (with
+    `every`, each listed one) whole in parts, each part's line said as it is done, and
+    add their folders to sessions' archives. `Refused` when the command can't, an id
+    refused naming why; nothing is pulled then."""
+    env = os.environ if env is None else env
+    found = _start(env, cwd)
+    now = time.time() if now is None else now
+    done = Pull(found)
+
+    def work():
+        pulled = read_pulled(found.clone)
+        commit = refresh(found.clone, found.repo, pulled)
+        rows = _read_listed(found, now=now)
+        pulled = _merge(pulled, rows)
+        done.asked = (list(found.sessions) if every
+                      else resolve(asked, rows, found.sessions,
+                                   project_dirs=found.project_dirs, days=found.days))
+        have = {p.session for p in pulled}
+        wanted = [r for r in done.asked if r.session not in have]
+        parts = parts_of(wanted, PART_BYTES)
+        if not parts:
+            place(found.clone, commit, pulled)
+            write_pulled(found.clone, pulled)
+        for number, part in enumerate(parts, 1):
+            pulled = pulled + [_as_pulled(r) for r in part]
+            place(found.clone, commit, pulled)
+            write_pulled(found.clone, pulled)
+            line = (f"part {number} of {len(parts)}: done ({len(part)} "
+                    f"{'session' if len(part) == 1 else 'sessions'}, "
+                    f"{size_text(sum(r.size_bytes for r in part))})")
+            done.parts.append(line)
+            if say is not None:
+                say(line)
+        found.pulled = pulled
+
+    _locked(found, work)
+    done.archives, done.archives_why = add_archives(archive_dirs(found.clone, found.pulled))
+    return done
+
+
+def pull_lines(done: Pull) -> list[str]:
+    """The lines a pull prints after its parts' lines."""
+    out = []
+    for row in done.asked:
+        out.append(f"moxi sessions read {row.session}")
+        out += [f"left out of {row.session}: {p} (the repo holds it back)"
+                for p in row.left_out]
+    if done.archives_why:
+        out.append(f"archives: skipped ({done.archives_why})")
+    if not done.asked:
+        out.append(f"no session of {done.found.project} from the last {done.found.days} "
+                   "days to pull")
+    return out
+
+
+def pull_json(done: Pull) -> dict:
+    return {"project": done.found.project, "repo": done.found.repo,
+            "days": done.found.days, "parts": done.parts,
+            "pulled": [{"session": r.session, "path": r.path,
+                        "read": f"moxi sessions read {r.session}",
+                        "left_out": list(r.left_out)} for r in done.asked],
+            "archives": done.archives, "archives_skipped": done.archives_why or None}
+
+
 def _head(clone: Path) -> str:
     return run_git(clone, ["rev-parse", "--verify", "HEAD^{commit}"], step="rev-parse",
                    timeout_s=git.LOCAL_TIMEOUT_S).strip()
@@ -644,6 +803,7 @@ __all__ = [
     "ARCHIVES_KEY",
     "BY",
     "Found",
+    "Pull",
     "GitFailed",
     "LIST_FILE",
     "LOCK_WAIT_S",
@@ -655,6 +815,8 @@ __all__ = [
     "Refused",
     "STATE_DIR_NAME",
     "URL",
+    "add_archives",
+    "archive_dirs",
     "as_json",
     "clear_left",
     "clone_dir",
@@ -665,13 +827,18 @@ __all__ = [
     "list_lines",
     "list_sessions",
     "make_clone",
+    "parts_of",
     "patterns",
     "place",
     "project_sessions",
+    "pull",
+    "pull_json",
+    "pull_lines",
     "read_list",
     "read_pulled",
     "refresh",
     "remote_url",
+    "resolve",
     "run_git",
     "size_text",
     "write_pulled",

@@ -19,7 +19,9 @@ session's VM, so on Windows, macOS and your own Linux machine it refuses.
 `past-sessions` runs inside a cloud session (`moxi_cloud.past_sessions`): with no ID it
 brings its own clone of the project's sessions repo to the newest state and lists the
 project's sessions within the limit, newest first, the last line saying how many; with
-`--json` the same as data. It exits 0; 1 when it refuses, outside a cloud session too;
+IDs (each an id or a start of one that fits only one) it pulls those whole, in parts,
+each part's line as it is done, and prints `moxi sessions read <id>` for each, and with
+`--all` it pulls every listed one; with `--json` the same as data. It exits 0; 1 when it refuses, outside a cloud session too;
 3 when the remote refuses git, after the two lines that say to attach the repo; and 75
 while another run holds its lock.
 
@@ -107,8 +109,14 @@ def _past_sessions(args) -> int:
 
     from . import past_sessions
 
+    if args.ids and args.all:
+        return _refuse("past-sessions", "give session ids or --all, not both")
     try:
-        found = past_sessions.list_sessions()
+        if args.ids or args.all:
+            say = None if args.json else (lambda line: print(line, flush=True))
+            done = past_sessions.pull(args.ids, every=args.all, say=say)
+        else:
+            found = past_sessions.list_sessions()
     except past_sessions.Refused as exc:
         text = str(exc)
         if exc.code == past_sessions.REFUSED_EXIT:
@@ -117,6 +125,13 @@ def _past_sessions(args) -> int:
             return exc.code
         print(f"{PROG} past-sessions: {text}", file=sys.stderr)
         return exc.code
+    if args.ids or args.all:
+        if args.json:
+            _write(_json.dumps(past_sessions.pull_json(done), indent=1) + "\n")
+            return 0
+        for line in past_sessions.pull_lines(done):
+            print(line, flush=True)
+        return 0
     if args.json:
         _write(_json.dumps(past_sessions.as_json(found), indent=1) + "\n")
         return 0
@@ -288,15 +303,21 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
                    help="leave this project's own notes out (the launch choice)")
     p.set_defaults(run=_setup)
     p = verbs.add_parser(
-        "past-sessions", help="list this project's past sessions (run inside the session)",
+        "past-sessions", help="list and pull this project's past sessions (run inside the "
+                              "session)",
         description="Inside a Claude Code cloud session: list this project's past "
                     "sessions from the repo its repos row names in sessions_repo, those "
                     "started in one of its sessions_folders and younger than "
-                    "sessions_days, newest first. The command works in a clone of its "
+                    "sessions_days, newest first; with IDs, pull those sessions whole, "
+                    "with their subagents and tool results, so moxi sessions read opens "
+                    "them; with --all, every listed one. The command works in a clone of its "
                     "own in cloud's state folder, never in one made by anyone else. When "
                     "git is refused, attach the repo, without cloning it, and run the "
                     "command again.")
-    p.add_argument("--json", action="store_true", help="print the list as JSON")
+    p.add_argument("ids", nargs="*", metavar="ID",
+                   help="a session to pull: its id, or a start of it that fits only one")
+    p.add_argument("--all", action="store_true", help="pull every listed session")
+    p.add_argument("--json", action="store_true", help="print what was done as JSON")
     p.set_defaults(run=_past_sessions)
     p = verbs.add_parser("notes", help="pull a notes export into this session")
     p.add_argument("names", nargs="*", metavar="EXPORT")
