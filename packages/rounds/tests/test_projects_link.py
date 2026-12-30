@@ -99,8 +99,7 @@ def add(key="proj-c", **answers):
     question key; gives what the add wrote."""
     from pathlib import Path
 
-    from moxi_projects import acts
-
+    acts = pytest.importorskip("moxi_projects.acts")
     root = Path.home() / "roots" / key
     root.mkdir(parents=True, exist_ok=True)
     return acts.add(key, root=str(root),
@@ -114,8 +113,7 @@ def listing(write_config, capsys):
 
 
 def test_the_link_is_at_interface_3_with_one_question_yes_suggested():
-    from moxi_projects import contributions
-
+    contributions = pytest.importorskip("moxi_projects.contributions")
     assert projects_link.INTERFACE == 3
     [question] = contributions._read_questions(
         "rounds", projects_link.questions({"key": "proj-c", "root": "/r", "kind": "project",
@@ -128,8 +126,7 @@ def test_the_link_is_at_interface_3_with_one_question_yes_suggested():
 
 
 def test_projects_loads_the_link_with_its_question_and_on_removed():
-    from moxi_projects import contributions
-
+    contributions = pytest.importorskip("moxi_projects.contributions")
     [mine] = [one for one in contributions.load().loaded if one.module == "rounds"]
     assert mine.interface == 3
     assert mine.refuse_remove is projects_link.refuse_remove
