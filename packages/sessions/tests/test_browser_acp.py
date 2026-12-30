@@ -931,7 +931,8 @@ def test_the_phones_page_with_no_request_open_cuts_off_no_text(full_shell, ui_co
     page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
     panel = open_phone_list(page)
     expect(panel.locator(LINE)).to_have_text(NO_ASKS)
-    ui_render(page, module="sessions", route="")
+    # The list's own render test shoots `sessions`; this state is shot under its own name.
+    ui_render(page, module="sessions", route="#phone-no-request")
     expect(page.locator(PANEL).locator(LINE)).to_have_text(NO_ASKS)
 
 
