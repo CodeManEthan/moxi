@@ -208,6 +208,12 @@ of its module and of every module the list names, and `has_phone_acts`, when it 
 and one of those modules has an act the gateway reaches. ui's own page says `[]`: Home and
 the Modules page read only what the gateway carries.
 
+On the phone the band holds only the pages whose row says `has_phone_page`, Home and
+Modules by ui's own row, in the desk's groups and order; a group left empty takes no
+place. A page of an installed module that isn't the phone's is not placed there: the top
+line names it, and the panel says `<title> opens at the desk, on the computer's Moxi
+page.` with a link to Home.
+
 ## A module on Home
 
 Home, at `/m/ui/`, shows one main piece and a row per module with something to report.
