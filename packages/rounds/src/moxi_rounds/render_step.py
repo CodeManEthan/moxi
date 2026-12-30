@@ -1169,9 +1169,9 @@ def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: P
             data = git._bytes("cat-file", "blob", f"{tip}:{path}")
         except GitError:
             continue
-        target = place.joinpath(*PurePosixPath(path).parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        from moxi import files
+
+        files.atomic_write(place.joinpath(*PurePosixPath(path).parts), data, mode=0o644)
         laid.append(path)
     return laid
 
