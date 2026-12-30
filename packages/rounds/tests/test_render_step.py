@@ -25,15 +25,27 @@ from moxi_rounds.errors import Refused, RoundsError
 
 ROUND = "proj-a/a-round"
 
-#: The stand-in command: it writes one shot of each page asked for (or of `rounds`),
-#: and an index, as the mode named last says. Its pictures hold the commit shot, so the
-#: halves differ, but in the mode `same`.
+#: The stand-in command: it writes one shot of each page asked for (or of `rounds`) at
+#: each width, and an index, as the mode named last says, with `+word` after it for
+#: more: `clipped` gives a page a clipped read, `narrow` shoots 390 px alone. Its
+#: pictures hold the commit shot, so the halves differ, but in the mode `same`; in the
+#: mode `dist` they hold what `dist/page`, an ignored file the command builds only where
+#: it is absent, holds: the checkout's page.html when it was built.
 STAND_IN = r'''
 import json, pathlib, sys
 
 (shots, round_, stage, tip, since, pages, widths, dark, at, mode_file) = sys.argv[1:11]
-mode = pathlib.Path(mode_file).read_text(encoding="utf-8").strip()
+mode, *extra = pathlib.Path(mode_file).read_text(encoding="utf-8").strip().split("+")
 folder = pathlib.Path(shots)
+if mode == "dist":
+    built = pathlib.Path("dist") / "page"
+    if not built.exists():
+        built.parent.mkdir(exist_ok=True)
+        page_file = pathlib.Path("page.html")
+        built.write_bytes(page_file.read_bytes() if page_file.exists() else b"no page")
+    made = built.read_bytes()
+if "narrow" in extra:
+    widths, dark = "390", ""
 if mode == "fail" or (mode == "fail-base" and at == "base"):
     print("the shot run broke")
     sys.exit(3)
@@ -53,15 +65,19 @@ if mode != "empty":
         stem = page.replace(":", "_").replace("/", "_")
         name = f"{stem}-390-shown.png"
         (folder / name).write_bytes(b"\x89PNG\r\n\x1a\n" + page.encode()
-                                    + (b"" if mode == "same" else tip.encode()))
+                                    + (b"" if mode == "same" else made if mode == "dist"
+                                       else tip.encode()))
         index["pages"].append({
             "page": page, "stem": stem, "module": page.split(":")[0], "route": "",
             "data": "fixture", "why": "changed",
             "shots": [{"width": 390, "band": "shown", "theme": "light", "files": [name],
                        "cut": False},
-                      {"width": 1280, "band": "hidden", "theme": "dark",
-                       "same_as": name}],
-            "clipped": [{"width": 390, "band": "shown", "theme": "light", "text": "x"}]})
+                      *({"width": int(one), "band": "shown", "theme": "light",
+                         "same_as": name} for one in widths.split(",") if one != "390"),
+                      *({"width": int(one), "band": "hidden", "theme": "dark",
+                         "same_as": name} for one in dark.split(",") if one)],
+            "clipped": [{"width": 390, "band": "shown", "theme": "light", "text": "x"}]
+                       if "clipped" in extra else []})
 first = index["pages"][0] if index["pages"] else None
 shot = first["shots"][0] if first else None
 if mode == "not-json":
@@ -256,7 +272,7 @@ def test_the_placeholders_are_filled_for_the_build(opened, work, fenced, monkeyp
 
     words = rendered.argv[2:]
     assert words[0].startswith("~")
-    assert words[:4] == (places.contract_home(str(rendered.shots_dir)), ROUND, "B1",
+    assert words[:4] == (places.contract_home(str(rendered.shots_dir)) + ".new", ROUND, "B1",
                          work.rev())
     state = folded(opened)
     assert words[4] == state.history[[e["type"] for e in state.history].index(
@@ -394,9 +410,10 @@ def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, re
     assert (base_index["head"], base_index["at"], base_index["since"]) == (base, "base", base)
     compared = json.loads((tip_dir / render_step.COMPARE_FILE).read_text())
     assert (compared["tip"], compared["merge_base"]) == (tip, base)
-    assert compared["counts"] == {"same": 2, "differs": 0, "new": 0, "gone": 0}
+    assert compared["counts"] == {"same": 5, "differs": 0, "new": 0, "gone": 0,
+                                  "unseen": 0}
     assert compared["pictures"][0] == {
-        "page": "rounds", "data": "fixture", "width": 390, "band": "shown",
+        "id": "rounds|fixture|390|shown|light", "page": "rounds", "data": "fixture", "width": 390, "band": "shown",
         "theme": "light", "compare": "same", "files": ["rounds-390-shown.png"],
         "base_files": ["base/rounds-390-shown.png"]}
     assert rendered.compare == compared["counts"]
@@ -422,7 +439,7 @@ def test_a_command_whose_pictures_differ_reads_differs(opened, work, command):
 
     rendered = shoot()
 
-    assert rendered.compare == {"same": 0, "differs": 2, "new": 0, "gone": 0}
+    assert rendered.compare == {"same": 0, "differs": 5, "new": 0, "gone": 0, "unseen": 0}
 
 
 def test_the_kept_worktree_is_moved_to_the_next_tip_or_made_again(opened, work, repo):
@@ -545,7 +562,8 @@ def test_the_compare_reads_bytes_alone_and_names_new_and_gone(tmp_path):
     assert said == [(390, "light", "same"), (1280, "light", "differs"),
                     (1440, "light", "same"), (1920, "light", "new"),
                     (390, "dark", "gone")]
-    assert compared["counts"] == {"same": 2, "differs": 1, "new": 1, "gone": 1}
+    assert compared["counts"] == {"same": 2, "differs": 1, "new": 1, "gone": 1,
+                                  "unseen": 0}
     assert compared["pictures"][-1]["base_files"] == ["base/d.png"]
     assert "files" not in compared["pictures"][-1]
 
@@ -815,7 +833,7 @@ def test_next_sends_a_set_that_waits_to_its_judge(opened, work):
     group = render_group()
 
     assert group["reads"][0] == (
-        f"the set in {shots_dir}: only the pictures below, of the 2 that "
+        f"the set in {shots_dir}: only the pictures below, of the 5 that "
         f"{shots_dir}/compare.json reads differs, new or gone or that show the page of an "
         f"open render finding; each base picture is in {shots_dir}/base")
     assert group["then"] == [f"the judge reads the set in {shots_dir} and writes "
@@ -922,7 +940,7 @@ def test_an_equal_set_is_read_with_no_judge(opened, work, command):
 
     rendered = shoot()
 
-    assert rendered.compare == {"same": 2, "differs": 0, "new": 0, "gone": 0}
+    assert rendered.compare == {"same": 5, "differs": 0, "new": 0, "gone": 0, "unseen": 0}
     event = ran(opened)[-1]
     assert render_step.is_equal_set(event) and render_step.is_read_set(event)
     assert not render_step.is_empty_set(event)
@@ -941,7 +959,8 @@ def test_an_equal_set_with_a_finding_open_goes_to_the_judge_with_its_page(
     group = render_group()
 
     assert group["then"][0].startswith(f"the judge reads the set in {shots_dir}")
-    assert any(line.startswith("rounds (fixture, 390 px, band shown, light): same: "
+    assert any(line.startswith("rounds (fixture, 390 px, band shown, light; id "
+                               "rounds|fixture|390|shown|light): same: "
                                "rounds-390-shown.png; base: base/rounds-390-shown.png")
                for line in group["reads"])
 
@@ -953,9 +972,11 @@ def test_the_judge_reads_only_what_differs_each_beside_its_base(opened, work, co
     reads = render_group()["reads"]
 
     assert reads[0].startswith(f"the set in {shots_dir}: only the pictures below")
-    assert reads[1] == ("rounds (fixture, 390 px, band shown, light): differs: "
+    assert reads[1] == ("rounds (fixture, 390 px, band shown, light; id "
+                        "rounds|fixture|390|shown|light): differs: "
                         "rounds-390-shown.png; base: base/rounds-390-shown.png")
-    assert reads[2] == ("rounds (fixture, 1280 px, band hidden, dark): differs: "
+    assert reads[5] == ("rounds (fixture, 1280 px, band hidden, dark; id "
+                        "rounds|fixture|1280|hidden|dark): differs: "
                         "rounds-390-shown.png; base: base/rounds-390-shown.png")
 
 
@@ -1097,16 +1118,36 @@ def test_a_finding_marked_before_with_its_picture_asks_for_no_more_runs(opened, 
 
 
 def test_an_older_rounds_reads_a_new_equal_set_as_one_for_its_judge(opened, work, command):
+    import render_v1
+
     command["now"] = "same"
     shoot()
+    # The line as it stands in the log, read by the log's reader and fold, which take
+    # every field, and then by the older rounds' own rules, unchanged.
     event = ran(opened)[-1]
-    # An older rounds knows none of the three new fields.
-    old = {key: value for key, value in event.items()
-           if key not in ("merge_base", "base_half", "compare")}
+    runs = [one for one in states.fold(log.read_round(opened)).history
+            if one.get("type") == "render.ran"]
 
     assert render_step.is_equal_set(event)
-    assert render_step.made_set(old) and not render_step.is_empty_set(old)
-    assert not render_step.is_equal_set(old)
+    assert set(render_v1.REQUIRED) <= set(event) and set(render_v1.FIELDS) <= set(event)
+    assert render_v1.made_set(event) and not render_v1.is_empty_set(event)
+    assert render_v1.waits_for_judge(runs, None)
+
+
+def test_a_set_an_older_rounds_recorded_is_judged_whole(opened, work):
+    import render_v1
+
+    rendered = shoot()
+    event = ran(opened)[-1]
+    old = {key: event[key] for key in render_v1.FIELDS}
+    (rendered.shots_dir / render_step.COMPARE_FILE).unlink()
+    log.append(opened, "render.ran", old, by="coder")
+
+    assert render_step.serving(_owed(opened, work))["n"] == ran(opened)[-1]["n"]
+    group = render_group()
+    assert group["reads"][0] == (f"the set in {rendered.shots_dir}: {rendered.shots_dir}"
+                                 "/index.json and the images it names")
+    assert group["then"][0].startswith(f"the judge reads the set in {rendered.shots_dir}")
 
 
 def test_a_base_that_cant_be_checked_out_is_a_failed_base_half(opened, work, monkeypatch):
@@ -1121,5 +1162,392 @@ def test_a_base_that_cant_be_checked_out_is_a_failed_base_half(opened, work, mon
 
     assert rendered.has_set and rendered.compare is None
     assert rendered.base_half["exit_code"] is None
-    assert "could not be checked out" in Path(
+    assert "was not shot" in Path(
         places.expand_home(rendered.base_half["output"])).read_text()
+
+
+# -- each half holds nothing but its commit ---------------------------------------------
+
+def test_an_ignored_build_output_is_never_shot_at_another_commit(opened, work, repo,
+                                                                 command):
+    (repo.root / ".git" / "info" / "exclude").write_text("dist/\n")
+    command["now"] = "dist"
+
+    rendered = shoot()
+
+    assert rendered.compare["differs"] == 5 and rendered.compare["same"] == 0
+    tip_dir = rendered.shots_dir
+    assert b"<p>a page</p>" in (tip_dir / "rounds-390-shown.png").read_bytes()
+    assert (tip_dir / "base" / "rounds-390-shown.png").read_bytes().endswith(b"no page")
+    work.commit("page.html", "<p>the page changed</p>")
+
+    again = shoot()
+
+    assert b"<p>the page changed</p>" in (again.shots_dir / "rounds-390-shown.png"
+                                          ).read_bytes()
+
+
+def test_a_nested_repository_in_the_kept_worktree_goes_before_a_half(opened, work, repo):
+    shoot()
+    nested = kept_worktree(opened) / "nested"
+    repo.git("init", "--quiet", str(nested))
+    (nested / "left.txt").write_text("left by a run")
+    work.commit("page.html", "<p>the page again</p>")
+
+    assert shoot().has_set
+    assert not nested.exists()
+
+
+@pytest.mark.parametrize("at", ["tip", "base"])
+def test_a_path_left_after_the_clean_fails_its_half_by_name(opened, work, monkeypatch, at):
+    real = render_step._left_over
+    calls = []
+
+    def left_over(place):
+        calls.append(place)
+        if (at == "tip") == (len(calls) == 1):
+            return ["held-open.dat"]
+        return real(place)
+
+    monkeypatch.setattr(render_step, "_left_over", left_over)
+
+    if at == "tip":
+        with pytest.raises(RoundsError, match="still holds held-open.dat after git clean"):
+            shoot()
+        assert ran(opened) == []
+        return
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.compare is None
+    assert rendered.base_half["exit_code"] is None
+    assert "still holds held-open.dat" in rendered.base_half["problems"][0]
+
+
+# -- the kept worktree is proven the build's before it is moved or removed ---------------
+
+@pytest.mark.parametrize("kind", ["folder", "other checkout", "link"])
+def test_a_kept_worktree_that_fails_the_proof_is_never_moved_or_removed(
+        opened, work, repo, tmp_path, kind):
+    shoot()
+    kept = kept_worktree(opened)
+    render_step._drop_worktree(repo.root, kept)
+    other = tmp_path / "other"
+    if kind == "folder":
+        kept.mkdir()
+        (kept / ".git").write_text("gitdir: /elsewhere\n")
+        mine = kept / "mine.txt"
+    elif kind == "other checkout":
+        repo.git("worktree", "add", "--quiet", "--detach", str(other), "main")
+        repo.git("worktree", "move", str(other), str(kept))
+        repo.git("-C", str(kept), "checkout", "--quiet", "-b", "theirs")
+        mine = kept / "mine.txt"
+    else:
+        other.mkdir()
+        kept.symlink_to(other, target_is_directory=True)
+        mine = other / "mine.txt"
+    mine.write_text("someone's work")
+    work.commit("page.html", "<p>the page again</p>")
+
+    with pytest.raises(RoundsError, match="so it is kept as it is and nothing is shot"):
+        shoot()
+
+    assert mine.read_text() == "someone's work"
+    assert ran(opened)[-1]["tip"] != work.rev()
+    scratch = kept.parent
+    why = render_step.remove_worktree(repo.root, scratch)
+    assert why is not None and mine.read_text() == "someone's work"
+
+
+def test_a_drop_keeps_the_scratch_dir_whose_worktree_fails_the_proof(opened, work, repo):
+    shoot()
+    kept = kept_worktree(opened)
+    render_step._drop_worktree(repo.root, kept)
+    kept.mkdir()
+    (kept / "mine.txt").write_text("someone's work")
+
+    dropped = dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
+                                  run_by="lead")
+
+    assert (kept / "mine.txt").read_text() == "someone's work"
+    assert any(str(kept) in one.why for one in dropped.kept)
+
+
+# -- coverage and the index's own findings keep the judge --------------------------------
+
+@pytest.mark.parametrize("mode", ["same+clipped", "same+narrow"])
+def test_a_set_with_something_unseen_is_never_equal(opened, work, command, mode):
+    command["now"] = mode
+
+    rendered = shoot()
+
+    assert rendered.compare[render_step.UNSEEN] > 0
+    event = ran(opened)[-1]
+    assert not render_step.is_equal_set(event)
+    assert row(opened).state != steps.DONE
+    assert render_group()["reads"][0].startswith(f"the set in {rendered.shots_dir}: "
+                                                 f"{rendered.shots_dir}/index.json")
+
+
+def test_the_compare_names_missing_pages_widths_and_clipped_reads(tmp_path):
+    tip_dir, base_dir = tmp_path / "set", tmp_path / "set" / "base"
+    base_dir.mkdir(parents=True)
+    for where in (tip_dir, base_dir):
+        (where / "a.png").write_bytes(b"one")
+    shot = {"band": "shown", "theme": "light", "width": 390, "files": ["a.png"]}
+    tips = index_of(shot)
+    tips["missing"] = [{"page": "admin", "why": "no render test"}]
+    tips["pages"].append({"page": "empty", "data": "fixture", "shots": []})
+    tips["pages"][0]["clipped"] = [{"width": 390, "band": "shown", "theme": "light",
+                                    "text": "x"}]
+    bases = index_of(shot)
+
+    compared = render_step.compare(tip_dir, tips, base_dir, bases, name=ROUND,
+                                   stage="B1", tip="a" * 40, merge_base="b" * 40,
+                                   widths=(390, 1280), dark_widths=(1280,))
+
+    assert compared["counts"]["same"] == 1
+    assert compared["unseen"] == [
+        "the page admin was asked for and not shot at the tip: no render test",
+        "the page rounds has no light shot at 1280 px at the tip",
+        "the page rounds has no dark shot at 1280 px at the tip",
+        "the page rounds has 1 clipped read at the tip",
+        "the page empty has no shot at the tip",
+        "the page rounds has no light shot at 1280 px at the base",
+        "the page rounds has no dark shot at 1280 px at the base"]
+    assert compared["counts"][render_step.UNSEEN] == 7
+
+
+def test_an_aliased_shot_is_compared_by_every_tile_of_the_shot_it_names(tmp_path):
+    tip_dir, base_dir = tmp_path / "set", tmp_path / "set" / "base"
+    base_dir.mkdir(parents=True)
+    for where, name, data in ((tip_dir, "a1.png", b"top"), (base_dir, "a1.png", b"top"),
+                              (tip_dir, "a2.png", b"new low"), (base_dir, "a2.png", b"low")):
+        (where / name).write_bytes(data)
+    shot = {"band": "shown", "theme": "light"}
+    tips = index_of({**shot, "width": 390, "files": ["a1.png", "a2.png"]},
+                    {**shot, "width": 1280, "same_as": "a1.png"})
+    bases = index_of({**shot, "width": 390, "files": ["a1.png", "a2.png"]},
+                     {**shot, "width": 1280, "same_as": "a1.png"})
+
+    compared = render_step.compare(tip_dir, tips, base_dir, bases, name=ROUND,
+                                   stage="B1", tip="a" * 40, merge_base="b" * 40)
+
+    assert [(one["width"], one["compare"], one["files"]) for one in compared["pictures"]] == [
+        (390, "differs", ["a1.png", "a2.png"]), (1280, "differs", ["a1.png", "a2.png"])]
+
+
+# -- a base half that can't start --------------------------------------------------------
+
+def test_a_base_command_that_cant_start_is_a_failed_base_half(opened, work, monkeypatch):
+    real = checking.run_held
+    calls = []
+
+    def run_held(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RoundsError("the command ./shoot could not be started: no such file",
+                              "fix it")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.compare is None
+    assert rendered.base_half["exit_code"] is None
+    assert rendered.base_half["problems"] == [
+        "the command ./shoot could not be started: no such file"]
+    then = render_group()["then"]
+    assert "could not be started: no such file" in then[0]
+    assert "render.timeout_s" not in then[0]
+
+
+# -- one build's runs, finish and drop ----------------------------------------------------
+
+def test_a_render_refuses_while_another_of_the_build_holds_its_lock(opened, work,
+                                                                    monkeypatch):
+    from moxi import files
+
+    def busy(path, **_kwargs):
+        raise files.LockTimeout(Path(path), 4321)
+
+    monkeypatch.setattr(files, "lock", busy)
+
+    with pytest.raises(Refused, match="another render of B1 of proj-a/a-round runs"):
+        shoot()
+    assert ran(opened) == []
+    assert render_step.remove_sets("proj-a", "a-round", "B1") == ((), ())
+
+
+def test_finish_and_drop_keep_what_a_running_render_holds(opened, work, repo, monkeypatch):
+    rendered = shoot()
+    from moxi import files
+
+    def busy(path, **_kwargs):
+        raise files.LockTimeout(Path(path), 4321)
+
+    monkeypatch.setattr(files, "lock", busy)
+
+    removed, kept = render_step.remove_sets("proj-a", "a-round", "B1")
+    assert removed == () and "a render of the build runs" in kept[0].why
+    assert rendered.shots_dir.is_dir()
+    scratch = kept_worktree(opened).parent
+    lock = render_step.lock_path("proj-a", "a-round", "B1")
+    assert "a render of the build runs" in render_step.remove_worktree(
+        repo.root, scratch, lock=lock)
+    assert kept_worktree(opened).is_dir()
+
+
+def test_a_published_set_stays_until_its_replacement_is_complete(opened, work, command):
+    command["now"] = "fail-base"
+    first = shoot()
+    assert render_step.failed_base(ran(opened)[-1]) is not None
+    command["now"] = "fail"
+
+    again = shoot()
+
+    assert not again.has_set
+    assert (first.shots_dir / "index.json").is_file()
+    assert (first.shots_dir / "rounds-390-shown.png").is_file()
+    assert not first.shots_dir.with_name(first.shots_dir.name + ".new").exists()
+
+
+def dropped(path: Path) -> None:
+    """The build's drop as another process records it, its folders left as they are."""
+    log.append(path, "build.dropped", {"stage": "B1", "by": "lead",
+                                       "record": "comms:1234567"}, by="lead")
+
+
+def test_a_run_whose_build_ended_meanwhile_records_nothing(opened, work, monkeypatch):
+    real = checking.run_held
+    calls = []
+
+    def run_held(*args, **kwargs):
+        if not calls:
+            dropped(opened)
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+
+    with pytest.raises(Refused, match="ended while the render command ran"):
+        shoot()
+    assert ran(opened) == []
+
+
+def test_the_gate_is_read_again_once_a_place_is_held(opened, work, monkeypatch):
+    real = check_line.slot
+
+    def slot(*args, **kwargs):
+        dropped(opened)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(check_line, "slot", slot)
+
+    with pytest.raises(Refused, match="has no open build"):
+        shoot()
+    assert ran(opened) == []
+    assert not render_step.set_dir("proj-a", "a-round", "B1", work.rev()).exists()
+
+
+def test_a_compare_counts_only_with_the_events_two_commits_and_base_half(opened, work):
+    rendered = shoot()
+    event = ran(opened)[-1]
+    assert render_step.compare_of(event) is not None
+
+    assert render_step.compare_of({**event, "merge_base": "f" * 40}) is None
+    assert render_step.compare_of({**event, "base_half": {
+        **event["base_half"], "exit_code": 3}}) is None
+    assert render_step.compare_of({**event, "tip": "e" * 40}) is None
+    assert rendered.shots_dir.is_dir()
+
+
+# -- the gate and the judge read the serving set alike -----------------------------------
+
+def test_a_retry_that_publishes_a_differing_set_at_a_judged_tip_owes_its_judge(
+        opened, work, command, monkeypatch):
+    command["now"] = "fail-base"
+    shoot()
+    command["now"] = "by-head"
+    real = checking.run_held
+    calls = []
+
+    def run_held(*args, **kwargs):
+        if not calls:
+            # The judge reads the first set whole while the retry runs.
+            log.append(opened, "verdict.recorded",
+                       {"kind": report_block.STEP, "step": "render",
+                        "verdict": "publishable", "pass": report_block.FULL,
+                        "stage": "B1", "head": work.rev(), "by": "judge",
+                        "findings": []}, by="judge")
+            assert row(opened).state == steps.DONE
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+
+    again = shoot()
+
+    assert again.compare["differs"] == 5
+    assert row(opened).state != steps.DONE
+    group = render_group()
+    assert group["then"][0].startswith(f"the judge reads the set in {again.shots_dir}")
+
+
+# -- a retained set serves after a rewrite ------------------------------------------------
+
+def _owed(path: Path, work) -> render_step.Owed:
+    from moxi_rounds.gitreads import Git
+
+    return render_step.owed(folded(path), _build(path), Git(work.root), head=work.rev(),
+                            settings=own.load())
+
+
+def test_a_retained_set_serves_a_rewritten_tip_that_owes_no_pictures(opened, work):
+    at_s = work.rev()
+    shoot()
+    work.commit("page.html", "<p>the page at U</p>")
+    shoot()
+    work.git("reset", "--quiet", "--hard", at_s)
+    work.commit("fix.py", "a fix outside the page paths")
+
+    serves = render_step.serving(_owed(opened, work))
+
+    assert serves is not None and serves["tip"] == at_s
+
+
+def test_a_rewrite_that_drops_every_set_leaves_none_serving(opened, work, repo):
+    shoot()
+    work.git("reset", "--quiet", "--hard", repo.rev("main"))
+    work.commit("page.html", "<p>a page made again</p>")
+
+    assert render_step.serving(_owed(opened, work)) is None
+
+
+# -- the log's own reading ----------------------------------------------------------------
+
+def test_a_newer_equal_set_ends_the_wait_for_an_older_ones_judge(opened, work, command):
+    command["now"] = "by-head"
+    shoot()
+    assert render_step.logged(folded(opened), _build(opened)).owed
+    work.commit("page.html", "<p>the page again</p>")
+    command["now"] = "same"
+
+    shoot()
+
+    assert not render_step.logged(folded(opened), _build(opened)).owed
+
+
+# -- what a record holds ------------------------------------------------------------------
+
+def test_the_base_argv_is_recorded_with_home_paths_contracted(opened, work, fenced,
+                                                              monkeypatch):
+    home_shots_dir = fenced.profile_dir("shots")
+    monkeypatch.setattr(render_step, "store_dir", lambda env=None: home_shots_dir)
+
+    shoot()
+
+    argv = ran(opened)[-1]["base_half"]["argv"]
+    shots_word = argv[2]
+    assert shots_word.startswith("~") and shots_word.endswith("/base")
+    assert ran(opened)[-1]["argv"][2].startswith("~")

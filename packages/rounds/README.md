@@ -1737,7 +1737,8 @@ differs from a report step's in what it carries and what it may set:
   render step asks for its fixes as it always does;
 - each `[[finding]]` names `page`, the page it was seen on (`<module>` or
   `<module>:<route>`), and `picture`, the file of the picture it was seen in, as
-  `compare.json` names it, and may give `before = true` with `base`, the file of the base
+  `compare.json` names it, or that picture's `id` where the file is a tile of more than
+  one picture (a `same_as` shares it), and may give `before = true` with `base`, the file of the base
   picture that shows the defect too. `verdict` refuses a render finding with no `page`,
   and any of the four keys on any other report's finding;
 - it takes `[[wait]]` entries, as a report of the build does, and no other step's
@@ -1750,7 +1751,8 @@ differs from a report step's in what it carries and what it may set:
   a note) gave it, and `verdict` refuses it in any other;
 - a defect the page already had does not fail the build, but that is shown by a
   picture, never taken on the judge's word. `verdict` refuses `before = true` unless
-  `picture` is a file of the set at the report's head and `base` is the base picture
+  `picture` is the id of a picture of the set at the report's head, or a file of exactly
+  one of them, and `base` is the base picture
   that set's `compare.json` gives for the same key (page, data, width, band and theme),
   read from `picture`, never from `base`: a fault seen at 390 px in dark is not excused
   by the 1280 px light picture. A page with no base picture, or a set with no compare,
@@ -4351,7 +4353,7 @@ step is given:
 |---|---|
 | `{root}` | the folder the command runs in: the build's kept worktree in its scratch folder, in each half |
 | `{tip}` | the commit shot: the build's tip in the tip half, the merge base in the base half |
-| `{shots}` | the half's folder, where its PNGs and `index.json` go: the set's folder in the tip half, its `base/` folder in the base half |
+| `{shots}` | the half's folder, where its PNGs and `index.json` go: the set's folder in the tip half, its `base/` folder in the base half; while the run lasts the set's folder is `<head, 12 hex>.new`, put in its place once the run is recorded |
 | `{widths}` | the recorded `render.widths`, comma-joined, as `390,1280,1440,1920` |
 | `{dark_widths}` | the recorded `render.dark_widths`, comma-joined; empty for none |
 | `{pages}` | the pages asked for by name, comma-joined: in the tip half the stage's `render_pages`, the recorded `render.pages` and the page each open render finding names; in the base half every page the tip's index lists |
@@ -4471,10 +4473,26 @@ that tip. With a render finding open a set goes to the judge whatever it holds.
 tip `S` into the set's folder, then, where that half took a set that lists pages, the
 merge base `M` of `S` and the target (the build's base, where git gives no single merge
 base) into its `base/` folder, asked for the pages the tip's index lists. Both are shot
-in one detached worktree in the build's scratch folder, kept between the runs of one
-build and moved to each half's commit, so its environment is built once; a worktree
-that is gone is made again. It goes when the build is finished or dropped. The build's
-own worktree is never shot and stays free for the check and the fixer. A run takes about
+in one detached worktree in the build's scratch folder, moved to each half's commit and
+then cleaned of everything git does not track, ignored files and nested repositories
+included (`git clean -ffdx`), so each half is shot from a checkout that holds nothing but
+its own commit: no build output of the other half or of an earlier run is ever shot. The
+clean is read back; a path still there (a file held open, say) fails that half by name,
+and nothing is shot on what is left. The folder and its registration stay between runs,
+its content doesn't: each half builds its environment again, from the package managers'
+own caches outside the checkout. A worktree that is gone is made again. Before the
+worktree is moved or removed, its scratch folder is proven the build's (the removal
+rule's A checks) and the worktree in it a detached worktree of the repo that git lists
+there; a folder that fails the proof, a link or another checkout say, is kept as it is
+and named, and nothing is shot. It goes when the build is finished or dropped. The
+build's own worktree is never shot and stays free for the check and the fixer. One run
+of a build at a time: a run holds the build's render lock, `<project>/<slug>/B<n>.lock`
+in the `shots` store, from before its gate to after its set is recorded, reads its gate
+again once its place of the check lock is held, and records nothing when the build ended
+meanwhile; finish and drop keep the build's sets and kept worktree while a run holds the
+lock. Each half is shot into `<head, 12 hex>.new` (`{shots}`), and the set the run
+replaces stays in place until the new one is recorded, so a run that fails or is refused
+leaves the published set as it was. A run takes about
 twice the time one half did. Each half writes `half.json` with `S` and `M`, and a half is
 compared only with those two commits. The base half's index is checked as any other and
 copied as `shots-B<n>-<S, 12 hex>-base.json`.
@@ -4483,9 +4501,16 @@ copied as `shots-B<n>-<S, 12 hex>-base.json`.
 `shots-B<n>-<S, 12 hex>-compare.json`, reads each picture by its key, page, data, width,
 band and theme, by the bytes of its tiles and nothing else: `same`, `differs`, `new`
 where the base has no picture of its key, or `gone` where only the base has one, with
-its `files` and the base's `base_files`. `render.ran` sums it up as `compare`, beside
-`merge_base` and `base_half`. A set whose every picture reads `same`, while no render
-finding is open, counts as read and no agent looks. Else the judge reads only the
+its `id` (the key's fields joined by `|`), its `files` and the base's `base_files`. A
+`same_as` picture is compared by every tile of the shot whose `files` hold the file it
+names. Its `unseen` lists what neither half's pictures settle: a page asked for and named
+missing, a page with no shot, a width of `widths` a page has no light shot at or one of
+`dark_widths` it has no dark shot at, and a page whose `clipped` reads cut text.
+`render.ran` sums it up as `compare` (each word's count and `unseen`'s), beside
+`merge_base` and `base_half`; a compare counts only where its `tip` and `merge_base` are
+the run's and its base half took a set. A set whose every picture reads `same` and that
+names nothing `unseen`, while no render finding is open, counts as read and no agent
+looks; one that names something unseen is read whole. Else the judge reads only the
 pictures that differ, are new or are gone, each beside its base picture, and every
 picture of the page of an open finding. A project whose command does not shoot the same
 bytes twice loses nothing: its pictures read `differs` and are looked at as before, now
@@ -4498,7 +4523,10 @@ its set if that commit is still on the build's branch line when it ends, whateve
 committed meanwhile; if the branch was rewritten it records nothing and says so. The set
 serves a later tip while no commit since it owes pictures by the owed rule, judged or
 not: a repair that touches no page file shoots nothing again, and the judge's report
-names the commit shot as its `head`. While a set serves the tip the verb shoots nothing,
+names the commit shot as its `head`. A set whose commit a rewrite took off the line is
+passed over for an older one that still serves. The finish gate and `next` read the set
+that serves the tip alike: it is read only by a render verdict newer than it, or as an
+equal or empty set, so a later set at a judged commit owes its judge again. While a set serves the tip the verb shoots nothing,
 also while its judge is still to come; a set whose base half failed is the one
 exception. A set taken before the compare was made has no `compare.json` and is read
 whole. A `render.ran` with `shot_at = "base"` is an older run at the base alone: it is

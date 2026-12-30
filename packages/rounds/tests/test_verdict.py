@@ -1387,7 +1387,10 @@ def shot_both(round_dir, tip, tmp_path, *, pictures=None):
     log.append(log.round_log(round_dir), "render.ran",
                {"stage": "B1", "shot_at": "tip", "argv": ["render"], "tip": tip,
                 "exit_code": 0, "folder": str(shots_dir), "pages": 1, "missing": [],
-                "problems": [], "merge_base": "m" * 40, "base_half": None,
+                "problems": [], "merge_base": "m" * 40,
+                "base_half": {"head": "m" * 40, "argv": ["render"], "exit_code": 0,
+                              "folder": str(shots_dir / "base"), "pages": 1,
+                              "missing": [], "problems": [], "output": "render-2.log"},
                 "compare": {"same": 0, "differs": 2, "new": 1, "gone": 0}}, by="coder")
 
 
@@ -1438,6 +1441,48 @@ def test_before_is_refused_unless_base_is_the_base_picture_of_its_own_key(
 
     assert "the render finding B1.L1 is marked before = true, and " + said in refused
     assert raw(round_dir) == before
+
+
+#: A set whose shown and hidden pictures at the tip share one file through `same_as`,
+#: while the base has a picture of its own for each.
+SHARED = [
+    {"id": "rounds|fixture|390|shown|light", "page": "rounds", "data": "fixture",
+     "width": 390, "band": "shown", "theme": "light", "compare": "same",
+     "files": ["rounds-390.png"], "base_files": ["base/rounds-390-shown.png"]},
+    {"id": "rounds|fixture|390|hidden|light", "page": "rounds", "data": "fixture",
+     "width": 390, "band": "hidden", "theme": "light", "compare": "differs",
+     "files": ["rounds-390.png"], "base_files": ["base/rounds-390-hidden.png"]}]
+
+
+@pytest.mark.parametrize(("picture", "base", "said"), [
+    ("rounds-390.png", "base/rounds-390-shown.png",
+     "its picture rounds-390.png is a tile of 2 pictures of the set at"),
+    ("rounds|fixture|390|hidden|light", "base/rounds-390-shown.png",
+     "its base 'base/rounds-390-shown.png' is not the base picture of "
+     "rounds|fixture|390|hidden|light"),
+])
+def test_a_shared_file_names_no_key_and_the_base_is_tied_to_the_pictures_id(
+        built, tmp_path, picture, base, said):
+    round_dir, _repo, tree = built
+    shot_both(round_dir, tree.rev(), tmp_path, pictures=SHARED)
+
+    refused = refusal(of_render(round_dir, tree.rev(), "publishable", findings=[
+        shown_in("rounds", "L1", picture=picture, base=base)],
+        waits=[("W1", "rounds: as at the base (L1)")]))
+
+    assert said in refused
+
+
+def test_an_old_fault_on_a_shared_file_passes_when_named_by_its_id(built, tmp_path):
+    round_dir, _repo, tree = built
+    shot_both(round_dir, tree.rev(), tmp_path, pictures=SHARED)
+
+    done = record(of_render(round_dir, tree.rev(), "publishable", findings=[
+        shown_in("rounds", "L1", picture="rounds|fixture|390|shown|light",
+                 base="base/rounds-390-shown.png")],
+        waits=[("W1", "rounds: as at the base (L1)")]))
+
+    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
 
 
 def test_a_page_with_no_base_picture_has_its_faults_as_the_builds_own(built, tmp_path):

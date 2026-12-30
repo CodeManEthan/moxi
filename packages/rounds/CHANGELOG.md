@@ -16,6 +16,12 @@
   of the same key; the judge sets such an old fault `no-action` with a `[[wait]]` in the
   report that raises it. `--at base` is refused, naming the plain command; a base run
   already on record still answers the finding an older report marked `before`.
+  Each half is shot from a checkout cleaned of everything git does not track, ignored
+  build output included, so a project's environment is built again for each half; a
+  path the clean leaves fails the half. A set that leaves a page, a width or the index's
+  clipped reads unseen goes to the judge whole. A finding on a file two pictures share
+  names the picture's `id`. One run of a build at a time, and a published set stays
+  until its replacement is recorded.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and
