@@ -6,6 +6,9 @@
 
 - `moxi install comms` and `moxi install statusline` install both from PyPI by name. The
   shipped catalogue, now version 17, no longer marks them unreleased.
+- On Windows a detached console program gets its own console without a window.
+  This keeps the Python interpreter started by a command's script launcher from
+  opening a console window during background work.
 - On macOS a second install whose unit changed no longer leaves the service stopped:
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no

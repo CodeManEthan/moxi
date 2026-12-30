@@ -74,6 +74,16 @@
   group may take them. When the dropped stage is commissioned again, the group holds
   again only those of its fixes no other group took, the hold is back, and the
   commission names each fix it left out.
+- Every queued build is placed before its mark, here or in a Claude cloud session, and
+  the place and its reason are recorded as `build.placed` and shown by `moxi rounds show`
+  and on the board. A build that fits takes one of its project's `cloud_build.at_once`
+  places in a count of its own on this machine, while one is free and the week is under
+  `cloud_build.week_stop`; taking its mark off, or dropping it, gives the place back.
+  `moxi rounds place ROUND B<n> --here --record PTR` marks a build to build here and
+  `--cloud --record PTR` takes that mark off, both only while the build is not marked
+  for the queue and no claim holds it. The launcher's queue is given, for a build placed
+  in the cloud, the command that sends it. With `cloud_build.start` empty, as it ships,
+  every build is placed here and nothing else changes.
 - `moxi rounds render --at base` shoots a page whose render test the build itself added:
   where the base lacks the test the tip's set names for a page, or holds its file without
   that test, the tip's test file is written over the base's detached worktree before the

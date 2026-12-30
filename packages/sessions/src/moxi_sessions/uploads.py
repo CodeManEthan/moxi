@@ -57,12 +57,14 @@ from typing import Any, BinaryIO
 from moxi import files, modules
 from moxi.paths import Layout
 
-from . import claude, codex
+from . import chat, claude, codex
 from .builtin_formats import BUILT_IN
-from .formats import (MAIN, SUBAGENT, WORKFLOW, Budget, FileSession, Member, OpenCodeSession,
+from .claude_ai_export import APP as CLAUDE_AI_APP
+from .claude_ai_export import CLAUDE_AI_EXPORT
+from .formats import (MAIN, SUBAGENT, WORKFLOW, Budget, ChatSession, FileSession, Member, OpenCodeSession,
                       PastBudget, READ, READ_ERRORS, REFUSE, SKIP, STORED_GROUP,
                       entry_failure, first_line, installed, picked, route, unread)
-from .shape import CLAUDE, CODEX, OPENCODE
+from .shape import CHAT, CLAUDE, CODEX, OPENCODE
 from .source import (ARCHIVE, CLOUD, COWORK, LIVE, UPLOADED, WORKFLOW_DIR, HarnessRoot,
                      Source, upload_root, uploads_dir)
 
@@ -153,6 +155,7 @@ class MemberResult:
     kept: str | None = None
     #: The fixed text the record keeps for each of `reasons` that holds a format's words.
     kept_reasons: dict[str, str] = field(default_factory=dict)
+    dropped_messages: int = 0
 
     def add(self, outcome: str, why: str | None = None, kept: str | None = None) -> None:
         self.counts[outcome] = self.counts.get(outcome, 0) + 1
@@ -164,7 +167,8 @@ class MemberResult:
     def as_dict(self) -> dict[str, Any]:
         return {"position": self.position, "name": self.name, "format": self.format,
                 "counts": dict(self.counts), "skipped": self.skipped,
-                "refused": self.refused, "reasons": list(self.reasons)}
+                "refused": self.refused, "reasons": list(self.reasons),
+                **({"dropped_messages": self.dropped_messages} if self.dropped_messages else {})}
 
 
 @dataclass
@@ -178,10 +182,12 @@ class SessionResult:
     why: str | None = None
     format: str | None = None
     app: str | None = None
+    dropped_messages: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {"harness": self.harness, "id": self.id, "app": self.app,
-                "outcome": self.outcome, "why": self.why, "format": self.format}
+                "outcome": self.outcome, "why": self.why, "format": self.format,
+                **({"dropped_messages": self.dropped_messages} if self.dropped_messages else {})}
 
 
 @dataclass
@@ -215,7 +221,8 @@ class UploadResult:
         out: dict[str, list[str]] = {}
         for session in self.sessions:
             if session.outcome in (ADDED, UPDATED):
-                out.setdefault(session.harness, []).append(session.id)
+                key = f"{session.app}:{session.id}" if session.app else session.id
+                out.setdefault(session.harness, []).append(key)
         return out
 
     def as_dict(self) -> dict[str, Any]:
@@ -261,6 +268,7 @@ class _Found:
     why: str | None = None
     #: The position, from 1, of the path handed to the upload that holds it.
     origin: int = 0
+    archive: object = None
 
 
 class _Gather:
@@ -290,14 +298,14 @@ class _Gather:
         self.refused.append(MemberResult(self._next(origin), name, refused=why))
 
     def _member(self, name: str, size: int, opener: Callable[[], BinaryIO],
-                origin: int) -> None:
+                origin: int, *, archive: object = None) -> None:
         if bad_name(name):
             self._refuse(name, WHY_NAME, origin)
         elif len(self.members) >= MAX_MEMBERS:
             self._refuse(name, WHY_MEMBERS, origin)
         else:
             self.members.append(Member(name, size, opener, position=self._next(origin),
-                                       budget=self.budget))
+                                       budget=self.budget, archive=archive))
 
     def add_path(self, path: Path, name: str) -> None:
         start = len(self.found)
@@ -351,6 +359,7 @@ class _Gather:
         except Exception as exc:  # noqa: BLE001 - whatever it raises refuses this zip alone
             return [_Found(name, why=unread(exc, WHY_BAD_ZIP))]
         out = []
+        archive_key = object()
         for info in infos:
             if info.is_dir():
                 continue
@@ -359,27 +368,29 @@ class _Gather:
                 out.append(_Found(member_name, why=WHY_NESTED))
                 continue
             out.append(_Found(member_name, info.file_size,
-                              opener=(lambda archive=archive, info=info: archive.open(info))))
+                              opener=(lambda archive=archive, info=info: archive.open(info)),
+                              archive=archive_key))
         return out
 
     def settle(self, fmts: Sequence[Any]) -> None:
         """Make the members and refusals of what `add_path` found, in order."""
         listed = [(f.name, f.size) for f in self.found if f.why is None]
-        to_read, to_skip = picked(listed, fmts)
+        to_read, to_skip = picked(listed, [fmt for fmt in fmts if fmt is not CLAUDE_AI_EXPORT])
         skipped = set(to_skip) - set(to_read)
         for found in self.found:
             origin = found.origin
             if found.why is not None:
                 self._refuse(found.name, found.why, origin)
             elif found.opener is not None:
-                self._member(found.name, found.size, found.opener, origin)
+                self._member(found.name, found.size, found.opener, origin, archive=found.archive)
             elif (found.path is not None and found.name not in skipped
                   and not bad_name(found.name) and _zip_bytes(found.path)):
                 for inner in self._zip(found.path, found.name, prefix=found.prefix):
                     if inner.why is not None:
                         self._refuse(inner.name, inner.why, origin)
                     else:
-                        self._member(inner.name, inner.size, inner.opener, origin)
+                        self._member(inner.name, inner.size, inner.opener, origin,
+                                     archive=inner.archive)
             else:
                 self._member(found.name, found.size, _file_opener(found.path), origin)
         self.found = []
@@ -457,6 +468,12 @@ def _scan(path: Path, harness: str) -> _Scan:
     agent) its first lines name."""
     out = _Scan()
     with open(path, "rb") as fh:
+        if harness == CHAT:
+            meta = chat.head(fh.readline())
+            if meta is None:
+                return out
+            return _Scan(claude.parse_timestamp(meta["updated_at"]),
+                         f"{meta['app']}:{meta['id']}")
         for number, line in enumerate(fh, start=1):
             entry = claude.parse_line(line)
             if entry is None:
@@ -495,8 +512,9 @@ def _readable(source: Source) -> str | None:
 
     try:
         with records(source) as got:
-            for _ in got:
-                pass
+            for record in got:
+                if source.harness == CHAT and record.kind == "malformed":
+                    return "its reader found a malformed chat line"
             got.header  # noqa: B018 - the header is read too
     except Unreadable as exc:
         return f"its reader can't read it: {exc.reason}"
@@ -513,26 +531,32 @@ def _staging(env: Mapping[str, str] | None = None) -> Path:
     return path
 
 
-def _copy_in(source: Any, staging: Path) -> Path:
-    """`source` (bytes, or anything with `open()`) copied to a new private file in
-    `staging`, flushed to disk."""
+@contextlib.contextmanager
+def _stage(staging: Path) -> Iterator[tuple[Path, BinaryIO]]:
+    """A new private staged file, flushed on success and removed on failure."""
     path = staging / f".{os.urandom(8).hex()}.part"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
                  0o600)
     try:
         with os.fdopen(fd, "wb") as out_fh:
-            if isinstance(source, (bytes, bytearray)):
-                out_fh.write(source)
-            else:
-                with source.open() as fh:
-                    while chunk := fh.read(_COPY_BYTES):
-                        out_fh.write(chunk)
+            yield path, out_fh
             out_fh.flush()
             os.fsync(out_fh.fileno())
     except BaseException:
         with contextlib.suppress(OSError):
             path.unlink()
         raise
+
+
+def _copy_in(source: Any, staging: Path) -> Path:
+    """Copy bytes or a source with `open()` to a private staged file."""
+    with _stage(staging) as (path, out_fh):
+        if isinstance(source, (bytes, bytearray)):
+            out_fh.write(source)
+        else:
+            with source.open() as fh:
+                while chunk := fh.read(_COPY_BYTES):
+                    out_fh.write(chunk)
     return path
 
 
@@ -789,6 +813,12 @@ class _Group:
     updated: float | None = None
     export: Mapping[str, Any] | None = None
     size_bytes: int | None = None
+    app: str | None = None
+    dropped_messages: int = 0
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.harness, f"{self.app}:{self.id}" if self.app else self.id
 
 
 def _settings() -> tuple[int, int]:
@@ -879,6 +909,7 @@ def _run(gather: _Gather, fmts: Sequence[Any],
     for member in members:
         by_position[member.position] = MemberResult(member.position, member.name)
     groups: dict[tuple[str, str], _Group] = {}
+    elsewhere = _Elsewhere(result)
     past = False
     try:
         routes = route(members, fmts)
@@ -900,6 +931,25 @@ def _run(gather: _Gather, fmts: Sequence[Any],
         assert chosen.action == READ
         fmt = chosen.fmt
         mine.format = fmt.name
+        if member.size > gather.max_file_bytes:
+            mine.refused = WHY_BIG
+            continue
+        if fmt is CLAUDE_AI_EXPORT:
+            def refuse(why: str, position: int = member.position) -> None:
+                group = _Group(CHAT, "", fmt.name, positions=[position], app=CLAUDE_AI_APP)
+                _count(result, by_position, group, REFUSED, why)
+
+            try:
+                with contextlib.closing(fmt.read(member, on_refused=refuse)) as chats:
+                    for session in chats:
+                        _accept_chat(session, mine, result, by_position, stored, elsewhere)
+                        del session
+            except PastBudget:
+                mine.refused = WHY_BUDGET
+                past = True
+            except Exception as exc:  # noqa: BLE001 - the export's remaining member failed
+                mine.refused, mine.kept = _read_failed(fmt, exc)
+            continue
         # Whatever goes wrong with one member, from this code or a format's, refuses that
         # member alone, with words that are never an exception's own (but a built-in's).
         try:
@@ -912,15 +962,18 @@ def _run(gather: _Gather, fmts: Sequence[Any],
             mine.refused, mine.kept = _read_failed(fmt, exc)
             continue
         try:
-            for entry in [_entry(session) for session in got]:
+            entries = [_entry(session) for session in got if not isinstance(session, ChatSession)]
+            for entry in entries:
                 _gather_session(groups, entry, member.position, fmt.name)
+            for session in got:
+                if isinstance(session, ChatSession):
+                    _accept_chat(session, mine, result, by_position, stored, elsewhere)
         except PastBudget:
             mine.refused = WHY_BUDGET
             past = True
         except Exception:  # noqa: BLE001 - a session that isn't one fails its member only
             mine.refused = WHY_NOT_SESSION
     result.members = [by_position[p] for p in sorted(by_position)]
-    elsewhere = _Elsewhere(result)
     for group in groups.values():
         own = kept = None
         if past:
@@ -938,6 +991,36 @@ def _run(gather: _Gather, fmts: Sequence[Any],
         if outcome in (ADDED, UPDATED):
             stored.append((group, time.time(), own))
     return stored
+
+
+def _accept_chat(session_obj: ChatSession, member: MemberResult, result: UploadResult,
+                 by_position: dict[int, MemberResult],
+                 stored: list[tuple[_Group, float, float | None]], elsewhere: _Elsewhere) -> None:
+    """Write one chat and keep its outcome, without retaining the message data."""
+    app = session_obj.app
+    sid = session_obj.id
+    valid_app = isinstance(app, str) and chat.NAME_RE.fullmatch(app)
+    valid_id = isinstance(sid, str) and claude.SAFE_ID_RE.fullmatch(sid)
+    dropped = session_obj.dropped_messages
+    group = _Group(CHAT, sid if valid_id else "", member.format or "",
+                   positions=[member.position], read_by={member.format or ""},
+                   app=app if valid_app else None,
+                   dropped_messages=dropped if type(dropped) is int and dropped > 0 else 0)
+    own = kept = None
+    if not valid_id:
+        outcome, why = REFUSED, WHY_ID
+    elif not valid_app:
+        outcome, why = REFUSED, "an invalid chat app"
+    else:
+        try:
+            outcome, why, own = _store_chat(session_obj, group, elsewhere)
+        except PastBudget:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one chat's failure is its own
+            outcome, (why, kept) = REFUSED, _not_stored(group, exc)
+    _count(result, by_position, group, outcome, why, kept)
+    if outcome in (ADDED, UPDATED):
+        stored.append((group, time.time(), own))
 
 
 def _read_failed(fmt: Any, exc: Exception) -> tuple[str, str | None]:
@@ -1020,13 +1103,57 @@ def _gather_session(groups: dict[tuple[str, str], _Group], entry: _Entry, positi
 def _count(result: UploadResult, by_position: dict[int, MemberResult], group: _Group,
            outcome: str, why: str | None, kept: str | None = None) -> None:
     result.sessions.append(SessionResult(group.harness, group.id, outcome, why,
-                                         format=group.format))
+                                         format=group.format, app=group.app,
+                                         dropped_messages=group.dropped_messages))
     for position in group.positions:
-        by_position[position].add(outcome, why if outcome in (REFUSED, KEPT, HERE) else None,
-                                  kept)
+        member = by_position[position]
+        member.add(outcome, why if outcome in (REFUSED, KEPT, HERE) else None, kept)
+        member.dropped_messages += group.dropped_messages
 
 
 _Outcome = tuple[str, str | None, float | None]
+
+
+def _store_chat(session_obj: ChatSession, group: _Group, elsewhere: _Elsewhere) -> _Outcome:
+    own = claude.parse_timestamp(session_obj.updated_at)
+    if own is None:
+        return REFUSED, WHY_NO_TIME, None
+    _, key = group.key
+    before = elsewhere.before(CHAT, key)
+    if before is not None:
+        return HERE, f"this machine already holds it in {before}", None
+    target = _store_path(("chat", session_obj.app, f"{session_obj.id}.jsonl"))
+    meta = {"app": session_obj.app, "id": session_obj.id, "title": session_obj.title,
+            "created_at": session_obj.created_at, "updated_at": session_obj.updated_at,
+            "read_by": group.format}
+    try:
+        with _stage(_staging()) as (path, fh):
+            for line in chat.lines(meta, session_obj.messages):
+                fh.write(line)
+    except chat.InvalidChat as exc:
+        return REFUSED, str(exc), None
+    try:
+        why = _readable(Source(CHAT, str(path), key))
+        if why is not None:
+            return REFUSED, why, None
+        archive = elsewhere.archive(CHAT, key, own)
+        if archive is not None:
+            return HERE, f"this machine already holds it in {archive}", own
+        outcome = ADDED
+        if target.is_file():
+            theirs = _newest((target,), CHAT)
+            if theirs is not None and own < theirs:
+                return KEPT, WHY_KEPT, own
+            if own == theirs:
+                if filecmp.cmp(path, target, shallow=False):
+                    return UNCHANGED, None, own
+                return KEPT, WHY_KEPT, own
+            outcome = UPDATED
+        _private_parents(target)
+        files.replace(path, target)
+        return outcome, None, own
+    finally:
+        _drop((path,))
 
 
 def _store_one(group: _Group, elsewhere: _Elsewhere) -> _Outcome:
@@ -1199,6 +1326,12 @@ def store_sessions() -> dict[tuple[str, str], dict[str, Any]]:
     """What the store itself holds, by `(harness, id)`: each session's files and size.
     Reads names, sizes and the OpenCode database's session ids; opens no transcript."""
     out: dict[tuple[str, str], dict[str, Any]] = {}
+    for path in sorted(upload_root(CHAT).glob("*/*.jsonl")):
+        key = chat.key_of(path.parent.name, path.name)
+        if key is None or path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            continue
+        out[(CHAT, key)] = {"app": path.parent.name, "id": path.stem,
+                            "files": [_rel(path)], "size_bytes": _size(path)}
     base = upload_root(CLAUDE) / "sessions"
     if base.is_dir():
         for path in sorted(base.glob("*.jsonl")):
@@ -1259,14 +1392,21 @@ def read_record() -> dict[str, Any]:
             if isinstance(uploads_list, list) else []}
 
 
+def _record_key(entry: Mapping[str, Any]) -> tuple[str, str]:
+    session_id = entry.get("id", "")
+    app = entry.get("app")
+    return entry.get("harness", ""), f"{app}:{session_id}" if app else session_id
+
+
 def _merged(record: Mapping[str, Any], store: Mapping[tuple[str, str], Mapping[str, Any]],
             fresh: Mapping[tuple[str, str], Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The record's sessions written again from the store: what the store holds, with
     the record's detail where it has some and this run's where it stored a session."""
-    known = {(s.get("harness"), s.get("id")): s for s in record.get("sessions", [])}
+    known = {_record_key(entry): entry for entry in record.get("sessions", [])}
     out = []
     for key, held_entry in store.items():
-        entry = dict(known.get(key) or {"harness": key[0], "id": key[1], "app": None,
+        entry = dict(known.get(key) or {"harness": key[0], "id": held_entry.get("id", key[1]),
+                                       "app": held_entry.get("app"),
                                        "format": None, "stored_at": None,
                                        "own_time": None})
         entry.update(fresh.get(key, {}))
@@ -1282,9 +1422,13 @@ def _upload_entry(result: UploadResult, at: float) -> dict[str, Any]:
     formats_used = sorted({m.format for m in result.members if m.format})
     entry: dict[str, Any] = {"at": at, "state": "done", "formats": formats_used,
                              "counts": result.counts}
+    dropped = sum(member.dropped_messages for member in result.members)
+    if dropped:
+        entry["dropped_messages"] = dropped
     if len(result.members) <= KEPT_FILE_COUNTS:
         entry["files"] = [{"n": m.position, "format": m.format, "counts": dict(m.counts),
                            "skipped": m.skipped, "refused": 1 if m.refused else 0,
+                           **({"dropped_messages": m.dropped_messages} if m.dropped_messages else {}),
                            "reasons": sorted({m.kept_reasons.get(why, why)
                                               for why in m.reasons}
                                              | ({m.kept or m.refused}
@@ -1312,6 +1456,8 @@ def _sent_files(result: UploadResult, origin: Mapping[int, int],
             line["counts"][outcome] = line["counts"].get(outcome, 0) + count
         line["skipped"] += 1 if member.skipped else 0
         line["refused"] += 1 if member.refused else 0
+        if member.dropped_messages:
+            line["dropped_messages"] = line.get("dropped_messages", 0) + member.dropped_messages
         line["reasons"] |= {member.kept_reasons.get(why, why) for why in member.reasons}
         if member.refused:
             line["reasons"].add(member.kept or member.refused)
@@ -1356,10 +1502,9 @@ def _record_upload(result: UploadResult,
                    stored: Sequence[tuple[_Group, float, float | None]], *,
                    run: str | None = None, origin: Mapping[int, int] | None = None,
                    sent: int = 0) -> None:
-    fresh = {(group.harness, group.id): {"format": group.format, "stored_at": at,
-                                         "own_time": own, "app": None,
-                                         **({"size_bytes": group.size_bytes}
-                                            if group.size_bytes is not None else {})}
+    fresh = {group.key: {"format": group.format, "stored_at": at,
+                         "own_time": own, "app": group.app,
+                         **({"size_bytes": group.size_bytes} if group.size_bytes is not None else {})}
              for group, at, own in stored}
     now = time.time()
 
@@ -1433,10 +1578,12 @@ def remove_upload(harness: str, session: str, *, app: str | None = None) -> Stor
     process holds it open on Windows)."""
     failed: OSError | None = None
     with held():
-        found = next((s for s in uploads(harness) if s.id == session
-                      and (app is None or s.app == app)), None)
-        if found is None:
+        matches = [s for s in uploads(harness) if s.id == session and (app is None or s.app == app)]
+        if not matches:
             raise LookupError(f"the upload store holds no {harness} session {session}")
+        if len(matches) > 1:
+            raise LookupError(f"more than one app holds {session}; name one with --app")
+        found, = matches
         if harness == OPENCODE:
             from moxi import store
 
@@ -1449,7 +1596,9 @@ def remove_upload(harness: str, session: str, *, app: str | None = None) -> Stor
             finally:
                 conn.close()
         else:
-            for path in _stored_files(harness, session):
+            paths = (_store_path(("chat", found.app, f"{found.id}.jsonl")),) if harness == CHAT \
+                else _stored_files(harness, session)
+            for path in paths:
                 try:
                     path.unlink()
                 except FileNotFoundError:
@@ -1471,7 +1620,7 @@ def remove_upload(harness: str, session: str, *, app: str | None = None) -> Stor
 def disagreements() -> list[str]:
     """How the record and the store disagree: each session one holds and the other
     doesn't, in words. Empty when they agree."""
-    record_keys = {(s.get("harness"), s.get("id")) for s in read_record()["sessions"]}
+    record_keys = {_record_key(entry) for entry in read_record()["sessions"]}
     store_keys = set(store_sessions())
     out = [f"the record names {h} {i}, which the store doesn't hold"
            for h, i in sorted(record_keys - store_keys)]
