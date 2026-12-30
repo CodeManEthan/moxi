@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import claude, codex
+from .claude_ai_export import CLAUDE_AI_EXPORT
 from .formats import (MAIN, SUBAGENT, WORKFLOW, FileSession, Member, OpenCodeSession, Pick,
                       iter_lines)
 from .shape import CLAUDE, CODEX
@@ -262,7 +263,7 @@ def valid_export(export: Any) -> str | None:
 
 
 #: The built-in formats, in the order an upload asks them.
-BUILT_IN = (ClaudeCode(), Codex(), OpenCodeExport())
+BUILT_IN = (ClaudeCode(), Codex(), OpenCodeExport(), CLAUDE_AI_EXPORT)
 
 __all__ = ["BUILT_IN", "ClaudeCode", "Codex", "OpenCodeExport", "rollout_name",
            "valid_export", "SESSION_FILE", "AGENT_ID"]

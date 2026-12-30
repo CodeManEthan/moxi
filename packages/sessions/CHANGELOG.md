@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Upload Claude's web data export as a zip or `conversations.json`. Each conversation
+  appears under Chat in Sessions. The importer reports messages outside the newest
+  branch. Interface 23 adds the chat harness, app-qualified chat ids and `ChatSession`
+  for import formats.
+
 - A session OpenCode 2 copied from OpenCode 1's store reads with its answers and tool
   calls: a 2.x message with no parts is read from the content it holds itself. A forward
   read of the whole database gives a message both stores hold once, from OpenCode 1's,

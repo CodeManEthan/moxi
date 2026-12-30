@@ -1010,13 +1010,17 @@ def test_the_store_is_no_root_until_an_upload_makes_it(places):
 
 
 def test_every_harness_has_roots_and_only_the_upload_harnesses_a_store(places):
-    from moxi_sessions.shape import HARNESSES
+    from moxi_sessions.shape import CHAT, HARNESSES
     from moxi_sessions.source import LIVE, UPLOAD_PARTS, UPLOADED, _roots_of, root, roots
 
     assert set(UPLOAD_PARTS) <= set(HARNESSES)
     for harness in HARNESSES:
         got = roots(harness)
-        assert (got[0].path, got[0].held_in) == (root(harness), LIVE), harness
+        if harness == CHAT:
+            assert got == ()
+            assert _roots_of(harness, existing_only=False)[0].path == root(harness)
+        else:
+            assert (got[0].path, got[0].held_in) == (root(harness), LIVE), harness
         every = [hr.held_in for hr in _roots_of(harness, existing_only=False)]
         assert (UPLOADED in every) == (harness in UPLOAD_PARTS), harness
 
