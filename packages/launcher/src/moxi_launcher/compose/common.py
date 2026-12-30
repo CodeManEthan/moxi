@@ -281,7 +281,9 @@ class Context:
     and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
-    for a resume). `comms_has_policy` says whether comms has policy directors, so its
+    for a resume), and `comms_codex_instructions` whether it takes the caller's
+    instructions file (`presets.comms_codex_instructions`). `comms_has_policy` says
+    whether comms has policy directors, so its
     wrappers take `--no-policy-directors` (`presets.comms_has_policy`).
     `comms_steered_by` names the wrappers, by the word after `moxi comms`, that take
     `--steered-by` and `--lead` (`presets.comms_steered_by`), read for a launch with a
@@ -387,6 +389,7 @@ class Context:
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
+    comms_codex_instructions: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
     comms_steered_by: frozenset[str] = frozenset()
@@ -494,7 +497,9 @@ class Composition:
     `brief_file` the run file a plain or Pi launch's first turn goes in, when it takes
     it in a file, also written before the start. `options_file` is an OpenCode host
     launch's config object file and `instructions_file` its seat text file, each
-    written before the start and named on the host's argv. `unset_env` names the variables taken out of
+    written before the start and named on the host's argv. A Codex host launch's
+    `instructions_file` holds the seat's instructions alone
+    (`codex_instructions_path`). `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`, less a key the
     run keeps, `Context.own_key`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
@@ -640,6 +645,15 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
     return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
 
 
+#: The suffix of a Codex host launch's instructions run file, after its request id.
+CODEX_INSTRUCTIONS_SUFFIX = ".codex.md"
+#: The values key a Codex launch records, true, when its seat's instructions went to
+#: turns' host as the thread's developer instructions. The seat listener's start row
+#: leaves the instructions out of such a launch. Every Codex compose sets it or takes it
+#: out, so a replay never carries an earlier launch's.
+INSTRUCTIONS_HOSTED = "instructions_hosted"
+
+
 def seat_text(block: str, instructions: str | None, launch: str = "", *,
               writing: str | None = None) -> str:
     """A launched session's stable system prompt text."""
@@ -670,6 +684,12 @@ def options_path(runs_dir: str | os.PathLike, request_id: str) -> str:
     """Where an OpenCode host launch's config object file goes:
     `<runs>/<request id>.opencode.json`."""
     return str(Path(runs_dir) / f"{request_id}.opencode.json")
+
+
+def codex_instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where a Codex host launch's instructions file goes:
+    `<runs>/<request id>.codex.md`."""
+    return str(Path(runs_dir) / f"{request_id}{CODEX_INSTRUCTIONS_SUFFIX}")
 
 
 def instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
@@ -1559,6 +1579,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "CacheWords",
            "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
            "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
+           "CODEX_INSTRUCTIONS_SUFFIX", "INSTRUCTIONS_HOSTED", "codex_instructions_path",
            "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "STEERED_BY_ANYONE", "STEERING_NEEDS_FLAG",
            "SettingsFile", "TooLong", "TurnsAdditions",

@@ -30,6 +30,18 @@
   in words and a command you can copy when it can be run on its own. The Modules page
   shows the launcher's short line, and each of its four timers has a name and says
   what it is for.
+- A windowed Codex launch gives its saved seat instructions in the new thread's start
+  context after `/clear`.
+- Turns' Codex host uses launch instructions in place of the Codex config's
+  `developer_instructions` when it starts, resumes or forks a thread.
+- Under turns' Codex host, a Codex seat's instructions now travel as the thread's
+  developer instructions instead of in its start context, so they are no longer cut
+  there. This holds for every Codex seat, with or without a comms name; one with a
+  comms name needs a comms whose Codex wrapper takes `--instructions-file`, and is as
+  before with an older one. The start context keeps the identity block and the launch
+  lines. The instructions are read at launch, relaunch and resume, no longer at every
+  start and clear. `presets check` no longer warns such a seat at 4,500 characters.
+  With `lead_fleet` on, a Codex seat gets fleet's whole text the same way.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.
