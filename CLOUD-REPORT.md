@@ -223,8 +223,7 @@ store is made on first use.
   1243 under `/home/checker/.cache/ms-playwright` (a minute; it ran). One test of mine
   first held a lock in the test's own process, which `moxi.files.lock` refuses as
   re-entrant; it now holds it in a child process.
-- **Times (UTC)**: first command 07:31:22; last push at the report's commit (below, about
-  08:37). Test and check runs took about 52 of those 66 minutes: the base suite 13 min,
+- **Times (UTC)**: first command 07:31:22; last push 08:35 (the report's commit). Test and check runs took about 52 of those 66 minutes: the base suite 13 min,
   the tip suite 12.6 min, browser 7.4 min, static and lint about 4 min, and the slice runs
   and repeats about 4 min, the base run overlapping my reading and S1's writing.
 - **My token count**, taken 08:35 UTC from this session's transcript
