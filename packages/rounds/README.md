@@ -4699,7 +4699,16 @@ not: a repair that touches no page file shoots nothing again, and the judge's re
 names the commit shot as its `head`. A set whose commit a rewrite took off the line is
 passed over for an older one that still serves. The finish gate and `next` read the set
 that serves the tip alike: it is read only by a render verdict newer than it, or as an
-equal or empty set, so a later set at a judged commit owes its judge again. While a set serves the tip the verb shoots nothing,
+equal or empty set, so a later set at a judged commit owes its judge again. Each run that
+takes a set records its mark in `render.ran` as `mark`: 16 hex digits made from the
+set's own content, its index and the SHA-256 of each of its tiles, so an equal set shot
+again has the same mark. `next` and the judge's brief print the mark, and the judge's
+report names it in its block as `set = "<mark>"`. A verdict that names a mark counts for
+a set of that mark alone: where a retry at the same tip took a set with another mark
+before the verdict landed, `moxi rounds verdict` records it, says at once that a newer
+set waits for a judge, and the step stays open; a retry that took an equal set is judged
+by it. A report that names no set counts as before, and the verb says it names no set. A
+mark that no recorded set of the build has is refused. While a set serves the tip the verb shoots nothing,
 also while its judge is still to come; a set whose base half failed is the one
 exception. A set taken before the compare was made has no `compare.json` and is read
 whole. A `render.ran` with `shot_at = "base"` is an older run at the base alone: it is

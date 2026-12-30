@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A render set has a mark made from its content, its index and the hashes of its
+  pictures, kept as `mark` in its `render.ran` and printed by `moxi rounds next` and the
+  judge's brief. A render report names the set its judge read with `set = "<mark>"`, and
+  its verdict counts for that set alone: when a retry at the same tip published a
+  differing set before the verdict landed, the verdict is recorded, the step stays open
+  and `moxi rounds verdict` says a newer set waits for a judge; an equal set keeps the
+  verdict. A report with no `set` counts as before, and the verb says it names no set; a
+  mark that matches no recorded set is refused.
 - `moxi doctor rounds`'s `ci <repo>` row reads `gh auth status --active`, with
   `--hostname` when `GH_HOST` names the host, so a second stored account whose token is
   invalid no longer reads as a lost login while the active account reads CI. A gh that
