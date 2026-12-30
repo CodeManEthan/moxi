@@ -382,3 +382,35 @@ def test_an_endpoint_with_no_report_owed_answers_a_session_end_settled(make_endp
     assert ep.settle_report("the session ended", timeout_s=1.0) is True
     assert not ep.is_gone
 
+
+
+# -- /previous's ask ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("installed", [
+    {"launcher", "memory", "sessions"}, {"sessions"}, {"launcher", "memory"}, set()])
+def test_the_previous_ask_names_the_moxi_command_only_with_sessions(monkeypatch, installed):
+    from moxi import modules, paths
+
+    monkeypatch.setattr(modules, "present", lambda name: name in installed)
+    monkeypatch.setattr(paths, "script", lambda name: Path("/opt/env/bin") / name)
+    with open(os.devnull, "wb") as out_fh:
+        harness = ce.ClaudeHarness(out_fh)
+        harness.endpoint = _Endpoint()
+        answer = harness.handle(leg.PATH_PREVIOUS, {})
+    assert answer == {"launcher": "launcher" in installed, "memory": "memory" in installed,
+                      "sessions": "sessions" in installed,
+                      "moxi_command": (str(Path("/opt/env/bin") / "moxi")
+                                       if "sessions" in installed else None)}
+    assert leg.PATH_PREVIOUS == "/ask/previous" and leg.PATH_PREVIOUS in leg.PATHS
+
+
+def test_the_previous_ask_names_no_command_where_no_moxi_script_is_installed(monkeypatch):
+    from moxi import modules, paths
+
+    def missing(name):
+        raise FileNotFoundError(name)
+
+    monkeypatch.setattr(modules, "present", lambda name: True)
+    monkeypatch.setattr(paths, "script", missing)
+    assert ce.previous_programs() == {"launcher": True, "memory": True, "sessions": True,
+                                      "moxi_command": None}

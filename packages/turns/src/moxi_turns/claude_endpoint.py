@@ -486,6 +486,8 @@ class ClaudeHarness(Harness):
             why = _opt_str(body, "reason") or "unknown"
             return {"settled": self.endpoint.settle_report(
                 f"Claude Code's session ended ({why})", timeout_s=SESSION_END_WAIT_S)}
+        if path == leg.PATH_PREVIOUS:
+            return previous_programs()
         raise leg.BadRequest(f"no such path {path!r}")
 
     def blank_line(self) -> bool:
@@ -1527,6 +1529,22 @@ def _mtime(path: str | None) -> float | None:
         return os.stat(path).st_mtime
     except OSError:
         return None
+
+
+#: The modules `/previous` reads through, as `/ask/previous` names them.
+PREVIOUS_MODULES = ("launcher", "memory", "sessions")
+
+
+def previous_programs() -> dict[str, Any]:
+    """`/ask/previous`'s answer: the absolute Moxi command when the sessions module is
+    installed, else None, and whether each of `PREVIOUS_MODULES` is installed. It runs
+    nothing."""
+    answer: dict[str, Any] = {name: modules.present(name) for name in PREVIOUS_MODULES}
+    try:
+        answer["moxi_command"] = str(paths.script("moxi")) if answer["sessions"] else None
+    except FileNotFoundError:
+        answer["moxi_command"] = None
+    return answer
 
 
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
