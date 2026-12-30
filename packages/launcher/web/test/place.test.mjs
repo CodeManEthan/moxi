@@ -143,7 +143,7 @@ const agent = (name, more = {}) => ({
 });
 const answer = (agents, more = {}) => ({ agents, total: agents.length, more: 0, projects: true, unread: "", ...more });
 const one = (more = {}) => ({ ...facts(), agents: answer([]), agentsFailed: false, problems: [], on: NO_AGENT_ON, unread: "",
-                               ...more });
+                               outside: new Map(), ...more });
 const groups = (f, query = "", whole = new Set(), pick = CHOOSE) => oneGroups(oneRows(f, pick, TIMES, NOW), f, query, whole, pick);
 const byGroup = (views) => Object.fromEntries(views.map((view) => [view.group, ids(view.rows)]));
 
@@ -276,4 +276,44 @@ test("a running agent says so, with the launch Open goes to", () => {
   const rows = oneRows(one({ agents: answer([agent("planner", { running: 1, open: "r1" })]), listed: [], running: [holder] }),
                        CHOOSE, TIMES, NOW);
   assert.deepEqual([rows[0].running, rows[0].holder, rows[0].open, rows[0].time], [true, holder, "r1", ""]);
+});
+
+test("a seat a session this launcher did not start holds runs, and opens where sessions shows that session", () => {
+  const there = { module: "sessions", route: "claude/s1" };
+  const planner = agent("planner", { seat: "planner", seats: ["planner", "planner-codex"] });
+  const rows = oneRows(one({ agents: answer([planner, agent("scout", { seat: "scout", seats: ["scout"] }), agent("idle")]), listed: [],
+                             outside: new Map([["planner-codex", there], ["scout", null]]) }), CHOOSE, TIMES, NOW);
+  const of = (id) => rows.find((row) => row.id === id);
+  // Every row of the name runs and opens that session; with no session named, it runs with nowhere to open.
+  for (const id of ["agent:planner:seat:planner", "agent:planner:seat:planner-codex"]) {
+    assert.deepEqual([of(id).running, of(id).holder, of(id).openAt, of(id).time], [true, null, there, ""]);
+  }
+  assert.deepEqual([of("agent:scout").running, of("agent:scout").openAt], [true, null]);
+  assert.deepEqual([of("agent:idle").running, of("agent:idle").openAt], [false, null]);
+  // A launch of this launcher's holding the name wins: Open goes to it.
+  const holder = running("planner");
+  const mine = oneRows(one({ agents: answer([planner]), listed: [], running: [holder], outside: new Map([["planner", there]]) }),
+                       CHOOSE, TIMES, NOW);
+  assert.deepEqual([mine[0].holder, mine[0].openAt], [holder, null]);
+});
+
+test("a read of the agents that failed in part says so in Agents, and the group is drawn for it", () => {
+  const f = one({ agents: answer([], { unread: "presets can't be read" }), listed: null, inbox: null });
+  assert.deepEqual(groupsShown(f), ["agent", "neither"]);
+  assert.equal(groups(f)[0].unread, "presets can't be read");
+  assert.equal(groups(one())[0]?.unread ?? "", "");
+});
+
+test("a failed read of the places says so in each group it costs, and the rest stays", () => {
+  const projects = "projects can't be read: gone";
+  const notes = "notes' inbox can't be read: gone";
+  const f = one({ listed: [], inbox: [], newInbox: false, unread: `${projects}; ${notes}` });
+  assert.deepEqual(groupsShown(f), ["project", "topic", "inbox", "neither"]);
+  const said = Object.fromEntries(groups(f).map((view) => [view.group, [view.unread, view.empty]]));
+  assert.deepEqual(said, {
+    project: [projects, ""], topic: [projects, ""], inbox: [notes, ""], neither: ["", ""],
+  });
+  // The inbox alone: Projects and Topics are whole, Inbox says it.
+  const inbox = Object.fromEntries(groups(one({ unread: notes })).map((view) => [view.group, view.unread]));
+  assert.deepEqual([inbox.project, inbox.topic, inbox.inbox], ["", "", notes]);
 });
