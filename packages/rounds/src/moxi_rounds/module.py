@@ -137,11 +137,20 @@ SEGMENT = None
 #: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
 #: runs again whenever it reads one, kept to a size; the cloud sessions, one small
 #: file a project with a row for each check's session this machine has going, which only
-#: bounds how many go at once; and the passes, one small file a loop (a repo's lander)
-#: with how many of its passes failed in a row, which starts again at 0 when lost. The
+#: bounds how many go at once; the passes, one small file a loop (a repo's lander)
+#: with how many of its passes failed in a row, which starts again at 0 when lost; the
+#: record of the questions a chat app held that were let go, with the message each
+#: putter is owed, which nothing rebuilds; and the held set's cache of what each round's
+#: log says of its puts, read again from the logs when missing. The
 #: logs themselves are the user's files, in the folders
 #: the user chose, and the lock files hold nothing, so neither is a store.
-STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
+STORES = {"app_holds": {"root": "state", "path": "app-holds.jsonl", "kind": "jsonl",
+                        "private": True, "retention": "keep", "rebuildable": False,
+                        "lazy": True},
+          "app_holds_cache": {"root": "cache", "path": "app-holds-cache.json",
+                              "kind": "file", "private": True, "retention": "keep",
+                              "rebuildable": True, "lazy": True},
+          "ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
           "cloud_sessions": {"root": "state", "path": "cloud-sessions", "kind": "dir",
                              "private": True, "retention": "keep", "rebuildable": False,
