@@ -338,6 +338,10 @@ class Binding:
     cache_source: str | None = None
     new_session: bool = False
     agent_model: object = cache.MISSING
+    #: The kind of store the binding's host named its session's (`cache_store` on its
+    #: report, as turns' host names it), None when it named none. The read compares it
+    #: with the stores cache can read (`cache.store_clock`).
+    named_store: str | None = None
     #: The newest id CLAIMED for this binding since it registered (what the `owed`
     #: query reads as undelivered mail).
     handed_max: str = "0"
@@ -4361,6 +4365,9 @@ class Daemon:
         source = frame.get("cache_source")
         if isinstance(source, str) and source:
             b.cache_source = source
+        named = frame.get("cache_store")
+        if isinstance(named, str) and named:
+            b.named_store = named
         if "agent_model" in frame:
             # A wrapper that re-read its config and could not name the default agent
             # sends null: the report it made before may be stale, so it is withdrawn.
@@ -4408,12 +4415,15 @@ class Daemon:
                 root, turned = binding.projects_root, binding.turned
                 source, new_session = binding.cache_source, binding.new_session
                 agent_model, bound_at = binding.agent_model, binding.bound_at
+                named = binding.named_store
             clock = cache.clock_state(adapter, sid, projects_root=root, turned=turned,
                                       name=binding.qualified, cache_source=source,
                                       new_session=new_session, agent_model=agent_model,
                                       bound_at=bound_at, store=self.cache_store,
-                                      kinds=self.kinds)
+                                      kinds=self.kinds, cache_store=named)
             self._drift_lines(binding, clock, quiet=quiet)
+            if named and clock.code == cache.NO_CLOCK:
+                self._store_line(binding, named, clock)
         except Exception as exc:                                     # noqa: BLE001
             log.exception("the cache read failed for %s; it reads unknown",
                           getattr(binding, "qualified", "?"))
@@ -4463,6 +4473,17 @@ class Daemon:
         return f"unreadable ({reason})"
 
     # ------------------------------------------------------------------ the drift record
+    def _store_line(self, binding: Binding, named: str, clock) -> None:
+        """One log line, once per binding, session and reason, for a session whose
+        named store reads `no-cache`: its mail goes in at once."""
+        key = ("store", binding.qualified, binding.session_id, named, clock.reason)
+        with self._drift_lock:
+            fresh = key not in self._drift_said
+            self._drift_said.add(key)
+        if fresh:
+            log.warning("%s: %s; its mail goes in at once, with no cold-cache hold",
+                     binding.qualified, clock.reason)
+
     def _drift_lines(self, binding: Binding, clock, *, quiet: bool = False) -> None:
         """comms' words about a Codex read's drift results: the journal notes (not on a
         `quiet` read), a lowering cache's store wrote (said once per model and

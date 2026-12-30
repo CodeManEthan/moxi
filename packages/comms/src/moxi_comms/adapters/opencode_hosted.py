@@ -11,6 +11,10 @@ What differs from Codex's adapter is data:
     takes `cache_source` and `agent_model` from that answer. Before the session is
     found, or when the host read neither, the report carries neither, and the daemon
     reads what needed it as `unknown`;
+  * the kind of store the session is kept in is the host's word too: the report carries
+    `cache_store` as the `session` answer names it (`opencode-2` on OpenCode 2), and
+    nothing when it names none, as OpenCode 1's host and a host older than the key do.
+    The daemon compares it with the stores cache can read;
   * on Windows the host is found under its console-script launcher (`by_launcher`).
 
 A window's `/new` reaches the hosted body as turns' `Ready(clear)`, which adopts the
@@ -120,15 +124,16 @@ class OpenCodeHostedAdapter(HostedAdapter):
 
     # ------------------------------------------------------------------ the host's report
     def _host_report(self, *, refresh: bool) -> tuple:
-        """`(cache_source, agent_model)` from the turns session's `session` answer.
+        """`(cache_source, agent_model, cache_store)` from the turns session's `session`
+        answer.
 
         With `refresh` the session is asked for that answer again, so a register
         never carries a read an older server start made. No session yet, a session
-        that offers no fresh answer, or a host that read neither fact gives
-        `(None, None)`."""
+        that offers no fresh answer, or a host that read none of the facts gives
+        `(None, None, None)`."""
         session = self.session
         if session is None:
-            return None, None
+            return None, None, None
         if refresh:
             ask = getattr(session, "refresh", None)
             if callable(ask):
@@ -139,21 +144,27 @@ class OpenCodeHostedAdapter(HostedAdapter):
                                      "for %s: %s", self.agent.qualified, exc)
         source = getattr(session, "cache_source", None)
         model = getattr(session, "agent_model", None)
+        info = getattr(session, "info", None)
+        store = info.get("cache_store") if isinstance(info, dict) else None
         return (source if isinstance(source, str) and source else None,
-                dict(model) if isinstance(model, dict) else None)
+                dict(model) if isinstance(model, dict) else None,
+                store if isinstance(store, str) and store else None)
 
     def cache_source(self) -> str | None:
         """OpenCode's database, as turns' host last reported it."""
         return self._host_report(refresh=False)[0]
 
     def session_report(self, *, register: bool) -> dict:
-        """The hosted body's report, with the host's cache source and agent model.
-        Each `register` asks the turns session for its answer again, so a reconnect
-        never carries an older read."""
+        """The hosted body's report, with the host's cache source and agent model, and
+        the store it named when it named one. Each `register` asks the turns session for
+        its answer again, so a reconnect never carries an older read."""
         if register:
             self._host_report(refresh=True)
         report = super().session_report(register=register)
-        report["agent_model"] = self._host_report(refresh=False)[1]
+        _, model, store = self._host_report(refresh=False)
+        report["agent_model"] = model
+        if store:
+            report["cache_store"] = store
         return report
 
     # ------------------------------------------------------------------ the record

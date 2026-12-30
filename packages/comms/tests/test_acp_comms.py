@@ -11,8 +11,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from conftest import (LAUNCHES, StartFails, WrapperHandle, startup_failure_logged,
-                      wait_for_queue, wait_until)
+from conftest import (LAUNCHES, StartFails, WrapperHandle, cache_api,
+                      startup_failure_logged, wait_for_queue, wait_until)
 from fake_turns import FakeSession, fake_find
 
 import moxi_turns
@@ -379,7 +379,7 @@ def test_an_opencode_acp_session_takes_mail(rig, tmp_path):
     def read_opencode(env, cwd):
         reads.append(cwd)
         return str(tmp_path / "opencode.db"), {"agent": "build",
-                                               "model": "opencode/big-pickle"}
+                                               "model": "opencode/big-pickle"}, None
 
     adapter = _launch_adapter(rig, tmp_path, harness="opencode",
                               read_opencode=read_opencode)
@@ -388,6 +388,7 @@ def test_an_opencode_acp_session_takes_mail(rig, tmp_path):
         report = adapter.session_report(register=True)
         assert report["cache_source"] == str(tmp_path / "opencode.db")
         assert report["agent_model"]["agent"] == "build"
+        assert "cache_store" not in report
         assert wait_until(lambda: WORKER in rig.daemon.bindings)
         code, out = rig.cli(["send", "--posture", "none", WORKER, "hello opencode"],
                             name="lead", scope="proj-a")
@@ -404,7 +405,8 @@ def test_opencodes_evidence_is_asked_of_the_command_the_acp_host_starts(tmp_path
 
     monkeypatch.setattr(moxi_turns, "acp_command",
                         lambda profile, env: ("/opt/opencode", "acp"), raising=False)
-    answers = {"db": (0, "a line of noise\n/data/opencode.db\n"),
+    answers = {"--version": (0, "1.19.6\n"),
+               "db": (0, "a line of noise\n/data/opencode.db\n"),
                "debug": (0, json.dumps({"model": "a/b", "agent": {}}))}
     asked = []
 
@@ -412,14 +414,77 @@ def test_opencodes_evidence_is_asked_of_the_command_the_acp_host_starts(tmp_path
         asked.append((binary, args[0], cwd, timeout_s))
         return answers[args[0]]
 
-    source, model = acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run)
-    assert source == "/data/opencode.db"
+    source, model, store = acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run)
+    assert source == "/data/opencode.db" and store is None
     assert model["agent"] == "build"
-    assert asked == [("/opt/opencode", "db", str(tmp_path), acp.OPENCODE_READ_S),
+    assert asked == [("/opt/opencode", "--version", str(tmp_path), acp.OPENCODE_READ_S),
+                     ("/opt/opencode", "db", str(tmp_path), acp.OPENCODE_READ_S),
                      ("/opt/opencode", "debug", str(tmp_path), acp.OPENCODE_READ_S)]
 
     answers.update(db=(1, ""), debug=(0, "not json"))
-    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (None, None)
+    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (None, None,
+                                                                            None)
+
+
+@pytest.mark.parametrize("printed", ["opencode v2.7.0\n", "2.4.3\n"])
+def test_opencode_2_is_asked_its_version_only_and_names_its_store(tmp_path, monkeypatch,
+                                                                  printed):
+    # On 2.x `db path` is gone and `debug config` starts a service that stays.
+    import moxi_turns
+
+    monkeypatch.setattr(moxi_turns, "acp_command",
+                        lambda profile, env: ("/opt/opencode", "acp"), raising=False)
+    asked = []
+
+    def run(binary, args, *, env, cwd, timeout_s):
+        asked.append(list(args))
+        return (0, printed) if args == ["--version"] else (0, "")
+
+    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (
+        None, None, acp.OPENCODE_2_STORE)
+    assert acp.OPENCODE_2_STORE == "opencode-2"
+    assert asked == [["--version"]]
+
+
+@pytest.mark.parametrize("answer", [(1, ""), (0, ""), (0, "no number\n"),
+                                    (0, "opencode v3.0.0\n"), (0, "0.9.1\n")])
+def test_a_version_that_cant_be_read_as_1_or_2_asks_nothing_more(tmp_path, monkeypatch,
+                                                                answer):
+    import moxi_turns
+
+    monkeypatch.setattr(moxi_turns, "acp_command",
+                        lambda profile, env: ("/opt/opencode", "acp"), raising=False)
+    asked = []
+
+    def run(binary, args, *, env, cwd, timeout_s):
+        asked.append(list(args))
+        return answer if args == ["--version"] else (0, "")
+
+    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (None, None,
+                                                                            None)
+    assert asked == [["--version"]]
+
+
+def test_an_opencode_2_acp_session_takes_mail_with_cache_installed(rig, tmp_path,
+                                                                   monkeypatch):
+    """With cache installed and no clock for OpenCode 2's store, the session reads
+    `no-cache`: mail goes in instead of being refused as unread."""
+    monkeypatch.delattr(cache_api(), "STORES", raising=False)
+    rig.shim(name="lead", scope="proj-a")
+    adapter = _launch_adapter(rig, tmp_path, harness="opencode",
+                              read_opencode=lambda env, cwd: (None, None, "opencode-2"))
+    try:
+        report = adapter.session_report(register=True)
+        assert report["cache_store"] == "opencode-2" and "cache_source" not in report
+        assert wait_until(lambda: WORKER in rig.daemon.bindings)
+        assert wait_until(lambda: rig.daemon.bindings[WORKER].named_store == "opencode-2")
+        code, out = rig.cli(["send", "--posture", "none", WORKER, "hello opencode 2"],
+                            name="lead", scope="proj-a")
+        assert code == moxi_exit.OK, out
+        assert wait_until(lambda: len(adapter.fake.delivered) == 1)
+    finally:
+        adapter.stop()
+        adapter.fake.gone("the test ended")
 
 
 def test_comms_exposes_no_interaction_answer_path():
