@@ -145,6 +145,35 @@ def test_claude_has_panes_is_false_for_a_program_that_cant_run(tmp_path):
     assert claude_setup.claude_has_panes(str(tmp_path / "no-such-claude")) is False
 
 
+#: A `claude` that prints a version with panes, then leaves a child that keeps the output
+#: open, as the node behind an npm `.cmd` shim can.
+HELD_NEW_CLAUDE = 'import sys\nsys.stdout.write("2.1.358 (Claude Code)\\n")\nsys.stdout.flush()\n'
+
+
+@pytest.mark.parametrize("hangs", [pytest.param(False, id="its-child-holds-the-output"),
+                                   pytest.param(True, id="claude-hangs")])
+def test_the_version_read_keeps_its_bound_when_a_child_holds_the_output(
+        turns_env, claude_root, fake_claude, monkeypatch, hangs):
+    """Past `PANES_WAIT_S` the read ends the program and its child and counts the
+    version as unknown, so the launch loads the two plugins, on every system."""
+    import time
+
+    from moxi_dev.testing import console_script
+
+    monkeypatch.setattr(claude_setup, "PANES_WAIT_S", 2.0)
+    source = HELD_NEW_CLAUDE + (HANGING_CLAUDE_WINDOWS if hangs else HELD_CLAUDE_WINDOWS)
+    exe = console_script(Path(shutil.which("claude")).parent, "claude", source)
+    began = time.monotonic()
+    assert claude_setup.claude_plugin_dirs(str(exe)) == (
+        (claude_root / "moxi-turns").resolve(), (claude_root / "moxi-turns-gate").resolve())
+    assert time.monotonic() - began < 12.0, "the bound held"
+    child = int((fake_claude / "child").read_text())
+    deadline = time.monotonic() + PROC_WAIT_S
+    while _alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(child)
+
+
 def _temps(placed: Path) -> list[str]:
     return [p.name for p in placed.parent.iterdir() if p.name.startswith(".")]
 

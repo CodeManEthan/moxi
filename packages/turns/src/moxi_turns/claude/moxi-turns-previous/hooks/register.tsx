@@ -9,8 +9,9 @@
 // Registered only where the sessions module is installed. At each session start, once the
 // runner's mod.sock path is in the runner's $.state (`endpoint`), the plugin asks the
 // endpoint (POST /ask/previous) for the absolute Moxi command and which of the launcher,
-// memory and sessions are installed, and registers /previous when sessions is. Every
-// program it starts, it starts by that path, never a bare `moxi`.
+// memory and sessions are installed, and registers /previous when sessions is. An ask
+// the endpoint does not answer within its bound is made once more, `ASK_AGAIN_MS` later.
+// Every program it starts, it starts by that path, never a bare `moxi`.
 //
 // /previous, typed with its panel closed, finds the session this one replaced and opens it
 // in the panel at its end; typed with the panel open, it closes it. Which session:
@@ -19,12 +20,15 @@
 // opens; any other reason is one line too. Only a none with no reason, or no launcher,
 // asks memory for the newest other session of this seat (`moxi memory list --limit 1
 // --json`); with neither, one line says no earlier session of this seat is known. A
-// program that can't be run, or refuses, is one line with its words.
+// program that can't be run, refuses or answers what can't be read is one line that
+// names the program and the failure, memory as the launcher.
 //
 // What is shown is what `moxi sessions read` prints for that session, run from this
 // session: its rows, as plain text rows, under one header row that names the session and
 // the time of its last row shown, and the lines the reader said on stderr (a read not
-// redacted says so).
+// redacted says so). Control characters are dropped from all of it before it is drawn,
+// an escape sequence whole, so a session's own colour and cursor codes are never sent to
+// the terminal; tab and line break are kept.
 //
 // One page is drawn at a time, never two. A page is the whole turns, counted back from a
 // position, whose rows fit in `PAGE_CHARS` characters: the plugin asks the reader for a
@@ -63,7 +67,9 @@ const TITLE = 'Previous session'
 const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const PATH_PREVIOUS = '/ask/previous'
 /** The bound on one ask of the endpoint. */
-const ASK_MS = 1000
+export const ASK_MS = 1000
+/** How long after an ask the endpoint left unanswered the plugin asks it once more. */
+export const ASK_AGAIN_MS = 10_000
 /** How long the plugin looks for the runner's mod.sock path after a start, and how often. */
 export const LEARN_TRIES = 60
 export const LEARN_EVERY_MS = 500
@@ -120,8 +126,9 @@ export const absolute = (path: string): boolean => path.startsWith('/') || /^[A-
 const after = ($: Dollar, ms: number): Promise<void> =>
   new Promise(resolve => { $.clock.after(ms, () => resolve()) })
 
-/** The endpoint's answer, or undefined when it missed the bound or failed. */
-async function ask($: Dollar, sock: string, path: string): Promise<Json | undefined> {
+/** The endpoint's answer; null when it answered with no use (an older endpoint's 400,
+ *  or what can't be read), undefined when it missed the bound or could not be asked. */
+async function ask($: Dollar, sock: string, path: string): Promise<Json | null | undefined> {
   const sent = $.http
     .fetch(`http://moxi-turns${path}`, {
       method: 'POST',
@@ -130,12 +137,18 @@ async function ask($: Dollar, sock: string, path: string): Promise<Json | undefi
       body: '{}',
     })
     .then(r => {
-      if (!r.ok) return undefined
-      const v = r.text ? JSON.parse(r.text) : {}
-      return v !== null && typeof v === 'object' ? (v as Json) : undefined
+      if (!r.ok) return null
+      const v = parsed(r.text || '{}')
+      return v ?? null
     })
     .catch(() => undefined)
   return Promise.race([sent, after($, ASK_MS).then(() => undefined)])
+}
+
+/** The runner's mod.sock path from its mark, or undefined while there is none. */
+async function sockOf($: Dollar): Promise<string | undefined> {
+  const mark = (await $.state.get(ENDPOINT)).value as { sock?: unknown } | null | undefined
+  return mark !== null && mark !== undefined && typeof mark.sock === 'string' ? mark.sock : undefined
 }
 
 /** Registers /previous once the endpoint says sessions is installed; tried at each start
@@ -145,11 +158,17 @@ async function learn($: Dollar): Promise<void> {
   learning = true
   try {
     for (let tries = 0; tries < LEARN_TRIES; tries += 1) {
-      const mark = (await $.state.get(ENDPOINT)).value as { sock?: unknown } | null | undefined
-      if (mark !== null && mark !== undefined && typeof mark.sock === 'string') {
-        const answer = await ask($, mark.sock, PATH_PREVIOUS)
+      const sock = await sockOf($)
+      if (sock !== undefined) {
+        let answer = await ask($, sock, PATH_PREVIOUS)
+        if (answer === undefined) {
+          // Once more, later: an endpoint busy at the start answers a moment after.
+          log($, `the endpoint gave no answer on /ask/previous within ${ASK_MS} ms; it is asked once more in ${ASK_AGAIN_MS / 1000} s`)
+          await after($, ASK_AGAIN_MS)
+          answer = await ask($, (await sockOf($)) ?? sock, PATH_PREVIOUS)
+          if (answer === undefined) log($, 'the endpoint gave no answer on /ask/previous again; /previous is not registered')
+        }
         const moxi = answer?.moxi_command
-        if (answer === undefined) log($, 'the endpoint gave no answer on /ask/previous; /previous is not registered')
         if (typeof moxi !== 'string' || !absolute(moxi) || answer?.sessions !== true) return
         await $.command.register({ name: COMMAND, description: 'Show the session this one replaced, read-only, in a panel', immediate: true })
         programs = { moxi, launcher: answer.launcher === true, memory: answer.memory === true }
@@ -206,11 +225,14 @@ export async function which($: Dollar, have: Programs): Promise<Which | string> 
   }
   if (have.memory) {
     const done = await run($, [have.moxi, 'memory', 'list', '--limit', '1', '--json'])
-    if (typeof done !== 'string' && done.exitCode === 0) {
-      const first = (parsed(done.stdout)?.sessions as Json[] | undefined)?.[0]
-      if (typeof first?.session_id === 'string' && first.session_id !== '') {
-        return { sessionId: first.session_id, harness: typeof first.harness === 'string' && first.harness !== '' ? first.harness : null }
-      }
+    if (typeof done === 'string') return done
+    if (done.exitCode !== 0) return refused("Moxi's memory", done)
+    const answer = parsed(done.stdout)
+    const sessions = answer?.sessions
+    if (answer === undefined || (sessions !== undefined && !Array.isArray(sessions))) return "Moxi's memory gave an answer that can't be read."
+    const first = (sessions as Json[] | undefined)?.[0]
+    if (typeof first?.session_id === 'string' && first.session_id !== '') {
+      return { sessionId: first.session_id, harness: typeof first.harness === 'string' && first.harness !== '' ? first.harness : null }
     }
   }
   return NONE_KNOWN
@@ -237,14 +259,27 @@ type Page = {
   cut: string | null
 }
 
+/** An escape sequence, whole: a CSI one (ESC [ or the one-byte CSI), an OSC, DCS, SOS, PM
+ *  or APC string up to its end or the line's, or ESC and the one or more bytes after it. */
+const ESCAPE =
+  // eslint-disable-next-line no-control-regex
+  /\u001b\[[\u0030-\u003f]*[\u0020-\u002f]*[\u0040-\u007e]?|\u009b[\u0030-\u003f]*[\u0020-\u002f]*[\u0040-\u007e]?|(?:\u001b[\]PX^_]|[\u0090\u0098\u009d-\u009f])[^\u0007\u001b\u009c\n]*(?:\u0007|\u001b\\|\u009c)?|\u001b[\u0020-\u002f]*[\u0030-\u007e]?/g
+/** Every other control character but tab and line break. */
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
+
+/** `text` with no control character left but tab and line break: an escape sequence goes
+ *  whole, not its ESC alone, so none of its bytes are drawn as text either. */
+export const plain = (text: string): string => text.replace(/\r\n/g, '\n').replace(ESCAPE, '').replace(CONTROL, '')
+
 /** What the reader printed, as the panel draws it: the header row, the reader's notes and
  *  the rows. The lines before the first blank one are the read's header. */
 export function page(stdout: string, stderr: string): Page {
-  const all = stdout.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
+  const all = plain(stdout).replace(/\n$/, '').split('\n')
   const blank = all.indexOf('')
   const head = blank < 0 ? all : all.slice(0, blank)
   const lines = blank < 0 ? [] : all.slice(blank + 1)
-  const notes = stderr.split('\n').map(line => line.trim()).filter(line => line !== '')
+  const notes = plain(stderr).split('\n').map(line => line.trim()).filter(line => line !== '')
   notes.push(...head.filter(line => line.startsWith('The read stopped')))
   const last = [...lines].reverse().map(rowTime).find(time => time !== null)
   const header = (head[0] ?? 'A session') + (last ? ` · last row ${last}` : '')
