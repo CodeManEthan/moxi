@@ -10,6 +10,17 @@
   --units-only` asks first and, with nobody at the keyboard, leaves it out. To keep the
   sweep off, run `moxi config set rounds sweep.armed false` before you update.
   `sweep.at_start` now covers both the timer and a session's start.
+- A whole check Moxi started by itself, the one the launcher's queue runs with
+  `--if-due`, takes no place of the machine's check lock while another whole check of any
+  build holds one, and says why it waits. It keeps its ticket and its turn and stands
+  ahead of nobody meanwhile, so checks you or an agent ask for, lander runs, pre-check
+  parts and picture sets start as before.
+- `check_due` reads a whole check of the stage that already runs or waits elsewhere as
+  not due, each with its own reason: `check-on-lane` for one placed on a lane from the
+  machine's check line, `check-in-cloud` for a cloud request at the tip that is asked,
+  being sent or sent with no recorded end, for up to the project's `cloud_check.wait_s`,
+  and `check-driven` while another check of the build holds its build's lock. Once that
+  check ends with no result, the check reads as due again.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and

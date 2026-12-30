@@ -14,6 +14,15 @@
   with reason `order-unknown`. A launch already running at install answers
   `order-unknown` until its id has changed twice. A missed ready during an endpoint
   overlap can leave the next event's predecessor one step out of date.
+- The check job the tick queues after a build waits on this machine while another whole
+  check holds a place of rounds' check lock, so two checks the queue started never run
+  side by side here; checks you queue or run yourself start as before.
+- The tick no longer drops the check that follows a build while another whole check of
+  that stage runs or waits: in the machine's check line, on a lane, in a cloud session,
+  driving the build, or as a job of the queue that carries the check step or runs
+  `moxi rounds check ROUND B<n>`. The reading waits, says why in a `check-held` event,
+  and is read again each minute; once that check ends with no result (cut, given up,
+  unfinished, its job ended or removed) the check is queued then.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.

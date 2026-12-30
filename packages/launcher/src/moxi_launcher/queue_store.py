@@ -1291,6 +1291,9 @@ CHECK_OWED = "check_owed"
 CHECK_OWED_TRIES = "check_owed_tries"
 CHECK_OWED_TRIED_AT = "check_owed_tried_at"
 CHECK_OWED_KEYS = (CHECK_OWED, CHECK_OWED_TRIES, CHECK_OWED_TRIED_AT)
+#: The kind of a reading's decision that holds it while another check of the stage runs
+#: or waits; the reading is made again later.
+CHECK_HELD = "check-held"
 #: The once key of that reading's decision event, by the ended job's seq.
 CHECK_AFTER = "check-after:{seq}"
 #: The kind of the event that keeps the tip's once key of a job a reading added.
@@ -1335,7 +1338,10 @@ def check_decision(conn: sqlite3.Connection, seq: int,
     once key (the tip's key of the job added) also writes a `CHECK_KEY` event under that
     key, `{round, stage, tip, job}`; a key already kept rolls the whole write back.
     `decide` returns `(None, None, ())` for a reading that failed to read: the mark
-    stays, `CHECK_OWED_TRIES` goes up by one and `CHECK_OWED_TRIED_AT` takes `at`; and
+    stays, `CHECK_OWED_TRIES` goes up by one and `CHECK_OWED_TRIED_AT` takes `at`. A
+    decision event of the kind `CHECK_HELD` holds the reading while another check of the
+    stage runs or waits: the mark and its tries stay, `CHECK_OWED_TRIED_AT` takes `at`,
+    and the event is added under its own once key, so it is written once; and
     None to write nothing. None, writing nothing, when the job no longer owes it, or
     `decide` wrote nothing. Returns the job and the job added. Raises `IdInUse` for an
     id held, writing nothing."""
@@ -1357,6 +1363,15 @@ def _check_decision(conn: sqlite3.Connection, seq: int, decide, when: str):
         if decided is None:
             return None
         to_add, decision, notices = decided
+        if decision is not None and decision.kind == CHECK_HELD:
+            settings = {**job.settings, CHECK_OWED_TRIED_AT: when}
+            conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? "
+                         "WHERE seq = ?", (_encode(settings), when, seq))
+            job = get(conn, seq)
+            _add_event(conn, job, decision, when)
+            for notice in notices:
+                _add_event(conn, job, notice, when)
+            return job, None
         if decision is None:
             tries = int(job.settings.get(CHECK_OWED_TRIES) or 0) + 1
             settings = {**job.settings, CHECK_OWED_TRIES: tries, CHECK_OWED_TRIED_AT: when}
@@ -1649,6 +1664,7 @@ __all__ = [
     "Base",
     "BaseKey",
     "CHECK_AFTER",
+    "CHECK_HELD",
     "CHECK_KEY",
     "CHECK_OWED",
     "CHECK_OWED_KEYS",

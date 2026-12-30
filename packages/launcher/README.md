@@ -3925,22 +3925,33 @@ queued by you, the pull or a chain) and that ends `done` is read at the next tic
 are the two jobs the tick adds itself, the early job and the check job, at any end:
 `done`, `failed` or `removed`. A reading asks rounds once (its read API interface 12,
 `check_due`) whether the stage's check is due: the check step ready in `moxi rounds next`,
-no run of any result at the tip, no ticket in the check line naming the stage, no worker
-record on the step, and, where the project's check table sets `wait_for_verdict`, a
+no run of any result at the tip, no whole check of the stage running or waiting anywhere
+rounds can see (below), no worker record on the step, and, where the project's check table sets `wait_for_verdict`, a
 verification that counts at the tip (`check-waits-verdict` otherwise, with `early` true
 where the table's `precheck_before_verdict` names parts). It then writes one of:
 
 - the check job, `moxi rounds check ROUND B<n> --if-due`, when the check is due, no job
-  not ended carries the stage's check step (`job-checks-stage`), and no check job was
+  not ended arranges it (below), and no check job was
   queued at the tip before (`check-queued-at-tip`): at most one check job per tip;
 - the early job, `moxi rounds check ROUND B<n> --if-due --early`, when a `build`-step
   job ended, the check waits for the verdict with `early` true, no job not ended carries
   the stage's check step and no early job was queued at the tip before. It runs only the
   early parts of the pre-check and never the check, and exits 0 when they pass;
+- nothing yet, held, while another whole check of the stage at its tip runs or waits:
+  rounds says one waits in the machine's check line or holds a place of its lock
+  (`check-in-line`), was placed on a lane (`check-on-lane`), is asked, being sent or sent
+  in a cloud session with no recorded end (`check-in-cloud`, for up to the project's
+  `cloud_check.wait_s`), or drives the build (`check-driven`); or a job not ended carries
+  the stage's check step (`job-checks-stage`) or runs `moxi rounds check ROUND B<n>`
+  without `--early` (`job-runs-check`, read from its command, round step or not). The job
+  keeps its mark with no try counted, gets one `check-held` event for each reason, which
+  `queue show` lists, and is read again no sooner than a minute later. So the check that
+  isn't queued is not forgotten: once the other ends with no result (cut, given up,
+  unfinished, its job ended or removed), the next reading finds the check due and queues
+  it; once it ends with a result, rounds' answer says so and nothing is queued;
 - nothing, with the reason: rounds' own (`build-ended`, `check-passed-at-tip`,
-  `check-failed-at-tip`, `check-not-ready`, `check-in-line`, `check-step-owned`,
-  `check-waits-verdict`), or the queue's `job-checks-stage`, `check-queued-at-tip` or
-  `no-worktree`;
+  `check-failed-at-tip`, `check-not-ready`, `check-step-owned`,
+  `check-waits-verdict`), or the queue's `check-queued-at-tip` or `no-worktree`;
 - nothing yet, when the reading failed to read: rounds is not installed or lacks
   interface 12 (`no-rounds`), raised (`rounds-refused`), or read no tip where a job or a
   notice needs the tip's key (`no-tip`). The job keeps its mark and is read again no
@@ -3957,7 +3968,12 @@ verdict that comes to count with no job ending (a finding marked fixed by hand) 
 the stage's next job end. Either job runs in the stage's worktree, with the round step
 `{round, stage, step: "check"}`, `--one-per folder`, `--notify` the round's lead with
 `--notify-on failed`, in a chain of its own; after an urgent job's end it is urgent too
-and runs with `--first`. The ended job's chain ends and is told as it would be without it.
+and runs with `--first`. The check job, which runs with `--if-due`, is a check Moxi started
+by itself: where its place would be this machine it takes none while another whole check,
+of any build, holds a place of rounds' check lock, and says so in its waiting line; it
+keeps its ticket and its turn, and checks you or an agent ask for start as they would
+without it (see rounds' README, The machine's check lock). The ended job's chain ends and
+is told as it would be without it.
 The ended job gets one event: `check-queued`, naming the job added (with `early` true for
 the early job), or `check-not-queued` with its reason, which `queue show` lists; a job
 added also leaves a `check-key` event that keeps the tip's key while the ended job is

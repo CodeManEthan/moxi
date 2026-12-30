@@ -132,7 +132,18 @@ every held place come to at most `workers_max`; a run or a place that declares n
 counts as every logical CPU (`cpu_count`).
 
 **A run that must run alone** (`alone`, from its table) takes a place only when none is
-held, and while it holds one nothing starts beside it. **Free disk.** With
+held, and while it holds one nothing starts beside it.
+
+**A whole check Moxi started by itself** (`SELF_STARTED` on its ticket: the check a
+launcher's queue job runs with `--if-due`) takes no place here while another whole check
+(`Held.is_whole_check`: a run of the step `check` that is no lander's), of any build,
+holds one, an orphan's too, and says so (`checks`). While it waits so it stands ahead of
+nobody (`_remove_dead`, `front`): every other ticket goes on as though it weren't there.
+It keeps its ticket, its number and its turn, and once no whole check holds a place it is
+first again where its number stands. A check asked for by hand, a lander's run, a
+pre-check part, a plain pre-check, a held command and a picture set start as they would
+without it, and none of them waits for it; nor does one such check wait for another that
+only waits. **Free disk.** With
 `check_lock.disk_need_mib` above 0, a run starts beside others only when the filesystem
 that holds its root (`cwd`, else the check lock's own folder) has that much free
 (`disk_free_mib`). Both are read whenever more than one run may hold the lock, at
@@ -377,6 +388,11 @@ WINDOW_FILE = "check.window.json"
 #: leaves the places of both out of its reading.
 PRECHECK_STEP = "precheck"
 HOLD_STEP = "hold"
+#: The step of a whole check's ticket and holder record.
+CHECK_STEP = "check"
+#: The field, true, of the ticket and holder record of a whole check Moxi started by
+#: itself, which takes no place here beside another whole check.
+SELF_STARTED = "self_started"
 #: The field, true, of a pre-check part's ticket and holder record when its command takes
 #: no ticket after it, so a raise made while it holds its place would reach nothing.
 LAST_TICKET = "last_ticket"
@@ -1330,15 +1346,43 @@ def _remove_dead(lock_path: Path, *, own: Path | None = None, tag: str | None = 
     def is_own(one: Ticket) -> bool:
         return one.path == own and _holds_tag(one, tag)
     mine = next((by(one) for one in every if is_own(one)), None)
+    held_back = own is not None and _checks_hold_back(lock_path, every)
     for one in every:
         if is_own(one):
             continue
         if one.dead:
             remove(one.path)
         elif (takes_here(one) and (own is None or mine is None or by(one) < mine)
-                and not one.stale(now_s)):
+                and not one.stale(now_s) and not (held_back and is_self_started(one))):
             found.append(one)
     return sorted(found, key=by)
+
+
+def is_self_started(ticket: Ticket | Mapping) -> bool:
+    """Whether a ticket or fields mapping is a whole check's that Moxi started by itself
+    (`SELF_STARTED`)."""
+    fields = ticket.fields if isinstance(ticket, Ticket) else ticket
+    return fields.get(SELF_STARTED) is True and _whole_check(fields)
+
+
+def whole_checks_held(lock_path: Path) -> list[Held]:
+    """The places a whole check holds now (`Held.is_whole_check`), an orphan's run too,
+    read without taking any lock."""
+    found = []
+    for k in places(lock_path, None):
+        place = slot_path(lock_path, k)
+        one = Held(k, holder(place) or orphan(place))
+        if one.is_whole_check:
+            found.append(one)
+    return found
+
+
+def _checks_hold_back(lock_path: Path, every: Iterable[Ticket]) -> bool:
+    """Whether a whole check holds a place now while a ticket of `every` is one Moxi
+    started by itself: that ticket then stands ahead of nobody. The places are read only
+    when such a ticket waits."""
+    return (any(is_self_started(one) for one in every)
+            and bool(whole_checks_held(lock_path)))
 
 
 def write_holder(lock_path: Path, fields: Mapping) -> None:
@@ -2279,6 +2323,13 @@ class Held:
         return self.record is not None and self.record.get("alone") is True
 
     @property
+    def is_whole_check(self) -> bool:
+        """Whether its run is a whole check, as its record says: of the step `check`, and
+        no lander's."""
+        return (self.record is not None and self.record.get("step") == CHECK_STEP
+                and not self.record.get("first"))
+
+    @property
     def unseen_by_lander(self) -> bool:
         """Whether a lander leaves the place out of its reading: a pre-check part's or a
         held command's, an orphan of either too."""
@@ -2366,7 +2417,8 @@ class Decision:
     ahead (or what one of those would do, decided for it): take place `k`, or wait (`k`
     None), and
     why (`reason`: `alone` when it takes the first place with none held, or, waiting,
-    when it or a held place's run must run alone; `beside`, `held` when every place it
+    when it or a held place's run must run alone; `checks` when a whole check Moxi
+    started by itself waits for another whole check that holds a place; `beside`, `held` when every place it
     may take is held, `memory`, `workers` when the test-worker budget is spent,
     `pressure` while the memory pressure reading is above its figure, or it or the figure
     can't be read, `disk` when the free disk where it runs is short, `floor` when the
@@ -2490,12 +2542,15 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
            pressure: Callable[[], float | None] | None = None,
            pressure_unread: str | None = None, alone: bool = False,
            disk_need_mib: int = 0, disk: Callable[[], int] | None = None,
-           gate: Gate | None = None, load: Callable[[], float] | None = None) -> Decision:
+           gate: Gate | None = None, load: Callable[[], float] | None = None,
+           beside_checks: bool = True) -> Decision:
     """Whether the first in line takes a place now, from the places `held` and `free`
     (the free ones from 1 to `at_once`, or every free one read with `by_memory`). With
     none held it takes the lowest free one, reading nothing but what `gate` sets. Beside
     others, fewer than `at_once` held (any
-    number with `by_memory` and `need_mib` above 0), it waits while it must run alone
+    number with `by_memory` and `need_mib` above 0), it waits while a held place's run is
+    a whole check and `beside_checks` is false (`checks`: a whole check Moxi started by
+    itself), and while it must run alone
     (`alone`) or a held place's run must; else it takes the lowest free one when it and
     every held place declare memory_mib and every limit holds at one reading of
     `available()`, when its limit is read of `pressure()`, and with `disk_need_mib` above
@@ -2529,6 +2584,8 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
         return Decision(None if why else min(free, default=1), why or "alone",
                         own_need=own_need, **figures)
     by_memory = by_memory and need_mib > 0
+    if not beside_checks and any(one.is_whole_check for one in held):
+        return Decision(None, "checks", held_t, own_need=own_need)
     if (not by_memory and len(held) >= at_once) or not free:
         return Decision(None, "held", held_t, own_need=own_need)
     if alone or any(one.alone for one in held):
@@ -2777,6 +2834,7 @@ def _decide_for(lock_path: Path, record: Mapping, own_mib: int | None, held: lis
                   pressure_max=limits.pressure_max, pressure=readings.pressure,
                   pressure_unread=limits.pressure_problem,
                   alone=record.get("alone") is True,
+                  beside_checks=not is_self_started(record),
                   disk_need_mib=limits.disk_need_mib, disk=readings.disk(record),
                   gate=None if first else _gate(lock_path, record, limits, held,
                                                 waited_out=waited_out),
@@ -2880,8 +2938,10 @@ def front(lock_path: Path, held: list[Held], limits: Limits, *,
     removed, and no place is taken."""
     by, window = line_order(lock_path, limits.between_checks_s)
     now_s = time.time()
-    first = min((one for one in tickets_here(lock_path)
-                 if not one.dead and not one.stale(now_s)), key=by, default=None)
+    live = [one for one in tickets_here(lock_path) if not one.dead and not one.stale(now_s)]
+    if _checks_hold_back(lock_path, live):
+        live = [one for one in live if not is_self_started(one)]
+    first = min(live, key=by, default=None)
     if first is None:
         return Front()
     if window is not None and window_holds(lock_path, first):
@@ -3107,6 +3167,8 @@ def _why_words(decision: Decision, *, at_once: int | None,
         place = f"check lock {free_k} of {at_once} is free"
     if decision.reason == "alone":
         return f"{place}; waiting: {alone_words(decision)}"
+    if decision.reason == "checks":
+        return f"{place}; waiting: {checks_words(decision)}"
     if decision.reason == "workers":
         return (f"{place}; waiting for test workers: {workers_words(decision)}; "
                 f"read every {LINE_POLL_S:g} s")
@@ -3195,6 +3257,14 @@ def workers_words(decision: Decision, *, whose: str = "yours") -> str:
     `whose`, in words: `16 of 16 in use, yours 8`."""
     return (f"{decision.workers_held} of {decision.workers_max} in use, "
             f"{whose} {decision.workers}")
+
+
+def checks_words(decision: Decision) -> str:
+    """Why a whole check Moxi started by itself waits, in words: the whole checks that
+    hold a place, each by its round and stage."""
+    names = ", ".join(one.name for one in decision.held if one.is_whole_check)
+    return (f"{names or 'another whole check'} holds a place, and a check Moxi started by "
+            "itself runs beside no other whole check on this machine; it keeps its turn")
 
 
 def alone_words(decision: Decision, *, whose: str = "this check") -> str:
@@ -3296,6 +3366,8 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int,
         words += f"; disk {disk_words(decision)}"
     elif decision is not None and decision.reason == "alone":
         words += f"; {alone_words(decision)}"
+    elif decision is not None and decision.reason == "checks":
+        words += f"; {checks_words(decision)}"
     elif decision is not None and decision.reason in ("floor", "load", "spacing"):
         words += f"; {gate_words(decision)}"
     elif decision is not None and decision.reason in ("own", "unknown"):
@@ -3733,7 +3805,7 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "last_start_file", "since_last_start", "window_file", "Window", "window_now", "disk_free_mib",
            "Limits", "Gate", "Held", "run_name", "Need", "StandIn", "STAND_IN", "own_need", "Decision",
            "PASSABLE", "WAITING_ON", "WAITING_SINCE", "held_expect_mib", "growth_mib", "disk_reader", "decide", "Front", "front",
-           "memory_words", "workers_words", "pressure_words", "alone_words", "disk_words", "gate_words", "window_words", "Taken",
+           "memory_words", "workers_words", "pressure_words", "alone_words", "checks_words", "disk_words", "gate_words", "window_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
            "changing", "above_all", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
