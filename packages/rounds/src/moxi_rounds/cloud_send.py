@@ -1285,13 +1285,14 @@ class Checked:
                 **({check_places.AGAIN: True}
                    if request.get(check_places.AGAIN) is True else {})})
 
+        written = None
         try:
             written = write.record(self.where, by=self.by, gates=[gate], event=event,
                                    wait_s=self.lock_wait_s, at=self.at, env=self.env)
-        except BaseException:
-            for one in branches:
-                counted.remove(one)
-            raise
+        finally:
+            if written is None:
+                for one in branches:
+                    counted.remove(one)
         asked = written.events[0]
         counted.rebook(branches, {"round": self.name, "stage": self.stage, "n": asked["n"]})
         self.say(f"sending the check in two parts, to {branches[0]} and {branches[1]}")

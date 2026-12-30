@@ -19,6 +19,7 @@ from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 from moxi_rounds import (checking, cloud_check, cloud_place, cloud_send, cloud_split, log,
                          settings)
 from moxi_rounds import state as states
+from moxi_rounds.errors import Refused, Unmet
 
 PY = sys.executable
 ORDINARY = ["check.requested", "check.sending", "check.sent"]
@@ -342,3 +343,22 @@ def test_after_a_pair_that_ended_unfinished_the_next_request_goes_whole(
                 if cloud_check.is_split(one)]
     assert cloud_split.after_a_cut_pair(state, "B1", {"n": newest["n"] + 1,
                                                       "commit": newest["commit"]})
+
+
+def test_a_split_request_that_can_t_be_recorded_gives_back_both_places(
+        waits, split_set, monkeypatch):  # noqa: F811 -- fixtures
+    split_set()
+    real, calls = cloud_send.write.record, []
+
+    def record(where, **options):
+        calls.append(1)
+        if len(calls) == 2:
+            raise Refused([Unmet("the build moved", "check it again")])
+        return real(where, **options)
+
+    monkeypatch.setattr(cloud_send.write, "record", record)
+    with pytest.raises(Refused, match="the build moved"):
+        waits.run()
+
+    assert events(waits.path, cloud_check.SPLIT_REQUESTED) == []
+    assert rows() == {} and waits.cloud.fires == []
