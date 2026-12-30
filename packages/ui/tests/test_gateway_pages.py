@@ -28,7 +28,8 @@ def test_each_page_and_script_is_shipped_in_the_ui_web_files():
 
 
 def test_the_pages_load_only_their_own_scripts_and_hold_no_inline_script_or_style():
-    for page, script in (("pair.html", b"/pair.js"), ("signin.html", b"/signin.js")):
+    for page, script in (("offline.html", b"/offline.js"), ("pair.html", b"/pair.js"),
+                         ("signin.html", b"/signin.js")):
         body = web_file(page)
         scripts = _SCRIPT.findall(body)
         assert len(scripts) == 1, page
@@ -43,7 +44,8 @@ def test_the_pages_are_titled_by_their_plain_name_have_no_heading_and_carry_the_
     first = next(iter(tokens["$themes"].values()))
     light_set, dark_set = first["light"], first["dark"]
     bg = tokens["bg"]["$extensions"]["moxi"]["sets"]
-    for page, title in (("pair.html", b"Pair this phone - Moxi"), ("signin.html", b"Sign in - Moxi")):
+    for page, title in (("offline.html", b"Offline - Moxi"), ("pair.html", b"Pair this phone - Moxi"),
+                        ("signin.html", b"Sign in - Moxi")):
         body = web_file(page)
         assert re.findall(rb"<title>(.*?)</title>", body) == [title], page
         assert b"<h1" not in body, page
