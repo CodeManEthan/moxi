@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The phone's gate pages no longer carry the error colour: each says a problem in heavy
+  words, and their shared sheet holds only the colours they draw.
 - The phone's offline page has the gate pages' top line with `Offline` in place of a
   heading, and the title `Offline - Moxi`. It says `Can't reach the computer.` or `The
   computer answered, but Moxi didn't.` in heavy words, then the sentence for that case,

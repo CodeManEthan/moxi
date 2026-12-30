@@ -11,8 +11,7 @@ import tokens from "../tokens.json" with { type: "json" };
 import { type Line, PAIR_PLACE } from "./gate-model.ts";
 import { HOME, KEY_STORAGE } from "./passkey.ts";
 
-type Colour = "bg" | "bg-raised" | "border-strong" | "text" | "text-dim" | "accent" | "on-accent"
-  | "error";
+type Colour = "bg" | "bg-raised" | "border-strong" | "text" | "text-dim" | "accent" | "on-accent";
 
 const THEMES: Record<string, { light: string; dark: string }> = tokens.$themes;
 
@@ -45,7 +44,6 @@ strong { font-weight: 600; }
 .dim + .dim { margin-top: 8px; }
 .say + .dim { margin-top: 22px; }
 .place { white-space: nowrap; }
-.problem { color: ${colour("error")}; }
 label { display: block; margin-top: 22px; }
 label > span { display: block; font-size: 13px; line-height: 18px; color: ${colour("text-dim")}; padding: 0 2px 6px; }
 input {

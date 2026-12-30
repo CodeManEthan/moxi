@@ -872,7 +872,7 @@ The phone's pairing, sign-in and offline pages load before it holds a session, s
 look is built into their own script. Each has a top line with `Moxi` and the page's plain
 name (`Pair this phone`, `Sign in`, `Offline`), the title `<name> - Moxi`, one column at most 400 px wide,
 and the accent only on the button the page is for; a problem is said in heavy words, not
-in a colour. Each carries a `theme-color` per scheme, the default theme's background; the
+in a colour, and their sheet holds no error colour. Each carries a `theme-color` per scheme, the default theme's background; the
 gateway's shell document carries the colour of the theme it is drawn in, one per scheme,
 or one when the mode is forced. The pages name the computer by the first label of a
 tailnet name (one ending in `.ts.net`) and by the whole host otherwise, show no text from
