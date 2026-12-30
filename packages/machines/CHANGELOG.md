@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Every warning and failure of `moxi doctor machines` opens with a plain sentence about
+  this computer, with the machines' names left in the detail, and gives its remedy as
+  words and, where there is one, the command apart from them: `moxi doctor turns`,
+  `moxi install machines` and `moxi config set turns start.order --add machines`. The
+  `ssh client` row's words say how to install the client on this system, or to point
+  each machine at one that is here. A check that raises and a skip that an install
+  doesn't mend give a sentence and no remedy. `moxi machines check` prints as it did.
+- The announcement gives the module's short line, `your machines and how to reach each
+  over ssh`, and the watch timer's title and purpose for the Services page; it announces
+  schema 6 for them. The timer's unit file is unchanged.
 - Keep the `start.order` warning and repair in `moxi doctor machines` when an older
   turns requires machines to be listed for its start line to appear.
 - `moxi doctor machines`' `start line` row no longer warns when `machines` is not on
