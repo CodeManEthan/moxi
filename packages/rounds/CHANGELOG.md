@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- With usage installed (the new `usage` extra), a build's commission saves its repo's
+  usual usage ranges as its guess, its landing closes its group with every agent run of
+  the round's log and of the launcher's queue jobs tied to it and saves what it used,
+  and its drop closes it as dropped; the notice timer's pass closes the builds landed in
+  the last 90 days once; `moxi rounds show` prints each open build's usual usage to a
+  person, never to a launched agent.
 - The sweep of leftover folders gets a timer of its own, `sweep`, every hour, which runs
   the new command `moxi-rounds-sweep`, so the sweep also runs where turns is not
   installed. It does nothing while `sweep.armed` or `sweep.at_start` is false, or within

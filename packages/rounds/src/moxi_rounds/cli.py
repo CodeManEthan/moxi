@@ -4649,7 +4649,8 @@ def _declare_show(verbs) -> None:
             "each open build's level and what the merge "
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
-            "ended, its numbers. Nothing is recorded. A project's rounds are listed "
+            "ended, its numbers; to a person, with no launch stamp, each open build's "
+            "usual usage too. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -4662,6 +4663,11 @@ def _show(args, out) -> int:
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    if not args.as_json and found.state is not None:
+        from . import build_usage
+
+        out.writelines(f"{line}\n" for line in build_usage.show_lines(
+            found.name, found.state.history))
     return codes.OK
 
 
