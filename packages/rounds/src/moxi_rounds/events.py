@@ -426,6 +426,19 @@ TYPES = _types(
     EventType("check.requested",
               ("stage", "commit", "merge_base", "branch", "again"),
               required=("stage", "commit", "merge_base", "branch")),
+    # A queue project's check in a cloud session was asked for in two parts, each run by
+    # a session of its own: what `check.requested` holds, its `branch` the one an ordinary
+    # request would take, to which nothing is pushed and which the outcome names; the
+    # record's `format` (1), the packages of the build's `pick`, the time by which both
+    # parts' results are waited for (`deadline`), and `parts`, two tables of `part`
+    # (`1/2`, `2/2`) and the `branch` that part's code and result are pushed to. Whoever
+    # asks whether a request stands reads it as one; the `check.ran` by the cloud or the
+    # `check.unfinished` for its `branch` answers it, with both parts in its `parts`. A
+    # reader that knows no such record keeps it in the history and takes it for no request.
+    EventType("check.split-requested",
+              ("stage", "commit", "merge_base", "branch", "again", "format", "pick",
+               "deadline", "parts"),
+              required=("stage", "commit", "merge_base", "branch", "format", "parts")),
     # A check's code is about to be pushed to its request's branch and a cloud session
     # started on it: the request's fields and the commit pushed (`push_commit`). Written
     # before the push, so a send that was cut is on record.
