@@ -83,10 +83,13 @@ GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     ("windows-latest", "group-2"): 1800,
 }
 
-#: The package that runs in its own jobs, one per system, each in the legs named here.
+#: The package that runs in its own jobs, one per system, each in the legs named here
+#: for its system. Windows runs a leg more: on its slow runners `rest` outgrew its job's
+#: two hours, while macOS's fits, on the scarcer runners.
 ROUNDS = "rounds"
 ROUNDS_JOBS = {"windows-latest": "rounds-windows", "macos-latest": "rounds-macos"}
-ROUNDS_LEGS = ("first", "second", "rest")
+ROUNDS_LEGS = {"windows-latest": ("first", "second", "third", "rest"),
+               "macos-latest": ("first", "second", "rest")}
 
 #: The packages `every-os` runs alone, with only the package and what it needs
 #: installed, on each of `SYSTEMS`.
@@ -189,11 +192,11 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
             if bound is not None:
                 row["bound"] = bound
             other.append(row)
-    legs = [{"leg": leg} for leg in ROUNDS_LEGS] if ROUNDS in chosen else []
     found: dict[str, list[dict[str, object]]] = {"browser": browser_rows(picked),
                                                   "other": other}
     for system, job in ROUNDS_JOBS.items():
-        found[_output_of(job)] = list(legs)
+        found[_output_of(job)] = ([{"leg": leg} for leg in ROUNDS_LEGS[system]]
+                                  if ROUNDS in chosen else [])
     found["every_os"] = [{"os": system, "part": part} for system in SYSTEMS
                          for part in EVERY_OS if part in chosen]
     found["browser_other"] = [{"package": package, "os": system, "engine": engine,
