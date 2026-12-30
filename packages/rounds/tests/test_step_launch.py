@@ -468,7 +468,10 @@ def test_check_due_reads_due_with_the_worktree_the_lead_and_the_tip_and_writes_n
 def test_check_due_names_its_reasons_in_their_order():
     assert step_launch.DUE_REASONS == (
         "build-ended", "check-passed-at-tip", "check-failed-at-tip", "check-not-ready",
-        "check-in-line", "check-step-owned", "check-waits-verdict")
+        "check-in-line", "check-on-lane", "check-in-cloud", "check-driven",
+        "check-step-owned", "check-waits-verdict")
+    assert step_launch.ELSEWHERE_REASONS == (
+        "check-in-line", "check-on-lane", "check-in-cloud", "check-driven")
 
 
 def test_check_due_reads_build_ended_for_a_stage_with_no_open_build(project_env, capsys):
@@ -584,6 +587,138 @@ def test_check_due_reads_owned_for_a_check_step_with_a_worker_record(checked_bui
 
     assert reason_of(found) == (False, "check-step-owned")
     assert found["detail"] == "the check step of B1 is held by checker-1"
+
+
+def _away(lock: Path, stage: str, *, alive: bool = True) -> Path:
+    """An away record of a check of `stage` placed on the lane `lane-1`, as a placed
+    ticket leaves it; its waiter this process, or one that is gone."""
+    away = check_line.line_dir(lock) / f"{'a' * 32}.away"
+    away.parent.mkdir(parents=True, exist_ok=True)
+    who = check_line.me() if alive else {"pid": check_line.me()["pid"], "created": 1.0}
+    away.write_text(json.dumps({**who, "round": ROUND, "stage": stage, "step": "check",
+                                "accepted_lane": "lane-1"}), encoding="utf-8")
+    return away
+
+
+def test_check_due_reads_on_lane_for_a_check_placed_on_a_lane_while_its_waiter_lives(
+        checked_build):
+    lock = checking.lock_file()
+    away = _away(lock, "B2")
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    away.unlink()
+    away = _away(lock, "B1")
+    found = api.check_due(ROUND, "B1")
+    assert reason_of(found) == (False, "check-on-lane")
+    assert found["detail"] == "a check of B1 was placed on the lane lane-1"
+
+    # The lane gave no result and its waiter ended: the check is due again.
+    away.unlink()
+    _away(lock, "B1", alive=False)
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+
+def _requested(path: Path, tip: str, *, at: str | None = None, branch: str = "cc-b1"
+               ) -> dict:
+    return log.append(path, "check.requested", {
+        "stage": "B1", "commit": tip, "merge_base": tip, "branch": branch}, by="coder",
+        at=at)
+
+
+def _sending(path: Path, tip: str, *, at: str | None = None, branch: str = "cc-b1"
+             ) -> dict:
+    return log.append(path, "check.sending", {
+        "stage": "B1", "commit": tip, "merge_base": tip, "branch": branch,
+        "push_commit": "c" * 40}, by="coder", at=at)
+
+
+def _sent(path: Path, tip: str, outcome: str, *, branch: str = "cc-b1") -> dict:
+    return log.append(path, "check.sent", {
+        "stage": "B1", "commit": tip, "merge_base": tip, "branch": branch,
+        "push_commit": "c" * 40, "outcome": outcome}, by="coder")
+
+
+def _cut(path: Path, tip: str, *, branch: str = "cc-b1") -> dict:
+    return log.append(path, "check.unfinished", {
+        "stage": "B1", "commit": tip, "merge_base": tip, "branch": branch,
+        "result_commit": None, "why": "no result came", "cause": "dead"}, by="coder")
+
+
+def _stamp_ago(seconds: float) -> str:
+    import time
+
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))
+
+
+def test_check_due_reads_in_cloud_for_a_request_asked_at_the_tip(checked_build):
+    path, _worktree, tip = checked_build
+    _requested(path, "0" * 40, branch="old")
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    _requested(path, tip)
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "check-in-cloud")
+    assert f"at its tip {tip[:12]} is asked in a cloud session" in found["detail"]
+    assert "waited for up to 4500 s" in found["detail"]
+
+
+@pytest.mark.parametrize("outcome", [None, "started", "unclear"])
+def test_check_due_reads_in_cloud_for_a_request_being_sent_or_sent_with_no_end(
+        checked_build, outcome):
+    path, _worktree, tip = checked_build
+    _requested(path, tip, at=_stamp_ago(9000))
+    _sending(path, tip)
+    if outcome is not None:
+        _sent(path, tip, outcome)
+
+    found = api.check_due(ROUND, "B1")
+
+    assert reason_of(found) == (False, "check-in-cloud")
+    how = "being sent" if outcome is None else "sent, with no recorded end"
+    assert f"is {how} in a cloud session" in found["detail"]
+
+
+def test_a_cloud_request_that_ends_with_no_result_leaves_the_check_due(checked_build):
+    path, _worktree, tip = checked_build
+    _requested(path, tip)
+    _sending(path, tip)
+    _sent(path, tip, "started")
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-in-cloud")
+
+    _cut(path, tip)
+
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+
+def test_a_cloud_request_is_waited_for_no_longer_than_the_projects_wait(checked_build):
+    path, _worktree, tip = checked_build
+    # The project sets no wait_s, so a session is waited for 4500 s.
+    _requested(path, tip, at=_stamp_ago(4600))
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    # A send that was refused started nothing; one that was not counts from its own time.
+    _sending(path, tip, at=_stamp_ago(4550))
+    _sent(path, tip, "refused")
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+    _sending(path, tip, at=_stamp_ago(300))
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-in-cloud")
+
+
+def test_check_due_reads_driven_while_another_check_holds_the_builds_lock(checked_build):
+    from moxi import files
+
+    from moxi_rounds import check_driver
+
+    with files.lock(check_driver.build_lock("proj-a", "a-round", "B2"), timeout_s=0):
+        assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+    with files.lock(check_driver.build_lock("proj-a", "a-round", "B1"), timeout_s=0):
+        found = api.check_due(ROUND, "B1")
+    assert reason_of(found) == (False, "check-driven")
+    assert found["detail"].startswith("another check of B1 holds its build's lock")
+
+    # The other check ended, however it ended: the lock is free and the check is due.
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
 
 
 def test_check_due_gives_the_first_reason_that_applies(checked_build, tmp_path):

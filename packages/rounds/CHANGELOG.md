@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `check_due` reads a whole check of the stage that already runs or waits elsewhere as
+  not due, each with its own reason: `check-on-lane` for one placed on a lane from the
+  machine's check line, `check-in-cloud` for a cloud request at the tip that is asked,
+  being sent or sent with no recorded end, for up to the project's `cloud_check.wait_s`,
+  and `check-driven` while another check of the build holds its build's lock. Once that
+  check ends with no result, the check reads as due again.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and
