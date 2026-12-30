@@ -1296,8 +1296,13 @@ def test_what_cant_read_the_pointer_names_it_and_no_rebuild(on, spoil, moment_pa
     said = {row.name: row for row in memory_doctor.rows() if row.name in ("index", "ingest")}
     assert str(pointer) in said["index"].detail and "can't be read" in said["ingest"].detail
     assert "no index yet" not in said["ingest"].detail
+    assert said["index"].problem == ("The file that names the index in use cannot be read, "
+                                     "so memory reads and builds nothing")
+    assert said["ingest"].problem == ("No session can be read into the index, as the index "
+                                      "cannot be read")
     for row in said.values():
-        assert row.fix is None and old_sessions.REINDEX_LINE not in row.detail
+        assert row.fix == row.fix_words == "Make the file the detail names readable again"
+        assert row.fix_command is None and old_sessions.REINDEX_LINE not in row.detail
 
 
 @pytest.mark.parametrize("step", ["_keep_left_out", "copy_unread", "rebuild_waiting"])
@@ -1417,13 +1422,33 @@ def test_the_doctor_names_no_rebuild_that_would_leave_the_index(cant_read, momen
 
     with cant_read():
         on = fixes()
-        assert {row.fix for row in on.values()} == {memory_doctor.REINDEX}
+        assert {(row.fix_words, row.fix_command) for row in on.values()} == {
+            ("Build the index again from the session files", memory_doctor.REINDEX)}
+        assert on["index"].problem == ("The index cannot be read, so past sessions cannot be "
+                                       "searched")
         assert "ld sessions" not in on["index"].detail
         turn_switch(on=False)
         off = fixes()
-    wanted = {damaged_now: memory_doctor.REINDEX,
-              written_by_a_newer_memory: old_sessions.UPDATE_LINE}.get(cant_read)
-    assert {row.fix for row in off.values()} == {wanted}
+    if cant_read is damaged_now:
+        # Run alone, the rebuild loses what the index held of old sessions: words alone.
+        problem = "The index cannot be read, so past sessions cannot be searched"
+        words = ("Build it again with moxi memory reindex, which loses what it held from "
+                 "before memory was set up, as old sessions are off. Run moxi memory "
+                 "old-sessions enable first to read again what still has a file")
+        command = None
+    elif cant_read is written_by_a_newer_memory:
+        problem = "The index was written by a newer memory, so this memory cannot search it"
+        words, command = "Update memory", old_sessions.UPDATE_LINE
+    else:
+        problem = "The index cannot be read just now, so past sessions cannot be searched"
+        words = ("Try again once it can be read. If it never can, turn old sessions on and "
+                 "build it again, which loses each session whose file is gone: moxi memory "
+                 "old-sessions enable, then moxi memory reindex")
+        command = None
+    assert off["index"].problem == problem
+    assert {(row.fix_words, row.fix_command) for row in off.values()} == {(words, command)}
+    assert off["ingest"].problem == ("No session can be read into the index, as the index "
+                                     "cannot be read")
     assert off["index"].state == "fail" and old_sessions.ENABLE_LINE in off["index"].detail
 
 

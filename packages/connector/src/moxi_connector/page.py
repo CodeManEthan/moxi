@@ -223,8 +223,8 @@ def page(under: Under):
         left = under.miss(pid)
         burned = oauth.codes.miss()
         await oauth.event("code-miss", client=found.request.client_id, tries=left)
-        if burned:
-            await oauth.event("code-burned", misses=BURN_AFTER)
+        if burned is not None:
+            await oauth.event("code-burned", misses=BURN_AFTER, dropped=burned)
         if left <= 0:
             await send_refusal(send, 400, DROPPED)
             return

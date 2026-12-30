@@ -1163,6 +1163,36 @@ def test_a_watcher_hears_the_person_s_turns_and_moxi_s(start, fake):
                for e in heard)
 
 
+def test_a_turn_typed_after_the_clear_before_the_client_loads_the_session_is_heard(
+        start, fake):
+    """A list asked before `/clear` and answered after it shows the new session idle, and
+    the host follows it; the person types before the client's load of it is answered, so
+    Grok tells this client none of the turn's notices. The lists end it."""
+    running = start()
+    shown_session(running)
+    way = running.host.way
+    heard: list = []
+    found, watch = _watching(heard)
+    try:
+        fake.control.case(load_waits=True)
+        [cleared] = fake.control.ask(control="clear")
+        way._events.put(("refresh", 0, None))
+        until(lambda: way.current == cleared, what="the cleared session followed")
+        fake.control.type("after the clear")
+        until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn")
+        fake.control.ask(control="let_load_in")
+        shown_session(running)
+        idle(running)
+    finally:
+        watch.close()
+        found.close()
+    turns = [(_kind(e), e.session_id) for e in heard
+             if _kind(e) in ("TurnStarted", "TurnEnded")]
+    assert turns == [("TurnStarted", cleared), ("TurnEnded", cleared)]
+    [ended] = [e for e in heard if _kind(e) == "TurnEnded"]
+    assert (ended.outcome, ended.stop_reason) == ("answer", None)
+
+
 def _watching(heard: list):
     found = until(lambda: turns_client.find(harness_pid=os.getpid()), what="the endpoint")
     watch = found.watch()

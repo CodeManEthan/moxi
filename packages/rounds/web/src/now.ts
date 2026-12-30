@@ -1,6 +1,8 @@
-// Right now, drawn: the three lists at the top of the Rounds page (what waits on the
-// operator, what is stuck, what is running), then the sentence on the builds waiting
-// their turn. The page hands in what a click does; the words come from now-model.ts.
+// Right now, drawn: the three lists at the top of the Rounds page, under its header
+// (what waits on the operator, what is stuck, what is running), then the sentence on the
+// builds waiting their turn. Each card waiting on the operator has an amber diamond
+// before its words. `Go through in order` beside that list's heading is the page's
+// primary button. The page hands in what a click does; the words come from now-model.ts.
 
 import { css, html, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -9,8 +11,8 @@ import type { Board, Doing, Job } from "./feed.ts";
 import { itemsOf, type Lengths, type Motion, slugOf, WALK_BUTTON } from "./model.ts";
 import {
   ALSO_JOB, type Ask, askButton, asksOf, ASKS_HEAD, holderWords, holdsLine, NO_ASKS, NO_RUNNING, NO_STUCK,
-  NOBODY_ON_IT, RUNNING_HEAD, RUNNING_MEANS, RUNNING_WIDE, runningOf, SHOWN, STILL_READING, STUCK_HEAD,
-  stuckOf, stuckSentence, stepWords, SUBTITLE, turnsOf, turnWords, buildName,
+  NOBODY_ON_IT, nowCounts, type NowCounts, RUNNING_HEAD, RUNNING_MEANS, RUNNING_WIDE, runningOf, SHOWN, STILL_READING,
+  STUCK_HEAD, stuckOf, stuckSentence, stepWords, turnsOf, turnWords, buildName,
 } from "./now-model.ts";
 
 /** What the page gives the lists: what a click does, and what it knows of sessions. */
@@ -41,7 +43,6 @@ export interface NowHands {
 }
 
 export const NOW_STYLES = css`
-  .nowsub { margin: -4px 0 18px; }
   .now { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.3fr); gap: 28px;
          align-items: start; margin-bottom: 24px; }
   .now.wide { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -54,7 +55,7 @@ export const NOW_STYLES = css`
   .nowhead .n { font-size: 26px; font-weight: 600; line-height: 1; }
   .nowhead .words { font-size: 16px; font-weight: 600; }
   .nowhead .walk { margin-left: auto; }
-  .nowcard { display: flex; align-items: flex-start; gap: 10px; border-radius: 8px; padding: 10px 14px;
+  .nowcard { display: flex; align-items: flex-start; gap: 10px; border-radius: var(--moxi-radius-lg); padding: 10px 14px;
              margin-bottom: 8px; border: 1px solid var(--moxi-border); background: var(--moxi-bg-raised); }
   .nowcard.ask { background: var(--moxi-state-yours-soft); border-color: var(--moxi-state-yours); }
   .nowcard.stuck { border: 2px solid var(--moxi-state-failed); }
@@ -62,7 +63,9 @@ export const NOW_STYLES = css`
   .nowcard .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 3px; }
   .nowcard .btn { flex: none; }
   .asktext { font-weight: 600; }
-  .runbox { border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
+  /* The amber diamond before an ask's words, level with their first line. */
+  .nowcard > .diamond { flex: none; margin-top: 4px; }
+  .runbox { border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised);
             padding: 4px 14px; }
   .nowrow { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; break-inside: avoid;
             border-bottom: 1px solid var(--moxi-border); }
@@ -122,11 +125,12 @@ function head(n: number | null, words: string, title: string | null = null,
 export const askKey = (ask: Pick<Ask, "kind" | "holder" | "id">): string => `ask:${ask.kind}:${ask.holder}:${ask.id}`;
 export const doingKey = (one: Pick<Doing, "round" | "stage">): string => `doing:${one.round}:${one.stage ?? ""}`;
 
-function asksView(board: Board, hands: NowHands): TemplateResult {
+function asksView(board: Board, counts: NowCounts, hands: NowHands): TemplateResult {
   const asks = asksOf(board);
-  const count = asks.length === 0 && hands.reading ? null : asks.length;
+  const count = counts.asks;
   const walk = !hands.phone && itemsOf(board).length >= 2
-    ? html`<button type="button" class="walk" @click=${() => hands.onWalk()}>${WALK_BUTTON}</button>` : nothing;
+    ? html`<button type="button" class="walk moxi-button moxi-primary" @click=${() => hands.onWalk()}>${WALK_BUTTON}</button>`
+    : nothing;
   return html`<section class="nowlist nowasks" aria-label=${ASKS_HEAD}>
     ${head(count, ASKS_HEAD, null, walk)}
     ${count === 0 ? html`<p class="dim nowempty">${NO_ASKS}</p>` : nothing}
@@ -135,10 +139,11 @@ function asksView(board: Board, hands: NowHands): TemplateResult {
       const holds = holdsLine(ask.holds);
       const open = hands.openCard?.key === key;
       return html`<div class="nowcard ask" data-now=${key} ?data-open=${open}>
+        <moxi-ui-mark plain state="yours" class="diamond"></moxi-ui-mark>
         <div class="grow"><span class="asktext">${ask.text}</span>
           <span class="dim">${holderWords(ask.holder)}</span>
           ${holds ? html`<span>${holds}</span>` : nothing}</div>
-        ${hands.phone ? nothing : html`<button type="button" class="btn" aria-expanded=${open ? "true" : "false"}
+        ${hands.phone ? nothing : html`<button type="button" class="btn moxi-button" aria-expanded=${open ? "true" : "false"}
           @click=${() => hands.onAsk(ask, key)}>${askButton(ask.kind)}</button>`}
       </div>`;
     })}
@@ -159,10 +164,10 @@ function nameView(board: Board, one: Doing, hands: NowHands): TemplateResult {
 const roundView = (round: string, hands: NowHands): TemplateResult =>
   html`<button type="button" class="link dim" data-now-round=${round} @click=${() => hands.onRound(round)}>${slugOf(round)}</button>`;
 
-function stuckView(board: Board, hands: NowHands): TemplateResult {
+function stuckView(board: Board, counts: NowCounts, hands: NowHands): TemplateResult {
   const stuck = board.doing === null ? null : stuckOf(board.doing);
   return html`<section class="nowlist nowstuck" aria-label=${STUCK_HEAD}>
-    ${head(stuck === null ? null : stuck.length, STUCK_HEAD)}
+    ${head(counts.stuck, STUCK_HEAD)}
     ${stuck !== null && stuck.length === 0 ? html`<p class="dim nowempty">${NO_STUCK}</p>` : nothing}
     ${stuck === null ? nothing : shown("stuck", stuck, hands).map((one) => {
       const key = doingKey(one);
@@ -176,7 +181,7 @@ function stuckView(board: Board, hands: NowHands): TemplateResult {
             @click=${() => hands.onJob(job, key)}>${ALSO_JOB}</button>`
                 : nothing}
           <span>${roundView(one.round, hands)}</span></div>
-        <button type="button" class="btn" aria-expanded=${control === "open" ? "true" : "false"}
+        <button type="button" class="btn moxi-button" aria-expanded=${control === "open" ? "true" : "false"}
           @click=${() => hands.onStuck(one, key)}>Open</button>
       </div>`;
     })}
@@ -184,10 +189,10 @@ function stuckView(board: Board, hands: NowHands): TemplateResult {
   </section>`;
 }
 
-function runningView(board: Board, hands: NowHands): TemplateResult {
+function runningView(board: Board, counts: NowCounts, hands: NowHands): TemplateResult {
   const running = board.doing === null ? null : runningOf(board.doing);
   return html`<section class="nowlist running" aria-label=${RUNNING_HEAD}>
-    ${head(running === null ? null : running.length, RUNNING_HEAD, RUNNING_MEANS)}
+    ${head(counts.running, RUNNING_HEAD, RUNNING_MEANS)}
     ${running !== null && running.length === 0 ? html`<p class="dim nowempty">${NO_RUNNING}</p>` : nothing}
     ${running === null || running.length === 0 ? nothing : html`<div class="runbox" ${ref(watchColumns)}>${running.map((one) => {
       const motion = hands.motionOf(one);
@@ -216,15 +221,15 @@ function turnsView(board: Board, hands: NowHands): TemplateResult | typeof nothi
   </div>`;
 }
 
-/** Right now: the subtitle, the three lists, then the sentence on the builds waiting their
- * turn. With more than twelve running, the running list stands under the other two, over
+/** Right now: the three lists, then the sentence on the builds waiting their turn. Each
+ * list's heading has its number from `nowCounts`, as the page's summary line does. With more than twelve running, the running list stands under the other two, over
  * the whole width, in columns; it is never folded. */
 export function nowView(board: Board, hands: NowHands): TemplateResult {
   const running = board.doing === null ? 0 : runningOf(board.doing).length;
   const layout = hands.phone ? "phone" : running > RUNNING_WIDE ? "wide" : "";
-  return html`<p class="dim nowsub">${SUBTITLE}</p>
-    <div class="now ${layout}" data-now-lists>
-      ${asksView(board, hands)}${stuckView(board, hands)}${runningView(board, hands)}
+  const counts = nowCounts(board, hands.reading);
+  return html`<div class="now ${layout}" data-now-lists>
+      ${asksView(board, counts, hands)}${stuckView(board, counts, hands)}${runningView(board, counts, hands)}
     </div>
     ${turnsView(board, hands)}`;
 }

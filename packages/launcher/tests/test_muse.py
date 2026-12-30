@@ -521,7 +521,11 @@ def test_the_doctor_says_who_pays_while_the_setting_is_on_or_a_key_is_set():
     assert doctor.own_key_row({}) is None
     off = doctor.own_key_row(KEYED)
     assert (off.name, off.state) == ("muse.api-key", "warn")
-    assert "signed in to an account" in off.detail and own_key.SETTING in off.fix
+    assert "signed in to an account" in off.detail
+    assert off.problem == ("A Meta API key is set here, but Muse launches don't get it and "
+                           "use the signed-in account")
+    assert off.fix_words == "Only if Muse runs should bill the key, turn that on"
+    assert off.fix_command == f"moxi config set launcher {own_key.SETTING} true"
     use_key()
     with_key, without = doctor.own_key_row(KEYED), doctor.own_key_row({})
     assert with_key.state == without.state == "ok"

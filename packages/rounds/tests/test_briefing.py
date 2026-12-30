@@ -29,7 +29,7 @@ def built(git_repo, tmp_path, capsys):
                      str(tmp_path / "notes")]) == 0
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix", lead="planner")
-    assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
+    assert main(["commission", "--finished-line", "quiet", ROUND, "--repo", "proj-a", "--branch", "work",
                  "--builder", "coder", "--kind", "work"]) == 0
     capsys.readouterr()
     return tmp_path / "notes" / "rounds" / "a-fix"
@@ -451,7 +451,7 @@ def test_a_stage_that_declared_slices_takes_a_check_brief_only(git_repo, tmp_pat
                      str(tmp_path / "notes")]) == 0
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix")
-    assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
+    assert main(["commission", "--finished-line", "quiet", ROUND, "--repo", "proj-a", "--branch", "work",
                  "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
                  "--minutes", "30"]) == 0
 

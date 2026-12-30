@@ -6,13 +6,16 @@ read from the record tunnel keeps of what it applied. Interface 2 adds `NotReady
 `upstream` and `retired` tunnel honours.
 """
 
-ANNOUNCES = 1
+#: Schema 6: the daemon carries the words a person reads about it (`title`, `purpose`
+#: and `needed_by` in `DAEMONS`). Tunnel uses no key that schemas 2 to 5 brought.
+ANNOUNCES = 6
 INTERFACES = frozenset({1, 2})
 API = "moxi_tunnel.api"
 #: `moxi tunnel`: status, add, remove and repair.
 CLI = "moxi_tunnel.cli:main"
 SUMMARY = ("An address something off the box can reach, for a loopback service: Tailscale "
            "Serve, Tailscale Funnel or a Cloudflare named tunnel.")
+SHORT_SUMMARY = "an address off the machine for a local service"
 OPTIONAL = {}
 GATED = {}
 INTERNAL_ENV = {}
@@ -27,7 +30,13 @@ SEGMENT = None
 #: exactly while a Cloudflare target is recorded. Tailscale needs no daemon of Moxi's.
 DAEMONS = {"cloudflared": {"command": "moxi-tunnel-cloudflared",
                            "doc": "the Cloudflare named tunnel",
-                           "switch": "cloudflare.enabled"}}
+                           "switch": "cloudflare.enabled",
+                           "title": "Cloudflare tunnel daemon",
+                           "purpose": "Runs cloudflared on tunnel's own file, so Cloudflare "
+                                      "can reach the local services that have a Cloudflare "
+                                      "address.",
+                           "needed_by": "The Cloudflare addresses stop answering until it "
+                                        "runs again."}}
 #: The daemon's health: `GET /ready` on cloudflared's metrics port.
 HEALTH = {"cloudflared": "moxi_tunnel.cloudflare:health"}
 #: Run first by `moxi uninstall tunnel`: removes every address tunnel applied, or stops the

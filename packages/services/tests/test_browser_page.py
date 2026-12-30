@@ -325,15 +325,22 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
     expect(panel.locator('header [data-line="count"]')).to_have_text(f"{len(listed)} services")
     expect(panel.locator("header").get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
 
-    # Every fail by name, then failed last runs oldest first, then rows it can't tell.
+    # Every fail, the one that went down first first; then failed last runs oldest first;
+    # then rows it can't tell. A missing time goes after the times; ties go by the name the
+    # page shows (title, else name), case aside as the page's localeCompare has it, then id.
+    def moment(at: str | None) -> tuple:
+        return (1, 0.0) if not at else (0, datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+
     def rank(r: dict) -> tuple | None:
         cause, state = r["verdict"]["cause"], r["verdict"]["state"]
+        shown = r["title"] or r["name"]
+        tie = (shown.casefold(), shown, r["id"])
         if state == "fail":
-            return (0, "", r["name"])
+            return (0, moment(r.get("ended")), *tie)
         if cause == "last-run":
-            return (1, r["last_run"]["at"] or "~", r["name"])
+            return (1, moment((r.get("last_run") or {}).get("at")), *tie)
         if cause == "unknown":
-            return (2, "", r["name"])
+            return (2, (0, 0.0), *tie)
         return None
     want = [r["id"] for r in sorted((r for r in listed if rank(r) is not None), key=rank)]
     assert {"services/queue-worker", "services/sync-down", "services/dep-audit"} <= set(want), want

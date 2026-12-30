@@ -17,7 +17,8 @@ AFTER = "2026-12-01T12:00:00.000000Z"
 
 def add(job_id: str, *, state: str = "waiting", step: bool = False,
         ended_at: str | None = None, stage: str = "B3", round_name: str = "moxi/example",
-        level: str | None = None) -> None:
+        level: str | None = None, brief: str = "Build it.", runs: list | None = None,
+        request_id: str | None = None, command: bool = False) -> None:
     conn = store.connect()
     try:
         settings = ({"round_step": {"round": round_name, "stage": stage,
@@ -25,11 +26,17 @@ def add(job_id: str, *, state: str = "waiting", step: bool = False,
                     if step else {})
         if level is not None:
             settings[levels_read.LEVEL] = level
+        if command:
+            settings["argv"] = ["echo", "hi"]
         job = queue_store.add(
-            conn, job_id=job_id, by="queue", work="build", harness="codex",
-            chain=job_id, notify="lead", cwd=f"/work/{job_id}", brief="Build it.",
+            conn, job_id=job_id, by="queue", work="build",
+            harness="command" if command else "codex",
+            chain=job_id, notify="lead", cwd=f"/work/{job_id}", brief=brief,
             settings=settings, at=BEFORE,
         )
+        if runs is not None:
+            changes = {"request_id": request_id} if request_id else {}
+            queue_store.update(conn, job.seq, runs=runs, **changes)
         if state != "waiting":
             queue_store.update(conn, job.seq, state=state, at=ended_at or AFTER)
     finally:
@@ -50,23 +57,27 @@ def test_stage_jobs_gives_plain_rows_for_open_held_and_recently_ended_jobs():
         {"job_id": "waiting", "state": "waiting", "work_dir": "/work/waiting",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
          "level": None,
-         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None,
+         "run_ids": [], "brief_round": None, "brief_stage": None},
         {"job_id": "held", "state": "held", "work_dir": "/work/held", "round": None,
          "stage": None, "step": None, "ended_at": None, "level": None,
-         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None,
+         "run_ids": [], "brief_round": None, "brief_stage": None},
         {"job_id": "running", "state": "running", "work_dir": "/work/running",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
          "level": None,
-         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None,
+         "run_ids": [], "brief_round": None, "brief_stage": None},
         {"job_id": "recent", "state": "failed", "work_dir": "/work/recent",
          "round": "moxi/example", "stage": "B3", "step": "build",
          "ended_at": AFTER, "level": None,
-         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None,
+         "run_ids": [], "brief_round": None, "brief_stage": None},
     )
     assert all(type(row) is dict for row in rows)
     assert all(value is None or isinstance(value, str)
                for row in rows for key, value in row.items()
-               if key not in ("requeues", "requeued"))
+               if key not in ("requeues", "requeued", "run_ids"))
     assert all(type(row["requeues"]) is int for row in rows)
     assert all(row["requeued"] is False for row in rows)
 
@@ -188,3 +199,65 @@ def test_a_read_from_inside_rounds_own_read_block_reads_rounds_again_safely():
     add("own")
     with rounds_api.reading():
         assert levels_by_id() == {"tied": None, "own": None}
+
+
+LINE_ROUND = "proj/example"
+ROUND_LINE = (f"Brief for round {LINE_ROUND}, stage B3, role check; lead lead-a; "
+              "round folder /home/you/notes/proj/example.\nCheck it.\n")
+
+
+def test_each_job_gives_its_agent_run_ids_oldest_first():
+    add("two", runs=[{"n": 1, "request_id": "r1"}, {"n": 2, "request_id": "r2"}])
+    add("unrecorded", runs=[{"n": 1}], request_id="r3")
+    add("none")
+    add("command", command=True, runs=[{"n": 1, "request_id": "r4"}])
+    rows = {row["job_id"]: row["run_ids"] for row in api.stage_jobs(SINCE)}
+    assert rows == {"two": ["r1", "r2"], "unrecorded": ["r3"], "none": [], "command": []}
+
+
+def test_a_run_that_ended_at_its_launch_before_its_harness_started_is_no_agent_run():
+    never = {queue_store.NEVER_STARTED: True}
+    add("then-ran", state="done", ended_at=AFTER, request_id="r2",
+        runs=[{"n": 1, "request_id": "r1", **never},
+              {"n": 2, "request_id": "r2", "end": {"outcome": "done"}}])
+    add("never", state="failed", ended_at=AFTER, request_id="r3",
+        runs=[{"n": 1, "request_id": "r3", **never}])
+    add("unrecorded", state="failed", ended_at=AFTER, request_id="r4",
+        runs=[{"n": 1, **never}])
+    rows = {row["job_id"]: row["run_ids"] for row in api.stage_jobs(SINCE)}
+    assert rows == {"then-ran": ["r2"], "never": [], "unrecorded": []}
+
+
+def test_a_run_whose_session_started_is_an_agent_run_with_no_usage_record():
+    # A launch that failed once its harness had started, a run settled with no usage
+    # record, and a row written before the mark existed are each kept.
+    add("failed-at-once", state="failed", ended_at=AFTER, request_id="r1",
+        runs=[{"n": 1, "request_id": "r1"}])
+    add("no-record", state="done", ended_at=AFTER, request_id="r2",
+        runs=[{"n": 1, "request_id": "r2", "end": {"outcome": "done"}}])
+    add("running", state="running", request_id="r3", runs=[{"n": 1, "request_id": "r3"}])
+    rows = {row["job_id"]: row["run_ids"] for row in api.stage_jobs(SINCE)}
+    assert rows == {"failed-at-once": ["r1"], "no-record": ["r2"], "running": ["r3"]}
+
+
+def test_a_job_tied_by_rounds_brief_line_alone_is_read_with_its_round_and_stage():
+    add("lined", brief=ROUND_LINE, state="done", ended_at=AFTER,
+        runs=[{"n": 1, "request_id": "r1"}])
+    add("stepped", step=True, brief=ROUND_LINE)
+    add("plain")
+    rows = {row["job_id"]: row for row in api.stage_jobs(SINCE)}
+    lined = rows["lined"]
+    assert (lined["round"], lined["stage"], lined["step"]) == (None, None, None)
+    assert (lined["brief_round"], lined["brief_stage"]) == ("proj/example", "B3")
+    assert lined["run_ids"] == ["r1"]
+    assert (rows["stepped"]["round"], rows["stepped"]["brief_round"]) == (
+        "moxi/example", None)
+    assert (rows["plain"]["brief_round"], rows["plain"]["brief_stage"]) == (None, None)
+
+
+def test_the_launcher_offers_run_ids_and_the_brief_line_on_interface_19():
+    from moxi import modules
+    from moxi_launcher import module
+
+    assert 19 in module.INTERFACES
+    assert modules.load("launcher", interface=19).api is api

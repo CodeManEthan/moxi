@@ -187,11 +187,27 @@ def test_a_hand_edited_archive_of_home_holds_the_kind(tmp_path):
     code, out, err = moxi_cmd("directories", "backup", "media")
     assert code == 3, out + err
     found = rows()
-    assert found["media: held"].state == "fail"
+    held = found["media: held"]
+    assert held.state == "fail"
+    assert len(media.hold) > 1
+    assert (held.problem, held.fix_words, held.fix_command) == (
+        "This directory kind is not used, because the detail names settings that cannot "
+        "stand as they are",
+        "Change each of those settings with moxi config set directories, or in the kinds "
+        f"file at {kinds.path()}", None)
+    assert "clash" not in held.problem + held.fix_words
     assert "media: root" not in found and "media: archives" not in found
     session = home() / "code" / "alpha"
     assert listener.start(listener_event(session)) is None
     assert lookup.kind_dirs(str(session))["media"].rule == "blocked"
+    write_kinds('[media]\narchives = ["~/media/old"]\n')
+    assert len(kinds.get("media").hold) == 1
+    held = rows()["media: held"]
+    assert (held.problem, held.fix_words, held.fix_command) == (
+        "This directory kind is not used, because the detail names a setting that cannot "
+        "stand as it is",
+        "Change that setting with moxi config set directories, or in the kinds file at "
+        f"{kinds.path()}", None)
 
 
 # --- lookup ---------------------------------------------------------------------------
@@ -557,7 +573,20 @@ def test_doctor_and_the_start_line_name_archives_without_backing_them_up(tmp_pat
         warned = rows()["media: archives"]
         offline = listener.start(listener_event(project))
     assert warned.state == "warn" and "offline" in warned.detail
+    assert (warned.problem, warned.fix_words, warned.fix_command) == (
+        "An archive folder of this kind did not answer, so it was not read",
+        "Mount the folder, or remove it from kinds.media.archives", None)
     assert "offline" in offline and "does not exist" in offline
+    second = tmp_path / "second vault"
+    second.mkdir()
+    set_row("media.archives", listed(str(vault), str(second)))
+    with held_tests(stand_in=answers(ok=False, reason="does not exist")):
+        warned = rows()["media: archives"]
+    assert warned.detail.count("is offline") == 2
+    assert (warned.problem, warned.fix_words, warned.fix_command) == (
+        "Some archive folders of this kind did not answer, so they were not read",
+        "Mount each folder, or remove each one you no longer use from kinds.media.archives",
+        None)
 
 
 def test_show_names_an_archive_that_answered(tmp_path):

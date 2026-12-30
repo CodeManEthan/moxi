@@ -1,5 +1,6 @@
 """Open requests on the Sessions list, running column and picker."""
 
+import json
 import re
 import time
 from datetime import datetime
@@ -27,6 +28,7 @@ pytestmark = [
     pytest.mark.skipif(not all(has(name) for name in ("launcher", "turns")), reason="needs launcher and turns"),
 ]
 
+settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
 _LONG = "p" * 80
 _PHONE = {"width": 390, "height": 844}
 _COMMAND = 'echo "<img src=x>"\n' + "x" * 7950 + "\nprintf done"
@@ -104,6 +106,60 @@ class WindowRequests(Requests):
 
     def publish_sessions(self):
         self.page.evaluate("value => window.sendTurnsSessions({listed: true, sessions: value})", self.live)
+
+
+#: Gives each topic of `values` its value as the first event of every push stream that asks
+#: for it. The stand-ins drop these topics from the shell's stream, and the kit's page root
+#: counts a subscription as a read out until its first value comes.
+_FIRST_VALUES = r"""(values) => {
+  const fetched = window.fetch.bind(window);
+  const encoder = new TextEncoder();
+  window.fetch = async (input, init) => {
+    const answer = await fetched(input, init);
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (url.pathname !== "/m/ui/api/push" || answer.body === null) return answer;
+    const asked = (url.searchParams.get("topics") ?? "").split(",");
+    const body = answer.body.pipeThrough(new TransformStream({
+      start(out) {
+        for (const topic of asked) {
+          if (Object.hasOwn(values, topic)) {
+            out.enqueue(encoder.encode(`event: ${topic}\ndata: ${JSON.stringify(values[topic])}\n\n`));
+          }
+        }
+      },
+    }));
+    return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
+  };
+}"""
+
+
+class _Kept:
+    """A route in place of Playwright's, keeping the JSON a stand-in answers with."""
+
+    def __init__(self):
+        self.value = None
+
+    def fulfill(self, **answer):
+        self.value = answer["json"] if "json" in answer else json.loads(answer["body"])
+
+
+def _answer_of(stub_route):
+    kept = _Kept()
+    stub_route(kept)
+    return kept.value
+
+
+def first_values(stubs):
+    """The init script that gives the topics `stubs` drop their first value: what the
+    stand-ins' routes answer, so the page draws what it drew from its reads."""
+    values = {
+        "comms.roster": _answer_of(stubs._roster),
+        "launcher.running": _answer_of(stubs._running),
+        "turns.chat": [],
+        "turns.interactions": _answer_of(stubs._interactions),
+        "turns.sessions": _answer_of(stubs._live),
+    }
+    return f"({_FIRST_VALUES})({json.dumps(values)})"
 
 
 def running(page):
@@ -440,7 +496,8 @@ def test_a_missing_interactions_read_leaves_the_count(full_shell, ui_contexts, u
 
 @pytest.fixture
 def ui_contexts(ui_contexts, request):
-    """Also seed the fresh contexts that take the render test's screenshots."""
+    """Also seed the fresh contexts that take the render test's screenshots, with a first
+    value for each topic their stand-ins drop."""
     ask_case = getattr(request.node, "callspec", None)
     ask_case = None if ask_case is None else ask_case.params.get("ask_case")
     if ask_case is None:
@@ -454,11 +511,12 @@ def ui_contexts(ui_contexts, request):
             stubs = WindowRequests(context.pages[0], window_request("p1", "Inspect the release", at, command=command))
             if ask_case == "window-no-launch":
                 stubs.sessions = [one for one in stubs.sessions if one["session_id"] != sid(2)]
-            return context
-        asks = [request_for("p1", _LONG if ask_case == "long" else "Verify the release", at)]
-        if ask_case == "several":
-            asks += [request_for("p2", "Publish the notes", at + 3)]
-        Requests(context.pages[0], asks)
+        else:
+            asks = [request_for("p1", _LONG if ask_case == "long" else "Verify the release", at)]
+            if ask_case == "several":
+                asks += [request_for("p2", "Publish the notes", at + 3)]
+            stubs = Requests(context.pages[0], asks)
+        context.pages[0].add_init_script(first_values(stubs))
         return context
 
     return seeded
@@ -497,3 +555,15 @@ def test_window_requests_fit_the_list_and_session_page(full_shell, ui_contexts, 
     expect(card.get_by_text(f"Answer it in its window{place}", exact=True)).to_be_visible()
     ui_render(page, module="sessions", route=f"claude/{sid(2)}#{ask_case}", fixed_text=True)
     ui_width_check(page, width=_PHONE["width"])
+
+
+@pytest.mark.parametrize("ask_case", ["one", "several", "long", "window", "window-no-launch"])
+def test_the_shot_pages_settle_well_before_a_first_value_would_time_out(full_shell, ui_contexts, ask_case):
+    # The kit gives a subscription 5,000 ms to bring its first value before the page root
+    # lets it go; each topic a stand-in drops has its first value at once.
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    page.goto("/m/sessions/")
+    expect(running(page).first).to_be_visible()
+    settled(page, wait_ms=2_500)
+    open_session(page, sid(2))
+    settled(page, wait_ms=2_500)

@@ -437,7 +437,23 @@ runs; `moxi-dev check` sets them for each suite, and a contributor may set them 
   collected order, from the kth on: the n parts of one collection hold each of its tests
   once, and every xdist worker keeps the same ones. A part left with no test ends the
   run with pytest's exit code 5. CI's browser jobs run a package's browser tests split
-  so; `MOXI_TEST_SHARD`, the pre-check's split by node-id hash, is another variable.
+  so, and `moxi-dev check --part K/2` runs every session so; `MOXI_TEST_SHARD`, the
+  pre-check's split by node-id hash, is another variable. A run under a part says what
+  it collected in its durations file's `part` entry (Durations): `part`, `collected`
+  (the tests before the cut, what the rest of the selection left), `digest`
+  (`collection_digest`: the SHA-256 of the UTF-8 JSON array of their ids in collected
+  order, the same in every part of one collection), `selected` (the tests the part
+  kept), `omitted` (for each tier `MOXI_TEST_LEAVE_OUT` names, the collected tests that
+  carry it), `ran` (the tests whose run ended, a teardown reported, each counted once,
+  so a rerun counts once and an ordinary skip counts) and `agree`. The entry is written
+  as soon as the cut is made, with `ran` null, so a run ended at its bound still says
+  what it collected; the run's end writes it whole. A write at the cut that the system
+  refuses passes in silence (xdist's workers replace the same file at once, which
+  Windows can refuse): another worker's says the same, and the end writes the entry
+  whole. Under xdist each worker makes the
+  same cut of the same collection and hands its entry to the controller, which counts
+  each ended test once and writes `agree` false when two workers' entries differ. A part
+  left with no test still writes its entry, which proves the empty half to the check.
 
 A test put back gets the marker `lifted`, and the run's `-m` expression becomes
 `(<expression>) or lifted`, so pytest's own deselection keeps it and `-k` still applies.
@@ -445,7 +461,8 @@ A test put back gets the marker `lifted`, and the run's `-m` expression becomes
 Durations. Each run writes `durations.json`: every test's seconds by phase (`setup`,
 `call`, `teardown`), its outcome and, for a test this run put back, `lifted` with its
 tiers, from the reports the main process sees (under xdist, the controller's), and,
-under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each timed test
+under `MOXI_TEST_TIMED=hold`, the `held` tests' ids, and under `MOXI_TEST_PART` the
+`part` entry (Selection). Under the idle gate each timed test
 has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
 `loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
@@ -1920,6 +1937,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if dropped:
             config.hook.pytest_deselected(items=dropped)
             items[:] = keep
+    if chosen.part is not None:
+        # The tests of a tier left out: the receipt's omissions, the same in each part.
+        config.stash[_OMITTED] = {tier: sum(1 for item in items
+                                            if item.get_closest_marker(tier))
+                                  for tier in sorted(chosen.left_out)}
     if chosen.shard is not None:
         k, n = chosen.shard
         keep = [item for item in items
@@ -1942,6 +1964,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 _HELD = pytest.StashKey[list[str]]()
 _SHARD_KEY = "moxi_dev_shard_selected"
 _SHARD_SELECTED = pytest.StashKey[int]()
+#: The key an xdist worker hands its part's collection to the controller under.
+_PART_KEY = "moxi_dev_part_collection"
+_PART_FOUND = pytest.StashKey[dict[str, Any]]()
+_OMITTED = pytest.StashKey[dict[str, int]]()
+
+
+def collection_digest(ids: Sequence[str]) -> str:
+    """The SHA-256, in hex, of the UTF-8 JSON array of `ids` in their order, with no
+    space between its items: a part's digest of its collection before the cut."""
+    text = json.dumps(list(ids), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class _TimedSplit:
@@ -1968,6 +2001,23 @@ class _TimedSplit:
                 config.workeroutput[_HELD_KEY] = held
 
 
+def _early_part_write(path: Path, found: Mapping[str, object]) -> None:
+    """Write a part's entry into the durations file at `path` before its tests run. A
+    write the system refuses passes in silence: xdist's workers replace the same file at
+    once, which Windows can refuse, another worker's write says the same, and the run's
+    end writes the entry whole."""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(json.dumps({"format": 1, "part": {**found, "ran": None,
+                                                         "agree": True}},
+                                   sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink()
+
+
 class _Part:
     """Keeps one part of what the rest of the selection left (module doc, Selection)."""
 
@@ -1981,6 +2031,17 @@ class _Part:
             return
         k, n = chosen.part
         keep = items[k - 1::n]
+        found = {"part": f"{k}/{n}", "collected": len(items),
+                 "digest": collection_digest([item.nodeid for item in items]),
+                 "selected": len(keep), "omitted": dict(config.stash.get(_OMITTED, {}))}
+        config.stash[_PART_FOUND] = found
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[_PART_KEY] = found
+        given = os.environ.get(DURATIONS_ENV)
+        if given:
+            # Written at once, so a run ended at its bound still says what it collected;
+            # each xdist worker writes the same, and the run's end writes the whole file.
+            _early_part_write(Path(given), found)
         kept_ids = {id(item) for item in keep}
         dropped = [item for item in items if id(item) not in kept_ids]
         if dropped:
@@ -2029,6 +2090,10 @@ class _Durations:
         self.journal: Any = None
         self.journal_path: Path | None = None
         self.selected: int | None = None
+        #: Each xdist worker's part collection, as it handed it over.
+        self.parts: list[dict[str, Any]] = []
+        #: The tests whose run ended (a teardown reported), each once.
+        self.ended: set[str] = set()
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         """Start the controller's journal before a test can report."""
@@ -2049,8 +2114,14 @@ class _Durations:
         selected = output.get(_SHARD_KEY)
         if isinstance(selected, int):
             self.selected = selected if self.selected is None else max(self.selected, selected)
+        found = output.get(_PART_KEY)
+        if isinstance(found, dict):
+            self.parts.append(found)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.when == "teardown":
+            # A rerun reports its phases again: the set counts the test once.
+            self.ended.add(report.nodeid)
         entry = self.tests.setdefault(report.nodeid, {})
         entry[report.when] = round(entry.get(report.when, 0.0) + report.duration, 6)
         if LIFTED in report.keywords:
@@ -2075,6 +2146,17 @@ class _Durations:
                       "failure": report.longreprtext if report.failed else ""}
             self.journal.write(json.dumps(record, sort_keys=True) + "\n")
             self.journal.flush()
+
+    def part_found(self) -> dict[str, Any] | None:
+        """The part's collection (module doc, Selection): this process's own, or under
+        xdist every worker's, which must all be the same (`agree`), with `ran`, the tests
+        whose run ended, each counted once; None when no process collected."""
+        seen = self.parts or ([self.config.stash[_PART_FOUND]]
+                              if _PART_FOUND in self.config.stash else [])
+        if not seen:
+            return None
+        agree = all(one == seen[0] for one in seen)
+        return {**seen[0], "ran": len(self.ended), "agree": agree}
 
     def path(self) -> Path | None:
         given = os.environ.get(DURATIONS_ENV)
@@ -2103,6 +2185,10 @@ class _Durations:
                                 else self.config.stash.get(_SHARD_SELECTED, 0))
         if chosen is not None and chosen.timed == "hold":
             body["held"] = sorted(self.held | set(self.config.stash.get(_HELD, [])))
+        if chosen is not None and chosen.part is not None:
+            found = self.part_found()
+            if found is not None:
+                body["part"] = found
         gate = self.config.stash.get(_GATE, None)
         if gate is not None:
             body["gate"] = gate.summary()
@@ -3116,14 +3202,16 @@ def wait_for(predicate: Callable[[], Any], timeout: float = 5.0, *, interval: fl
 
 
 @contextlib.contextmanager
-def short_dir(prefix: str = "mx-") -> Iterator[Path]:
+def short_dir(prefix: str = "mx-", root: str | Path | None = None) -> Iterator[Path]:
     """A new directory with a short path (under /tmp where it can be), removed after.
 
     A Unix socket's path is limited to about 100 bytes; pytest's tmp_path is often
     longer than that. In a fenced test it is made inside the test's short directory;
     made elsewhere (by a fixture of wider scope), it is one of the fence's allowed roots
-    until it is removed, so a test may reach a server whose socket is in it."""
-    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root()))
+    until it is removed, so a test may reach a server whose socket is in it. Such a
+    fixture may name another `root` to make it in, for a run whose own temp directory is
+    too long; a fenced test may not, since the fence refuses the write."""
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root() if root is None else root))
     real = os.path.realpath(path)
     _SHORT_DIRS.add(real)
     try:
@@ -3726,7 +3814,8 @@ __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURAT
            "TIERS_ENV", "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV",
            "TIMED_SLACK_ENV", "UV_DIRS_ENV", "UV_DOWNLOADS_ENV", "UV_PYTHON_ENV",
            "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "assert_no_raw_times",
-           "change_time_settings", "console_script", "durations_journal",
+           "change_time_settings", "collection_digest", "console_script",
+           "durations_journal",
            "durations_journals", "far_clock",
            "far_zone", "fence",
            "findings_of", "idle", "move_wall_clock", "param_id", "pin_machine_time",

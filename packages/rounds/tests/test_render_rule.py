@@ -175,8 +175,7 @@ def test_an_empty_set_while_a_render_finding_is_open_is_no_verdict(
     assert (owed(opened).owed, owed(opened).since) == (False, first)
 
 
-def test_the_target_moving_under_the_build_owes_nothing_until_it_is_merged_in(
-        opened, repo, command_set):
+def test_a_clean_merge_of_the_target_owes_nothing(opened, repo, command_set):
     declare(opened)
     work = commission(repo)
     work.commit("notes.txt", "no page here")
@@ -184,10 +183,56 @@ def test_the_target_moving_under_the_build_owes_nothing_until_it_is_merged_in(
 
     assert not owed(opened).owed
 
-    merge = work.merge("main")
+    work.merge("main")
     found = owed(opened)
 
-    assert (found.owed, found.commits, found.touches) == (True, (merge,), ("page.html",))
+    assert (found.owed, found.commits, found.touches) == (False, (), ())
+
+
+def merge_resolving(work, name: str) -> str:
+    """Merge main into `work`, its conflict in `name` resolved by hand into a file
+    neither side had; gives the merge."""
+    work.git("merge", "-q", "--no-ff", "--no-commit", "-X", "ours", "main")
+    (work.root / name).write_text("<p>both sides</p>\n", encoding="utf-8")
+    work.git("add", "--", name)
+    work.git("commit", "-q", "--no-edit")
+    return work.rev()
+
+
+def test_a_merge_of_the_target_owes_the_page_file_whose_conflict_it_resolved(
+        opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>the build's page</p>")
+    judged(opened, tip)
+    repo.commit("page.html", "<p>main's page</p>")
+    repo.commit("other.html", "<p>main's other page</p>")
+
+    assert not owed(opened).owed
+
+    merge = merge_resolving(work, "page.html")
+    found = owed(opened)
+
+    assert (found.owed, found.commits) == (True, (merge,))
+    assert found.touches == ("page.html",)
+
+
+def test_the_builds_own_page_change_owes_after_a_merge_of_the_target(
+        opened, repo, command_set):
+    declare(opened)
+    work = commission(repo)
+    own_page = work.commit("page.html", "<p>the build's page</p>")
+    repo.commit("other.html", "<p>main's other page</p>")
+    work.merge("main")
+
+    found = owed(opened)
+
+    assert (found.owed, found.commits, found.touches) == (True, (own_page,),
+                                                           ("page.html",))
+
+    later = work.commit("later.html", "<p>a later page</p>")
+
+    assert owed(opened).commits == (later, own_page)
 
 
 def test_a_verdict_whose_head_was_rewritten_away_leaves_the_step_owed(
@@ -210,7 +255,8 @@ def test_a_build_commissioned_with_no_render_command_owes_nothing(opened, repo):
     declare(opened)
     work = commission(repo)
     work.commit("page.html", "<p>a page</p>")
-    recorded = folded(opened).history[-1]["render"]
+    recorded = next(event for event in reversed(folded(opened).history)
+                    if event["type"] == "build.commissioned")["render"]
     assert (recorded["enabled"], recorded["command_set"]) == (True, False)
 
     found = owed(opened)
@@ -340,8 +386,8 @@ def test_the_drift_gate_never_names_the_render_step(opened, repo, command_set):
     tip = work.commit("page.html", "<p>a page</p>")
     checking.check(ROUND, "B1", by="coder")
     reported(opened, tip)
-    repo.commit("main.html", "<p>a page on main</p>")
-    work.merge("main")
+    repo.commit("page.html", "<p>a page on main</p>")
+    merge_resolving(work, "page.html")
 
     state = folded(opened)
     seen = checking.seen_of(state, ROUND, settings=own.load())["B1"]

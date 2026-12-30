@@ -251,12 +251,21 @@ def turns_plugins(tmp_path) -> Path:
     """turns' Claude plugins' folder, as its launch additions name it through its API:
     the folder that holds the runner's and the gate's. A launch reads it and writes
     nothing there."""
+    plugin_dirs = [Path(word) for word in turns_plugin_words(tmp_path).split()[1::2]]
+    # The runner and the gate, and /previous's plugin where this Claude Code has panes.
+    assert len(plugin_dirs) in (2, 3), plugin_dirs
+    assert len({plugin_dir.parent for plugin_dir in plugin_dirs}) == 1, plugin_dirs
+    return plugin_dirs[0].parent
+
+
+def turns_plugin_words(cwd) -> str:
+    """The `--plugin-dir` words turns' launch additions give a Claude launch from `cwd`
+    with this process's environment, joined as a launch line prints them."""
     import moxi_turns
 
-    words = moxi_turns.launch_additions("claude", cwd=tmp_path, env=dict(os.environ)).argv
-    plugin_dirs = [Path(words[i + 1]) for i, word in enumerate(words) if word == "--plugin-dir"]
-    assert len(plugin_dirs) == 2 and plugin_dirs[0].parent == plugin_dirs[1].parent, words
-    return plugin_dirs[0].parent
+    words = moxi_turns.launch_additions("claude", cwd=cwd, env=dict(os.environ)).argv
+    return " ".join(f"--plugin-dir {words[i + 1]}" for i, word in enumerate(words)
+                    if word == "--plugin-dir")
 
 
 def files_under(root_dir: Path) -> dict:

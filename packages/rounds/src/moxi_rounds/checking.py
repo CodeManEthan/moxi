@@ -2020,6 +2020,10 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
 
     if first and not standing:
         standing = {"priority": check_line.above_all(lock_file(env)), "priority_by": by}
+    if if_due and step is None and not early:
+        # The check a launcher's queue job runs by itself takes no place here beside
+        # another whole check.
+        standing = {**standing, check_line.SELF_STARTED: True}
     looks: list[_Look] = []
 
     def checked(state: states.State) -> None:

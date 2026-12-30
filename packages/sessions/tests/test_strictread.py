@@ -571,26 +571,22 @@ def test_words_that_open_a_command_dont_multiply_the_readers_work(spots, kind):
 
 
 @pytest.mark.parametrize("kind", OPENING)
-def test_a_command_that_opens_with_too_many_words_cant_be_read(spots, kind):
-    run = OPENING[kind] * (strictread.CHAINED + 1)
+def test_a_command_that_opens_with_many_such_words_is_read(spots, kind):
+    run = OPENING[kind] * 200
     for command in (f"{run}a", f"b; {run}a", f"b\n{run}a", f"b & {run}a",
                     f"b && {run * 3}a", f"echo $({run}a)",
                     f'echo "$({run}a)"', f"cat <<E\n$({run}a)\nE", f"bash -c '{run}a'",
                     f"eval '{run}a'", f"bash <<'E'\n{run}a\nE", f"env -S '$({run}a)' b",
                     f"cat <({run}a)"):
-        with pytest.raises(ValueError, match="opens with more than"):
-            sh(spots, command)
-        with pytest.raises(ValueError, match="opens with more than"):
-            changes(command)
+        assert not sh(spots, command), command[:40]
+        if not command.startswith("env -S"):
+            assert changes(command) is None, command[:40]
 
 
-def test_as_many_words_as_may_open_a_command_are_read(spots):
+def test_a_path_after_many_words_that_open_a_command_is_read(spots):
     kept = word(spots["kept"])
     for text in ("{ ", "! ", "time "):
-        command = text * strictread.CHAINED + f"cat {kept}/x.md"
-        assert sh(spots, command), text
-        with pytest.raises(ValueError, match="opens with more than"):
-            sh(spots, text + command)
+        assert sh(spots, text * 1000 + f"cat {kept}/x.md"), text
 
 
 def test_the_same_words_as_text_or_apart_are_read(spots):
@@ -611,16 +607,13 @@ def test_the_same_words_as_text_or_apart_are_read(spots):
         assert sh(spots, f"{command}\ncat {kept}/x.md"), command[:40]
 
 
-def test_a_long_chain_in_powershell_cant_be_read(spots):
-    words = "a " * strictread.PS_WORDS
-    for command, says in (("$a=" * 100 + "1", "opens with"),
-                          ("b & $a, " + "$a, " * 100 + "$b = 1", "opens with"),
-                          (f"git add {words}", "PowerShell command")):
-        with pytest.raises(ValueError, match=says):
-            reads(spots, "PowerShell", {"command": command})
-    for command in ("$a = 1; " * 100, f"git add {words[:1800]}", f"'{words * 2}'",
-                    "Write-Output " + "$a, " * 100 + "$b", f"@'\n{words * 2}\n'@"):
+def test_a_long_chain_in_powershell_is_read(spots):
+    kept, words = word(spots["kept"]), "a " * 2000
+    for command in ("$a=" * 1000 + "1", "b & $a, " + "$a, " * 1000 + "$b = 1", f"git add {words}",
+                    "$a = 1; " * 100, f"'{words * 2}'", "Write-Output " + "$a, " * 100 + "$b",
+                    f"@'\n{words * 2}\n'@"):
         assert not reads(spots, "PowerShell", {"command": command}), command[:40]
+        assert reads(spots, "PowerShell", {"command": f"{command}; Get-Content {kept}/x.md"}), command[:40]
 
 
 def test_a_long_command_past_a_bound_is_refused_from_its_start(spots, monkeypatch):
@@ -689,10 +682,7 @@ def test_a_call_past_a_bound_cant_be_read(spots, monkeypatch):
             ("COMMAND_CHARS", 500, "cat <<'E'\n" + "a b\n" * 200 + "E\n", "too long"),
             ("WORDS", 200, "echo " + "a " * 200, "more words"),
             ("WORDS", 200, "a;" * 120, "more words"),
-            ("WORDS", 200, "$(a) " * 80, "more words"),
-            ("SPLIT_CHARS", 500, "A=${B:-b}" + "c" * 500, "default"),
-            ("SPLIT_CHARS", 500, "echo ${B:-" + "c" * 500 + "}", "default"),
-            ("INDEX_CHARS", 10_000, "echo " + "a${b[}" * 100, "subscripts")):
+            ("WORDS", 200, "$(a) " * 80, "more words")):
         assert not sh(spots, command)
         with monkeypatch.context() as patched:
             patched.setattr(strictread, name, most)
@@ -701,6 +691,10 @@ def test_a_call_past_a_bound_cant_be_read(spots, monkeypatch):
                 sh(spots, command)
     with pytest.raises(ValueError, match="nested too deep"):
         reads(spots, "mcp__x__y", {"a": nested})
+    kept = word(spots["kept"])
+    for command in ("A=${B:-b}" + "c" * 70_000, "echo ${B:-" + "c" * 70_000 + "}", "echo " + "a${b[}" * 2000):
+        assert not sh(spots, command), command[:40]
+        assert sh(spots, f"{command}\ncat {kept}/x.md"), command[:40]
     monkeypatch.setattr(strictread, "SHELL_CHARS", 500)
     with pytest.raises(ValueError, match="more text"):
         changes(subs)

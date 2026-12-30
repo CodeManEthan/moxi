@@ -79,6 +79,7 @@ from . import children
 from . import named_terminal
 from . import skills
 from . import slots
+from . import start_text
 from .catalog import BadValue
 from .catalog import NeedsModule
 from .catalog import Owned
@@ -100,7 +101,9 @@ PLACE = ("cwd", "project", "scratch", "inbox", HOME)
 #: The catalog rows of `PLACE`: every place but a seat's `home`.
 PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
-#: identity block and instructions pass it is warned about at check. turns gives the
+#: identity block and instructions pass it is warned about at check, where its
+#: instructions travel in the start context (`_codex_instructions_hosted` false). turns
+#: gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
 #: share each, and comms answers there too, so the launcher counts on half.
 CODEX_START_CEILING = 4500
@@ -1411,7 +1414,8 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                         f"{harness}'s role files",
                                         "add the role's file to the harness's agents folder, "
                                         "or fix the name", "no-role", ERROR, codes.REFUSED))
-    if harness == "codex" and text is not None:
+    if harness == "codex" and text is not None and not _codex_instructions_hosted(
+            values, avail):
         size = _codex_start_size(values, defaults, root, text, avail, env)
         if size > CODEX_START_CEILING:
             problems.append(Problem(where, "instructions", f"the identity block and "
@@ -1421,6 +1425,17 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                     "cuts what passes and marks the cut", "too-long",
                                     WARNING))
     return problems
+
+
+def _codex_instructions_hosted(values, avail) -> bool:
+    """Whether a Codex seat's instructions travel as the thread's developer instructions
+    here, outside the start context: turns' Codex host can start, and a seat with a comms
+    name has a comms whose wrapper takes the file (`comms_codex_instructions`). The
+    composer decides again at each launch (`compose.codex.carries_instructions`)."""
+    if not avail("turns") or codex_host() is None:
+        return False
+    named = bool(values.get("identity")) and avail("comms")
+    return not named or comms_codex_instructions()
 
 
 def _codex_start_size(values, defaults, root, text, avail, env) -> int:
@@ -1443,7 +1458,8 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
 #: The one row a preset may hold as an empty list, `[]`: there an empty list says that
-#: nothing is off, over a list `[defaults]` gives.
+#: the launch itself leaves nothing out, over a list `[defaults]` gives. What its
+#: project leaves out stays out.
 EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
@@ -2715,6 +2731,9 @@ class Resolved:
     #: `compose.acp.ACP_MODE_VALUES` with a saved mode where nothing asks, or a replay of
     #: a row with the mark. With `mode_from_defaults` the host takes the mode unchosen.
     persons_launch: bool = False
+    #: What the launch's project leaves out (`start_text.ProjectOff`), read when the launch
+    #: was resolved; None where nothing read it, and the composer reads it then.
+    project_off: object = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -3123,7 +3142,8 @@ def resolve(request, *, presets: Presets | None = None,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
         children=tuple(kids), name_sequence=name_sequence, settings=given,
         needs_guards=needs_guards, mode_from_defaults=mode_from_defaults,
-        persons_launch=persons)
+        persons_launch=persons, project_off=start_text.project_off(
+            project.key if project is not None else None))
 
 
 def _launch_settings(harness: str, values: Mapping[str, object], request,
@@ -3608,8 +3628,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     with an identity runs comms' Pi wrapper. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
-    installed, or headless where Python has no Unix sockets (Windows), runs as one without
-    turns, with a warning. Where turns gives a reason its host can't start on this system
+    installed, or headless beside a turns too old to say whether its host can start where
+    Python has no Unix sockets (`headless_without_sockets`), runs as one without turns,
+    with a warning. Where turns gives a reason its host can't start on this system
     (`codex_host_refusal`), a launch in a window is refused (`NotYet`) when turns' codex
     extra is installed, and a headless one is `exec` with the reason as its warning. A
     Codex launch with an identity runs comms' Codex wrapper, which execs
@@ -3715,7 +3736,7 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
             "or turns lacks its codex extra: launching codex without turns"
             + (", so no steer reaches its turn" if headless else "")]
-    if headless and not unix_sockets():
+    if headless and headless_without_sockets():
         return "exec", False, [
             f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
             "system has no Unix sockets for it: launching codex exec without turns, so no "
@@ -3768,6 +3789,16 @@ def comms_codex_resume() -> bool:
     every launch."""
     api = comms_api()
     return api is not None and bool(getattr(api, "CODEX_RESUME", False))
+
+
+def comms_codex_instructions() -> bool:
+    """Whether comms' Codex wrapper takes its caller's instructions file
+    (`moxi comms codex --name N --instructions-file F`) and joins F's text after its own
+    in the thread's developer instructions: its API says so with
+    `CODEX_INSTRUCTIONS_FILE` set true. An older comms has no such constant, and its
+    wrapper takes no file."""
+    api = comms_api()
+    return api is not None and bool(getattr(api, "CODEX_INSTRUCTIONS_FILE", False))
 
 
 def comms_bind_wait(api: object | None) -> float | None:
@@ -4022,12 +4053,29 @@ def _opencode_host_installed() -> bool:
 
 
 def unix_sockets() -> bool:
-    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
-    app-server. Python has none on Windows, so there the host can't run a headless launch,
-    and a headless Codex launch stays `codex exec`."""
+    """Whether this Python has Unix sockets. Python has none on Windows. Two questions
+    ask it: beside a turns that has no `codex_host_refusal`, whether a headless Codex
+    launch without a comms name stays `codex exec` (`headless_without_sockets`); and,
+    whatever turns says, whether a Codex launch takes `keep_warm` and `recycle_on_expiry`
+    (`compose.codex.cache_row_problem`)."""
     import socket
 
     return hasattr(socket, "AF_UNIX")
+
+
+def headless_without_sockets() -> bool:
+    """Whether a headless Codex launch without a comms name stays `codex exec` for want of
+    Unix sockets: beside a turns that has no `codex_host_refusal`, whose host can't run
+    such a launch where this Python has no Unix sockets (`unix_sockets`). Beside a turns
+    that answers `codex_host_refusal`, that answer alone says whether the host can start,
+    so this is False. `mode_of`, the composer's `mode` and `rotation.steer_unreachable`
+    ask it, so the three agree."""
+    from . import first
+
+    api = first.turns_api(quiet=True)
+    if api is not None and getattr(api, "codex_host_refusal", None) is not None:
+        return False
+    return not unix_sockets()
 
 
 def _named(request, found: Presets) -> Preset | None:
@@ -4538,6 +4586,7 @@ __all__ = [
     "comms_api",
     "comms_bind_wait",
     "comms_codex",
+    "comms_codex_instructions",
     "comms_codex_resume",
     "comms_ends_on_bind_timeout",
     "comms_has_policy",
@@ -4548,6 +4597,7 @@ __all__ = [
     "comms_wrapper",
     "defaults_problems",
     "harness_of",
+    "headless_without_sockets",
     "inbox_dir",
     "layered",
     "make_inbox",

@@ -684,6 +684,38 @@ def test_an_earlier_launchs_address_shows_what_runs_and_sends_nothing_before_the
     assert fake.starts()[before]["cwd"] == str(work_dir), fake.starts()[before]
 
 
+def test_run_again_on_a_launches_row_opens_the_box_and_one_press_runs_that_launch(
+        page, shell, fake, work_dir):
+    piece = kit.open_home(page)
+    request_id = headless_launch(page, shell, piece, BRIEF)
+    kit.end(shell, request_id)
+    page.goto("/m/ui/")
+    row = page.locator(f"moxi-launcher-launches li[data-request='{request_id}']")
+    link = row.locator("button.line + .act [data-act='again']")
+    expect(link).to_be_visible(timeout=20_000)
+    expect(link).to_have_attribute("href", f"/m/ui/box/again/{request_id}")
+    sent = all_posts(page)
+    link.click()
+    # Getting there posts nothing; the box shows what will run.
+    expect(page).to_have_url(re.compile(rf"/m/ui/box/again/{re.escape(request_id)}$"))
+    piece = kit.home_prompt(page)
+    expect(piece.locator("[data-box=again]")).to_be_visible()
+    expect(piece.locator("[data-again] [data-prompt]")).to_have_text(BRIEF)
+    go = piece.locator(".go")
+    expect(go).to_be_enabled()
+    assert sent == []
+    before = len(fake.starts())
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
+        go.click()
+    values = json.loads(posted.value.post_data)["values"]
+    assert values["brief"] == BRIEF, values
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started"),
+                                                                       timeout=20_000)
+    wait_for(lambda: len(fake.starts()) >= before + 1, PROC_WAIT_S, what="the start run again")
+    assert fake.starts()[before]["cwd"] == str(work_dir), fake.starts()[before]
+    assert kit.newest_launch(shell).brief == BRIEF
+
+
 def test_an_answer_that_changed_since_it_was_drawn_is_drawn_and_not_launched(page, shell, work_dir):
     piece = kit.open_home(page)
     request_id = headless_launch(page, shell, piece, "say the word drawn")

@@ -25,7 +25,7 @@ from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
 from moxi_rounds import (answer_block, asking, closing, commissioning, dropping, exists,
-                         freezing, heard, log, next_step, notices, opening, pointers,
+                         finished, freezing, heard, log, next_step, notices, opening, pointers,
                          report_block, ruling, showing, steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
@@ -82,6 +82,8 @@ def opened(tmp_path, add_project, write_config, capsys):
         write_config(FLOWS + config)
         opening.open_round(ROUND, description="a placeholder round", by="planner",
                            flow=flow)
+        # Its finished line is on record, so no commission printed here asks for it.
+        finished.write_line(ROUND, "quiet", by="planner")
         capsys.readouterr()
         return tmp_path / "notes" / "rounds" / "a-round"
 
@@ -488,7 +490,7 @@ def test_a_round_that_cant_be_read_is_printed_as_unreadable(round_dir, capsys):
     assert printed[:2] == [f"round {ROUND}   unreadable", f"folder: {round_dir}"]
     found = json.loads(run(capsys, "next", ROUND, "--json"))
     assert set(found) == {"round", "folder", "notice", "unreadable"}
-    assert found["unreadable"]["line"] == 2
+    assert found["unreadable"]["line"] == 3
 
 
 # -- what a step waits for ---------------------------------------------------------------
@@ -778,7 +780,7 @@ def test_commission_waits_on_a_design_edited_since_it_was_frozen_as_the_verb_doe
     assert said(printed, "waits:") == ["design.md changed since v1 was frozen"]
     assert said(printed, "fix:")[0] == f"moxi rounds fold {ROUND}"
     assert group(capsys)["state"] == "waiting"
-    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work"]) != 0
+    assert main(["commission", "--finished-line", "quiet", ROUND, "B1", "--builder", "coder", "--kind", "work"]) != 0
     assert "design.md changed since v1 was frozen" in capsys.readouterr().err
 
 

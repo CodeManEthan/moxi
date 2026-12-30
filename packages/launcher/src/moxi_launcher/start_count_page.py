@@ -29,11 +29,13 @@ it:
    `off` (`start_count.Asked.counted`) and asks no package; any other is asked anew and
    gets a new id, so an id lost to time or a restart is no error.
 
-`off` left out counts the launch's own list. A refusal on the way (`pagehandlers.REFUSALS`)
-is `why` `refused` with its problem as `detail`; anything else is `failed`, logged by its
-type. A row's `fixed` says why it has no switch (`ALWAYS`, `NO_SWITCH_YET`,
-`NO_SWITCH_HERE`, `WITH_ABOVE`): each name has one switch, on its first row that is text
-or of no known kind, whose `key` is the name. A row of start-list text on a launch no start
+`off` left out counts the launch's own list. Whatever `off` holds, the texts the launch's
+project leaves out stay off, and their rows have no switch: each row's `fixed` names the
+project (`FROM_PROJECT`). A refusal on the way (`pagehandlers.REFUSALS`) is `why`
+`refused` with its problem as `detail`; anything else is `failed`, logged by its type. A
+row's `fixed` says why it has no switch (`ALWAYS`, `NO_SWITCH_YET`, `NO_SWITCH_HERE`,
+`WITH_ABOVE`, `FROM_PROJECT`): each name has one switch, on its first row that is text or
+of no known kind, whose `key` is the name. A row of start-list text on a launch no start
 text reaches is locked, its tokens null. The kept counts hold the page server awake only
 while a call runs (`call.busy`).
 """
@@ -64,6 +66,8 @@ ALWAYS = "always there"
 NO_SWITCH_YET = "no switch yet"
 NO_SWITCH_HERE = "no switch here"
 WITH_ABOVE = "with the switch above"
+#: Why a text the launch's project leaves out has no switch: a launch can't bring it back.
+FROM_PROJECT = "left out by project {key}"
 #: turns' scopes of an instruction file of the person's own (its `own_files`).
 EVERY_PROJECT = "every-project"
 THIS_DIR = "this-folder"
@@ -259,8 +263,10 @@ def _asked(launch: Mapping[str, Any], *, in_own_dir: bool) -> _Kept:
                  cwd=cwd, home=start_count._home(env))
 
 
-def _rows(cost: Any, tokens: Any) -> list[dict[str, Any]]:
-    """The count's rows for the page, in turns' order."""
+def _rows(cost: Any, tokens: Any, *, project_off: Sequence[str] = (),
+          project_key: str | None = None) -> list[dict[str, Any]]:
+    """The count's rows for the page, in turns' order. A name the launch's project leaves
+    out (`project_off`) has no switch: its row's `fixed` is `FROM_PROJECT`."""
     from .children import START_ENTRY
 
     switched: set[int] = set()
@@ -277,8 +283,12 @@ def _rows(cost: Any, tokens: Any) -> list[dict[str, Any]]:
             fixed = NO_SWITCH_YET
         elif row.kind == "tools":
             fixed = NO_SWITCH_HERE
+        elif at not in switched:
+            fixed = WITH_ABOVE
+        elif row.name in project_off:
+            fixed = FROM_PROJECT.format(key=project_key or "?")
         else:
-            fixed = None if at in switched else WITH_ABOVE
+            fixed = None
         is_locked = (not cost.reached and row.kind == "text"
                      and row.route == "start-list")
         out.append({
@@ -330,7 +340,9 @@ def _answer(kept: _Kept, off: Sequence[str] | None) -> dict[str, Any]:
     return _counted(
         reached=bool(cost.reached), total_tokens=cost.total_tokens,
         at_least=bool(cost.at_least), used_tokens=tokens(cost.used_chars),
-        room_tokens=tokens(cost.room_chars), rows=_rows(cost, tokens),
+        room_tokens=tokens(cost.room_chars),
+        rows=_rows(cost, tokens, project_off=kept.asked.project_off,
+                   project_key=kept.asked.project_key),
         unlisted=[label(name) for name in cost.unlisted],
         own=_own(cost.own_files, tokens, cwd=kept.cwd, home=kept.home), **said)
 

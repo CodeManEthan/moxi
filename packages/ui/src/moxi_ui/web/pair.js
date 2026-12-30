@@ -10,8 +10,6 @@ body {
 .top .moxi { font-weight: 600; font-size: 16px; letter-spacing: .01em; }
 .top .name { font-size: 14px; line-height: 20px; color: ${o("text-dim")}; }
 main { padding: 30px 0 16px; }
-h1 { margin: 0 0 16px; font-size: 1.4rem; }
-.buttons + .dim { margin-top: 16px; }
 p { margin: 0; padding: 0 2px; overflow-wrap: anywhere; }
 .say { font-size: 15px; line-height: 22px; }
 .say + .say { margin-top: 8px; }
@@ -20,14 +18,13 @@ strong { font-weight: 600; }
 .dim + .dim { margin-top: 8px; }
 .say + .dim { margin-top: 22px; }
 .place { white-space: nowrap; }
-.problem { color: ${o("error")}; }
 label { display: block; margin-top: 22px; }
 label > span { display: block; font-size: 13px; line-height: 18px; color: ${o("text-dim")}; padding: 0 2px 6px; }
 input {
   font: inherit; font-size: 16px; width: 100%; height: 46px; padding: 0 12px;
   border: 1px solid ${o("border-strong")}; border-radius: 7px; background: ${o("bg-raised")}; color: inherit;
 }
-.buttons:empty, .lines:empty, .after:empty { display: none; }
+.lines:empty, .after:empty { display: none; }
 button {
   display: block; width: 100%; height: 46px; margin-top: 22px; padding: 0 16px; border-radius: 7px;
   font: 600 15px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; cursor: pointer;
@@ -36,7 +33,15 @@ button {
 button.go { border-color: ${o("accent")}; background: ${o("accent")}; color: ${o("on-accent")}; }
 button:disabled { opacity: 0.6; cursor: not-allowed; }
 .lines { margin-top: 22px; }
+.under { margin-top: 10px; }
 .after { margin-top: 22px; }
+.facts { margin-top: 22px; border-top: 1px solid ${o("border")}; }
+.facts > div {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 2px;
+  border-bottom: 1px solid ${o("border")}; font-size: 14px; line-height: 20px;
+}
+.facts .k { color: ${o("text-dim")}; }
+.facts .f { font-variant-numeric: tabular-nums; text-align: right; }
 :focus-visible { outline: 2px solid ${o("accent")}; outline-offset: 2px; }
 [hidden] { display: none !important; }
 `;function B(){let e=new CSSStyleSheet;e.replaceSync(te),document.adoptedStyleSheets=[...document.adoptedStyleSheets,e]}function s(e,n,t){let i=document.createElement(e);return n!==void 0&&(i.textContent=n),t!==void 0&&(i.className=t),i}async function P(e,n){try{let t=await fetch(e,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(n)}),i=await t.text(),a=null;try{a=i?JSON.parse(i):null}catch{a=null}return{status:t.status,data:a}}catch{return{status:0,data:null}}}function F(e){if(typeof e?.key!="string"||e.key==="")return!1;try{localStorage.setItem(K,e.key)}catch{return!1}return location.replace(_),!0}function j(e,n){document.title=`${n} - Moxi`;let t=s("header",void 0,"top");t.append(s("span","Moxi","moxi"),s("span",n,"name")),e.before(t),e.replaceChildren()}function ie(e){let n=s("p",void 0,e.weight==="dim"?"dim":"say"),t=e.weight==="heavy"?s("strong"):n,[i,...a]=e.text.split(x);t.append(i);for(let w of a)t.append(s("span",x,"place"),w);return t!==n&&n.append(t),n}function c(e,n){e.replaceChildren(...n.map(ie))}async function ae(){let e=navigator.userAgentData;if(e===void 0)return null;try{return(await e.getHighEntropyValues(["model"])).model??null}catch{return null}}async function se(){if(typeof PublicKeyCredential!="function")return!1;try{return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()}catch{return!1}}async function re(e){let n=await P("/api/pair/check",{code:e});return!(n.status===200&&n.data?.live===!1)}function k(e,n){let t=s("div",void 0,n);return c(t,e),t}function q(e){let n=s("button",e,"go");return n.type="button",n}async function de(){B();let e=document.getElementById("moxi-pair");j(e,"Pair this phone");let n=location.hostname,t=new URLSearchParams(location.hash.slice(1)).get("c");history.replaceState(null,"",location.pathname);let i=f=>e.replaceChildren(k(f,"say-box"));if(!t||!await re(t)){i(S);return}let a=O(n),w=s("label"),p=s("input");p.maxLength=64,p.required=!0,p.autocomplete="off",p.value=D(navigator.userAgent,await ae()),w.append(s("span","A name for this phone"),p);let v=q("Continue"),r=s("div",void 0,"lines");r.setAttribute("role","status"),e.append(k(a.say,"say-box"),w,v,r,k(a.after,"after"));let R=null,A=null,N=async(f,u)=>{let m=await P("/api/pair/finish",{pairing:R,credential:f});if(m.status===200&&F(m.data))return;if(m.status===200){i(E("This browser keeps no data for this page, so it can't stay signed in."));return}let g=C("finish",m.status,n);if(g.ends){i(g.lines);return}u.disabled=!1,c(r,g.lines)};v.addEventListener("click",async()=>{let f=p.value.trim();if(!f){c(r,H);return}v.disabled=p.disabled=!0,c(r,[]);let u=await P("/api/pair/begin",{code:t,name:f});if(u.status!==200||typeof u.data?.pairing!="string"){let b=C("begin",u.status,n);if(b.ends){i(b.lines);return}v.disabled=p.disabled=!1,c(r,b.lines);return}R=u.data.pairing;try{A=J(u.data.options)}catch{A=null}let m=A!==null&&await se(),g=z(f,m),y=q(g.button);e.replaceChildren(k(g.say,"say-box"),y,r,k(g.after,"after")),c(r,[]),y.addEventListener("click",async()=>{if(y.disabled=!0,c(r,[]),!m){await N(null,y);return}let b;try{b=await navigator.credentials.create({publicKey:A})}catch(G){y.disabled=!1,c(r,E(T(G)));return}if(b===null){y.disabled=!1,c(r,E(T(null)));return}await N(U(b),y)})})}de();

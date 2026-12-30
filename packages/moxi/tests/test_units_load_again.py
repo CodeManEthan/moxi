@@ -35,7 +35,7 @@ TESTS = Path(__file__).resolve().parent
 
 
 @pytest.fixture
-def mac(tmp_path):
+def mac(tmp_path, monkeypatch):
     """A LaunchAgents folder, the shared fake launchctl and the backend over both."""
     agents = tmp_path / "LaunchAgents"
     agents.mkdir()
@@ -43,6 +43,9 @@ def mac(tmp_path):
     fake.reset()
     backend = LaunchdBackend(agents=agents, uid=501, gate=GATE, runner=fake,
                              launchctl=fake.argv())
+    # A label the fake keeps listed is waited for this long here, not the real bound.
+    monkeypatch.setattr(_load_again, "UNLOADED_WAIT_S", 0.3)
+    monkeypatch.setattr(_load_again, "POLL_S", 0.01)
     with _backend.use(backend):
         yield types.SimpleNamespace(agents=agents, fake=fake, backend=backend, tmp=tmp_path,
                                     fence=Fence("launchd", fake))
@@ -235,7 +238,8 @@ def test_a_turn_on_told_already_loaded_keeps_the_mark(mac):
     _edited(mac, path)
     _put_back(mac)
     acted = mac.backend.act("enable", _unit(path), mac.fence)
-    assert acted.ok and _verbs(mac)[-2] == "bootstrap"
+    # The job stays listed through the wait for a label on its way out: it stays loaded.
+    assert acted.ok and [v for v in _verbs(mac) if v != "print"][-1] == "bootstrap"
     assert _mark(mac) is not None
 
 

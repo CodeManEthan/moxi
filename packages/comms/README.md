@@ -450,6 +450,14 @@ can't be reached. The module's next call of `retry_told` carries on what is stil
 `told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
 module that has one.
 
+Interface 16 adds held mail to the teller. With `held=True`, `tell` sends each try as
+`[held]` mail, which waits for its recipient's next turn and never steers, and tries it only
+from a process outside every session: inside one, or where comms can't tell, the send
+stays owed for the next `retry_told`. The module's `recheck` runs before every try of a held
+key, the first included, and may answer `Fresh(text)`, the text the message goes with
+now, which the try keeps. `send_as` takes the same `held`, and `session_place()` says where
+a process stands.
+
 Comms API interface 7 adds the operator tell. A module that has to tell the operator
 directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
 tells `text` through the teller, once per key, to the connector identity (`claude-app` by
@@ -540,8 +548,12 @@ a send or reply to a person other than the chat (the operator, or a binding of a
 kind) whose `--posture` is `once`, `open` or `optional` and that names no question is
 refused where its project keeps questions. Elsewhere it posts, with a line saying nothing
 was recorded, and each `--ask` sentence goes as a `Question:` line. A reply with no
-`--posture` is never checked, nor is a person's own send, and a person's reply is handed
-to the module after it posts, with the way it was sent (`cli`, `tool` or `connector`).
+`--posture` is never checked, nor is a person's own send. A reply is handed to the
+module after it posts when a person sent it or it carries the operator's words (a
+message file's `said`, the tools' and the API's `words`), whoever sent it, with the way
+it was sent (`cli`, `tool` or `connector`); the module decides whether the words count
+as the operator's. An agent's reply without words is not handed to it, and one with
+words is still checked as an agent's send.
 What the module says of the reply, such as which question it marked answered, is in the
 answer to that send wherever it was sent from: `moxi comms reply` prints it, comms'
 `reply` and `send` tools show it and list it in `notes`, the chat's `send` with
@@ -608,7 +620,14 @@ the detail.
   into the thread at turn boundaries, and mail sent with `--steer` into the running turn, unless
   the launch's `--steered-by` keeps its sender out; a
   digest settles when its turn ends. `--resume THREAD_ID` continues an earlier
-  thread instead of starting a new one. Mail goes to the thread this launch
+  thread instead of starting a new one. `--instructions-file F` (with `--name`) adds
+  your own text to the thread's developer instructions: the wrapper writes one private
+  file, comms' own text first, a blank line, then F's text, so a seat's text can't hide
+  comms'. A launch that goes without comms' start text hands the host F as it is.
+  In a live check, Codex 0.172.0 read all 7,432 characters of the combined
+  developer instructions and kept them through a compaction. Not established: the
+  maximum length Codex takes as developer instructions. The wrapper checks no limit.
+  Mail goes to the thread this launch
   started or resumed: /clear, /new, /fork and /resume in the window start or open another thread,
   which comms does not follow. To start fresh, end the launch and launch again. Install
   the extra: `moxi install comms --with codex`. The settings flags are the host's own
@@ -1046,6 +1065,16 @@ kept one takes its place again and the same mail rings it at once, with no try c
 was refused before, the `claude` command couldn't be found or started when last tried, or
 the id is saved and not tested yet. It rings nothing to find out, and says nothing of it
 while `ring_chat` is off or with a connector without interface 10.
+
+Comms keeps a record of the connector's calls and of the mail they handed a chat, in
+`chat-activity` in comms' state folder: for each name, its calls in flight, its latest
+completed call and the completed call that started last, and a receipt for each message whose text reached the chat, in a tool's
+answer that was written or in a ring that carried it and was accepted. A message that was
+cleared, only counted by a ring, or is still in an answer that wasn't written has none. It
+holds ids, names and times, never a message's text, at most 1000 receipts and none past 14
+days. Comms' API reads it with `chat_activity()` (interface 16), and a module that keeps
+questions can be called after each completed call (`completed` in the `moxi.comms.asks`
+seam).
 
 ### Several names
 

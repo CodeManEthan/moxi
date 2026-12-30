@@ -1,0 +1,13 @@
+{
+  "name": "moxi-connector-web",
+  "private": true,
+  "description": "The connector module's web sources: its page, which says whether the door is open and working and who is signed in.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "lit": "3.3.3"
+  }
+}

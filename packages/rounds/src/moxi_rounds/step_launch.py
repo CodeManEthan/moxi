@@ -26,14 +26,17 @@ Nothing here writes: no log, no generated file, and not the index either.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 from moxi import exit as exits
+from moxi import files
 
-from . import (board, brake, builds, check_line, check_places, checking, cloud_check, drift,
-               flows, folders, index, leads, log, model_tiers, next_step, places, queue_read,
-               questions, report_block, showing, step_workers, steps)
+from . import (board, brake, builds, check_driver, check_line, check_places, checking,
+               cloud_check, cloud_send, drift, flows, folders, index, leads, log, model_tiers,
+               next_step, places, queue_read, questions, report_block, showing,
+               step_workers, steps)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
@@ -267,10 +270,17 @@ CHECK_PASSED_AT_TIP = "check-passed-at-tip"
 CHECK_FAILED_AT_TIP = "check-failed-at-tip"
 CHECK_NOT_READY = "check-not-ready"
 CHECK_IN_LINE = "check-in-line"
+CHECK_ON_LANE = "check-on-lane"
+CHECK_IN_CLOUD = "check-in-cloud"
+CHECK_DRIVEN = "check-driven"
 CHECK_STEP_OWNED = "check-step-owned"
 CHECK_WAITS_VERDICT = "check-waits-verdict"
 DUE_REASONS = (BUILD_ENDED, CHECK_PASSED_AT_TIP, CHECK_FAILED_AT_TIP, CHECK_NOT_READY,
-               CHECK_IN_LINE, CHECK_STEP_OWNED, CHECK_WAITS_VERDICT)
+               CHECK_IN_LINE, CHECK_ON_LANE, CHECK_IN_CLOUD, CHECK_DRIVEN, CHECK_STEP_OWNED,
+               CHECK_WAITS_VERDICT)
+#: The reasons that say a whole check of the stage runs or waits somewhere now: once it
+#: ends with no result, the check is due again.
+ELSEWHERE_REASONS = (CHECK_IN_LINE, CHECK_ON_LANE, CHECK_IN_CLOUD, CHECK_DRIVEN)
 
 
 def check_due(name: str, stage: str, *, settings=None) -> dict:
@@ -288,6 +298,17 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     - `check-not-ready`: `next` reads the stage's check step as other than ready;
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
+    - `check-on-lane`: such a ticket was placed on a lane (its away record) and its
+      waiter lives;
+    - `check-in-cloud`: the stage's open cloud request (`cloud_check.open_request`) is at
+      the tip, and less than the project's `cloud_check.wait_s` has passed since it was
+      asked or since its newest send that was not refused: it is asked, being sent, or
+      sent with no recorded end. Past that a session is no longer waited for, and the
+      check that runs next records what became of it. Where rounds starts the project's
+      sessions itself (`cloud_check.start`), a request asked and never sent is no reason:
+      only a check that waits sends it;
+    - `check-driven`: another check of the build holds its build's lock
+      (`check_driver.build_lock`): it chooses the build's place, or runs or waits at one;
     - `check-step-owned`: the stage's check step has an active worker record, a name
       or `queued`;
     - `check-waits-verdict`: the project's check table sets `wait_for_verdict` and the
@@ -393,7 +414,14 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
 
     in_line = _in_line(found.name, stage, settings)
     if in_line is not None:
-        return not_due(CHECK_IN_LINE, in_line)
+        return not_due(*in_line)
+    in_cloud = _in_cloud(state, stage, tip=tip, settings=settings, repo=build.repo)
+    if in_cloud is not None:
+        return not_due(CHECK_IN_CLOUD, in_cloud)
+    if _driven(found.name, stage):
+        return not_due(CHECK_DRIVEN,
+                       f"another check of {stage} holds its build's lock: it chooses the "
+                       "build's place, or runs or waits at one")
 
     owner = next((one for one in step_workers.of_round(state)
                   if one.step == steps.CHECK and one.stage == stage), None)
@@ -434,9 +462,10 @@ def _log_of(run: dict) -> str | None:
     return str(places.expand_home(output)) if isinstance(output, str) and output else None
 
 
-def _in_line(name: str, stage: str, settings) -> str | None:
-    """A line saying a check of `stage` in the round `name` waits in the machine's check
-    line or holds a place of its lock now; None when none does. A ticket or holder
+def _in_line(name: str, stage: str, settings) -> tuple[str, str] | None:
+    """The reason and a line saying a check of `stage` in the round `name` waits in the
+    machine's check line or holds a place of its lock now (`check-in-line`), or was
+    placed on a lane from it (`check-on-lane`); None when none does. A ticket or holder
     record counts while its process lives, and a holder's run while it still runs after
     its rounds process is gone."""
     path = checking.lock_file()
@@ -450,11 +479,49 @@ def _in_line(name: str, stage: str, settings) -> str | None:
         place = check_line.slot_path(path, k)
         record = check_line.holder(place) or check_line.orphan(place)
         if record is not None and ours(record):
-            return f"a check of {stage} holds place {k} of the machine's check lock"
+            return CHECK_IN_LINE, (f"a check of {stage} holds place {k} of the machine's "
+                                   "check lock")
+    for ticket in check_line.away_tickets(path):
+        if not ticket.dead and ours(ticket.fields):
+            lane = ticket.fields.get("accepted_lane")
+            where = f"the lane {lane}" if isinstance(lane, str) and lane else "a lane"
+            return CHECK_ON_LANE, f"a check of {stage} was placed on {where}"
     for ticket in check_line.records(path):
         if not ticket.dead and ours(ticket.fields):
-            return f"a check of {stage} waits in the machine's check line"
+            return CHECK_IN_LINE, f"a check of {stage} waits in the machine's check line"
     return None
+
+
+def _in_cloud(state, stage: str, *, tip: str | None, settings, repo: str) -> str | None:
+    """A line saying the stage's open cloud request at `tip` is asked, being sent or sent
+    with no recorded end, less than the project's `cloud_check.wait_s` ago; None when
+    there is none. A request asked and not sent counts only where someone else runs the
+    project's sessions (`cloud_send.starts` false)."""
+    request = cloud_check.open_request(state, stage)
+    if tip is None or request is None or request.get("commit") != tip:
+        return None
+    wait_s = float(own.cloud_check(settings, repo)["wait_s"])
+    made = [(sending, sent) for sending, sent in cloud_send.sends(state, stage, request)
+            if sent is None or sent.get("outcome") != cloud_send.REFUSED]
+    if not made and cloud_send.starts(settings, repo):
+        # Rounds starts this project's sessions: a request no send went out for is sent
+        # only by a check that waits for it, which the line or the build's lock shows.
+        return None
+    since = made[-1][0] if made else request
+    at_s = check_line.seconds(since.get("at"))
+    if at_s is None or time.time() - at_s >= wait_s:
+        return None
+    how = ("being sent" if made and made[-1][1] is None
+           else "sent, with no recorded end" if made else "asked")
+    return (f"a check of {stage} at its tip {tip[:12]} is {how} in a cloud session "
+            f"({check_line.age(since.get('at'))} ago, waited for up to {wait_s:g} s)")
+
+
+def _driven(name: str, stage: str) -> bool:
+    """Whether a check of `stage` in the round `name` holds its build's lock now. A
+    missing lock file reads as free, and nothing is created."""
+    project, slug = folders.split(name)
+    return files.lock_held(check_driver.build_lock(project, slug, stage))
 
 
 #: A stage's state as `stage_build` reads it. An open build reads as `builds.read` gives
@@ -760,6 +827,6 @@ def _unclaimed_result(events: list[dict], launch: str, mark: Mapping) -> dict | 
     return None
 
 
-__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "RESULT_STEPS",
+__all__ = ["DUE_REASONS", "ELSEWHERE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "RESULT_STEPS",
            "ROUND_CLOSED", "STAGE_STATES", "UNREADABLE", "check_due", "launch_results",
            "queue_work", "stage_build", "work_of", "step_launch"]

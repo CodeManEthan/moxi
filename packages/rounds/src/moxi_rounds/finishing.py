@@ -26,9 +26,12 @@ tip as read (its head, once the branch is gone), in this order:
    holds none for the build and the gates read on the log (`AFTER`: verification,
    findings, the check, questions, steps of the user's own) still hold at `T`; else
    refuse with what is owed. Before that write, the install step is decided from the
-   finishing environment's source record and `git diff --name-only` of the landing. It
-   is appended in the same write when one is owed, and a record or a diff that fails
-   records the step with the fault instead of refusing `finish.done`. The build is
+   finishing environment's source record and `git diff --name-only` of the landing, or,
+   in a project whose `manual_install` is set, is a manual step for every landing. It
+   is appended in the same write, ahead of `finish.done`, when one is owed: a write cut
+   between the two leaves the finish undone, and the retry reuses the step for that
+   stage and landing, closed or not. A record or a diff that fails records the step
+   with the fault instead of refusing `finish.done`. The build is
    read at `T` here, not at its branch's tip now: `T` is what the merge took, and a
    commit made on the branch while the actions ran is not part of this finish. The
    record holds when the build's first commit
@@ -143,8 +146,9 @@ from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
-               finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
-               quiet, rebuilding, removal, render_step, sweeping, write)
+               finish_lock, finished, folders, gitreads, landed, log, open_builds, places,
+               questions, quiet, rebuilding, removal, render_step, sweeping, telling,
+               write)
 from . import later as put_off
 from . import settings as own
 from . import state as states
@@ -623,17 +627,24 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     by stage (None to read it at its branch's tip). With the owed `item`, the question
     `render_step.owed_question` gives on the project's log as this write reads it is
     appended there before `finish.done`. The install step, decided before the lock from
-    `landed` (`target_before`, `landing`) and the record at `source_prefix`, is appended
-    after `finish.done` in that same write when one is owed. The check never refuses the
+    `landed` (`target_before`, `landing`) and the record at `source_prefix`, or a manual
+    one in a project deployed outside managed sources, is appended before `finish.done`
+    in that same write when one is owed, so a write cut between them leaves the finish
+    undone and its retry reuses the step, closed or not. The check never refuses the
     write. The item of what the landed build leaves is appended to the project's log
     before `finish.done` (`_left_entries`); why it could not be made goes in `unmade`.
+    Before the write the project's first use of finished lines is recorded where it is
+    not yet (`finished.first_use`), and after a write that finished the build a round
+    that is ready with no line asks for one (`finished.ask`).
     Returns the write and the line naming the step or why there is none."""
-    from . import install_steps, switches
+    from . import install_steps
 
     before, landing = (None, None) if landed is None else landed
     unmade = [] if unmade is None else unmade
-    outcome = install_steps.check(build.repo, build.target, landing, before, root,
-                                  prefix=source_prefix)
+    outcome = (install_steps.manual(build.repo, stage, landing)
+               if install_steps.is_manual(settings, build.repo)
+               else install_steps.check(build.repo, build.target, landing, before, root,
+                                        prefix=source_prefix))
 
     def after(view) -> list[Unmet]:
         if _ended(view.state, stage):
@@ -657,20 +668,20 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
             entries.append(write.Entry(QUESTION, asked, log=write.PROJECT))
         unmade.clear()
         entries += _left_entries(view, name, stage, unmade)
+        step = install_steps.entry(view.state, outcome, stage=stage, name=name)
+        if step is not None:
+            entries.append(step)
         entries.append(done)
-        if outcome.record:
-            extra = switches.install_entry(
-                view.state, stage=stage, landing=outcome.landing, repo=build.repo,
-                prefix=outcome.prefix, host=outcome.host, what=outcome.what,
-                how=outcome.how)
-            if extra is not None:
-                entries.append(extra)
         return entries
 
+    home = folders.Home(where.project, where.rounds_dir)
+    finished.first_use(home, by=by)
     written = write.record(where, by=by, gates=[after], event=event, wait_s=wait_s,
                            at=at, env=env, with_project=True)
     if _done_event(written) is None:
         unmade.clear()
+    else:
+        finished.ask(name, by=by, settings=settings, comms=telling.LOAD)
     return written, install_steps.finish_line(written.events, outcome, done=DONE)
 
 

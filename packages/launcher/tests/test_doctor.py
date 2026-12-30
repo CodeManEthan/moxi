@@ -14,6 +14,7 @@ import pytest
 from moxi import config, modules, paths, proc, terminal, units
 from moxi.cli import main as moxi_main
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 
 # keep-sorted start
 from moxi_launcher import catalog
@@ -190,6 +191,45 @@ def test_launcher_doctor_explains_an_unavailable_memory_limit(monkeypatch):
     assert row.fix is None
 
 
+def test_launcher_doctor_says_when_the_memory_limits_cannot_be_checked(monkeypatch):
+    def unread():
+        raise OSError("no cgroup here")
+
+    monkeypatch.setattr(proc, "cap_policy", unread)
+    row = doctor.memory_cap_row()
+    assert (row.name, row.state) == ("memory cap", "warn")
+    assert row.detail == "Session memory limits could not be checked. no cgroup here"
+    assert row.problem == "Session memory limits could not be checked"
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
+
+
+def test_rows_that_cannot_read_the_launchers_settings_give_the_check(monkeypatch):
+    from moxi_launcher import scratch, settings
+
+    def unread(*args, **kwargs):
+        raise config.ConfigError("settings.toml", "queue.enabled", "is no bool",
+                                 "write true or false")
+
+    monkeypatch.setattr(settings, "current", unread)
+    monkeypatch.setattr(scratch, "inspect", unread)
+    check = pasted_line(["moxi", "config", "launcher", "check"])
+    found = {
+        doctor.queue_row(): "The launcher's settings can't be read, so the run queue's "
+                            "timer runs nothing",
+        doctor.relaunch_fallback_row(): "The launcher's settings can't be read, so who "
+                                        "hears of a failed relaunch isn't known",
+        doctor.scratch_row(): "The launcher's settings can't be read, so the scratch "
+                              "sweep can't tell what to remove",
+    }
+    assert [row.name for row in found] == ["queue", "relaunch.fallback", "scratch"]
+    for row, problem in found.items():
+        assert row.state == "warn" and "is no bool" in row.detail
+        assert row.problem == problem
+        assert row.fix_words == "Check the launcher's settings"
+        assert row.fix_command == check
+        assert row.fix == f"Check the launcher's settings. Run: {check}"
+
+
 def test_launcher_doctor_shows_the_configured_memory_limit(monkeypatch):
     monkeypatch.setattr(proc, "suggested_cap", lambda: proc.SuggestedCap(5632, 3072, 32768))
     config.set_value("launcher", "memory.session_max_mib", 4096, by="test")
@@ -209,7 +249,11 @@ def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
     found = doctor.usage_store_row()
     assert (found.state, found.name) == ("warn", "usage.store")
     assert "/state/current" in found.detail and "/state/queue" in found.detail
-    assert "MOXI_USAGE_STATE_HOME" in found.fix
+    assert found.problem == ("The run queue last found usage's store in another folder "
+                             "than usage uses here")
+    assert found.fix_words == ("Remove MOXI_USAGE_STATE_HOME from the launcher's service "
+                               "environment and from the relaunch pass lists")
+    assert found.fix_command is None and found.fix == found.fix_words
 
 
 def test_pre_list_preset_and_rotation_account_pins_are_warned(tmp_path):
@@ -230,6 +274,63 @@ def test_pre_list_preset_and_rotation_account_pins_are_warned(tmp_path):
     assert "still resolves through usage" in found["account.seat.named"].detail
     assert "the preset keeps today's launch resolution" in (
         found["account.rotation.queue"].detail)
+    listed = "Add this harness's accounts to the core's accounts list, moxi.accounts"
+    assert found["account.seat.profile"].problem == (
+        "A preset picks an account by profile folder, and the core's accounts list "
+        "isn't set up yet")
+    assert found["account.seat.named"].problem == (
+        "A preset names an account still looked up through usage, not the core's "
+        "accounts list")
+    assert found["account.seat.profile"].fix_words == listed
+    assert found["account.seat.named"].fix_words == listed
+    assert found["account.rotation.queue"].problem == (
+        "A queue rotation entry names one account and its preset pins another")
+    assert found["account.rotation.queue"].fix_words == (
+        f"{listed}, then make the entry and its preset agree")
+    assert all(row.fix_command is None for row in found.values())
+
+
+def test_pre_list_pins_that_disagree_and_defaults_pins_each_say_their_own(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    listed = "Add this harness's accounts to the core's accounts list, moxi.accounts"
+
+    def rows_of(text: str) -> dict[str, Row]:
+        file.write_text(text, encoding="utf-8")
+        return {row.name: row for row in doctor.account_conflict_rows()}
+
+    both = (f'profile_dir = {catalog.toml_literal(profile)}\naccount = "max"\n')
+    found = rows_of(f"[defaults]\n{both}[seat.both]\n{both}"
+                    '[seat.same]\naccount = "max"\n'
+                    '[rotation.agree]\nharness = "claude"\nusage_account = "max"\n'
+                    'preset = "seat.same"\n'
+                    '[rotation.bare]\nharness = "claude"\nusage_account = "max"\n')
+    assert found["account.defaults"].problem == (
+        "The launch defaults pin an account and a profile folder that name different "
+        "accounts")
+    assert found["account.seat.both"].problem == (
+        "A preset pins an account and a profile folder that name different accounts")
+    for name in ("account.defaults", "account.seat.both"):
+        assert found[name].state == "warn"
+        assert found[name].fix_words == (
+            f"{listed}, then make the two pins name the same account")
+    for name in ("account.rotation.agree", "account.rotation.bare"):
+        assert found[name].problem == (
+            "A queue rotation entry's account is still looked up through usage, not the "
+            "core's accounts list")
+        assert found[name].fix_words == listed
+    found = rows_of('[defaults]\naccount = "max"\n')
+    assert found["account.defaults"].problem == (
+        "The launch defaults name an account still looked up through usage, not the "
+        "core's accounts list")
+    assert found["account.defaults"].fix_words == listed
+    found = rows_of(f"[defaults]\nprofile_dir = {catalog.toml_literal(profile)}\n")
+    assert found["account.defaults"].problem == (
+        "The launch defaults pick an account by profile folder, and the core's accounts "
+        "list isn't set up yet")
+    assert found["account.defaults"].fix_words == listed
+    assert all(row.fix_command is None for row in found.values())
 
 
 def test_a_harness_home_in_a_relaunch_pass_env_is_one_doctor_warning():
@@ -247,7 +348,20 @@ def test_a_harness_home_in_a_relaunch_pass_env_is_one_doctor_warning():
     assert "relaunch.pass_env" in row.detail
     assert "relaunch.director_pass_env" in row.detail
     assert "CLAUDE_CONFIG_DIR" in row.detail
-    assert row.fix is not None and "remove CLAUDE_CONFIG_DIR" in row.fix
+    assert row.problem == ("A relaunch pass list names Claude Code's folder variable, "
+                           "which does not change a relaunch's account")
+    assert row.fix_words == ("Take CLAUDE_CONFIG_DIR out of relaunch.pass_env, then from "
+                             "relaunch.director_pass_env the same way")
+    assert row.fix_command == pasted_line(
+        ["moxi", "config", "set", "launcher", "relaunch.pass_env", "--remove",
+         "CLAUDE_CONFIG_DIR"])
+    path.write_text('[relaunch]\ndirector_pass_env = ["CLAUDE_CONFIG_DIR"]\n',
+                    encoding="utf-8")
+    row = doctor.account_pass_env_row()
+    assert row.fix_words == "Take CLAUDE_CONFIG_DIR out of relaunch.director_pass_env"
+    assert row.fix_command == pasted_line(
+        ["moxi", "config", "set", "launcher", "relaunch.director_pass_env", "--remove",
+         "CLAUDE_CONFIG_DIR"])
 
 
 def test_no_harness_home_in_a_relaunch_pass_env_says_nothing():
@@ -262,6 +376,11 @@ def test_a_service_profile_dir_is_one_doctor_warning(monkeypatch):
     assert row is not None
     assert (row.name, row.state) == ("account.service-env", "warn")
     assert "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+    assert row.problem == ("A launcher service sets Claude Code's folder, so every launch "
+                           "it starts would use one profile")
+    assert row.fix_words == ("Remove CLAUDE_CONFIG_DIR from that service's environment, "
+                             "then install the launcher again or restart the service")
+    assert row.fix_command is None
 
 
 def test_systemd_service_env_reader_uses_the_public_unit_id(monkeypatch):
@@ -331,6 +450,11 @@ def test_relaunch_fallback_warns_when_a_live_launch_reaches_only_itself(
     assert found.state == "warn"
     assert found.detail == ("a failed relaunch of top-lead reaches only the operator's "
                             "mail; set relaunch.fallback")
+    assert found.problem == ("A failed relaunch of a live session would reach no awake "
+                             "agent, only the operator's mail")
+    assert found.fix_words == ("Name an agent to tell instead: moxi config set launcher "
+                               "relaunch.fallback NAME")
+    assert found.fix_command is None
     config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
     assert doctor.relaunch_fallback_row().state == "ok"
 
@@ -353,7 +477,11 @@ def test_a_removed_flag_fails_with_a_fix():
     row = rows_for(FakeHarness(helps))["catalog.claude"]
     assert row.state == "fail"
     assert "claude --help no longer lists --permission-mode" in row.detail
-    assert row.fix
+    assert row.problem == ("Claude Code no longer has a flag the launcher sets, so a "
+                           "launch that sets it would be refused")
+    assert row.fix_words == ("Update moxi-launcher, or install the harness version its "
+                             "catalog was checked against")
+    assert row.fix_command is None
 
 
 def test_a_removed_flag_fails_though_the_other_help_could_not_be_read():
@@ -367,7 +495,12 @@ def test_a_removed_flag_fails_though_the_other_help_could_not_be_read():
         return fake(argv)
 
     row = rows_for(read)["catalog.codex"]
-    assert row.state == "fail" and row.fix
+    assert row.state == "fail"
+    assert row.problem == ("Codex no longer has a flag the launcher sets, so a launch "
+                           "that sets it would be refused")
+    assert row.fix_words == ("Update moxi-launcher, or install the harness version its "
+                             "catalog was checked against")
+    assert row.fix_command is None
     assert "codex --help no longer lists -m" in row.detail
     assert "permission denied" in row.detail
 
@@ -379,6 +512,38 @@ def test_an_added_flag_warns_and_names_it():
     row = rows_for(FakeHarness(helps))["catalog.codex"]
     assert row.state == "warn"
     assert "codex exec --help lists flags the catalog does not know: --new-one" in row.detail
+    assert row.problem == "Codex has flags the launcher's catalog does not know yet"
+    assert row.fix_words == "Nothing to do now: an unknown flag needs --off-posture"
+    assert row.fix_command is None
+
+
+def test_a_flag_that_differs_in_two_ways_says_so_in_one_sentence():
+    def diff_of(**found):
+        help_ = SimpleNamespace(command="codex --help", error=None, version=None,
+                                removed=(), added=(), gone=(), mismatched=())
+        help_.__dict__.update(found)
+        return SimpleNamespace(harness="codex", missing=False, helps=(help_,))
+
+    gone = doctor.catalog_row(diff_of(gone=("--old",)))
+    assert gone.state == "warn" and gone.problem == (
+        "Codex no longer has a flag the launcher's catalog lists, one no launch sets")
+    assert gone.fix_words == "Nothing to do now"
+    assert gone.fix_command is None
+    other = doctor.catalog_row(diff_of(mismatched=("--shape",)))
+    assert other.problem == ("Codex takes another kind of value for a flag than the "
+                             "launcher's catalog holds")
+    assert other.fix_words == "Nothing to do now"
+    assert other.fix_command is None
+    drift = doctor.catalog_row(diff_of(gone=("--old",), mismatched=("--shape",)))
+    assert drift.problem == ("Codex's flags differ from the launcher's catalog in more "
+                             "than one way")
+    assert drift.fix_words == "Nothing to do now"
+    assert drift.fix_command is None
+    both = doctor.catalog_row(diff_of(gone=("--old",), added=("--new",)))
+    assert both.problem == ("Codex's flags differ from the launcher's catalog in more "
+                            "than one way")
+    assert both.fix_words == "Nothing to do now: an unknown flag needs --off-posture"
+    assert both.fix_command is None
 
 
 def test_many_flags_are_cut_to_a_count():
@@ -394,6 +559,9 @@ def test_a_harness_not_on_path_is_off_and_one_that_cannot_run_warns():
     assert rows_for(FakeHarness({}, missing=True))["catalog.claude"].state == "off"
     row = rows_for(FakeHarness({}, fails=True))["catalog.codex"]
     assert row.state == "warn" and "could not run" in row.detail
+    assert row.problem == ("Codex's help could not be read, so its flags were not checked "
+                           "against the launcher's catalog")
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
 
 
 def test_the_announcement_names_these_rows():
@@ -424,8 +592,11 @@ def test_a_live_child_of_a_crashed_parent_offers_its_end_repair(log, monkeypatch
     monkeypatch.setattr(live, "alive", lambda row: row.request_id == "child")
     monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
     [row] = list(doctor.child_rows())
-    assert (row.name, row.state, row.fix) == (
-        "child.child", "warn", "moxi launcher end-child child")
+    assert (row.name, row.state) == ("child.child", "warn")
+    assert row.problem == ("A child session still runs though the session that started it "
+                           "has ended")
+    assert row.fix_words == "End the child session"
+    assert row.fix_command == pasted_line(["moxi", "launcher", "end-child", "child"])
     assert "parent session parent-sid ended" in row.detail
 
 
@@ -482,6 +653,9 @@ def test_queue_path_warns_when_only_the_record_finds_it(tmp_path, monkeypatch):
                                                "add it to environment.d"))
     row = doctor.queue_path_row()
     assert row.state == "warn" and row.fix == "add it to environment.d"
+    assert row.problem == ("The queue's timer would not find a harness that your terminal "
+                           "finds")
+    assert row.fix_words is None and row.fix_command is None
     assert f"claude is on your terminal's PATH ({there.parent})" in row.detail
     assert "not on the PATH the queue's timer runs with (the user manager)" in row.detail
 
@@ -499,8 +673,37 @@ def test_queue_path_warns_when_the_timer_finds_another_file(tmp_path, monkeypatc
                                                "fix the timer PATH"))
     row = doctor.queue_path_row()
     assert row.state == "warn" and row.fix == "fix the timer PATH"
+    assert row.problem == ("The queue's timer would start another copy of a harness than "
+                           "your terminal does")
+    assert row.fix_words is None and row.fix_command is None
     assert row.detail == (f"claude on your terminal's PATH is {there}, but the queue's "
                           f"timer would start {timer}")
+
+
+def test_queue_path_says_both_faults_and_keeps_the_systems_fix_whole(tmp_path, monkeypatch):
+    there_dir, timer_dir, venv_dir = tmp_path / "there", tmp_path / "timer", tmp_path / "venv"
+    tool(there_dir, "claude")
+    tool(timer_dir, "claude")
+    tool(venv_dir, "codex")
+    write_path(os.pathsep.join([str(there_dir), str(venv_dir)]))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the user manager", None,
+                                               "fix the timer PATH"))
+    monkeypatch.setattr(doctor, "_rotation_commands", lambda: ["claude", "codex"])
+    monkeypatch.setattr(units, "path_source", lambda: None)
+    monkeypatch.setattr(
+        units, "recorded_path",
+        lambda: units.TakenPath(None, ((str(venv_dir), "a venv's"),), "nothing taken", "path"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn"
+    assert row.problem == ("The queue's timer would miss one harness and start another "
+                           "copy of one than your terminal does")
+    # The system's fix stays as it came, under the words the row writes for the folder
+    # that units left out.
+    assert row.fix == "fix the timer PATH" and row.fix_command is None
+    assert row.fix_words == (
+        "Put codex in a folder that is a full path, exists and isn't a virtual "
+        f"environment's, since {venv_dir} is left out of units' PATH (a venv's), then type "
+        "moxi modules in your own terminal and run moxi install launcher")
 
 
 def test_queue_path_stale_written_override_fixes_with_install(tmp_path, monkeypatch):
@@ -536,6 +739,9 @@ def test_queue_path_warns_when_the_timers_path_is_unknown(tmp_path, monkeypatch)
     row = doctor.queue_path_row()
     assert (row.state, row.detail, row.fix) == (
         "warn", "the PATH the queue's timer runs with can't be told: manager failed", None)
+    assert row.problem == ("Where the queue's timer looks for programs can't be told, so "
+                           "it may not find your harnesses")
+    assert row.fix_words is None and row.fix_command is None
 
 
 def test_queue_path_skips_a_harness_on_neither_path(tmp_path, monkeypatch):
@@ -563,9 +769,13 @@ def test_queue_path_names_the_take_rule_that_left_a_folder_out(  # noqa: MX3 -- 
         lambda: units.TakenPath(None, ((str(bin_dir), "a venv's"),), "nothing taken", "path"))
     row = doctor.queue_path_row()
     assert row.state == "warn"
-    assert row.fix == (f"{bin_dir} is left out of units' PATH (a venv's); put claude in a "
-                       "folder that is a full path, exists and isn't a virtual environment's, "
-                       "then type moxi modules in your own terminal and moxi install launcher")
+    assert row.problem == ("The queue's timer would not find a harness that your terminal "
+                           "finds")
+    assert row.fix_words == (
+        "Put claude in a folder that is a full path, exists and isn't a virtual "
+        f"environment's, since {bin_dir} is left out of units' PATH (a venv's), then type "
+        "moxi modules in your own terminal and run moxi install launcher")
+    assert row.fix == row.fix_words and row.fix_command is None
 
 
 def test_queue_path_is_off_when_presets_cannot_be_read(tmp_path, monkeypatch):
@@ -640,13 +850,20 @@ def test_a_cache_without_asking_warns_to_upgrade_it_and_offers_no_restart(log):
     row = keep_warm(cache(asking=False, records=[record(SID, keyed=False)]))
     assert (row.module, row.name, row.state) == ("launcher", "keep-warm.timer", "warn")
     assert "older than 0.1.6" in row.detail and "upgrade moxi-cache" in row.detail
-    assert row.fix is None
+    assert row.problem == ("The installed cache is too old to say whether launched "
+                           "sessions are kept warm")
+    assert row.fix_words == "Upgrade moxi-cache, then restart its watcher"
+    assert row.fix_command is None
 
 
 def test_a_cache_that_answers_null_is_older_and_warns_to_upgrade_it(log):
     api = cache(expected=None, records=[record(SID, keyed=False)])
     row = keep_warm(api)
-    assert row.state == "warn" and row.fix is None
+    assert row.state == "warn"
+    assert row.problem == ("The installed cache is too old to keep launched sessions warm "
+                           "on this system")
+    assert row.fix_words == "Upgrade moxi-cache, then restart its watcher"
+    assert row.fix_command is None
     assert "older than the launcher's subscriptions" in row.detail
     assert "upgrade moxi-cache" in row.detail
     assert api.asked == [{}]
@@ -654,14 +871,23 @@ def test_a_cache_that_answers_null_is_older_and_warns_to_upgrade_it(log):
 
 def test_cache_refusing_the_subscription_warns_and_points_at_its_timers(log):
     row = keep_warm(cache(expected=("launcher.recycle-on-expiry",), records=[record(SID)]))
-    assert row.state == "warn" and row.fix == "moxi cache timers"
+    assert row.state == "warn"
+    assert row.problem == ("Cache refuses the launcher's keep-warm request, so no launched "
+                           "session is kept warm")
+    assert row.fix_words == "See the reason, listed under refused"
+    assert row.fix_command == pasted_line(["moxi", "cache", "timers"])
     assert "does not take the launcher's keep-warm subscription" in row.detail
 
 
 def test_a_fresh_record_without_asks_of_any_session_warns_to_restart(log):
     row = keep_warm(cache(records=[record(OTHER, keyed=False)]))
-    assert row.state == "warn" and row.fix == doctor.RESTART
-    assert row.fix.startswith("moxi services restart cache/watch, or without services ")
+    assert row.state == "warn"
+    assert row.problem == ("Cache's watcher was started before cache was upgraded, so "
+                           "launched sessions are not kept warm")
+    assert row.fix_words == doctor.RESTART == (
+        "Restart cache's watcher, or without services stop moxi cache watch and start it "
+        "again")
+    assert row.fix_command == pasted_line(["moxi", "services", "restart", "cache/watch"])
     assert "started before cache was upgraded" in row.detail
 
 
@@ -675,10 +901,18 @@ def test_a_launched_session_s_record_without_the_subscription_warns_with_the_cou
     launched(log, request_id="r2", session_id=THIRD)
     row = keep_warm(cache(records=[record(SID, asks=[]), record(THIRD, asks=None),
                                    record(OTHER, asks=[])]))
-    assert row.state == "warn" and row.fix == doctor.RESTART
+    assert row.state == "warn"
+    assert row.problem == ("Cache's watcher does not ask about some launched sessions, so "
+                           "keep-warm does nothing for them")
     assert "does not ask about 2 launched sessions" in row.detail
     one = keep_warm(cache(records=[record(SID, asks=["launcher.recycle-on-expiry"])]))
     assert "does not ask about 1 launched session that" in one.detail
+    assert one.problem == ("Cache's watcher does not ask about a launched session, so "
+                           "keep-warm does nothing for it")
+    for found in (row, one):
+        assert found.fix_words == doctor.RESTART
+        assert found.fix_command == pasted_line(
+            ["moxi", "services", "restart", "cache/watch"])
 
 
 def test_the_name_in_every_launched_record_is_ok(log):
@@ -721,6 +955,9 @@ def test_a_launch_log_that_cannot_be_read_warns_and_names_the_error(log, monkeyp
     monkeypatch.setattr(store, "resolve", busy)
     row = keep_warm(cache(records=[record(SID, asks=[])]))
     assert row.state == "warn" and "disk I/O error" in row.detail
+    assert row.problem == ("The launch log could not be read, so whether launched sessions "
+                           "are kept warm is not known")
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
 
 
 def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_button(log):
@@ -796,7 +1033,11 @@ def test_a_launch_with_keep_warm_in_an_uncovered_session_fails_with_its_dir(
     assert "no keep-warm nudge or handoff prompt is sent" in row.detail
     assert "no clear or compact happens by itself at expiry" in row.detail
     assert "moxi launcher clear-expired still works" in row.detail
+    assert row.problem == ("Cache's watcher doesn't cover a live launch's session, so its "
+                           "keep-warm or expiry setting can't act")
+    # The fix is cache's own text, so it stays whole.
     assert row.fix == UNLISTED_FIX
+    assert row.fix_words is None and row.fix_command is None
 
 
 def test_an_act_at_expiry_alone_is_named_and_an_identity_names_the_launch(
@@ -874,15 +1115,21 @@ def test_no_launch_with_a_clock_setting_has_no_row_unless_cache_answers(log, off
 def test_a_cache_without_uncovered_warns_that_it_is_not_known(log, offered):
     for api in (None, SimpleNamespace(clock_records=list)):
         row = clock(api)
-        assert row.state == "warn" and row.fix is None
+        assert row.state == "warn"
+        assert row.problem == ("The installed cache is too old to say if keep-warm, "
+                               "expiry or handoff settings act on live launches")
+        assert row.fix_words == "Upgrade moxi-cache" and row.fix_command is None
         assert "too old to say which sessions its watcher doesn't cover" in row.detail
         assert "handoff before expiry on" in row.detail
-        assert "Upgrade moxi-cache" in row.detail
 
 
 def test_a_watcher_that_isn_t_reading_warns_and_points_at_cache_s_row(log, offered):
     row = clock(covering(None))
-    assert row.state == "warn" and row.fix == "moxi cache doctor"
+    assert row.state == "warn"
+    assert row.problem == ("Cache's watcher isn't reading, so whether it covers the live "
+                           "launches' sessions is not known")
+    assert row.fix_words == "See cache's own checks, which say why"
+    assert row.fix_command == pasted_line(["moxi", "cache", "doctor"])
     assert "1 live launch has keep-warm on" in row.detail
     assert "handoff before expiry on" in row.detail
     assert "cache's watcher isn't reading" in row.detail
@@ -898,6 +1145,9 @@ def test_a_launch_log_that_cannot_be_read_warns_whatever_cache_says(log, offered
         row = clock(api)
         assert row.state == "warn" and "disk I/O error" in row.detail
         assert "launch log could not be read" in row.detail
+        assert row.problem == ("The launch log could not be read, so whether cache's "
+                               "watcher covers the live launches is not known")
+        assert row.fix is None and row.fix_words is None and row.fix_command is None
         assert "handoff before expiry" in row.detail
 
 

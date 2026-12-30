@@ -17,6 +17,7 @@ import pytest
 
 import moxi.doctor
 from moxi import files
+from moxi.terminal import pasted_line
 
 from moxi_directories import backup, kinds, state
 
@@ -275,7 +276,12 @@ def test_a_failure_is_recorded_and_the_retry_wait_holds_an_automatic_pass(monkey
     outcome = backup.go_round(media(), automatic=True)
     assert (outcome.state, outcome.detail) == ("failed", "exited 3: a line of output")
     assert state.read("media")["failed"]["reason"] == "exited 3: a line of output"
-    assert records()["backup.media"]["fix"] == "moxi directories backup media"
+    record = records()["backup.media"]
+    assert record["problem"] == "The last backup run of this directory kind failed"
+    assert record["fix_words"] == "Mend what the reason names, then back it up again by hand"
+    assert record["fix_command"] == ["moxi", "directories", "backup", "media"]
+    assert record["fix"] == ("Mend what the reason names, then back it up again by hand. "
+                             "Run: " + pasted_line(["moxi", "directories", "backup", "media"]))
     assert backup.go_round(media(), automatic=True).state == "skipped"
     assert backup.go_round(media(), automatic=True, retry_wait=False).state == "failed"
     monkeypatch.setenv("MOXI_TEST_EXIT", "0")
@@ -325,7 +331,12 @@ def test_a_root_missing_its_marker_is_refused_until_backed_up_by_hand_with_a_wor
     assert state.MARKER in outcome.detail
     assert len(runs()) == 1
     assert "not the folder last backed up" in records()["backup.media"]["text"]
-    assert records()["backup.media"]["fix"] == backup.marker_fix(media())
+    record = records()["backup.media"]
+    assert record["problem"] == backup.MARKER_PROBLEM == (
+        "The root folder is not the folder last backed up, perhaps a disk not mounted, so "
+        "passes run nothing")
+    assert record["fix_words"] == record["fix"] == backup.marker_words(media())
+    assert "fix_command" not in record
     stopped = backup.by_hand("media")
     assert stopped.state == "asked" and backup.marker_fix(media()) in stopped.detail
     assert len(runs()) == 1

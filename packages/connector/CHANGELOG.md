@@ -2,6 +2,77 @@
 
 ## Unreleased
 
+- The Refused read lists the day's burns that dropped codes. The Door names what was
+  dropped and offers a replacement command for one labelled code with a matching mint
+  record, keeping its identity. The call log digest reopens older day files when their
+  listed size or modification time changes.
+- The page server's `GET /api/door` gives `last_check`, the newest `moxi connector check`
+  of the address set, and the faults that come from it and from the call log: a call
+  without a sign-in that the check found let in (`unsigned`), a check that failed
+  (`check`), the edge Moxi can't see behind for Cloudflare and a typed address (`edge`),
+  and a burn of the sign-in codes today, with who typed the wrong codes and whether
+  anyone got in (`burned`). With the switch off it opens no day file.
+- The page server answers `GET /api/refused?day=`: what the door turned away that day,
+  each request once and none of `moxi connector check`'s: calls with no sign-in the file
+  knows, sign-ins that failed, registrations turned away and requests slowed; calls from
+  sign-ins that are over; the busiest minute; wrong codes by client; and the return
+  addresses registrations were refused for.
+- The page server answers `GET /api/calls?day=`: the day's tool calls under a sign-in,
+  newest first, each with its sign-in, tool and title, how long it took, how it ended
+  (`ok`, `refused`, `failed`, `cut` or `hung-up`) and, for a send, whether it went out
+  (`yes`, `no` or `maybe`); and the kept days before it that hold a call. A call with a
+  `tool-error` row is one failed call. It reads the call log through a digest that reads
+  each day file once, then only what was appended, and holds no file open.
+- The `code-burned` row of the call log lists the labels of the live codes the burn
+  dropped (`dropped`, null for a code without a label, an empty list when none was
+  live), and `moxi connector log` shows them.
+- Each failing or warning doctor row of the connector opens with a plain sentence and
+  gives its remedy as words and, where one command runs as it stands, that command, which
+  `Copy` takes alone; the detail keeps what the check saw, and no row's name, state or
+  order changed. A process or health row that gets no status says what the control socket
+  did: nothing listened, no answer came in time, something else answered, or the socket
+  couldn't be used. The address row while the switch is off says that a public address
+  forwards to a port nothing of the user's holds, and its remedy says what removing it
+  stops. The address row while on tells a `public_url` that doesn't read and a tunnel
+  entry that gives no address from no address at all; the edge row's words follow the
+  last check; the grants row's follow stale sign-ins, stale keys or both. The providers
+  row gives one fault its own words and several faults words true of all. A row a
+  provider gives through its status names that module and points to its own checks
+  (`moxi doctor MODULE`), and the rows the connector raises over a provider's
+  declarations and its own `startup` row say what is refused and what to do. The record
+  a door that can't listen leaves says why for each reason it gives.
+- `moxi connector check`, and `code` and `key` when they can't reach the process, give the
+  fix the doctor's process row gives for the same silence of the control socket, from one
+  place: `moxi connector enable` when nothing listens; the restart's words and
+  `moxi doctor connector` when no answer came in time or the socket couldn't be used; the
+  restart's words alone when something else answered.
+- The announcement gives the Modules page its short line, `an MCP server for the Claude
+  apps`, and the server's title, purpose and what stops without it (`ANNOUNCES` 6). The
+  unit files and their digest are unchanged.
+- `moxi connector enable` starts a server that is down. After it sets the switch it asks
+  the server for up to 5 s; then it reads the server's unit once. One that isn't running
+  is started again once; one that runs, or whose state can't be read, is still starting:
+  `enable` says so on stderr and asks until 30 s have passed before it starts it again as
+  hung. It asks once more right before a restart, asks a restarted server for up to 30 s,
+  and `The connector's server was started again.` comes first.
+  One that still doesn't answer ends `enable` in exit 1 with what the restart said and
+  `moxi doctor connector`. A server that answers is never restarted. The doctor and
+  `check`, `code` and `key` now name `moxi connector enable` as the fix of a server that
+  doesn't answer, in place of `moxi install connector`, which left an unchanged unit as
+  it was.
+- The page server's acts, not yet shown on any page: `POST /api/revoke` revokes one
+  sign-in or key, `POST /api/check` runs the check `moxi connector check` runs,
+  `POST /api/shut-off` revokes every sign-in and key, turns the switch off and takes
+  down tunnel's public address, and `GET /api/status` says how a press's job stands,
+  each step with its code. An act from a page server whose environment places the
+  connector's folders where your terminal doesn't is refused, with nothing written.
+  `moxi connector disable` takes the same two steps as Shut off and prints what it did
+  before.
+
+- The page server serves the Connector page built from `web/`. It draws the page frame,
+  the Door with its status, last call, last check, fault notices and turn-on steps, and
+  Signed in with live and ended sign-ins and Add a sign-in. The Door opens to show its
+  details. The page is available from the page server before it appears in the UI shell.
 - The connector's Door shares the doctor's status rules, including unfamiliar status
   levels. A failed place check gives a fixed message.
 - The page server answers `GET /api/door`: the switch, whether the server answers on its

@@ -288,11 +288,11 @@ def _newer_notice(newer) -> str:
 
 def _opencode(path: Path, detail: str) -> Row:
     from .errors import Unreadable
-    from .opencode import TABLES, Snapshot, UnknownSchema
+    from .opencode import Snapshot, UnknownSchema
 
     try:
         with Snapshot(path) as snap:
-            snap.require(*TABLES)
+            snap.require_stores()
     except UnknownSchema as exc:
         return Row(MODULE, "opencode", "warn", exc.reason,
                    problem="OpenCode's database is laid out in a way this Moxi does not "

@@ -29,12 +29,13 @@ class OpenCodeSession(FakeSession):
 
     Assigning to `cache_source` or `agent_model` stages the host's next answer;
     the values the adapter reads change only when `refresh()` is called, as a
-    real turns session's last `session` answer does."""
+    real turns session's last `session` answer does. `cache_store` is the store the
+    host names, in the answer (`info`) only when given, as an OpenCode 2 host's is."""
 
     harness = "opencode"
 
     def __init__(self, session_id="ses-1", *, turn_open=False, capabilities=OPENCODE,
-                 cache_source="opencode.db", agent_model=DEFAULT_MODEL):
+                 cache_source="opencode.db", agent_model=DEFAULT_MODEL, cache_store=None):
         super().__init__(session_id, turn_open=turn_open, capabilities=capabilities)
         #: The host's report, as its last `session` answer carries it, and the
         #: report its next answer will carry.
@@ -46,8 +47,16 @@ class OpenCodeSession(FakeSession):
         if agent_model is not None:
             self._reported["agent_model"] = dict(agent_model)
             self._staged["agent_model"] = dict(agent_model)
+        if cache_store is not None:
+            self._reported["cache_store"] = cache_store
+            self._staged["cache_store"] = cache_store
         #: How many times the session was asked for its answer again.
         self.refresh_calls = 0
+
+    @property
+    def info(self):
+        """The host's report as the last `session` answer carries it."""
+        return dict(self._reported)
 
     @property
     def cache_source(self):

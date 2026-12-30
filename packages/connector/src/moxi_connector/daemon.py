@@ -45,7 +45,7 @@ from importlib import metadata
 from moxi import aio, doctor
 from moxi import exit as codes
 
-from . import calllog, facilitate, grants, instructions, listen
+from . import calllog, checks, facilitate, grants, instructions, listen
 from .callbacks import Callbacks
 from .codes import mint_key_method, mint_method
 from .control import Control, Method
@@ -61,6 +61,31 @@ log = logging.getLogger("moxi.connector")
 MODULE = "connector"
 #: The doctor record a run leaves when it can't listen.
 LISTEN_RECORD = "listen"
+_APPLY_PORT = ("run moxi install connector to apply the new port to the server. "
+               "If you use tunnel, run moxi tunnel repair to forward connector/mcp to "
+               "the new port")
+#: A free port is the person's to choose, so the port change goes in the words alone.
+_SET_PORT = ("set the connector's port to a free one with moxi config set connector port "
+             f"PORT, putting the free port in place of PORT. Then {_APPLY_PORT}")
+#: The record's words for each reason `listen.take` gives (`Taken.why`), as `(problem,
+#: words, command)`.
+LISTEN_FAULTS = {
+    "port-taken": ("Another program holds the door's port, so the connector could not listen "
+                   "for chat apps",
+                   "Stop the program that holds the port, or " + _SET_PORT, None),
+    "bind-failed": ("The door could not listen on its port, so chat apps cannot reach the "
+                    "connector",
+                    "If the detail names a listener that is not the connector's own server, "
+                    + _SET_PORT, None),
+    "supervised": ("The door was started by hand while its server holds the port, so this "
+                   "start did not listen",
+                   "Leave the door to its server, which holds the port. If you changed the "
+                   f"connector's port, {_APPLY_PORT}", None),
+    "failed": ("The door could not use the socket its server handed it, so the connector "
+               "could not listen",
+               "Check the server log and its socket configuration. Once the socket is fixed, "
+               + checks.START_WORDS, None),
+}
 #: Seconds calls in flight get to finish before the stop cuts them.
 DRAIN_S = 5.0
 #: Seconds a cut tool gets to end before its restart answer goes out anyway.
@@ -266,9 +291,11 @@ def main(argv: list[str] | None = None) -> int:
     taken = listen.take(values["port"])
     if taken.sock is None:
         log.error("the connector can't listen (%s): %s", taken.why, taken.detail)
+        problem, words, command = LISTEN_FAULTS.get(taken.why, LISTEN_FAULTS["failed"])
         with contextlib.suppress(Exception):
             doctor.record(MODULE, f"the door couldn't listen ({taken.why}): {taken.detail}",
-                          key=LISTEN_RECORD, fix="moxi config set connector port <free port>")
+                          key=LISTEN_RECORD, problem=problem, fix_words=words,
+                          fix_command=list(command) if command else None)
         return codes.ERROR
     with contextlib.suppress(Exception):
         doctor.clear(MODULE, LISTEN_RECORD)
@@ -292,4 +319,4 @@ def main(argv: list[str] | None = None) -> int:
     return aio.run(lambda: _serve(daemon))
 
 
-__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_RECORD", "main"]
+__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_FAULTS", "LISTEN_RECORD", "main"]

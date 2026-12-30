@@ -41,7 +41,8 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     The Playwright browser, headless: Chromium, or the one `--ui-browser` names
     (`chromium`, `firefox` or `webkit`). One per pytest process, so under pytest-xdist
     each worker has its own. Tests that use no browser fixture, `asyncio.run()` among
-    them, run beside browser tests in one run.
+    them, run beside browser tests in one run; `ui_times` counts as a browser fixture
+    there, since it opens its context while the test runs.
 `ui_contexts`
     `ui_contexts(shell=None, *, sign_in=True, **context_args)` opens a fresh browser
     context on `shell` (`ui_shell` by default), its waits `WAIT_MS`, signed in with its
@@ -288,6 +289,9 @@ KEY_ITEM = "moxi-ui-key"
 #: `asyncio.run()` refuses to start; so a test that uses no browser fixture runs with the
 #: mark taken off, and a browser and asyncio tests can share one pytest run.
 _playwright_loop: asyncio.AbstractEventLoop | None = None
+#: The fixtures that count as a test's browser for that mark: `ui_browser`, and
+#: `ui_times`, which opens its context on `ui_browser` while the test runs.
+_BROWSER_FIXTURES = frozenset({"ui_browser", "ui_times"})
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -395,7 +399,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Itera
 
 
 def _without_playwright_loop(item: pytest.Item) -> Iterator[None]:
-    if _playwright_loop is None or "ui_browser" in item.fixturenames:
+    if _playwright_loop is None or not _BROWSER_FIXTURES.isdisjoint(item.fixturenames):
         return (yield)
     if asyncio._get_running_loop() is _playwright_loop:
         asyncio._set_running_loop(None)
