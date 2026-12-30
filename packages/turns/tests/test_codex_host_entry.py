@@ -891,7 +891,7 @@ class Rig:
 
     def argv(self, *flags) -> list[str]:
         if WINDOWS:
-            # The host is refused on Windows: the script runs it below its refusal.
+            # The script records the host's PID before it runs the entry point.
             return [sys.executable, str(RUN_HOST), "--cwd", str(self.work), *flags]
         return [str(HOST), "--cwd", str(self.work), *flags]
 
