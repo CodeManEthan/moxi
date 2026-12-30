@@ -595,7 +595,7 @@ class _Post:
     mid: str
     text: str = ""              # what was posted, sent again under the same id
     admitted: bool = False      # its user message was seen
-    uncertain: bool = False     # the post had no answer; the reconcile decides
+    uncertain: bool = False     # the post or its delete is unsettled; the reconcile decides
     restarted: bool = False     # out when its server was lost (OpenCode 2)
     # OpenCode 2: where it went, and what became of its posts.
     sid: str | None = None      # the session it was posted to
@@ -778,9 +778,9 @@ class OpenCodeHarness(Harness):
         self._last_error: str | None = None
         #: The held post on OpenCode 2, kept as a post is, while `_hold_mid` names it.
         self._hold_post: _Post | None = None
-        #: The host's own items whose delete the host asked for itself, until the
-        #: stream shows them cancelled or enqueued again: a `cancelled` for one of them
-        #: is the host's own, and any other is the person's.
+        #: Items whose cancellation may be the host's own. The stream clears the mark
+        #: on cancellation or enqueue. An inbox read can also show a failed delete
+        #: left the item waiting.
         self._cancelling: set[str] = set()
         #: Items the host gave up and has not yet seen out of their session's inbox.
         self._given_up: list[_GivenUp] = []
@@ -2282,7 +2282,7 @@ class OpenCodeHarness(Harness):
         they are deleted and end once their absence from the messages is shown, a
         delivery `Lost` with OpenCode's error, a held post dropping its hold. Any other
         marked item is deleted, and remembered when that fails. An item whose delete
-        isn't answered 2xx or 404 counts as still there. With `later`, a delivery is
+        isn't answered 2xx or 404 may still be there. With `later`, a delivery is
         posted again by the caller, once its turn is settled. True when a held post was
         dropped. `sid` names another session than the hosted one, whose items the host
         has given up."""
@@ -2323,10 +2323,16 @@ class OpenCodeHarness(Harness):
         True when a held post was dropped."""
         gone, answer = self._delete_2(http, own.sid, own.mid, timeout=timeout)
         if not gone:
-            log.warning("%s waits in the inbox and could not be deleted (%s); it is "
-                        "tried again", own.mid, answer)
+            # An inbox item still present after the failed delete can be taken out in
+            # the window. Keep the mark if the delete may already have taken it out.
+            inbox = self._inbox_ids(http, own.sid, timeout=timeout)
             with self._lock:
+                own.uncertain = True
+                if inbox is not None and own.mid in inbox:
+                    self._cancelling.discard(own.mid)
                 self._reconcile_wanted = True
+            log.warning("could not confirm deleting %s (%s); the reconcile decides",
+                        own.mid, answer)
             return False
         with self._lock:
             own.uncertain = True        # out of the inbox: posted again, or it ends
@@ -2490,7 +2496,7 @@ class OpenCodeHarness(Harness):
     def _delete_2(self, http: Http, sid: str, item_id: str, *,
                   timeout: float | None = None) -> tuple[bool, str]:
         """Delete one inbox item: (True, "") once it is out, by a 2xx or a 404; else
-        (False, the answer), and the item counts as still there."""
+        (False, the answer), and its removal is unconfirmed."""
         with self._lock:
             self._cancelling.add(item_id)
         try:
@@ -2610,7 +2616,6 @@ class OpenCodeHarness(Harness):
                 break
             log.info("the stream spoke of the session during the reconcile's reads; "
                      "reading again")
-        idle = sid not in running
         order = [m.get("id") for m in messages]
         idles = [n for n, m in enumerate(messages) if m.get("type") == "idle"]
 
@@ -2630,7 +2635,8 @@ class OpenCodeHarness(Harness):
             fresh = (self.session_id, self._turn_id, self._said) == (sid, turn, said)
             same = self.session_id == sid
             if fresh:
-                self._busy = not idle
+                self._busy = sid in running
+            idle = same and not self._busy
             hold_mid = self._hold_mid if same else None
             if hold_mid is not None and hold_mid in order:
                 self._settle_hold_locked()
@@ -2649,7 +2655,7 @@ class OpenCodeHarness(Harness):
                         self._busy = False
                         self._end_turn_locked(self.wire.outcome(
                             over.get("outcome"), None, finish, stepped=stepped))
-            elif post is not None:
+            elif post is not None and fresh:
                 post.restarted = False
             for own in (self._post, self._hold_post) if same else ():
                 if (own is not None and own.sid == sid and own.uncertain
@@ -2673,9 +2679,9 @@ class OpenCodeHarness(Harness):
             # post's hold drops, a delivery goes in again, or ends after its bound.
             # Unshown, the next reconcile looks.
             nonlocal unshown
-            dropped = self._sweep(later=later) if idle else False
+            dropped = self._sweep(sid=sid, later=later) if idle else False
             for own in decide:
-                if not shown:
+                if not fresh or not shown:
                     unshown = True
                     continue
                 if own.delivery is None:
@@ -2685,7 +2691,7 @@ class OpenCodeHarness(Harness):
                         self._drop_hold(own.mid)
                         dropped = True
                     continue
-                if own.ending or own.tries >= REPOSTS:
+                if own.spent or own.ending or own.tries >= REPOSTS:
                     with self._lock:
                         own.ending = True
                     self._end_own(http, own)

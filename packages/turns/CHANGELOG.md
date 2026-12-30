@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
+  its mail or held prompt, and follows the event stream when status reads fall behind.
 - **The OpenCode host runs OpenCode 2.** It reads `opencode --version` before each
   server start and speaks 1.x or 2.x by the major version; any other major, and a
   version it can't read, is refused before a server starts, with the way on. On 2.x it

@@ -202,7 +202,8 @@ def test_the_first_session_is_waited_for_past_the_request_bound_and_said(
     threading.Timer(1.0, gate.set).start()
     h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                  server_factory=world.factory,
-                                 backoff_factory=lambda: itertools.repeat(0.05))
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=lambda _binary: "1.19.6")
     try:
         s = opencode._run(h)
         assert s.session_id == h.session_id and world.made == 1
@@ -220,7 +221,8 @@ def test_a_server_that_ends_while_its_first_session_is_awaited_fails_the_launch(
     gate = _slow_first_session(monkeypatch, world)
     h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                  server_factory=world.factory,
-                                 backoff_factory=lambda: itertools.repeat(0.05))
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=lambda _binary: "1.19.6")
     threading.Timer(1.0, lambda: world.servers[-1].kill()).start()
     try:
         with pytest.raises(opencode.OpenCodeOffline,

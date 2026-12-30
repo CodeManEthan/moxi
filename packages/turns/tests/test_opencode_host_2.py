@@ -1076,6 +1076,67 @@ def test_a_delete_that_fails_once_leaves_the_item_and_the_next_reconcile_posts_i
     assert deletes(world.fake) == [mid, mid]
 
 
+@pytest.mark.parametrize("fault", ["take-500", "lose"])
+def test_a_delete_that_took_the_mail_without_a_success_answer_reposts_it_once(
+        host2, monkeypatch, fault):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.fault(DELETE, fault)
+    world.fake.interrupt(sid)
+    answered_once(d, world, sid, mid)
+    assert deletes(world.fake) == [mid]
+
+
+def test_a_delete_that_took_already_reposted_mail_settles_it_without_a_third_post(host2):
+    s, h, world = host2()
+    sid = h.session_id
+    world.fake.fail_next(sid, times=2)
+    world.fake.fault(DELETE, "pass", "take-500")
+    d = s.deliver("mail")
+    outcome = d.wait_started(5)
+    assert isinstance(outcome, Lost)
+    assert d.wait_ended(5) == outcome
+    assert s.deliver("next").wait_ended(5).outcome == "answer"
+    mid, repost = [p["id"] for p in prompts(world.fake) if p["text"] == "mail"]
+    assert deletes(world.fake) == [mid, mid] and repost == mid
+    assert ran(world.fake, sid, mid) == 0
+
+
+def test_the_person_cancelling_mail_after_a_failed_delete_loses_it_once(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.fault(DELETE, "500")
+    settle = h._settle_waiting
+    losses = []
+    lost = h.endpoint.lost
+
+    def record_loss(delivery_id, reason):
+        losses.append((delivery_id, reason))
+        lost(delivery_id, reason)
+
+    def settle_then_cancel(*args, **kwargs):
+        dropped = settle(*args, **kwargs)
+        if world.fake.inbox(sid):
+            world.fake.delete(sid, mid)        # the person's delete, before a retry
+        return dropped
+
+    monkeypatch.setattr(h.endpoint, "lost", record_loss)
+    monkeypatch.setattr(h, "_settle_waiting", settle_then_cancel)
+    world.fake.interrupt(sid)
+    outcome = d.wait_started(5)
+    assert isinstance(outcome, Lost) and "in the window" in outcome.reason
+    assert d.wait_ended(5) == outcome
+    world.fake.auto = True
+    assert s.deliver("next").wait_ended(5).outcome == "answer"
+    assert losses == [(d.id, outcome.reason)]
+    assert deletes(world.fake) == [mid] and ran(world.fake, sid, mid) == 0
+
+
 def test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt(
         host2, monkeypatch):
     s, h, world = host2(auto=False)
@@ -1254,6 +1315,42 @@ def test_a_reading_overtaken_by_a_turns_start_leaves_that_turn_open(host2):
     assert (ended.turn_id, ended.outcome) == (person.turn_id, "answer")
 
 
+@pytest.mark.parametrize("queued", [True, False])
+def test_overtaken_reads_of_idle_leave_waiting_mail_alone_while_the_stream_says_busy(
+        host2, monkeypatch, queued):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    if not queued:
+        world.fake.mute = True
+        world.fake.delete(sid, mid)
+        world.fake.mute = False
+        with h._lock:
+            h._post.uncertain = True          # the inbox and messages decide next
+    messages = h._messages_2
+    reads = []
+
+    def overtaken_messages(*args, **kwargs):
+        answer = messages(*args, **kwargs)
+        reads.append(answer)
+        h.on_event(world.fake.event("session.execution.started", {"sessionID": sid}))
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.fake, "hide_active", True)
+        patch.setattr(h, "_messages_2", overtaken_messages)
+        if queued:
+            h.reconcile()
+        else:
+            # The uncertain delivery still needs another read once it can go in.
+            with pytest.raises(opencode.OpenCodeOffline, match="not settled yet"):
+                h.reconcile()
+        assert len(reads) == opencode.RECONCILE_READS
+        assert [p["id"] for p in prompts(world.fake)] == [mid]
+        assert deletes(world.fake) == [] and s.facts().turn_open
+
+
 def held_once(s):
     seen = []
 
@@ -1343,6 +1440,34 @@ def test_a_held_post_whose_repost_fails_drops_its_hold_and_the_turn_ends(host2):
         handler.close()
     held = [p["id"] for p in prompts(world.fake) if p["text"] == "hold text"]
     assert len(set(held)) == 1 and ran(world.fake, sid, held[0]) == 0
+
+
+@pytest.mark.parametrize("fault", ["take-500", "lose"])
+def test_a_delete_that_took_a_held_post_without_a_success_answer_ends_its_turn(
+        host2, fault):
+    s, h, world = host2()
+    sid = h.session_id
+    world.fake.fault(DELETE, fault)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts.turn_id)
+        if len(seen) == 1:
+            world.fake.fail_next(sid)          # the held post waits in the inbox
+            return "hold text"
+        return None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello")
+        assert d.wait_ended(5).outcome == "error"
+        [held] = [p["id"] for p in prompts(world.fake) if p["text"] == "hold text"]
+        assert deletes(world.fake) == [held]
+        assert ran(world.fake, sid, held) == 0 and not s.facts().turn_open
+        assert s.deliver("next").wait_ended(5).outcome == "answer"
+        assert seen.count(d.wait_started(5).turn_id) == 1
+    finally:
+        handler.close()
 
 
 def test_the_person_cancelling_a_reposted_item_loses_it_once(host2, monkeypatch):
