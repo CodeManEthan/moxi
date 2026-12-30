@@ -238,7 +238,8 @@ function codesLine(one: Codes, alone: boolean, times: Times, key: string): Refus
   const who = appName(null, one.client_name);
   const typed = alone ? (one.misses === 1 ? `, typed by ${who}` : `, all typed by ${who}`) : ` typed by ${who}`;
   const holds = one.signed_in ? "holds a sign-in" : "holds no sign-in";
-  const note = one.registered === null ? `it ${holds}` : `it registered ${registeredAt(one.registered, times)} and ${holds}`;
+  const when = one.registered === null ? null : registeredAt(one.registered, times);
+  const note = when === null ? `it ${holds}` : `it registered ${when} and ${holds}`;
   return lineOf(key, `${wrongCodes(one.misses)}${typed}`, note, " · ");
 }
 
