@@ -571,27 +571,39 @@ def test_muses_settings_command_starts_the_runner(runner, tmp_path, monkeypatch,
     assert Path(json.loads(call)["_dir"]).samefile(cwd)
 
 
-def test_a_muse_call_loads_only_muses_table(tmp_path):
+@pytest.mark.parametrize("rules", [False, True], ids=["hook", "permission-rule"])
+def test_a_muse_call_loads_only_its_tables(tmp_path, rules):
     table = tmp_path / "t.json"
     table.write_text(json.dumps({"muse": {"g": {"event": "PreToolUse", "command": "exit 0",
-                                                "matcher": "", "timeout": 5}}}))
-    body = json.dumps(muse_call(SHELL, TOOLS[SHELL][0], tmp_path)).replace('"SUB"', '""')
+                                                "matcher": "", "timeout": 5}},
+                                 "rules": {"limit": {"ask": [["git", "status"]]}}}))
+    hook = muse_calls.RULES_HOOK if rules else "g"
+    fields = {"command": "git status"} if rules else {"command": "echo one"}
+    body = json.dumps(muse_call(SHELL, fields, tmp_path))
     probe = f"""
 import io, sys
 before = set(sys.modules)
-sys.argv = ['moxi-loadout-hook', 'muse', {str(table)!r}, 'g']
+sys.argv = ['moxi-loadout-hook', 'muse', {str(table)!r}, {hook!r}]
 sys.stdin = io.TextIOWrapper(io.BytesIO({body.encode()!r}))
 from moxi_loadout.hook_runner import main
 code = main()
 sys.stderr.write(' '.join(sorted(set(sys.modules) - before)))
 sys.exit(code)
 """
-    proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True)
+    proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True,
+                          timeout=60)
     assert proc.returncode == 0, proc.stderr
     loaded = proc.stderr.split()
-    assert [name for name in loaded if name.startswith("moxi")] == [
+    expected = [
         "moxi_loadout", "moxi_loadout.hook_calls", "moxi_loadout.hook_runner",
         "moxi_loadout.muse_calls"]
+    if rules:
+        assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        expected += ["moxi_loadout.shell_rules", "moxi_turns", "moxi_turns.guards",
+                     "moxi_turns.guards.shell"]
+    elif os.name == "nt":
+        expected.insert(3, "moxi_loadout.hook_windows")
+    assert [name for name in loaded if name.startswith("moxi")] == expected
 
 
 RULES = {

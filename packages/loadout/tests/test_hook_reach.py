@@ -4,15 +4,52 @@ from __future__ import annotations
 
 import random
 import re
+from pathlib import Path
 
 import pytest
 
+from moxi_loadout import grok_calls, muse_calls
 from moxi_loadout.hook_reach import Reach, reach
 
 RUNNING = "text typed into a shell that is already running doesn't reach it"
 PATCH = "an edit reaches it as one patch in command, with no file_path"
 AGENT = ("an agent's start reaches it as spawn_agent, with agent_type in place of "
          "subagent_type")
+
+
+def test_readme_field_mappings_follow_the_hook_call_tables():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    grok_rows = set()
+    muse_rows = set()
+    for line in readme.splitlines():
+        if " → " not in line or not line.startswith("|"):
+            continue
+        *columns, fields = (cell.strip().replace("`", "") for cell in line.strip("|").split("|"))
+        tools = columns[-1].split(", ")
+        pairs = [tuple(pair.split(" → ")) for pair in fields.split(", ")]
+        if len(columns) == 2:
+            grok_rows.update((toolset, tool, *pair) for toolset in columns[0].split(", ")
+                             for tool in tools for pair in pairs)
+        else:
+            muse_rows.update((tool, *pair) for tool in tools for pair in pairs)
+
+    assert grok_rows == {
+        (toolset, tool, before, after)
+        for toolset, calls in grok_calls.SETS.items()
+        for tool, call in calls.items()
+        for before, after in (*call.fields.items(),
+                              *((f"questions[].{src}", f"questions[].{dest}")
+                                for src, dest in call.question_fields.items()))
+    }
+    assert muse_rows == {
+        (tool, before, after)
+        for tool, call in muse_calls.CALLS.items()
+        for before, after in (call.fields | call.lists).items()
+    }
+    for tool, call in muse_calls.CALLS.items():
+        for field in (call.cwd_key, call.parts, *call.claude_only):
+            if field:
+                assert f"`{field}`" in readme, (tool, field)
 
 
 def files(names: str) -> str:

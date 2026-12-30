@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Loadout installs manifest hooks and portable shell ask and deny rules for Muse.
+  The hook runner keeps refusals in effect when Muse skips approvals. The page
+  and status show coverage gaps and missing hook files.
 - A one-hook install warns when an overlapping shared hook can run twice for one
   call. Status marks the shared hook stale and gives the command to update it.
 - Keep Grok hook refusals when child processes outlive the guard or its answer

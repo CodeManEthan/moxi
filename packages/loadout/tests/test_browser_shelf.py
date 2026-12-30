@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -858,3 +859,56 @@ def test_muse_agent_reasons_and_project_skill_paths(world, ui_render):
         expect(muse).to_contain_text(detail)
         ui_render(world.page, module="loadout", route=route)
     ui_render(world.page, module="loadout", route="show/muse")
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_muse_guard_and_permission_coverage(world, ui_render):
+    muse_dir = Path(world.shell.env["XDG_CONFIG_HOME"]) / "muse"
+    muse_dir.mkdir(parents=True)
+    settings = muse_dir / "settings.json"
+    settings.write_text('{"schema_version": 1}', encoding="utf-8")
+    manifest = world.dir / "loadout.toml"
+    contents = manifest.read_text(encoding="utf-8").replace(
+        'hooks = ["guard-rm"]',
+        'hooks = ["guard-rm", "guard-read", "guard-shell", "guard-write"]').replace(
+        'permissions = ["git-reads"]', 'permissions = ["git-reads", "no-push", "ask-status"]')
+    for name, matcher in (("guard-read", "Read"), ("guard-shell", "Bash"), ("guard-write", "Write")):
+        contents += (f'\n[hook.{name}]\nevent = "PreToolUse"\nmatcher = "{matcher}"\n'
+                     'command = "python3 {source}/hooks/guard_rm.py"\nharnesses = ["muse"]\n')
+    contents += (
+        '\n[permissions.no-push]\ndeny = [{ shell = ["git", "push"] }]\nharnesses = ["muse"]\n'
+        '\n[permissions.ask-status]\nask = [{ shell = ["git", "status"] }]\nharnesses = ["muse"]\n')
+    manifest.write_text(contents, encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
+
+    def look(kind, name, word, detail):
+        route = f"show/muse/item/user/{kind}/{name}"
+        world.page.set_viewport_size({"width": 1280, "height": 900})
+        panel = kit.open_page(world.page, route)
+        pane = panel.locator('[slot="pane"]')
+        muse = pane.locator('[data-part="opened"] .r[data-harness="muse"]')
+        for width, height in ((1280, 900), (390, 844)):
+            world.page.set_viewport_size({"width": width, "height": height})
+            expect(muse.locator('[data-line="word"]')).to_have_text(word)
+            expect(muse).to_contain_text(detail)
+            if kind == "hook":
+                expect(pane.get_by_role("heading", name="Hook from loadout.toml")).to_be_visible()
+                expect(pane.locator('[data-part="what"]')).to_contain_text(
+                    "python3 ~/my-loadout/hooks/guard_rm.py")
+        ui_render(world.page, module="loadout", route=route)
+        return panel
+
+    look("hook", "guard-read", "placed", "/muse/settings.json")
+    look("hook", "guard-shell", "holds partly", "Text typed into a shell that is already running")
+    look("permissions", "no-push", "placed", "/muse/settings.json")
+    look("permissions", "ask-status", "placed", "/muse/settings.json")
+    look("permissions", "git-reads", "holds partly", "Muse's allow rules leave approvals in place")
+
+    first_group = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]
+    table = Path(shlex.split(first_group["hooks"][0]["command"])[2])
+    assert table.is_relative_to(world.home)
+    table.unlink()
+    panel = look("hook", "guard-write", "not placed", "The Loadout hook table is missing")
+    problem = panel.locator('[data-group="placed"] .prob').filter(has_text="guard-write")
+    expect(problem.locator('[data-line="fix"]')).to_contain_text("Install rebuilds the table")
