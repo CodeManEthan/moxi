@@ -65,10 +65,16 @@ with the round's lock held only to read and to append:
    that declares `memory_mib` runs under a cap of that size (`checking.check_cap`),
    planned before the place is asked for; one that declares none runs under no cap of
    its own.
+   The run holds the build's render lock (`lock_path`) from before its gate to after its
+   set is recorded and pruned, so one build runs one at a time; once its place is held
+   it reads the gate again, with the round's lock, and refuses where it no longer holds.
    The kept worktree, `WORKTREE` in the scratch folder, is a detached worktree of the
-   repo, made once and moved to each half's commit (`check_out`); one that is gone is
-   made again, a stale registration pruned. The tip half runs there at `S` into the
-   set's folder; then, where it took a set that lists pages, the base half is readied
+   repo, moved to each half's commit and cleaned of everything git does not track
+   (`check_out`), so each half holds nothing but its own commit; one that is gone is
+   made again, a stale registration pruned. The scratch folder (`scratch_place`) and the
+   worktree in it (`worktree_problem`) are proven the build's before either is moved or
+   removed; a folder that fails the proof is kept and named. The tip half runs there at
+   `S` into the set's staging folder, `<S, 12 hex>.new`; then, where it took a set that lists pages, the base half is readied
    (`prepare_base`, the one place that does so) and runs there at `M` into the set's
    `base` folder, asked for the pages the tip's index lists. Each half's output goes to
    a `render-<n>.log` of its own in the scratch folder, under `render.timeout_s`. Its
@@ -81,11 +87,15 @@ with the round's lock held only to read and to append:
    index is valid gets its `HALF_FILE`, naming `S` and `M`; the compare reads a half
    only with those two commits (`half_problem`), so a half of another run is never
    compared. With both halves taken, `compare` reads each picture by the bytes of its
-   tiles, keyed by page, data, width, band and theme, into `COMPARE_FILE` in the set's
-   folder.
-3. Under the lock again: `S` must still be on the build's branch line, the head of the
-   branch or an ancestor of it, whatever was committed meanwhile; a rewritten branch
-   records nothing and says so. The tip's valid index is copied into the round's folder
+   tiles, keyed by page, data, width, band and theme, and what either half leaves
+   `unseen`, into `COMPARE_FILE` in the set's folder. A base half whose checkout or
+   command can't start is a failed base half, the reason its problem; the tip's set
+   stands.
+3. Under the lock again: the build must still be open, and `S` still on the build's
+   branch line, the head of the branch or an ancestor of it, whatever was committed
+   meanwhile; else nothing is recorded, and it says so. A set that was taken is put at
+   its folder (`_publish`), the set there before it kept until then. The tip's valid
+   index is copied into the round's folder
    as `shots-B<n>-<S, 12 hex>.json` with the set's folder under `folder`, the base's as
    `shots-B<n>-<S, 12 hex>-base.json` and the compare as
    `shots-B<n>-<S, 12 hex>-compare.json`; and `render.ran` is appended (`shot_at`
@@ -106,13 +116,14 @@ open render finding names.
 12 hex>/` (`set_dir`). After each run the build keeps its two newest sets by their
 `render.ran` lines and the folder just written, and the rest of its folders go.
 `remove_sets` removes a build's whole folder when the build ends (finish and drop), and
-`remove_worktree` its kept worktree, before its scratch folder goes.
+`remove_worktree` its kept worktree, before its scratch folder goes, each only while no
+run holds the build's render lock.
 A folder that can't be removed is named with why and stays.
 
 **Old faults** (`base_problem`): a finding the judge marks `before = true` names its
-picture, a file of the set at the report's head, and `base`, a file of the base half;
-it holds only where the set has a compare, the picture is a tile of one of its pictures
-of the finding's page, and `base` is a tile of the base picture the compare gives for
+picture, the id of a picture of the set at the report's head or a file that is a tile of
+exactly one of them, and `base`, a file of the base half; it holds only where the set
+has a compare (`compare_of`), the picture is of the finding's page, and `base` is a tile of the base picture the compare gives for
 that picture's key. The key is read from the picture, never from `base`. A page with no
 base picture, or a set with no compare, has its faults as the build's own.
 
@@ -152,15 +163,19 @@ question about the key, in any state, no later build opens another.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
+import os
 import re
 import shlex
 import shutil
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from moxi import names
+from moxi import names, owned
 
 from . import builds, drift, findings, flows, folders, paths, places, pointers, questions
 from . import stages
@@ -217,6 +232,11 @@ COMPARE_VERSION = 1
 #: differ, the base has no picture of its key, or only the base has one.
 SAME, DIFFERS, NEW, GONE = "same", "differs", "new", "gone"
 COMPARE_WORDS = (SAME, DIFFERS, NEW, GONE)
+#: The count, beside `COMPARE_WORDS`, of what neither half's pictures show or what an
+#: index reports that only a reader sees: a page asked for and not shot, a page with no
+#: shot, a width or dark width a page lacks, or a page's `clipped` reads. A compare that
+#: names one is never equal; its list is the compare's `unseen`.
+UNSEEN = "unseen"
 #: What a picture's key is made of, in its order.
 KEY_FIELDS = ("page", "data", "width", "band", "theme")
 
@@ -287,11 +307,11 @@ def is_empty_set(event: Mapping) -> bool:
 
 def is_equal_set(event: Mapping) -> bool:
     """Whether the `render.ran` `event` is an equal set: a set at the tip whose compare
-    with its base reads every picture `same`."""
+    with its base reads every picture `same` and names nothing `UNSEEN`."""
     counts = event.get("compare")
     return (event.get(SHOT_AT) == AT_TIP and made_set(event) and bool(event.get("tip"))
             and isinstance(counts, Mapping) and counts.get(SAME, 0) > 0
-            and all(counts.get(word, 0) == 0 for word in (DIFFERS, NEW, GONE)))
+            and all(counts.get(word, 0) == 0 for word in (DIFFERS, NEW, GONE, UNSEEN)))
 
 
 def is_read_set(event: Mapping) -> bool:
@@ -343,6 +363,19 @@ def last_verdict(state: states.State, build: builds.Build) -> tuple[int, str] | 
             found.append((event["n"], str(event["tip"])))
             break
     return max(found, default=None)
+
+
+def is_judged(state: states.State, build: builds.Build, event: Mapping, *,
+              tip: str | None) -> bool:
+    """Whether the set the `render.ran` `event` took counts as read at the tip `tip`:
+    read with no judge (`is_read_set`) while no render finding was open at its line, or
+    read by the newest render verdict, which is newer than the set and names its commit
+    or `tip`. The finish gate (through `owed`) and `move` both read a set by this."""
+    if is_read_set(event) and not open_findings(state, build, before=event["n"]):
+        return True
+    verdict = drift.newest_verdict(state, build, RENDER)
+    return (verdict is not None and verdict.n is not None and verdict.n > event["n"]
+            and verdict.head is not None and verdict.head in (tip, event.get("tip")))
 
 
 def _plural(count: int, word: str) -> str:
@@ -426,15 +459,21 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
         said.append(f"the last render verdict read {head[:12]}" if since == head
                     else f"no commit since {since[:12]} changes a path render.paths "  # noqa: MX7 -- since is a commit
                     "matches")
-    return answer(owed_=bool(owing or opened), commits=owing)
+    waiting = serves is not None and not is_judged(state, build, serves, tip=head)
+    if waiting:
+        said.append(f"the set at {str(serves.get('tip'))[:12]} serves {head[:12]} and "
+                    "waits for its judge")
+    return answer(owed_=bool(owing or opened or waiting), commits=owing)
 
 
 def _serving(state: states.State, build: builds.Build, git: Git, *, head: str,
              owes: Callable[[str], bool]) -> Mapping | None:
     """The newest `render.ran` of `build` that took a set at a tip `S` that serves
     `head`: `S` is `head`, or an ancestor of it from which no commit of
-    `git rev-list --first-parent S..head` owes pictures (`owes`). A newer set that does
-    not serve `head` ends the search: an older one never serves past it."""
+    `git rev-list --first-parent S..head` owes pictures (`owes`). A set whose `S` is
+    not on the line to `head` (a rewrite took it away) is passed over for an older one;
+    a newer set on the line that does not serve `head` ends the search: an older one
+    never serves past it."""
     for event in reversed(runs(state, build)):
         if not (event.get(SHOT_AT) == AT_TIP and made_set(event) and event.get("tip")):
             continue
@@ -442,7 +481,7 @@ def _serving(state: states.State, build: builds.Build, git: Git, *, head: str,
         if shot == head:
             return event
         if not _readable(git, shot, head):
-            return None
+            continue
         if any(owes(one) for one in git.between(shot, head, first_parent=True)):
             return None
         return event
@@ -466,8 +505,8 @@ def _readable(git: Git, since: str, head: str) -> bool:
 def logged(state: states.State, build: builds.Build) -> Owed:
     """The owed rule as the log alone reads it, for counting time with no read of git:
     owed while a render finding is open, or while the newest `render.ran` at the tip
-    that holds pages is newer than the newest render verdict. The command reads as set,
-    so the row waits on nothing the log can't say."""
+    that holds pages is not an equal set and is newer than the newest render verdict.
+    The command reads as set, so the row waits on nothing the log can't say."""
     out = out_of_scope(recorded(state, build))
     if out is not None:
         return Owed(owed=False, why=out, command=True)
@@ -476,10 +515,10 @@ def logged(state: states.State, build: builds.Build) -> Owed:
         return Owed(owed=True, why=f"{_plural(len(opened), 'render finding')} open: "
                     f"{', '.join(opened)}", open=opened, command=True)
     shot = [event for event in runs(state, build)
-            if event.get(SHOT_AT) == AT_TIP and event.get("pages")
-            and not is_equal_set(event)]
+            if event.get(SHOT_AT) == AT_TIP and event.get("pages")]
     verdict = drift.newest_verdict(state, build, RENDER)
-    if shot and (verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n):
+    if shot and not is_equal_set(shot[-1]) and (
+            verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n):
         tip = str(shot[-1].get("tip"))[:12]
         return Owed(owed=True, why=f"the set at {tip} waits for its judge", command=True)
     return Owed(owed=False, command=True,
@@ -526,9 +565,7 @@ def move(state: states.State, build: builds.Build, owed_: Owed,
         verdict.head == tip if serves is None
         else verdict_n > serves["n"] and verdict.head in (tip, serves.get("tip")))
     every = runs(state, build)
-    if (serves is not None and not read_tip
-            and not (is_read_set(serves)
-                     and not open_findings(state, build, before=serves["n"]))):
+    if serves is not None and not is_judged(state, build, serves, tip=tip):
         return Move(JUDGE, run=serves)
     old = _old_before(state, build)
     at_base = next((event for event in reversed(every)
@@ -549,9 +586,9 @@ def looked_at(state: states.State, build: builds.Build,
     compare in its folder: each that reads `differs`, `new` or `gone`, and every picture
     of the page of each open render finding, in the compare's order. None where the set
     has no compare (one taken before the compare was made, or whose base half failed):
-    the judge reads the whole set."""
-    compared = read_compare(Path(places.expand_home(str(event.get("folder")))))
-    if compared is None or compared.get("tip") != event.get("tip"):
+    the judge reads the whole set; so does a compare that names something `UNSEEN`."""
+    compared = compare_of(event)
+    if compared is None or compared.get(UNSEEN):
         return None
     pages = set(finding_pages(state, build))
     return tuple(dict(one) for one in compared.get("pictures") or ()
@@ -659,21 +696,28 @@ def base_problem(state: states.State, build: builds.Build, *, head: str,
                  page: str | None, picture: str | None, base: str | None) -> str | None:
     """Why a render finding of the page `page`, seen in the picture `picture` of the set
     at `head`, may not be marked `before = true` with the base picture `base`, or None
-    where it may: the set at `head` has a compare, `picture` is a tile of one of its
-    pictures, of `page`, and `base` is a tile of the base picture the compare gives for
-    that picture's key. The key is read from `picture`, never from `base`."""
+    where it may: the set at `head` has a compare (`compare_of`), `picture` is the `id`
+    of one of its pictures or a tile of exactly one of them, of `page`, and `base` is a
+    tile of the base picture the compare gives for that picture's key. The key is read
+    from `picture`, never from `base`; a file that is a tile of more than one picture
+    (a `same_as` shares it) names no key, and the picture's id is asked for."""
     if not picture:
         return "it names no picture, so the key of its base picture can't be read"
     event = set_at(state, build, head)
     if event is None:
         return f"no set at {head[:12]} is on record, the head the report read"
-    compared = read_compare(Path(places.expand_home(str(event.get("folder")))))
-    if compared is None or compared.get("tip") != head:
+    compared = compare_of(event)
+    if compared is None:
         return (f"the set at {head[:12]} has no {COMPARE_FILE}, so its pages have no base "
                 "picture and their faults are the build's own")
-    found = next((one for one in compared.get("pictures") or ()
-                  if isinstance(one, Mapping) and picture in (one.get("files") or ())),
-                 None)
+    every = [one for one in compared.get("pictures") or () if isinstance(one, Mapping)]
+    matched = [one for one in every if one.get("id") == picture] or [
+        one for one in every if picture in (one.get("files") or ())]
+    if len(matched) > 1:
+        return (f"its picture {picture} is a tile of {len(matched)} pictures of the set at "
+                f"{head[:12]} ({', '.join(str(one.get('id')) for one in matched)}), so "
+                "it names no one key: give the picture's id as compare.json names it")
+    found = matched[0] if matched else None
     if found is None:
         return f"its picture {picture} is not in the set at {head[:12]}"
     key = ", ".join(f"{field} {found.get(field)}" for field in KEY_FIELDS)
@@ -872,8 +916,21 @@ def remove_sets(project: str, slug: str, stage: str, *, env=None):
     """Remove every set of the build of `stage` in the round `project/slug`, its whole
     folder in the store, once the build has ended: `(removed, kept)`, the folder removed,
     or the folder kept as a `removal.Kept` with why. Nothing is done when there is no
-    such folder."""
-    return _remove(build_dir(project, slug, stage, env), store_dir(env))
+    such folder. The build's render lock (`lock_path`) is taken first: while a render of
+    the build holds it, the folder stays."""
+    from moxi import files
+
+    from . import removal
+
+    place = build_dir(project, slug, stage, env)
+    if not place.exists():
+        return (), ()
+    try:
+        with files.lock(lock_path(project, slug, stage, env), timeout_s=0):
+            return _remove(place, store_dir(env))
+    except files.LockTimeout as exc:
+        return (), (removal.Kept(place, "removal", f"a render of the build runs ({exc}), "
+                                 "so its sets stay", kind=SHOTS),)
 
 
 def made_set(event: Mapping) -> bool:
@@ -1092,8 +1149,16 @@ def half_problem(shots_dir: Path, *, shot_at: str, tip: str,
 
 def _pictures(index: Mapping) -> dict[tuple, tuple[str, ...]]:
     """Each picture of the valid index `index` by its key (`KEY_FIELDS`, then how many
-    of that key came before it on the page), with the names of its tiles (a shot's
-    `files`, or the one its `same_as` names)."""
+    of that key came before it on the page), with the names of its tiles: a shot's
+    `files`, or for a `same_as` every tile of the shot whose `files` hold the file it
+    names (that one file where no shot holds it)."""
+    shots = [shot for page in index.get("pages") or () for shot in page.get("shots") or ()]
+    tiles_of: dict[str, tuple[str, ...]] = {}
+    for shot in shots:
+        if "files" in shot:
+            tiles = tuple(str(one) for one in shot.get("files") or ())
+            for one in tiles:
+                tiles_of.setdefault(one, tiles)
     found: dict[tuple, tuple[str, ...]] = {}
     for page in index.get("pages") or ():
         seen: dict[tuple, int] = {}
@@ -1102,9 +1167,46 @@ def _pictures(index: Mapping) -> dict[tuple, tuple[str, ...]]:
                    shot.get("band"), shot.get("theme"))
             count = seen.get(key, 0)
             seen[key] = count + 1
-            tiles = shot.get("files") if "files" in shot else [shot.get("same_as")]
-            found[(*key, count)] = tuple(str(one) for one in tiles)
+            if "files" in shot:
+                tiles = tuple(str(one) for one in shot.get("files") or ())
+            else:
+                named = str(shot.get("same_as"))
+                tiles = tiles_of.get(named, (named,))
+            found[(*key, count)] = tiles
     return found
+
+
+def picture_id(key: Sequence) -> str:
+    """The id of the picture of `key` (`KEY_FIELDS`, then its count), as the compare
+    names it: the fields joined by `|`, the count last where it is above 0."""
+    words = [str(one) for one in key[:len(KEY_FIELDS)]]
+    return "|".join([*words, str(key[-1])] if key[-1] else words)
+
+
+def unseen(index: Mapping, *, shot_at: str, widths: Sequence[int],
+           dark_widths: Sequence[int]) -> list[str]:
+    """What the valid index `index`, of the half shot at `shot_at`, leaves unseen or
+    reports for a reader alone: each page asked for that it names missing, each page
+    with no shot, each width of `widths` a page has no light shot at and each of
+    `dark_widths` it has no dark shot at, and each page whose `clipped` reads cut
+    text."""
+    said = [f"the page {one.get('page')} was asked for and not shot at the {shot_at}: "  # noqa: MX7 -- shot_at is tip or base, not a time
+            f"{one.get('why')}" for one in index.get("missing") or ()
+            if isinstance(one, Mapping)]
+    for page in index.get("pages") or ():
+        name, shots = page.get("page"), page.get("shots") or ()
+        if not shots:
+            said.append(f"the page {name} has no shot at the {shot_at}")  # noqa: MX7 -- shot_at is tip or base, not a time
+            continue
+        for theme, wanted in (("light", widths), ("dark", dark_widths)):
+            have = {shot.get("width") for shot in shots if shot.get("theme") == theme}
+            said += [f"the page {name} has no {theme} shot at {width} px at the {shot_at}"  # noqa: MX7 -- shot_at is tip or base, not a time
+                     for width in wanted if width not in have]
+        clipped = page.get("clipped") or ()
+        if clipped:
+            said.append(f"the page {name} has {_plural(len(clipped), 'clipped read')} "
+                        f"at the {shot_at}")  # noqa: MX7 -- shot_at is tip or base, not a time
+    return said
 
 
 def _bytes_of(shots_dir: Path, tiles: Sequence[str]) -> tuple[bytes, ...] | None:
@@ -1116,13 +1218,16 @@ def _bytes_of(shots_dir: Path, tiles: Sequence[str]) -> tuple[bytes, ...] | None
 
 
 def compare(tip_dir: Path, tip_index: Mapping, base_dir: Path, base_index: Mapping, *,
-            name: str, stage: str, tip: str, merge_base: str) -> dict:
+            name: str, stage: str, tip: str, merge_base: str,
+            widths: Sequence[int] = (), dark_widths: Sequence[int] = ()) -> dict:
     """The compare of the set's two halves, each a valid index (`tip_index`,
-    `base_index`) in its folder: each picture by its key, `same` where every tile's
-    bytes are the same at both halves, else `differs`, `new` where only the tip has its
-    key and `gone` where only the base has it, with its tiles (`files`) and the base's
-    (`base_files`, each a path in the tip's folder); and how many of each (`counts`).
-    Nothing but the bytes is compared."""
+    `base_index`) in its folder: each picture by its key, with its `id`
+    (`picture_id`), `same` where every tile's bytes are the same at both halves, else
+    `differs`, `new` where only the tip has its key and `gone` where only the base has
+    it, with its tiles (`files`) and the base's (`base_files`, each a path in the tip's
+    folder); what either half leaves `unseen` (`unseen`, read with the run's `widths`
+    and `dark_widths`); and how many of each word and of `UNSEEN` (`counts`). Nothing
+    but the bytes is compared."""
     tips, bases = _pictures(tip_index), _pictures(base_index)
     where = base_dir.relative_to(tip_dir).as_posix()
     pictures = []
@@ -1135,7 +1240,8 @@ def compare(tip_dir: Path, tip_index: Mapping, base_dir: Path, base_index: Mappi
         else:
             mine, theirs = _bytes_of(tip_dir, files), _bytes_of(base_dir, base_files)
             said = SAME if mine is not None and mine == theirs else DIFFERS
-        picture = dict(zip(KEY_FIELDS, key[:len(KEY_FIELDS)], strict=True))
+        picture = {"id": picture_id(key),
+                   **dict(zip(KEY_FIELDS, key[:len(KEY_FIELDS)], strict=True))}
         if key[-1]:
             picture["again"] = key[-1]
         picture["compare"] = said
@@ -1144,10 +1250,30 @@ def compare(tip_dir: Path, tip_index: Mapping, base_dir: Path, base_index: Mappi
         if base_files is not None:
             picture["base_files"] = [f"{where}/{one}" for one in base_files]
         pictures.append(picture)
+    left = [*unseen(tip_index, shot_at=AT_TIP, widths=widths, dark_widths=dark_widths),
+            *unseen(base_index, shot_at=AT_BASE, widths=widths, dark_widths=dark_widths)]
     counts = {word: sum(1 for one in pictures if one["compare"] == word)
               for word in COMPARE_WORDS}
+    counts[UNSEEN] = len(left)
     return {"version": COMPARE_VERSION, "round": name, "stage": stage, "tip": tip,
-            "merge_base": merge_base, "counts": counts, "pictures": pictures}
+            "merge_base": merge_base, "counts": counts, "pictures": pictures,
+            UNSEEN: left}
+
+
+def compare_of(event: Mapping) -> dict | None:
+    """The compare the `render.ran` `event` points to: read from its folder where the
+    event records a compare and a base half that took a set at its `merge_base`, and the
+    compare names the event's `tip` and `merge_base`; else None."""
+    half = event.get("base_half")
+    if (event.get("compare") is None or not isinstance(half, Mapping)
+            or failed_base(event) is not None
+            or half.get("head") != event.get("merge_base")):
+        return None
+    compared = read_compare(Path(places.expand_home(str(event.get("folder")))))
+    if compared is None or any(compared.get(key) != event.get(key)
+                               for key in ("tip", "merge_base")):
+        return None
+    return compared
 
 
 def read_compare(shots_dir: Path) -> dict | None:
@@ -1226,6 +1352,7 @@ class _Look:
     since: str | None = None
     pages: tuple[str, ...] = ()
     scratch_line: str = ""
+    commissioned: Mapping | None = None
 
 
 def _look(view, *, name: str, stage: str, settings) -> _Look:
@@ -1254,6 +1381,7 @@ def _look(view, *, name: str, stage: str, settings) -> _Look:
             f"{paths.LAYOUT.config_file()}, or the operator's skip: moxi rounds rule "
             f"{name} {skips.item(RENDER, stage)} --record PTR"))
     commissioned = checking.commission_of(state, build)
+    found.commissioned = commissioned
     worktree = Path(places.expand_home(commissioned.get("worktree") or ""))
     scratch = Path(places.expand_home(commissioned.get("scratch") or ""))
     if not places.made_here(commissioned, unrecorded_is_here=True):
@@ -1356,54 +1484,190 @@ def _clear_set(shots_dir: Path) -> None:
     shots_dir.mkdir(parents=True, exist_ok=True)
 
 
+class NotReady(RoundsError):
+    """The kept worktree can't be readied for a half: a folder fails the proof that it
+    is this build's, and is kept as it is, or the commit can't be checked out or leaves
+    something git does not track behind. `reason` names the path and why."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason, "look at the path it names, then run it again")
+
+
+def scratch_place(name: str, commissioned: Mapping, *, settings, env=None) -> Path | None:
+    """The build's scratch folder, below its real root, proven its own by the removal
+    rule's A checks (`removal`: made on this machine, at the place rounds builds, every
+    folder down to it a real one, its marker naming the build); None where it is not
+    there. Raises `NotReady` with the check it fails."""
+    from . import removal
+
+    found = removal._owned(name, commissioned, removal.SCRATCH, settings=settings, env=env)
+    if found is None:
+        return None
+    if isinstance(found, removal.Kept):
+        raise NotReady(f"the scratch folder {found.place} is not proven this build's "
+                       f"({found.check}: {found.why}), so nothing in it is checked out or "
+                       "removed")
+    return found[0]
+
+
+def worktree_problem(root: Path, place: Path) -> str | None:
+    """Why the folder at `place` is not proven the kept worktree of the repo at `root`,
+    or None when it is: a real folder, not a link, holding a `.git` file that names a
+    folder directly under the repo's `worktrees` folder, and listed by git in the
+    repo's root as a detached worktree there."""
+    from . import removal
+
+    try:
+        found = os.lstat(place)
+    except OSError as exc:
+        return f"{place} can't be read: {exc.strerror}"
+    if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
+        return f"{place} is a link, not the folder rounds made"
+    if not stat.S_ISDIR(found.st_mode):
+        return f"{place} is not a folder"
+    try:
+        if not stat.S_ISREG(os.lstat(place / ".git").st_mode):
+            return f"the .git of {place} is not a regular file"
+    except OSError:
+        return f"{place} holds no .git file of a worktree"
+    git_dir = places.worktree_git_dir(place)
+    try:
+        common = Git(root)._run("rev-parse", "--git-common-dir")[1].strip()
+        listed = removal._listed(root, place)
+    except GitError as exc:
+        return f"git in the repo's root can't read {place}: {exc.reason}"
+    if git_dir is None or not removal._same(git_dir.parent, (root / common) / "worktrees"):
+        return f"the .git file of {place} names no worktree folder of the repo at {root}"
+    if listed is None:
+        return f"git in the repo at {root} lists no worktree at {place}"
+    if "detached" not in listed:
+        return (f"the worktree at {place} is on {listed.get('branch')}, not detached as "
+                "the render step makes it")
+    return None
+
+
 def _drop_worktree(root: Path, place: Path) -> None:
     """Remove the detached worktree at `place` of the repo at `root`, whatever is in
-    it."""
+    it, once `worktree_problem` has proven it. Raises `NotReady` when git can't remove
+    it; nothing else removes it."""
     try:
         Git(root)._run("worktree", "remove", "--force", str(place))
-    except GitError:
-        shutil.rmtree(place, ignore_errors=True)
-        try:
-            Git(root)._run("worktree", "prune")
-        except GitError:
-            pass
+    except GitError as exc:
+        raise NotReady(f"the kept worktree {place} could not be removed: "
+                       f"{exc.reason}") from None
+
+
+def _left_over(place: Path) -> list[str]:
+    """Each path git does not track that the worktree at `place` holds, ignored ones
+    included, and each change to a tracked one. Raises `GitError` when git can't read
+    it."""
+    out = Git(place)._bytes("status", "--porcelain=v1", "-z", "--ignored=matching",
+                            "--untracked-files=all")
+    return [one.decode("utf-8", "replace")[3:] for one in out.split(b"\0")
+            if len(one) > 3 and one[2:3] == b" "]
 
 
 def check_out(root: Path, place: Path, commit: str) -> None:
-    """Put the kept worktree at `place`, of the repo at `root`, at `commit`, detached:
-    moved there with every tracked file as the commit has it and no untracked file left
-    (ignored ones, the build's output, stay), or made again, a stale registration
-    pruned, where it is gone or can't be moved. Raises `GitError` when it can't be made."""
-    if (place / ".git").exists():
+    """Put the kept worktree at `place`, of the repo at `root`, at `commit`, detached,
+    holding nothing but the commit: moved there, every tracked file as the commit has
+    it, then cleaned of everything git does not track, ignored files and nested
+    repositories included (`git clean -ffdx`), and read again; or made again, a stale
+    registration pruned, where it is gone or can't be moved. A folder at `place` that
+    fails the proof (`worktree_problem`) is never moved or removed. Raises `NotReady`
+    naming the path when the folder fails the proof, can't be made or moved, or still
+    holds a path after the clean (a file held open, say): nothing is shot on what is
+    left."""
+    if os.path.lexists(place):
+        problem = worktree_problem(root, place)
+        if problem is not None:
+            raise NotReady(f"{problem}, so it is kept as it is and nothing is shot there")
         try:
-            here = Git(place)
-            here._run("checkout", "--quiet", "--force", "--detach", commit)
-            here._run("clean", "--quiet", "--force", "-d")
-            return
+            Git(place)._run("checkout", "--quiet", "--force", "--detach", commit)
         except GitError:
-            pass
-    if place.exists():
-        _drop_worktree(root, place)
+            _drop_worktree(root, place)
+    if not os.path.lexists(place):
+        try:
+            Git(root)._run("worktree", "prune")
+            Git(root)._run("worktree", "add", "--quiet", "--detach", str(place), commit)
+        except GitError as exc:
+            raise NotReady(f"{commit[:12]} could not be checked out in {place}: "
+                           f"{exc.reason}") from None
     try:
-        Git(root)._run("worktree", "prune")
-    except GitError:
-        pass
-    Git(root)._run("worktree", "add", "--quiet", "--detach", str(place), commit)
+        Git(place)._run("clean", "--quiet", "-ffdx")
+        left = _left_over(place)
+    except GitError as exc:
+        raise NotReady(f"the kept worktree {place} could not be cleaned: "
+                       f"{exc.reason}") from None
+    if left:
+        more = "" if len(left) <= 10 else f" and {len(left) - 10} more"
+        raise NotReady(f"the kept worktree {place} still holds {', '.join(left[:10])}"
+                       f"{more} after git clean -ffdx, so nothing is shot on what is "
+                       "left")
 
 
 def prepare_base(root: Path, place: Path, merge_base: str) -> None:
     """Make the kept worktree at `place`, of the repo at `root`, ready for the base
-    half: `merge_base` checked out (`check_out`). Every step that readies the base half
-    is here and nowhere else. Raises `GitError` when it can't be made."""
+    half: `merge_base` checked out, holding nothing but it (`check_out`). Every step
+    that readies the base half is here and nowhere else. Raises `NotReady` when it
+    can't be made."""
     check_out(root, place, merge_base)
 
 
-def remove_worktree(root: Path, scratch: Path) -> None:
-    """Remove the kept worktree of a build whose scratch folder is `scratch`, of the
-    repo at `root`, where it is there: once the build has ended."""
+def remove_worktree(root: Path, scratch: Path, *, lock: Path | None = None) -> str | None:
+    """Remove the kept worktree of a build whose scratch folder, proven the build's
+    (`scratch_place`), is `scratch`, of the repo at `root`, where it is there: once the
+    build has ended. With `lock`, the build's render lock (`lock_path`), nothing is
+    removed while a render of the build holds it. Gives why the worktree is kept (it
+    fails the proof, `worktree_problem`, git can't remove it, or a render holds the
+    lock), or None."""
+    from moxi import files
+
     place = scratch / WORKTREE
-    if place.exists():
-        _drop_worktree(root, place)
+    if not os.path.lexists(place):
+        return None
+    try:
+        with (files.lock(lock, timeout_s=0) if lock is not None
+              else contextlib.nullcontext()):
+            problem = worktree_problem(root, place)
+            if problem is not None:
+                return problem
+            _drop_worktree(root, place)
+    except files.LockTimeout as exc:
+        return f"a render of the build runs ({exc}), so its kept worktree {place} stays"
+    except NotReady as exc:
+        return exc.reason
+    return None
+
+
+def lock_path(project: str, slug: str, stage: str, env=None) -> Path:
+    """The build's render lock, beside its folder in the store: a run holds it from
+    before its gate to after its set is published and pruned, and finish and drop take
+    it before they remove the build's sets or its kept worktree."""
+    return store_dir(env) / project / slug / f"{stage}.lock"
+
+
+def _publish(staged: Path, place: Path) -> None:
+    """Put the set shot into `staged` at its folder `place`, where the set it replaces
+    stays until this one is complete: the old folder is moved aside, the new one moved
+    into its place, then the old one removed. Raises `OSError` where a move fails, with
+    the old folder put back where it can be. Each move is `moxi.files.replace`, tried
+    again for a moment on Windows while another process holds a file open."""
+    from moxi import files
+
+    aside = place.with_name(place.name + ".old")
+    if aside.exists():
+        shutil.rmtree(aside)
+    had = place.exists()
+    if had:
+        files.replace(place, aside)
+    try:
+        files.replace(staged, place)
+    except OSError:
+        if had and not place.exists():
+            files.replace(aside, place)
+        raise
+    if had:
+        shutil.rmtree(aside, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -1432,7 +1696,9 @@ def _half_record(half: _Half | None) -> dict | None:
     """What `render.ran` keeps of the base half: None where it was not run."""
     if half is None:
         return None
-    return {"head": half.head, "argv": [str(one) for one in half.argv],
+    from . import checking
+
+    return {"head": half.head, "argv": checking.recorded_argv(half.argv),
             "exit_code": half.exit_code, "folder": places.contract_home(half.shots_dir),
             "pages": None if not half.has_set else len(half.index.get("pages") or ()),
             "missing": [] if not half.has_set else [
@@ -1477,13 +1743,13 @@ def render(name: str, stage: str, *, by: str,
         first.append(found)
         return found.unmet
 
+    staged: list[Path] = []
+
     def act(_view):
         found = first[0]
         if found.scratch_line and say is not None:
             say(found.scratch_line)
         build = found.build
-        tip_dir = set_dir(home.project, slug, stage, found.tip, env)
-        cwd = found.scratch / WORKTREE
         recorded_render = found.render or {}
         cap = max_pages if max_pages is not None else recorded_render.get(
             "max_pages", own.render_settings(settings, build.repo)["max_pages"])
@@ -1493,31 +1759,29 @@ def render(name: str, stage: str, *, by: str,
         timeout_s = float(live["timeout_s"])
         memory_mib = own.memory_mib(live)
         fix = f"fix projects.{build.repo}.render.command, then {again}"
-
-        def argv_of(half_at: str, head: str, shots_dir: Path, pages: Sequence[str],
-                    since: str) -> list[str]:
-            values = {**checking.values(name, build, root=cwd, tip=head),
-                      "shots": str(shots_dir), "widths": ",".join(map(str, widths)),
-                      "dark_widths": ",".join(map(str, dark_widths)),
-                      "pages": ",".join(pages), "max_pages": str(cap), "since": since,
-                      "shot_at": half_at}
-            return fill(found.words, values)
-
-        first_argv = argv_of(AT_TIP, found.tip, tip_dir, found.pages, found.since)
         try:
             plan = None if memory_mib is None else checking.check_cap(memory_mib, env=env)
         except OSError as exc:
-            raise RoundsError(f"the command {shlex.join(first_argv)} could not be started "
-                              f"in {cwd}: {exc}", fix) from None
+            raise RoundsError(f"the render command of {build.repo} could not be started: "
+                              f"{exc}", fix) from None
         fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
                   "repo": build.repo}
 
-        def shoot_half(taken, half_at: str, head: str, shots_dir: Path, argv: list[str],
-                       pages: Sequence[str], since: str) -> _Half:
+        def shoot_half(taken, cwd: Path, half_at: str, head: str, shots_dir: Path,
+                       argv: list[str], pages: Sequence[str], since: str) -> _Half:
             output = _output_file(found.scratch)
-            code, duration_s = checking.run_held(
-                taken, argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
-                cap=plan)
+            try:
+                code, duration_s = checking.run_held(
+                    taken, argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
+                    cap=plan)
+            except RoundsError as exc:
+                if half_at == AT_TIP:
+                    raise
+                from moxi import files
+
+                files.atomic_write(output, f"{exc.reason}\n")
+                return _Half(half_at, head, argv, None, 0.0, output, shots_dir, None,
+                             [exc.reason], {})
             index, problems = None, []
             if code == 0:
                 expected = Expected(round=name, stage=stage, head=head, since=since,
@@ -1535,46 +1799,78 @@ def render(name: str, stage: str, *, by: str,
                                  workers=own.workers(live), root=found.worktree,
                                  limits=checking.LockLimits(settings), wait=wait,
                                  say=say, available=check_line.available_mib) as taken:
-                _clear_set(tip_dir)
+                # What the gate read may have changed while the place was waited for.
+                found = _look(write.look(where, env=env), name=name, stage=stage,
+                              settings=settings)
+                if found.unmet:
+                    raise Refused(found.unmet)
+                first[0] = found
+                try:
+                    scratch = scratch_place(name, found.commissioned or {},
+                                            settings=settings, env=env)
+                except NotReady as exc:
+                    raise RoundsError(exc.reason, exc.fix) from None
+                if scratch is None:
+                    raise RoundsError(f"the scratch folder {found.scratch} of {stage} is "
+                                      "not there", again)
+                cwd = scratch / WORKTREE
+                tip_dir = set_dir(home.project, slug, stage, found.tip, env)
+                shots = tip_dir.with_name(tip_dir.name + ".new")
+                staged.append(shots)
+
+                def argv_of(half_at: str, head: str, shots_dir: Path,
+                            pages: Sequence[str], since: str) -> list[str]:
+                    values = {**checking.values(name, build, root=cwd, tip=head),
+                              "shots": str(shots_dir),
+                              "widths": ",".join(map(str, widths)),
+                              "dark_widths": ",".join(map(str, dark_widths)),
+                              "pages": ",".join(pages), "max_pages": str(cap),
+                              "since": since, "shot_at": half_at}
+                    return fill(found.words, values)
+
+                _clear_set(shots)
                 try:
                     check_out(found.root, cwd, found.tip)
-                except GitError as exc:
-                    raise RoundsError(f"the tip {found.tip[:12]} could not be checked out "
-                                      f"in {cwd}: {exc.reason}", again) from None
-                tip_half = shoot_half(taken, AT_TIP, found.tip, tip_dir, first_argv,
+                except NotReady as exc:
+                    raise RoundsError(f"the tip {found.tip[:12]} was not shot: "
+                                      f"{exc.reason}", again) from None
+                tip_half = shoot_half(taken, cwd, AT_TIP, found.tip, shots,
+                                      argv_of(AT_TIP, found.tip, shots, found.pages,
+                                              found.since),
                                       found.pages, found.since)
                 listed = tuple(str(one.get("page")) for one in
                                (tip_half.index or {}).get("pages") or ())
                 if not (tip_half.has_set and listed):
                     return tip_half, None, None
-                base_dir = tip_dir / BASE_DIR
+                base_dir = shots / BASE_DIR
                 base_dir.mkdir()
+                base_argv = argv_of(AT_BASE, found.base, base_dir, listed, found.base)
                 try:
                     prepare_base(found.root, cwd, found.base)
-                except GitError as exc:
+                except RoundsError as exc:
                     from moxi import files
 
                     output = _output_file(found.scratch)
-                    files.atomic_write(output, f"the base {found.base[:12]} could not be "
-                                       f"checked out in {cwd}: {exc.reason}\n")
-                    return tip_half, _Half(AT_BASE, found.base, [], None, 0.0, output,
-                                           base_dir, None, [], {}), None
-                base_argv = argv_of(AT_BASE, found.base, base_dir, listed, found.base)
-                base_half = shoot_half(taken, AT_BASE, found.base, base_dir, base_argv,
-                                       listed, found.base)
+                    why = f"the base {found.base[:12]} was not shot: {exc.reason}"
+                    files.atomic_write(output, why + "\n")
+                    return tip_half, _Half(AT_BASE, found.base, base_argv, None, 0.0,
+                                           output, base_dir, None, [why], {}), None
+                base_half = shoot_half(taken, cwd, AT_BASE, found.base, base_dir,
+                                       base_argv, listed, found.base)
                 compared = None
                 if base_half.has_set:
-                    problem = (half_problem(tip_dir, shot_at=AT_TIP, tip=found.tip,
+                    problem = (half_problem(shots, shot_at=AT_TIP, tip=found.tip,
                                             merge_base=found.base)
                                or half_problem(base_dir, shot_at=AT_BASE, tip=found.tip,
                                                merge_base=found.base))
                     if problem is None:
-                        compared = compare(tip_dir, tip_half.index, base_dir,
+                        compared = compare(shots, tip_half.index, base_dir,
                                            base_half.index, name=name, stage=stage,
-                                           tip=found.tip, merge_base=found.base)
+                                           tip=found.tip, merge_base=found.base,
+                                           widths=widths, dark_widths=dark_widths)
                         from moxi import files
 
-                        files.atomic_write(tip_dir / COMPARE_FILE,
+                        files.atomic_write(shots / COMPARE_FILE,
                                            json.dumps(compared, indent=2) + "\n",
                                            mode=0o644)
                     else:
@@ -1590,6 +1886,12 @@ def render(name: str, stage: str, *, by: str,
     def event(view, result):
         found = first[0]
         half, base_half, compared = result
+        now_build = builds.current(view.state, stage)
+        if (now_build is None or now_build.n != found.build.n
+                or now_build.ended is not None):
+            raise Refused([Unmet(
+                f"{stage} of {name} ended while the render command ran, so nothing is "
+                "recorded", f"moxi rounds show {name}")])
         git = Git(found.root)
         try:
             now = git.branch(found.build.branch)
@@ -1606,6 +1908,17 @@ def render(name: str, stage: str, *, by: str,
                 f"line to {(now or 'nothing')[:12]}, so nothing is recorded", again)])
         from moxi import files
 
+        place = set_dir(home.project, slug, stage, found.tip, env)
+        if half.has_set:
+            try:
+                _publish(half.shots_dir, place)
+            except OSError as exc:
+                raise Refused([Unmet(f"the set shot in {half.shots_dir} could not be put "
+                                     f"at {place}, so nothing is recorded: {exc}", again)]
+                              ) from None
+        half = dataclasses.replace(half, shots_dir=place)
+        if base_half is not None:
+            base_half = dataclasses.replace(base_half, shots_dir=place / BASE_DIR)
         pages = None
         missing: list = []
         copy = None
@@ -1641,16 +1954,31 @@ def render(name: str, stage: str, *, by: str,
                    "compare": None if compared is None else dict(compared["counts"])}
         return write.Entry(RAN, fields)
 
+    from moxi import files
+
     done: list = []
-    written = write.record(where, by=by, gates=[gate], act=act, event=event,
-                           long_act=True, at=at, env=env,
-                           **({} if wait_s is None else {"wait_s": wait_s}))
-    found = first[0]
-    one = written.events[-1]
-    copy, empty, half, base_half, compared, compare_copy = done[-1]
-    shots_dir = Path(places.expand_home(str(one["folder"])))
-    removed, kept = _prune(states.fold(list(written.round_events)), found.build,
-                           shots_dir, env=env)
+    lock = lock_path(home.project, slug, stage, env)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with files.lock(lock, timeout_s=0):
+            try:
+                written = write.record(where, by=by, gates=[gate], act=act, event=event,
+                                       long_act=True, at=at, env=env,
+                                       **({} if wait_s is None else {"wait_s": wait_s}))
+                found = first[0]
+                one = written.events[-1]
+                copy, empty, half, base_half, compared, compare_copy = done[-1]
+                shots_dir = Path(places.expand_home(str(one["folder"])))
+                removed, kept = _prune(states.fold(list(written.round_events)),
+                                       found.build, shots_dir, env=env)
+            finally:
+                for one_staged in staged:
+                    if one_staged.exists():
+                        shutil.rmtree(one_staged, ignore_errors=True)
+    except files.LockTimeout as exc:
+        raise Refused([Unmet(f"another render of {stage} of {name} runs ({exc}), so "
+                             "nothing is shot", f"wait for it to end, then: {again}")]
+                      ) from None
     return Rendered(name=name, stage=stage, shot_at=shot_at, tip=found.tip,
                     head=found.tip,
                     argv=tuple(one["argv"]), exit_code=one["exit_code"],
@@ -1690,6 +2018,7 @@ __all__ = [
     "NAMED_FILES",
     "NEW",
     "NO_PAGES",
+    "NotReady",
     "OUTPUT",
     "Owed",
     "OwedItem",
@@ -1702,6 +2031,7 @@ __all__ = [
     "SHOTS",
     "SHOT_AT",
     "THEME_WORDS",
+    "UNSEEN",
     "WHY_WORDS",
     "WORKTREE",
     "asked",
@@ -1712,6 +2042,7 @@ __all__ = [
     "command_of",
     "compare",
     "compare_name",
+    "compare_of",
     "copy_name",
     "failed_base",
     "fill",
@@ -1721,8 +2052,10 @@ __all__ = [
     "is_base_set",
     "is_empty_set",
     "is_equal_set",
+    "is_judged",
     "is_read_set",
     "last_verdict",
+    "lock_path",
     "logged",
     "looked_at",
     "made_set",
@@ -1734,6 +2067,7 @@ __all__ = [
     "owed_item",
     "owed_question",
     "owed_said",
+    "picture_id",
     "prepare_base",
     "read_compare",
     "recorded",
@@ -1741,10 +2075,13 @@ __all__ = [
     "remove_worktree",
     "render",
     "runs",
+    "scratch_place",
     "serving",
     "set_at",
     "set_dir",
     "store_dir",
+    "unseen",
+    "worktree_problem",
     "write_half",
     # keep-sorted end
 ]

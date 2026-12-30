@@ -504,7 +504,8 @@ RENDER_CRITERIA = (
     "that could not be shot (the index's missing); list what the index's clipped holds "
     "too",
     "each finding carries page, the page's own name, and picture, the file of the "
-    "picture it was seen in, as compare.json names it; a fault the base picture of the "
+    "picture it was seen in, as compare.json names it, or the picture's id there where "
+    "that file is a tile of more than one picture; a fault the base picture of the "
     "same key shows too is old: in the report that raises it give it before = true, "
     "base = that base picture's file, state no-action and a [[wait]] naming it; a fault "
     "the build made worse, or one on a picture with no base picture, is the build's own",
@@ -525,8 +526,10 @@ def _set_read(run: Mapping, found: showing.Shown, build) -> list[str]:
     whole = (f"the set{at} in {shots_dir}: {shots_dir}/{render_step.INDEX_FILE} and the "
              "images it names")
     looked = None if base else render_step.looked_at(found.state, build, run)
+    compared = None if base else render_step.compare_of(run)
+    left = [str(one) for one in (compared or {}).get(render_step.UNSEEN) or ()]
     if looked is None:
-        return [whole]
+        return [whole, *(f"the compare can't settle the set alone: {one}" for one in left)]
     if not looked:
         return [f"the set in {shots_dir}: every picture is the same as at the build's "
                 "merge base and no render finding is open, so no picture is looked at"]
@@ -538,8 +541,8 @@ def _set_read(run: Mapping, found: showing.Shown, build) -> list[str]:
         files = ", ".join(one.get("files") or ()) or "none at the tip"
         bases = ", ".join(one.get("base_files") or ()) or "none at the base"
         said.append(f"{one['page']} ({one['data']}, {one['width']} px, band "
-                    f"{one['band']}, {one['theme']}): {one['compare']}: {files}; base: "
-                    f"{bases}")
+                    f"{one['band']}, {one['theme']}; id {one.get('id')}): "
+                    f"{one['compare']}: {files}; base: {bases}")
     return said
 
 
@@ -580,7 +583,9 @@ def _failed_half(run: Mapping, half: Mapping, name: str, stage: str) -> str:
     tip's set is judged with every fault as the build's own, and the command that tries
     the base again."""
     code = half.get("exit_code")
-    why = ("it did not end within render.timeout_s" if code is None
+    problems = "; ".join(map(str, half.get("problems") or ()))
+    why = (problems if code is None and problems
+           else "it did not end within render.timeout_s" if code is None
            else f"exit {code}" if code != 0
            else f"its index failed a check: {'; '.join(map(str, half.get('problems')))}"
            if half.get("problems") else "it wrote no index the judge can read")
@@ -605,6 +610,13 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
     tip = read.tip or read.head
     move = render_step.move(found.state, build, owed, tip)
     if move.what == render_step.JUDGE:
+        newest = render_step.newest_set(found.state, build)
+        if (move.run.get(render_step.SHOT_AT) == render_step.AT_TIP
+                and newest is not None and newest is not move.run):
+            shown = set(_set_read(newest, found, build))
+            group["reads"] = [*_set_read(move.run, found, build),
+                              *(line for line in group.get("reads") or ()
+                                if line not in shown)]
         shots_dir = places.expand_home(str(move.run.get("folder")))
         shot = str(move.run.get("tip"))
         head = "," if shot == tip else f" with head {shot}, the commit it was shot at,"

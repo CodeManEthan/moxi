@@ -761,7 +761,11 @@ def remove_build_dirs(name: str, commissioned: Mapping,
                                 kind=removal.SCRATCH)
             kinds = tuple(kind for kind in kinds if kind != removal.SCRATCH)
     if removal.SCRATCH in kinds:
-        _drop_render_worktree(commissioned)
+        render_kept = _drop_render_worktree(name, commissioned, stage=stage,
+                                            settings=settings, env=env)
+        if render_kept is not None:
+            used = used or render_kept
+            kinds = tuple(kind for kind in kinds if kind != removal.SCRATCH)
     done = removal.removes(name, commissioned, kinds, settings=settings, env=env,
                            deletes=deletes, **trash_log(name, commissioned, env=env))
     if used is None:
@@ -769,20 +773,36 @@ def remove_build_dirs(name: str, commissioned: Mapping,
     return removal.Removed(done.removed, (*done.kept, used)), unread
 
 
-def _drop_render_worktree(commissioned: Mapping) -> None:
+def _drop_render_worktree(name: str, commissioned: Mapping, *, stage: str, settings,
+                          env=None) -> removal.Kept | None:
     """Remove the render step's kept worktree from the scratch folder of the build
     `commissioned` before the folder goes, so its repo holds no registration of it
-    (`render_step.remove_worktree`). A repo that can't be found is left as it is."""
+    (`render_step.remove_worktree`), once the scratch folder is proven the build's
+    (`render_step.scratch_place`) and the worktree in it is proven its own. Gives the
+    scratch folder as `removal.Kept` where the worktree in it stays (it fails the proof,
+    git can't remove it, or a render of the build holds its lock), so the folder stays
+    with it; else None. A scratch folder that fails the proof is left to the removal
+    rule, which keeps it by the same checks; a repo that can't be found is left as it
+    is."""
     from . import render_step
 
     scratch, repo = commissioned.get("scratch"), commissioned.get("repo")
     if not scratch or not isinstance(repo, str):
-        return
+        return None
     try:
         _key, root = folders.root(repo)
+        place = render_step.scratch_place(name, commissioned, settings=settings, env=env)
     except RoundsError:
-        return
-    render_step.remove_worktree(Path(root), Path(places.expand_home(scratch)))
+        return None
+    if place is None:
+        return None
+    project, slug = folders.split(name)
+    why = render_step.remove_worktree(
+        Path(root), place, lock=render_step.lock_path(project, slug, stage, env))
+    if why is None:
+        return None
+    return removal.Kept(place, "removal", f"its render worktree stays: {why}",
+                        kind=removal.SCRATCH)
 
 
 def _unread_line(stage: str, found: ScratchUsers) -> str:
