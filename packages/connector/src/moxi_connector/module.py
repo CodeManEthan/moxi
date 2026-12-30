@@ -8,8 +8,9 @@ sign-in, and the tools other modules provide through the group
 `moxi.connector.providers` (`moxi_connector.provider`). It is off until its switch is on.
 """
 
-#: Schema 5 adds a daemon's Windows stop command.
-ANNOUNCES = 5
+#: Schema 5 adds a daemon's Windows stop command; schema 6 a unit's `title`, `purpose` and,
+#: for a daemon, `needed_by`.
+ANNOUNCES = 6
 
 #: Interface 1, `moxi_connector.provider`: what a module gives to serve its tools, and the
 #: one part of the connector a provider reaches. Interface 2 is interface 1 plus a
@@ -52,6 +53,8 @@ INTERFACES = frozenset({
 API = "moxi_connector.provider"
 #: `moxi connector`: on, off, status, check, log, code, key, grants and revoke.
 CLI = "moxi_connector.cli:main"
+#: The few words the Modules page shows after the module's name.
+SHORT_SUMMARY = "an MCP server for the Claude apps"
 SUMMARY = ("The public MCP door for chat apps: the listener, the sign-in, the address and "
            "the tools other modules provide.")
 OPTIONAL = {
@@ -72,10 +75,17 @@ SEGMENT = None
 #: The door, behind its switch. Its socket unit holds 127.0.0.1:<port> while the process
 #: restarts, so a request in that gap waits in the backlog and no other local user can
 #: bind the port and collect bearer tokens. It starts at login while the switch is on.
+#: `title`, `purpose` and `needed_by` are the words the services page shows; they are in
+#: no unit file and no digest.
 DAEMONS = {
     "server": {
         "command": "moxi-connector-server",
         "doc": "the public MCP door for chat apps",
+        "title": "Connector door",
+        "purpose": "Serves the public MCP door that chat apps reach this computer's tools "
+                   "through.",
+        "needed_by": "Chat apps get no answer from the connector's tools until it runs "
+                     "again.",
         "socket": {
             "addresses": ["127.0.0.1"],
             "setting": "port",

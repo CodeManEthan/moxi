@@ -87,6 +87,10 @@ def fresh(monkeypatch):
     mark.reset()
 
 
+def _event_env(env):
+    return {**env, "MOXI_HOME": str(Path(os.environ["HOME"]) / "moxi")}
+
+
 class Session:
     """A Claude session whose context the test sets call by call."""
 
@@ -129,9 +133,11 @@ class Session:
         child.flush()
 
     def event(self, *, agent_id=None, env=None, session_id=None):
+        if env is None:
+            env = {"MOXI_USAGE_WARN_AT": "1x"}
         return SimpleNamespace(
             event="after-tool", harness="claude", session_id=session_id or self.t.session_id,
-            env={"MOXI_USAGE_WARN_AT": "1x"} if env is None else env, agent_id=agent_id,
+            env=_event_env(env), agent_id=agent_id,
             tool="Bash", tool_use_id="toolu_1", is_error=False, point="after",
             record_path=str(self.t.path), cwd="/work/project")
 
@@ -171,10 +177,11 @@ def test_with_both_off_the_listener_reads_nothing_and_holds_no_state():
 
 def test_off_imports_nothing_beyond_the_mark_module():
     """`__future__` is every module's first line, and costs nothing."""
+    env = _event_env({"MOXI_USAGE_WARN_AT": "off"})
     code = ("import sys; from types import SimpleNamespace as N; import __future__; "
             "before = set(sys.modules); import moxi_usage.mark as m; "
             "e = N(event='after-tool', harness='claude', session_id='s', agent_id=None, "
-            "env={'MOXI_USAGE_WARN_AT': 'off'}, record_path='/nowhere'); "
+            f"env={env!r}, record_path='/nowhere'); "
             "assert m.on_tool(e) is None and m.floor(e) == m.NEVER; "
             "print(' '.join(sorted(set(sys.modules) - before)))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
@@ -187,7 +194,7 @@ def test_unstamped_imports_nothing_beyond_the_mark_module():
     code = ("import sys; from types import SimpleNamespace as N; import __future__; "
             "before = set(sys.modules); import moxi_usage.mark as m; "
             "e = N(event='after-tool', harness='claude', session_id='s', agent_id=None, "
-            "env={}, record_path='/nowhere'); "
+            f"env={_event_env({})!r}, record_path='/nowhere'); "
             "assert m.on_tool(e) is None and m.floor(e) == m.NEVER; "
             "print(' '.join(sorted(set(sys.modules) - before)))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
@@ -556,7 +563,7 @@ def crossing_handler(monkeypatch):
 
 def event(harness, session_id, *, agent_id=None, record_path=None, env=BOTH):
     return SimpleNamespace(
-        event="after-tool", harness=harness, session_id=session_id, env=env,
+        event="after-tool", harness=harness, session_id=session_id, env=_event_env(env),
         agent_id=agent_id, tool="Bash", tool_use_id="exec-1", is_error=False,
         point="after", record_path=record_path, cwd="/work/project")
 
@@ -812,14 +819,13 @@ def test_the_floor_and_the_listener_take_turns_own_event():
 
     session_event_type = modules.load("turns").api.SessionEvent
     s = Session()
-    ready = session_event_type(event="ready", harness="claude", session_id=SESSION,
-                         env={"MOXI_USAGE_WARN_AT": "1x"})
+    env = _event_env({"MOXI_USAGE_WARN_AT": "1x"})
+    ready = session_event_type(event="ready", harness="claude", session_id=SESSION, env=env)
     s.settle()
     assert mark.floor(dataclasses.replace(ready, env=dict(ready.env))) == FLOOR_1X
     s.context(120_000)
     tool = session_event_type(event="after-tool", harness="claude", session_id=SESSION,
-                        env={"MOXI_USAGE_WARN_AT": "1x"}, tool="Bash", point="after",
-                        record_path=str(s.t.path))
+                              env=env, tool="Bash", point="after", record_path=str(s.t.path))
     assert mark.on_tool(tool) == notice(120_000)
 
 
@@ -1052,9 +1058,11 @@ def pi_session(root, own, *, parent=(30_000, 34_000, 38_000), forked=True):
 
 
 def pi_event(session, env=None):
+    if env is None:
+        env = {"MOXI_USAGE_WARN_AT": "1x"}
     return SimpleNamespace(
         event="after-tool", harness="pi", session_id=SESSION,
-        env={"MOXI_USAGE_WARN_AT": "1x"} if env is None else env, agent_id=None,
+        env=_event_env(env), agent_id=None,
         tool="bash", tool_use_id="call_1", is_error=False, point="after",
         record_path=str(session.path), cwd="/work/project")
 
@@ -1791,9 +1799,10 @@ def test_a_call_that_finds_the_reader_busy_answers_only_the_waiting_lines():
 # --- the floor across skipped calls and cycle starts --------------------------------------
 
 def _ready(source, env=None):
+    if env is None:
+        env = {"MOXI_USAGE_WARN_AT": "1x"}
     return SimpleNamespace(event="ready", source=source, harness="claude",
-                           session_id=SESSION, agent_id=None,
-                           env={"MOXI_USAGE_WARN_AT": "1x"} if env is None else env)
+                           session_id=SESSION, agent_id=None, env=_event_env(env))
 
 
 def _table():
@@ -2681,11 +2690,12 @@ def test_a_priced_session_imports_no_estimate_at_the_listener(tmp_path):
     for _ in range(4):
         s.context(S, read=P)
     s.context(ONE_X)
+    env = _event_env({"MOXI_USAGE_WARN_AT": "1x"})
     code = ("import sys; from types import SimpleNamespace as N; "
             "from moxi_usage import mark, thresholds; "
             "thresholds.STARTING_WEIGHT_CALLS = 10 ** 15; "
             "e = N(event='after-tool', harness='claude', session_id=sys.argv[1], "
-            "agent_id=None, env={'MOXI_USAGE_WARN_AT': '1x'}, record_path=sys.argv[2]); "
+            f"agent_id=None, env={env!r}, record_path=sys.argv[2]); "
             "mark.on_tool(e); print(repr(mark.on_tool(e))); "
             "print('moxi_usage.estimates' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code, SESSION, str(s.t.path)],
@@ -2813,8 +2823,9 @@ def finished(agent_id=AGENT):
 
 
 def turn_ended(outcome="answer", env=ONLY_CROSSING, session_id=SESSION):
-    return SimpleNamespace(event="turn", harness="claude", session_id=session_id, env=env,
-                           agent_id=None, turn_id="turn-1", outcome=outcome, own=False)
+    return SimpleNamespace(event="turn", harness="claude", session_id=session_id,
+                           env=_event_env(env), agent_id=None, turn_id="turn-1",
+                           outcome=outcome, own=False)
 
 
 def first_line(monkeypatch, *answers):
@@ -3659,10 +3670,11 @@ def test_a_percent_above_s_has_the_floor_halfway_and_2x_keeps_its_own():
 
 
 def test_3x_imports_nothing_beyond_the_mark_module():
+    env = _event_env({"MOXI_USAGE_WARN_AT": "3x"})
     code = ("import sys; from types import SimpleNamespace as N; import __future__; "
             "before = set(sys.modules); import moxi_usage.mark as m; "
             "e = N(event='after-tool', harness='claude', session_id='s', agent_id=None, "
-            "env={'MOXI_USAGE_WARN_AT': '3x'}, record_path='/nowhere'); "
+            f"env={env!r}, record_path='/nowhere'); "
             "assert m.on_tool(e) is None and m.floor(e) == m.NEVER; "
             "print(' '.join(sorted(set(sys.modules) - before)))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,

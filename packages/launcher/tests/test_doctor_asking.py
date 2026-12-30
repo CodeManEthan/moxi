@@ -144,7 +144,13 @@ def test_a_value_that_lets_calls_run_warns_with_its_file_key_and_fix(
     assert (row.name, row.state) == (f"asking.{harness}", "warn")
     assert f'{file} sets {key} = "{value}"' in row.detail
     assert "launch defaults" not in row.detail
-    assert key in row.fix and str(file) in row.fix
+    name = doctor.harness_table.display_name(harness)
+    assert row.problem == (f"{name}'s saved settings let calls run that it would otherwise "
+                           "ask you about")
+    put_back = SAVED[harness].put_back
+    assert row.fix_words == (f"Take {key} out of {file}" if put_back is None
+                             else f'Set {key} to "{put_back}" in {file}')
+    assert row.fix == row.fix_words and row.fix_command is None
     assert file.read_bytes() == before
 
 
@@ -169,20 +175,44 @@ def test_a_file_that_does_not_read_never_says_the_harness_asks(tmp_path, harness
     file = saved_file(tmp_path, harness, "{ not a settings file")
     row = row_of(tmp_path, harness)
     assert row.state == "warn" and "still asks is not known" in row.detail
+    name = doctor.harness_table.display_name(harness)
+    unparsed = (f"A file of {name}'s saved settings does not parse, so whether it still "
+                "asks is not known")
+    unread = (f"A file of {name}'s saved settings could not be read, so whether it still "
+              "asks is not known")
+    assert row.problem == unparsed
+    assert row.fix_words == f"Correct {file} so that it parses"
+    assert row.fix_command is None
     file.write_bytes(b"\xff\xfe\x00")
-    assert row_of(tmp_path, harness).state == "warn"
+    row = row_of(tmp_path, harness)
+    assert row.state == "warn" and row.problem in (unparsed, unread)
     file.unlink()
     file.mkdir()
-    assert row_of(tmp_path, harness).state == "warn"
+    row = row_of(tmp_path, harness)
+    assert row.state == "warn" and row.problem == unread
+    assert row.fix_words == f"See that {file} is a file you can read"
+    assert row.fix_command is None
 
 
 @pytest.mark.parametrize(("harness", "text"), [
     ("claude", "null"), ("claude", "[]"), ("claude", '{"permissions": []}'),
     ("grok", "ui = 3"), ("muse", '{"permissions": "x"}')])
 def test_a_file_of_another_shape_is_not_read_as_asking(tmp_path, harness, text):
-    saved_file(tmp_path, harness, text)
+    file = saved_file(tmp_path, harness, text)
     row = row_of(tmp_path, harness)
     assert row.state == "warn" and "still asks is not known" in row.detail
+    name = doctor.harness_table.display_name(harness)
+    # The words name the first part of the key that has no table to sit in.
+    shaped = (f"{name}'s saved settings hold something else where a table belongs, so "
+              "whether it asks is not known")
+    assert (row.problem, row.fix_words) in (
+        *((shaped, f"Correct {file} so that {part} sits in a table")
+          for part in SAVED[harness].key),
+        (f"A file of {name}'s saved settings could not be read, so whether it still asks "
+         "is not known", f"See that {file} is a file you can read"),
+        (f"A file of {name}'s saved settings does not parse, so whether it still asks is "
+         "not known", f"Correct {file} so that it parses"))
+    assert row.fix_command is None
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
@@ -295,7 +325,11 @@ def test_grok_warns_about_claude_codes_saved_bypass(tmp_path):
     row = row_of(tmp_path, "grok")
     assert row.state == "warn"
     assert str(claude) in row.detail and "Grok also reads from Claude Code" in row.detail
-    assert str(claude) in row.fix and "permissions.defaultMode" in row.fix
+    name = doctor.harness_table.display_name("grok")
+    assert row.problem == (f"A Claude Code setting that {name} also reads lets calls run "
+                           "that it would otherwise ask you about")
+    assert row.fix_words == f'Set permissions.defaultMode to "default" in {claude}'
+    assert row.fix_command is None
 
 
 def test_grok_auto_names_its_terminal_default_and_matching_launch_default(tmp_path):
@@ -340,7 +374,10 @@ def test_opencode_permission_that_lets_calls_run_warns_in_either_file(tmp_path, 
     assert f"{file} sets permission = {shown}" in row.detail
     # a table is not replaced by the word: only its rule that allows is put back
     changed = f"permission.{next(iter(value))}" if isinstance(value, dict) else "permission"
-    assert row.fix == f'set {changed} to "ask" in {file}'
+    assert row.problem == ("OpenCode's saved settings let calls run that it would otherwise "
+                           "ask you about")
+    assert row.fix_words == f'Set {changed} to "ask" in {file}'
+    assert row.fix == row.fix_words and row.fix_command is None
 
 
 @pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc"])
@@ -367,6 +404,10 @@ def test_an_opencode_file_that_does_not_parse_is_said(tmp_path, name):
     file = opencode_file(tmp_path, name, '{"permission": "allow" /* never closed')
     row = row_of(tmp_path, "opencode")
     assert row.state == "warn" and f"in {file} do not parse" in row.detail
+    assert row.problem == ("A file of OpenCode's saved settings does not parse, so whether "
+                           "it still asks is not known")
+    assert row.fix_words == f"Correct {file} so that it parses"
+    assert row.fix_command is None
 
 
 def test_no_opencode_file_and_no_opencode_key_keep_its_default(tmp_path):
@@ -407,7 +448,8 @@ def test_opencode_warns_of_each_file_it_merges_whatever_its_variables_name(
     file.write_text('{"permission": "allow"}', encoding="utf-8")
     row = doctor.asking_row(SAVED["opencode"], env=env, system="linux")
     assert row.state == "warn" and f'{file} sets permission = "allow"' in row.detail
-    assert row.fix == f'set permission to "ask" in {file}'
+    assert row.fix_words == f'Set permission to "ask" in {file}'
+    assert row.fix_command is None
 
 
 def test_opencode_reads_its_files_under_xdg_config_home(tmp_path):
@@ -417,6 +459,21 @@ def test_opencode_reads_its_files_under_xdg_config_home(tmp_path):
     env = {**home_env(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
     row = doctor.asking_row(SAVED["opencode"], env=env, system="linux")
     assert row.state == "warn" and str(file) in row.detail
+
+
+def test_a_harness_whose_files_have_no_place_says_so(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(doctor.saved_asking, "saved_asking",
+                        lambda harness, project, env: SimpleNamespace(
+                            known=True, files=(), values=(), unread=()))
+    row = doctor.asking_row(SAVED["claude"], env={}, system="linux")
+    assert (row.name, row.state) == ("asking.claude", "warn")
+    assert row.detail == ("Claude Code's saved settings have no place: nothing places the "
+                          "home folder, so whether it still asks is not known")
+    assert row.problem == ("Where Claude Code keeps its saved settings can't be told, so "
+                           "whether it still asks is not known")
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
 
 
 # -- the doctor on the shared reading ---------------------------------------------------
@@ -435,8 +492,11 @@ def test_a_managed_default_mode_counts_before_the_users_and_names_its_file(tmp_p
     row = row_of(tmp_path, "claude")
     assert row.state == "warn" and str(user) not in row.detail
     assert row.detail.startswith(f'{managed} sets permissions.defaultMode = "bypassPermissions"')
-    assert row.fix == (f'set permissions.defaultMode to "default" in {managed}; that is '
-                       "the administrator's to change")
+    assert row.problem == ("A setting your administrator keeps lets Claude Code run calls "
+                           "it would otherwise ask you about")
+    assert row.fix_words == ("Ask your administrator to set permissions.defaultMode to "
+                             f'"default" in {managed}')
+    assert row.fix_command is None
     managed.write_text(holding("claude", "plan"), encoding="utf-8")
     saved_file(tmp_path, "claude", holding("claude", "bypassPermissions"))
     row = row_of(tmp_path, "claude")

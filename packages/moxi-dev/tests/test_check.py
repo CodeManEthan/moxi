@@ -3996,3 +3996,430 @@ def test_git_starts_with_a_copy_of_this_process_s_env(monkeypatch, tmp_path):
     env = calls[0]["env"]
     assert env == dict(os.environ) and env is not os.environ
     assert env["MADE_UP_SETTING"] == "one"
+
+
+# --- parts: one of two halves of the check, and its receipt ------------------------------
+
+def _digest(ids) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(ids, ensure_ascii=False, separators=(",", ":"))
+                          .encode("utf-8")).hexdigest()
+
+
+class Parted(Runs):
+    """A step runner whose suites write the kit's durations file as a part does: `tests`
+    maps a package to its collected ids before the cut; each session keeps its part's
+    stride of them and runs it, ending with exit 5 when the stride gives it none. `seen`
+    holds the receipt as it read when each suite started."""
+
+    def __init__(self, tests, codes=None, *, receipt=None, omitted=None):
+        super().__init__(codes)
+        self.tests = tests
+        self.receipt = receipt
+        self.omitted = omitted or {}
+        self.seen = []
+
+    def __call__(self, cmd, cwd, env, /, *, timeout_s=None):
+        if "pytest" in cmd and self.receipt is not None:
+            self.seen.append(json.loads(self.receipt.read_text()))
+        code = super().__call__(cmd, cwd, env, timeout_s=timeout_s)
+        name = Path(cwd).name
+        if "pytest" not in cmd or name not in self.tests:
+            return code
+        k, n = map(int, env[testing.PART_ENV].split("/"))
+        every = self.tests[name]
+        kept = every[k - 1::n]
+        body = {"tests": {nodeid: {"call": 0.1, "outcome": "passed"} for nodeid in kept},
+                "part": {"part": f"{k}/{n}", "collected": len(every),
+                         "digest": _digest(every), "selected": len(kept),
+                         "ran": len(kept), "omitted": self.omitted.get(name, {}),
+                         "agree": True}}
+        Path(env[testing.DURATIONS_ENV]).write_text(json.dumps(body))
+        return check.NO_TESTS if not kept and code == 0 else code
+
+
+def _ids(name, count):
+    return [f"tests/test_{name}.py::test_{number}" for number in range(count)]
+
+
+def part_check(root, runs, receipt, part=(1, 2), **kw):
+    return run_check(root, runs, part=part, receipt=receipt, **kw)
+
+
+@pytest.mark.parametrize("args, said", [
+    (["--part", "1/2"], "--part needs --receipt"),
+    (["--receipt", "r.json"], "--receipt goes only with --part"),
+    (["--part", "3/2", "--receipt", "r.json"], "--part takes K/2"),
+    (["--part", "0/2", "--receipt", "r.json"], "--part takes K/2"),
+    (["--part", "1/3", "--receipt", "r.json"], "--part takes K/2"),
+    (["--part", "2", "--receipt", "r.json"], "--part takes K/2"),
+    (["--part", "a/b", "--receipt", "r.json"], "--part takes K/2"),
+    (["--part", "1/2", "--receipt", "r.json", "--static"], "--part cannot be combined"),
+    (["--part", "1/2", "--receipt", "r.json", "--only", "refs"], "--part cannot be combined"),
+    (["--part", "1/2", "--receipt", "r.json", "--pick"], "--part cannot be combined"),
+])
+def test_a_part_takes_k_of_2_with_a_receipt_and_refuses_every_other_form(
+        repo, monkeypatch, capsys, args, said):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(args)
+    assert stop.value.code == 2
+    assert said in capsys.readouterr().err
+    assert runs.calls == [] and not (repo / "r.json").exists()
+
+
+def test_part_of_reads_both_parts_and_nothing_else():
+    assert check.part_of("1/2") == (1, 2) and check.part_of(" 2/2 ") == (2, 2)
+    for bad in ("1/1", "2/4", "-1/2", "1/2/2", ""):
+        with pytest.raises(check.CheckError, match="K from 1 to 2"):
+            check.part_of(bad)
+
+
+def test_main_hands_the_part_and_an_absolute_receipt_to_the_check(repo, monkeypatch):
+    seen = {}
+
+    def fake(root, **kw):
+        seen.update(kw)
+        return check.Result(code=0)
+
+    monkeypatch.setattr(check, "check", fake)
+    monkeypatch.setattr(check.scope, "skip_reason", lambda found, host: "test")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv(check.WORKERS_ENV, "2")
+    monkeypatch.setenv("MOXI_TEST_MEMORY_MAX_MIB", "none")
+    assert check.main(["--part", "2/2", "--receipt", "out/r.json"]) == 0
+    assert seen["part"] == (2, 2) and seen["receipt"] == repo / "out" / "r.json"
+
+
+def test_each_part_runs_the_same_plan_and_gives_every_session_its_part(reader_repo,
+                                                                      tmp_path, capsys):
+    """The dependent reader: both parts run the touched suite and the dependent files,
+    each session under its part, and between them cover every test once."""
+    (reader_repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(reader_repo, "packages/sessions/src/moxi_sessions/x.py")
+    tests = {"sessions": _ids("sessions", 5), "cache": _ids("cache", 3),
+             "comms": _ids("comms", 1)}
+    receipts, plans = [], []
+    for k in (1, 2):
+        runs = Parted(tests)
+        receipt = tmp_path / f"part-{k}.json"
+        result = part_check(reader_repo, runs, receipt, part=(k, 2), base="main",
+                            target="main", with_dependents=False)
+        assert result.code == 0, result.line()
+        assert f"| packages: sessions | part {k}/2 | lock pass" in result.line()
+        plans.append(runs.suites())
+        for cmd, cwd, env in runs.calls:
+            if "pytest" in cmd:
+                assert env[testing.PART_ENV] == f"{k}/2"
+        receipts.append(json.loads(receipt.read_text()))
+    # The same plan, word for word, in both parts.
+    assert plans[0] == plans[1]
+    first, second = receipts
+    assert first["format"] == second["format"] == 1
+    assert (first["part"], second["part"]) == ("1/2", "2/2")
+    assert first["tip"] == second["tip"] == head(reader_repo)
+    assert first["base"] == second["base"] == git(reader_repo, "rev-parse", "main").strip()
+    assert first["packages"] == second["packages"] == ["sessions"]
+    assert first["complete"] and second["complete"]
+    assert set(first["steps"]) == {*check.RECEIPT_STEPS, "lint"}
+    assert first["steps"]["lock"] == "pass" and first["steps"]["lint"] == "none"
+    roles = [(one["package"], one["role"]) for one in first["sessions"]]
+    assert roles == [("sessions", "suite"), ("cache", "readers"), ("comms", "readers")]
+    for one, other in zip(first["sessions"], second["sessions"]):
+        assert {key: value for key, value in one.items()
+                if key not in ("selected", "ran", "selector", "empty", "exit")} == \
+               {key: value for key, value in other.items()
+                if key not in ("selected", "ran", "selector", "empty", "exit")}
+        assert one["selected"] + other["selected"] == one["collected"]
+        assert one["ran"] + other["ran"] == one["collected"]
+    reader = first["sessions"][1]
+    assert reader["files"] == sorted(reader["files"]) and all(
+        path.startswith("tests/") for path in reader["files"])
+    assert reader["selector"]["marks"] == check._READER_MARKS
+    assert reader["selector"]["leave_out"] == ["browser"]
+    # comms has one test: the second part of it is a proven empty half.
+    comms = second["sessions"][2]
+    assert (comms["selected"], comms["exit"], comms["empty"]) == (0, check.NO_TESTS, True)
+
+
+def test_an_odd_count_s_halves_are_the_whole_collection_and_share_no_test(ignoring,
+                                                                         tmp_path):
+    repo = ignoring
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    every = _ids("turns", 7)
+    halves = []
+    for k in (1, 2):
+        runs = Parted({"turns": every, "comms": _ids("comms", 2)})
+        receipt = tmp_path / f"{k}.json"
+        assert part_check(repo, runs, receipt, part=(k, 2)).code == 0
+        found = json.loads(receipt.read_text())["sessions"][0]
+        assert found["package"] == "turns" and found["collected"] == 7
+        halves.append(sorted(check.durations.load_run(
+            repo / check.RUN_DIR / "turns.durations.json")))
+    assert [len(half) for half in halves] == [4, 3]
+    assert not set(halves[0]) & set(halves[1])
+    assert sorted(halves[0] + halves[1]) == sorted(every)
+
+
+def test_the_receipt_lists_every_session_before_the_first_runs(reader_repo, tmp_path):
+    (reader_repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(reader_repo, "packages/sessions/src/moxi_sessions/x.py")
+    receipt = tmp_path / "r.json"
+    runs = Parted({"sessions": _ids("sessions", 2), "cache": _ids("cache", 2),
+                   "comms": _ids("comms", 2)}, receipt=receipt)
+    part_check(reader_repo, runs, receipt, with_dependents=False)
+    first = runs.seen[0]
+    assert not first["complete"]
+    assert [one["package"] for one in first["sessions"]] == ["sessions", "cache", "comms"]
+    assert all(one["exit"] is None and one["digest"] is None for one in first["sessions"])
+    # Each session's end is written before the next starts.
+    assert [one["exit"] for one in runs.seen[2]["sessions"]] == [0, 0, None]
+
+
+def test_a_run_cut_at_its_bound_leaves_a_receipt_that_reads_incomplete(repo, tmp_path):
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+
+    class Cut(Parted):
+        def __call__(self, cmd, cwd, env, /, *, timeout_s=None):
+            code = super().__call__(cmd, cwd, env, timeout_s=timeout_s)
+            if "pytest" in cmd and Path(cwd).name == "comms":
+                # The kit wrote its collection at once; the run never ended.
+                where = Path(env[testing.DURATIONS_ENV])
+                body = json.loads(where.read_text())
+                body["part"]["ran"] = None
+                del body["tests"]
+                where.write_text(json.dumps(body))
+                raise subprocess.TimeoutExpired(cmd, timeout_s)
+            return code
+
+    receipt = tmp_path / "r.json"
+    runs = Cut({"turns": _ids("turns", 3), "comms": _ids("comms", 3)})
+    result = part_check(repo, runs, receipt, env={"PATH": "/usr/bin",
+                                                  check.SUITE_BOUND_ENV: "5"})
+    assert result.code == codes.TEMPFAIL
+    found = json.loads(receipt.read_text())
+    assert not found["complete"]
+    comms = [one for one in found["sessions"] if one["package"] == "comms"][0]
+    assert comms["cut"] and comms["exit"] is None and comms["ran"] is None
+    assert comms["collected"] == 3 and comms["digest"] == _digest(_ids("comms", 3))
+
+
+def test_a_check_stopped_before_its_sessions_leaves_no_session_list(repo, tmp_path):
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "r.json"
+    runs = Parted({}, {lambda cmd, cwd: cmd[:2] == ["uv", "lock"]: 1})
+    assert part_check(repo, runs, receipt).code == 1
+    found = json.loads(receipt.read_text())
+    assert found["sessions"] is None and not found["complete"]
+    assert found["steps"]["lock"] == "fail" and found["steps"]["sync"] == "not run"
+
+
+EARLIER = {"format": 1, "complete": True, "tip": "earlier", "sessions": []}
+
+
+@pytest.mark.parametrize("kw, said", [
+    ({"base": "no-such-revision-xyz"}, "no merge base of no-such-revision-xyz"),
+    ({"named": ["no-such-package"]}, "names no workspace package: no-such-package"),
+])
+def test_a_check_that_fails_before_its_pick_leaves_no_earlier_receipt(repo, tmp_path,
+                                                                       capsys, kw, said):
+    """A receipt an earlier run left never reads complete for a run that stopped before
+    its sessions: a bad base, and another error before the pick."""
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "r.json"
+    receipt.write_text(json.dumps(EARLIER))
+    runs = Parted({"turns": _ids("turns", 2)})
+    assert part_check(repo, runs, receipt, **kw).code == 2
+    assert said in capsys.readouterr().err
+    assert not receipt.exists()
+    assert not [cmd for cmd, cwd, env in runs.calls if "pytest" in cmd]
+
+
+def test_an_earlier_receipt_that_cannot_be_removed_stops_the_check_before_anything_runs(
+        repo, tmp_path, monkeypatch, capsys):
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "r.json"
+    receipt.write_text(json.dumps(EARLIER))
+    real = Path.unlink
+
+    def unlink(self, *args, **kw):
+        if self == receipt:
+            raise PermissionError(13, "in use", str(self))
+        real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    runs = Parted({"turns": _ids("turns", 2)})
+    result = part_check(repo, runs, receipt)
+    assert result.code == 2 and result.packages is None
+    assert "could not remove the earlier receipt" in capsys.readouterr().err
+    assert runs.calls == []
+    # The file stands as it was, and nothing wrote it again.
+    assert json.loads(receipt.read_text()) == EARLIER
+
+
+def test_a_session_that_says_nothing_of_its_collection_leaves_the_receipt_incomplete(
+        repo, tmp_path):
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "r.json"
+    assert part_check(repo, Runs(), receipt).code == 0
+    found = json.loads(receipt.read_text())
+    assert not found["complete"]
+    assert all(one["exit"] == 0 and one["digest"] is None for one in found["sessions"])
+
+
+@pytest.mark.parametrize("collected, part, passes", [
+    (1, (2, 2), True),      # the one test is the first part's
+    (0, (1, 2), False),     # nothing collected proves no half
+    (0, (2, 2), False),
+    (3, (2, 2), False),     # the stride gives part 2 a test: none selected is no proof
+])
+def test_exit_5_passes_only_with_a_receipt_that_proves_an_empty_half(
+        repo, tmp_path, collected, part, passes):
+    """The empty half."""
+    commit_file(repo, "packages/comms/src/moxi_comms/x.py")
+
+    class Empty(Parted):
+        def __call__(self, cmd, cwd, env, /, *, timeout_s=None):
+            code = super().__call__(cmd, cwd, env, timeout_s=timeout_s)
+            if "pytest" in cmd and Path(cwd).name == "comms":
+                where = Path(env[testing.DURATIONS_ENV])
+                body = json.loads(where.read_text())
+                body["part"].update(selected=0, ran=0)
+                body["tests"] = {}
+                where.write_text(json.dumps(body))
+                return check.NO_TESTS
+            return code
+
+    receipt = tmp_path / "r.json"
+    runs = Empty({"comms": _ids("comms", collected)})
+    result = part_check(repo, runs, receipt, part=part)
+    assert result.suites == [("comms", None if passes else False, pytest.approx(
+        result.suites[0][2]))]
+    assert result.code == (0 if passes else 1)
+    found = json.loads(receipt.read_text())["sessions"][0]
+    assert found["empty"] is passes and found["exit"] == check.NO_TESTS
+    # The run ended and said what it collected: complete, whatever its exit says.
+    assert json.loads(receipt.read_text())["complete"]
+
+
+def test_exit_5_without_a_part_stays_a_failure(repo):
+    commit_file(repo, "packages/comms/src/moxi_comms/x.py")
+    runs = Runs({lambda cmd, cwd: "pytest" in cmd: check.NO_TESTS})
+    result = run_check(repo, runs)
+    assert result.code == 1 and result.suites[0][1] is False
+
+
+@pytest.mark.parametrize("found, part, proves", [
+    ({"collected": 1, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     (2, 2), True),
+    ({"collected": 1, "selected": 0, "part": "2/2", "digest": "d", "agree": False},
+     (2, 2), False),
+    ({"collected": 1, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (2, 2), False),
+    ({"collected": 1, "selected": 0, "part": "2/2", "digest": None, "agree": True},
+     (2, 2), False),
+    ({"collected": 2, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     (2, 2), False),
+    (None, (2, 2), False),
+    ({"collected": 1, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     None, False),
+])
+def test_an_empty_half_is_proven_only_by_its_own_part_s_agreed_collection(found, part,
+                                                                         proves):
+    assert check.empty_half(found, part) is proves
+
+
+def test_a_part_reads_no_line_pass_and_keeps_no_durations_record(listed, tmp_path, capsys):
+    capsys.readouterr()
+    receipt = tmp_path / "r.json"
+    runs = Parted({name: _ids(name, 2) for name in ("sessions", "turns", "comms")})
+    env = {"PATH": "/usr/bin", check.PASSED_ENV: line_pass(listed)}
+    result = check.check(listed, run=runs, env=env, plan=lambda package, work, members: [],
+                         part=(1, 2), receipt=receipt)
+    assert result.code == 0, result.line()
+    assert result.skipped is None and "stands" not in capsys.readouterr().out
+    assert sorted(name for name, _ in runs.suites()) == ["comms", "sessions", "turns"]
+    assert result.kept is None and result.delta is None
+    assert not records(listed).exists()
+    # The same check without the part stands on the pass and keeps its record.
+    whole = check.check(listed, run=Timed({"comms": [1.0]}), env=env,
+                        plan=lambda package, work, members: [])
+    assert whole.skipped
+
+
+def test_a_browser_omission_is_in_the_receipt_of_each_part(browser_repo, tmp_path):
+    found = []
+    for k in (1, 2):
+        runs = Parted({"ui": _ids("ui", 4)}, omitted={"ui": {"browser": 3}})
+        receipt = tmp_path / f"{k}.json"
+        part_check(browser_repo, runs, receipt, part=(k, 2), probe=Probe("no Chromium"),
+                   with_dependents=False, named=["ui"])
+        found.append(json.loads(receipt.read_text())["sessions"][0])
+        ui = [env for cmd, cwd, env in runs.calls if "pytest" in cmd][0]
+        assert ui[testing.LEAVE_OUT_ENV] == "browser"
+    for one in found:
+        assert one["browser"] == "left out" and one["omitted"] == {"browser": 3}
+        assert one["selector"]["leave_out"] == ["browser"]
+    started = tmp_path / "started.json"
+    part_check(browser_repo, Parted({"ui": _ids("ui", 4)}), started, probe=Probe(),
+               with_dependents=False, named=["ui"])
+    shown = json.loads(started.read_text())["sessions"][0]
+    assert shown["browser"] == "run" and shown["selector"]["marks"] == check.WITH_BROWSER
+
+
+def test_a_failed_receipt_write_leaves_the_last_receipt_whole(repo, tmp_path, monkeypatch,
+                                                              capsys):
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "out" / "r.json"
+    real = os.replace
+    writes = []
+
+    def replace(src, dst):
+        writes.append(Path(src).read_text())
+        if len(writes) == 2:
+            raise OSError("disk full")
+        real(src, dst)
+
+    monkeypatch.setattr(check.os, "replace", replace)
+    result = part_check(repo, Parted({"turns": _ids("turns", 2)}), receipt)
+    assert result.code == 2
+    assert "could not write the receipt" in capsys.readouterr().err
+    # Each write went to a part file first; the one that failed left the receipt as the
+    # last whole write made it, and no part file.
+    assert json.loads(receipt.read_text()) == json.loads(writes[-1]) or \
+        json.loads(receipt.read_text()) == json.loads(writes[0])
+    assert [path.name for path in receipt.parent.iterdir()] == ["r.json"]
+
+
+def test_a_part_with_no_receipt_or_a_receipt_with_no_part_is_refused(repo):
+    with pytest.raises(ValueError):
+        check.check(repo, part=(1, 2))
+    with pytest.raises(ValueError):
+        check.check(repo, receipt=repo / "r.json")
+
+
+@pytest.mark.parametrize("code, ran", [(2, 1), (0, 1)])
+def test_an_interrupted_session_or_one_that_ran_less_than_it_selected_is_incomplete(
+        repo, tmp_path, code, ran):
+    """The cut, from inside: pytest interrupted, or a run short of its selection."""
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+
+    class Short(Parted):
+        def __call__(self, cmd, cwd, env, /, *, timeout_s=None):
+            done = super().__call__(cmd, cwd, env, timeout_s=timeout_s)
+            if "pytest" in cmd and Path(cwd).name == "turns":
+                where = Path(env[testing.DURATIONS_ENV])
+                body = json.loads(where.read_text())
+                body["part"]["ran"] = ran
+                where.write_text(json.dumps(body))
+                return code
+            return done
+
+    receipt = tmp_path / "r.json"
+    part_check(repo, Short({"turns": _ids("turns", 4), "comms": _ids("comms", 2)}), receipt)
+    found = json.loads(receipt.read_text())
+    turns = [one for one in found["sessions"] if one["package"] == "turns"][0]
+    assert (turns["exit"], turns["selected"], turns["ran"]) == (code, 2, ran)
+    assert not found["complete"]

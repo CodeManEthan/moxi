@@ -151,6 +151,11 @@ def test_an_include_only_policy_in_config_toml_warns_and_doctor_names_it(tmp_pat
     row = doctor.scratch_policy_row(env)
     assert row is not None and (row.name, row.state) == (doctor.SCRATCH_CODEX_POLICY, "warn")
     assert where in row.detail and scratch.SCRATCH_ENV in row.detail
+    assert row.problem == ("Codex's shell environment policy keeps a session's scratch "
+                           "folder from its tool shells")
+    assert row.fix_words == (f"To let them have it, include {scratch.SCRATCH_ENV} in that "
+                             "policy")
+    assert row.fix == row.fix_words and row.fix_command is None
 
 
 def test_an_include_only_policy_in_the_launchs_own_items_warns():
@@ -196,6 +201,19 @@ def test_a_profiles_include_only_policy_warns_for_a_launch_naming_it(tmp_path):
     assert str(work_file) in line and POSIX in line
     row = doctor.scratch_policy_row(env)
     assert row is not None and "profile work" in row.detail and str(work_file) in row.detail
+
+
+def test_a_policy_beside_a_file_that_cannot_be_read_says_both(tmp_path):
+    env = codex_home(tmp_path, POLICY)
+    (Path(env["CODEX_HOME"]) / "work.config.toml").write_text("x = [", encoding="utf-8")
+    row = doctor.scratch_policy_row(env)
+    assert row is not None and row.state == "warn"
+    assert "can't be told" in row.detail and "include_only" in row.detail
+    assert row.problem == ("Codex's tool shells don't get their scratch folder, and a Codex "
+                           "settings file can't be read")
+    assert row.fix_words == (f"To let them have it, include {scratch.SCRATCH_ENV} in that "
+                             "policy, and correct the file that can't be read")
+    assert row.fix_command is None
 
 
 def test_a_profile_that_clears_the_policy_or_another_that_keeps_it(tmp_path):
@@ -278,6 +296,10 @@ def test_a_layer_that_cant_be_read_is_said_never_taken_as_empty(tmp_path, work, 
     if broken != "project":
         row = doctor.scratch_policy_row(env)
         assert row is not None and "can't be told" in row.detail
+        assert row.problem == ("A Codex settings file can't be read, so whether its tool "
+                               "shells get their scratch folder isn't known")
+        assert row.fix_words == "Correct the file that can't be read"
+        assert row.fix_command is None
 
 
 @pytest.mark.parametrize("entry", [True, False], ids=["in config.toml", "on its command line"])

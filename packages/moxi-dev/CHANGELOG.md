@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `moxi-dev check --part K/2 --receipt PATH` runs one of two halves of a check: the
+  same plan, the whole-tree steps, stamps and lint included, with every suite and
+  every session of dependent files under `MOXI_TEST_PART=K/2`, no line-pass reuse and
+  no durations record. The JSON receipt lists every session of the plan before the
+  first runs and completes each as it ends, with its collection before the cut, its
+  digest, the tests it selected and ran, and its exit; a run cut in the middle leaves
+  a receipt that reads incomplete. A part first removes a receipt an earlier run left
+  at PATH, so a check that stops before its pick leaves none. Exit 5 passes only for a
+  session whose collection proves an empty half.
+- Under `MOXI_TEST_PART` the test kit writes a `part` entry into the run's durations:
+  the tests collected before the cut, the SHA-256 of their ids in order, the tests
+  selected and ran (each once under xdist and across reruns), the tests of a tier left
+  out, and whether every xdist worker collected the same. It is written at the cut and
+  again at the run's end; a write at the cut the system refuses passes, as xdist's
+  workers replace the same file at once.
 - `moxi-dev shots --at base` shoots a named page with the test the tip's index names
   for it, where the base holds that test, so a page several packages' render tests
   shoot is taken at the base as at the tip. It was shot by its own package's tests.

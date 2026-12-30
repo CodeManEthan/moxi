@@ -120,8 +120,10 @@ HAND_OFF_LINE = (
     "goes in your report as its last section. Its first line is `state: done`, "
     "`state: left` or `state: blocked: <why>`; then, each on a line of its own and "
     "each optional, `left: <what the brief asks that is not done>` and `owed: <what "
-    "must happen elsewhere for the work to count>`, with `none` for nothing; prose "
-    "follows. Name no count of files: the count is read from git.")
+    "must happen elsewhere for the work to count>`, with `none` for nothing. Give each "
+    "owed run its own `owed:` line, or list them under an empty `owed:`; each is "
+    "recorded and named. Prose follows after a blank line. Name no count of files: the "
+    "count is read from git.")
 
 #: The stop line a split `fix` and a `merge` brief carry.
 STOP_LINE = (
