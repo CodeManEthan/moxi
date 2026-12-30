@@ -48,6 +48,7 @@ DEFAULTS = {
     "tiers": ["track", "fix", "small", "full"],
     "models": {},
     "worktree_dir": None,
+    "tracked_projects": [],
     "defaults.flow": "full",
     "defaults.dir": "rounds",
     "defaults.ratify": "majors",
@@ -133,6 +134,7 @@ DEFAULTS = {
 
 TYPES = {
     "flows": "table", "levels": "table", "kinds": "table", "tiers": "list", "models": "table", "worktree_dir": "path",
+    "tracked_projects": "list",
     "defaults.flow": "string", "defaults.dir": "string", "defaults.ratify": "enum",
     "defaults.render.enabled": "bool", "defaults.render.paths": "list",
     "defaults.render.widths": "list", "defaults.render.dark_widths": "list",
@@ -263,6 +265,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                                     "default)")
     for line in ('tiers = ["track", "fix", "small", "full"]    [default]',
                  "worktree_dir = (none)    [default]",
+                 "tracked_projects = []    [default]",
                  'defaults.flow = "full"    [default]',
                  'defaults.dir = "rounds"    [default]',
                  'defaults.ratify = "majors"    [default]',

@@ -18,6 +18,8 @@ repo. Each takes the project's own table first, then `defaults`, except `brief`,
 to the lines every build carries, it doesn't replace them. `role_brief` adds the same
 way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
+A round opened with no flow named reads `new_round_flow`: the project's own `flow`, else
+`track` for a project in `tracked_projects` (`is_tracked`), else `defaults.flow`.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
@@ -441,12 +443,37 @@ GENERATED_TIMEOUT_S = 300
 SETTLED_TIMEOUT_S = 60
 
 
+#: The setting that lists the projects tracked with rounds.
+TRACKED = "tracked_projects"
+#: The flow a new round of a tracked project opens with.
+TRACK = "track"
+
+
 def round_setting(settings, project: str, key: str):
     """The value of `key`, one of `ROUND_KEYS`, for a round whose home is `project`: the
     project's own, else the `defaults` value."""
     if key not in ROUND_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a round")
     return _setting(settings, project, key)
+
+
+def is_tracked(settings, project: str) -> bool:
+    """Whether `project` is in `tracked_projects`, its key matched in any case."""
+    wanted = project.casefold()
+    return any(isinstance(one, str) and one.casefold() == wanted
+               for one in settings[TRACKED])
+
+
+def new_round_flow(settings, project: str) -> str:
+    """The flow a round of `project` opens with when its opening names none: the
+    project's own `flow`, else `TRACK` while the project is in `tracked_projects`, else
+    `defaults.flow`."""
+    own_table = project_table(settings, project)
+    if "flow" in own_table:
+        return own_table["flow"]
+    if is_tracked(settings, project):
+        return TRACK
+    return settings["defaults.flow"]
 
 
 def build_setting(settings, repo: str, key: str):
