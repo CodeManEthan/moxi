@@ -121,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 50
+DERIVED = 51
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -160,8 +160,8 @@ DECISION = "decision"
 STANDING = "standing"
 #: And each open switch, due or not: what it is, how it is turned on, who it needs,
 #: its stage, the operator's answer that stands, the log fields that determine its
-#: open state, which way its step turns it and whether it is due, read from the log
-#: alone (`switches.of_round`).
+#: open state, which way its step turns it, whether it is due and the lead's pick,
+#: read from the log alone (`switches.of_round`).
 SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
@@ -224,7 +224,8 @@ def _switches(folded: state.State):
                 "needs": one.needs, "stage": one.stage, "answer": one.answer,
                 "answered_by": one.answered_by, "install": one.install,
                 "turned": one.turned, "step": one.step,
-                "due": switches.is_due(folded, one), "by": one.by, "at": one.at}
+                "due": switches.is_due(folded, one), "by": one.by, "at": one.at,
+                "pick": one.pick}
         if one.kind is not None:
             body.update(kind=one.kind, landing=one.landing, repo=one.repo,
                         prefix=one.prefix, host=one.host)

@@ -1361,6 +1361,8 @@ def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
         said.append(f"answer: {one['answered']}, read from the core at the install")
     elif one["answer_with"] is not None:
         said.append(f"answer: none yet: {one['answer_with']}")
+        if one.get("pick") is not None or one.get("needs") == switches.LEAD:
+            said.append(switches.pick_said(one))
     if one["mark"] is not None:
         said.append(_turned_line(one, format_times=format_times))
     if not is_open:

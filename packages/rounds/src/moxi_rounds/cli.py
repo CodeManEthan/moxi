@@ -1132,10 +1132,12 @@ def _declare_switch(verbs) -> None:
             "default, a unit installed, a table row filled in or a command run on a "
             "machine. It is a config key, --key MODULE:KEY, or, with no key, a line "
             "saying what it is, --what TEXT; --how says the step that turns it on and "
-            "--needs who can do it. With N<n> it says a switch again: attaches a stage "
-            "with --stage, or restates --how or --needs. Anyone may record one, at any "
-            "time while the round is open; the round's close waits for every open "
-            "switch. The operator answers one with the ruling N<n>=on or N<n>=off.")
+            "--needs who can do it; --pick is the lead's recommendation, on or off, which "
+            "a new switch an agent can turn on needs while no answer stands for it. "
+            "With N<n> it says a switch again: attaches a stage "
+            "with --stage, or restates --how, --needs or --pick. Anyone may record one, "
+            "at any time while the round is open; the round's close waits for every "
+            "open switch. The operator answers one with the ruling N<n>=on or N<n>=off.")
     parser = verbs.add_parser("switch", help=said, description=said)
     parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
     parser.add_argument("id", metavar="N<n>", nargs="?",
@@ -1159,6 +1161,9 @@ def _declare_switch(verbs) -> None:
                         help="the stage of the round's plan it lands with (default: "
                              "none, so it is due once every stage of the plan is "
                              "finished)")
+    parser.add_argument("--pick", metavar="on|off", choices=("on", "off"),
+                        help="the lead's recommendation for the operator's answer; it "
+                             "turns nothing on and changes no answer that stands")
     _writes(parser)
 
 
@@ -1184,6 +1189,8 @@ def _switch_lines(written) -> list[str]:
     if switches.answer_of(one, reading) is None:
         lines.append(f"  the operator's answer, on or off: "
                      f"{switches.rule_line(name, one.id)}")
+        if one.pick is not None or one.pick_pending:
+            lines.append(f"  {switches.pick_said(one)}")
     if not written.due:
         return lines
     owed = switches.obligation(one, due=True, reading=reading)
@@ -1204,9 +1211,10 @@ def _switch(args, out) -> int:
             raise BadArgument("a switch's key, or what it is, is given when it is "
                               "recorded and not again",
                               f"{args.prog} switch {args.target} {args.id} "
-                              "(--stage B<n> | --how TEXT | --needs lead|operator)")
+                              "(--stage B<n> | --how TEXT | --needs lead|operator | "
+                              "--pick on|off)")
         written = switches.restate(args.target, args.id, by=_actor(args), how=args.how,
-                                   needs=args.needs, stage=args.stage)
+                                   needs=args.needs, stage=args.stage, pick=args.pick)
         said = "said again"
     else:
         if args.how is None or args.needs is None:
@@ -1214,10 +1222,10 @@ def _switch(args, out) -> int:
                               "who can do it",
                               f"{args.prog} switch {args.target} (--key MODULE:KEY | "
                               "--what TEXT) --how TEXT --needs lead|operator "
-                              "[--stage B<n>]")
+                              "[--stage B<n>] [--pick on|off]")
         written = switches.record(args.target, how=args.how, needs=args.needs,
                                   by=_actor(args), key=args.key, what=args.what,
-                                  stage=args.stage)
+                                  stage=args.stage, pick=args.pick, require_pick=True)
         said = "recorded"
     print(f"{said}: {written.switch.id}", file=out)
     for line in _switch_lines(written):
