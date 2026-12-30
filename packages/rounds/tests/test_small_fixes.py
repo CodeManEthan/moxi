@@ -675,8 +675,12 @@ def test_a_dropped_builds_fixes_wait_again_and_the_list_says_so_beside_each(
         f"    back: its group {FIRST}'s build was dropped"] * 3
 
 
-def test_a_dropped_stage_commissioned_again_holds_only_its_fixes_no_group_took(
-        project, capsys):
+SECOND = "proj-a/fixes-pkg-a-2"
+
+
+def commissioned_again(project, capsys):
+    """Drop the build of the group `FIRST` (fix-a, fix-b, fix-c), let a second group
+    take fix-a alone, then commission `FIRST`'s stage again; give what it said."""
     three(project)
     opened_group(project, capsys)
     end_build(project, "dropped")
@@ -692,19 +696,90 @@ def test_a_dropped_stage_commissioned_again_holds_only_its_fixes_no_group_took(
     existing = ["--existing"] if project.repo.git("branch", "--list", "fixes-pkg-a-1") \
         else []
     capsys.readouterr()
-
     assert main(["commission", FIRST, "B1", "--builder", "coder", "--kind", "work",
                  *existing, "--as", "lead"]) == 0
+    return capsys.readouterr().out.splitlines()
 
-    said = capsys.readouterr().out.splitlines()
-    assert [line for line in said if line.startswith("small fix left out")] == [
-        "small fix left out: fix-a, in a group proj-a/fixes-pkg-a-2"]
+
+def where(*names):
+    """Each fix's state and group as the list reads now."""
     found = listing()
-    assert [(found[one].state, found[one].round_name)
-            for one in ("fix-a", "fix-b", "fix-c")] == [
-        ("grouped", "proj-a/fixes-pkg-a-2"), ("grouped", FIRST), ("grouped", FIRST)]
+    return [(found[one].state, found[one].round_name) for one in names]
+
+
+def test_a_dropped_stage_commissioned_again_holds_only_its_fixes_no_group_took(
+        project, capsys):
+    said = commissioned_again(project, capsys)
+
+    assert [line for line in said if line.startswith("small fix left out")] == [
+        f"small fix left out: fix-a, in a group {SECOND}"]
+    assert where("fix-a", "fix-b", "fix-c") == [
+        ("grouped", SECOND), ("grouped", FIRST), ("grouped", FIRST)]
     assert {one.round_name for one in small_fixes.read(PROJ)[1].open_claims()} == {
-        FIRST, "proj-a/fixes-pkg-a-2"}
+        FIRST, SECOND}
+
+
+@pytest.mark.parametrize("how", ["finished", "merged by the lander"])
+def test_a_stage_commissioned_again_that_lands_fixes_only_what_it_held(
+        project, capsys, how):
+    commissioned_again(project, capsys)
+
+    log.append(round_log(project.rounds, "fixes-pkg-a-1"), *(
+        ("finish.done", {"stage": "B1", "tip": "0" * 40}) if how == "finished" else
+        ("queue.landed", {"stage": "B1", "tip": "0" * 40, "batch": "b-1"})), by="coder")
+
+    assert where("fix-a", "fix-b", "fix-c") == [
+        ("grouped", SECOND), ("fixed", FIRST), ("fixed", FIRST)]
+    assert {one.round_name for one in small_fixes.read(PROJ)[1].open_claims()} == {SECOND}
+
+    log.append(round_log(project.rounds, "fixes-pkg-a-2"), "finish.done",
+               {"stage": "B1", "tip": "0" * 40}, by="coder")
+
+    assert where("fix-a", "fix-b", "fix-c") == [
+        ("fixed", SECOND), ("fixed", FIRST), ("fixed", FIRST)]
+
+
+@pytest.mark.parametrize("how", ["dropped", "sent back"])
+def test_a_fix_the_second_group_lets_go_waits_when_the_first_lands_after(
+        project, capsys, how):
+    commissioned_again(project, capsys)
+    if how == "dropped":
+        assert main(["drop", SECOND, "B1", "--by", "lead", "--record", "comms:6",
+                     "--as", "lead-a"]) == 0
+    else:
+        assert main(["fix", "back", PROJ, "fix-a", "--reason", "too big",
+                     "--as", "lead-a"]) == 0
+
+    end_build(project, "finished")
+
+    assert where("fix-a", "fix-b", "fix-c") == [
+        ("waiting", None), ("fixed", FIRST), ("fixed", FIRST)]
+    assert listing()["fix-a"].added_at == T0
+
+
+def test_a_stage_commissioned_again_and_dropped_again_sends_back_only_what_it_held(
+        project, capsys):
+    commissioned_again(project, capsys)
+
+    assert main(["drop", FIRST, "B1", "--by", "lead", "--record", "comms:7",
+                 "--as", "lead-a"]) == 0
+
+    assert where("fix-a", "fix-b", "fix-c") == [
+        ("grouped", SECOND), ("waiting", None), ("waiting", None)]
+    assert [listing()[one].dropped_from for one in ("fix-a", "fix-b", "fix-c")] == [
+        None, FIRST, FIRST]
+
+
+@pytest.mark.parametrize("how", ["finished", "merged by the lander"])
+def test_a_group_never_dropped_fixes_every_fix_it_holds_when_it_lands(
+        project, capsys, how):
+    three(project)
+    opened_group(project, capsys)
+    assert where("fix-a", "fix-b", "fix-c") == [("grouped", FIRST)] * 3
+
+    end_build(project, how)
+
+    assert where("fix-a", "fix-b", "fix-c") == [("fixed", FIRST)] * 3
 
 
 # -- a run cut off part-way --------------------------------------------------------------
