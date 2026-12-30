@@ -130,22 +130,27 @@ function count(n: number, one: string, many: string): string {
   return n === 1 ? `1 ${one}` : `${n} ${many}`;
 }
 
-/** Each kind's words for its count. */
+/** Each kind's words for its count, as the closed line says them. */
 export function kindWords(kind: Kind, n: number): string {
   switch (kind) {
     case "no-sign-in":
-      return count(n, "call without a sign-in", "calls without a sign-in");
+      return count(n, "request without a sign-in", "requests without a sign-in");
     case "bad-sign-in":
       return count(n, "bad sign-in request", "bad sign-in requests");
     case "turned-away":
-      return count(n, "app turned away when it asked to sign up", "apps turned away when they asked to sign up");
+      return count(n, "registration turned away", "registrations turned away");
     case "slowed":
       return count(n, "request slowed for asking too often", "requests slowed for asking too often");
   }
 }
 
+/** Each kind's words for its count on its own row, opened. */
+export function kindRowWords(kind: Kind, n: number): string {
+  return kind === "no-sign-in" ? count(n, "request with no sign-in", "requests with no sign-in") : kindWords(kind, n);
+}
+
 export function wrongCodes(n: number): string {
-  return count(n, "wrong sign-in code", "wrong sign-in codes");
+  return count(n, "wrong code", "wrong codes");
 }
 
 export function endedCalls(n: number): string {
@@ -184,7 +189,7 @@ export function closedLine(refused: Refused): string {
   if (wrong > 0) parts.push(wrongCodes(wrong));
   if (parts.length === 0 && (refused.ended_calls ?? 0) > 0) parts.push(endedCalls(refused.ended_calls ?? 0));
   if (parts.length === 0) return NOTHING_REFUSED;
-  return `${parts.join(", ")}, ${ALL_REFUSED}`;
+  return `${parts.join(", ")} ${ALL_REFUSED}`;
 }
 
 /** The codes a burn dropped, joined: the labels first, then the codes without one. */
@@ -203,19 +208,38 @@ export function droppedWords(dropped: readonly (string | null)[]): string {
 export const ADD_CALLBACK = "Add it in Settings › connector only if you were signing that app in at that time.";
 export const REFUSED_FOOT = "Anyone on the internet can knock. None of these reached a tool.";
 
-/** One line of Refused opened: its words, and dim words after them. */
+/** One line of Refused opened: its words, and dim words after them, set off by `joint`. */
 export interface RefusedLine {
   key: string;
   text: string;
   note: string | null;
+  joint: " · " | " ";
 }
 
-function lineOf(key: string, words: string, note: string | null = null): RefusedLine {
-  return { key, text: words, note };
+function lineOf(key: string, words: string, note: string | null = null, joint: " · " | " " = " "): RefusedLine {
+  return { key, text: words, note, joint };
 }
 
-function span(first: number, last: number, times: Times): string {
-  return first === last ? `at ${times.clock(first)}` : `from ${times.clock(first)} to ${times.clock(last)}`;
+/** A line's words whole, as it reads drawn. */
+export function lineWords(one: RefusedLine): string {
+  return one.note === null ? one.text : `${one.text}${one.joint}${one.note}`;
+}
+
+/** When an app registered: `at T` today, else its day's word and then `at T`. */
+function registeredAt(at: number, times: Times): string {
+  const clock = times.clock(at);
+  const near = times.near(at, { words: true });
+  return near.endsWith(` ${clock}`) ? `${near.slice(0, -clock.length - 1)} at ${clock}` : `at ${clock}`;
+}
+
+/** One client's wrong codes: `all typed by` where it typed every one of the day's, and
+ * then when it registered, if that is known, and whether it holds a sign-in. */
+function codesLine(one: Codes, alone: boolean, times: Times, key: string): RefusedLine {
+  const who = appName(null, one.client_name);
+  const typed = alone ? (one.misses === 1 ? `, typed by ${who}` : `, all typed by ${who}`) : ` typed by ${who}`;
+  const holds = one.signed_in ? "holds a sign-in" : "holds no sign-in";
+  const note = one.registered === null ? `it ${holds}` : `it registered ${registeredAt(one.registered, times)} and ${holds}`;
+  return lineOf(key, `${wrongCodes(one.misses)}${typed}`, note, " · ");
 }
 
 /** Refused opened, each line only with its fact: a row per kind, the first with its
@@ -225,15 +249,11 @@ export function refusedLines(refused: Refused, times: Times): RefusedLine[] {
   const out: RefusedLine[] = [];
   present(refused).forEach((one, i) => {
     const busiest = i === 0 && one.kind === "no-sign-in" && refused.busiest !== null
-      ? `the most in one minute: ${refused.busiest.count}, at ${times.clock(refused.busiest.at)}` : null;
-    out.push(lineOf(`kind:${one.kind}`, kindWords(one.kind, one.n), busiest));
+      ? `${refused.busiest.count} of them in one minute at ${times.clock(refused.busiest.at)}` : null;
+    out.push(lineOf(`kind:${one.kind}`, kindRowWords(one.kind, one.n), busiest, " · "));
   });
   refused.codes.forEach((one, i) => {
-    const facts = [];
-    if (one.registered !== null) facts.push(`signed up ${times.near(one.registered, { words: true })}`);
-    facts.push(one.signed_in ? "holds a sign-in" : "holds no sign-in");
-    out.push(lineOf(`codes:${i}`, `${appName(null, one.client_name)} typed ${wrongCodes(one.misses)} `
-                    + span(one.first, one.last, times), facts.join(" · ")));
+    out.push(codesLine(one, refused.codes.length === 1, times, `codes:${i}`));
   });
   if (isEarlier(refused)) {
     refused.burns.forEach((one, i) => {

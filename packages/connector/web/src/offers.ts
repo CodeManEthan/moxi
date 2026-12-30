@@ -83,6 +83,20 @@ export function parseRosterNames(data: unknown): Set<string> | null {
   return names;
 }
 
+/** Comms' roster, as Offers needs it: the names it lists. */
+export interface Roster {
+  state: "up" | "error";
+  detail: string | null;
+  names: Set<string>;
+}
+
+/** Comms' roster from `/api/roster`' data; null when it can't be read. An `offline` answer
+ * is one that can't be read: it says nothing of who is on the roster. */
+export function parseRoster(data: unknown): Roster | null {
+  const names = parseRosterNames(data);
+  return names === null ? null : { state: "up", detail: null, names };
+}
+
 /** `<name> on Comms` for each name the sign-ins act as that comms' roster lists; each
  * opens `agent/<name>` on comms' page. */
 export function onComms(names: readonly string[], roster: ReadonlySet<string>): { name: string; text: string;

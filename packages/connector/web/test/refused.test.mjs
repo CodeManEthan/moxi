@@ -3,8 +3,8 @@ import test from "node:test";
 
 import { timesFor } from "../../../ui/web/src/times.ts";
 import {
-  ADD_CALLBACK, ALL_REFUSED, closedLine, droppedWords, holdsAny, isEarlier, kindWords, KINDS, NOTHING_REFUSED,
-  parseRefused, REFUSED_FOOT, refusedLines,
+  ADD_CALLBACK, ALL_REFUSED, closedLine, droppedWords, holdsAny, isEarlier, kindRowWords, kindWords, KINDS,
+  lineWords, NOTHING_REFUSED, parseRefused, REFUSED_FOOT, refusedLines, wrongCodes,
 } from "../src/refused.ts";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -47,36 +47,51 @@ test("a refused answer is read field by field; a part not read is null and a bad
 
 test("each kind refused has its words, one and many", () => {
   assert.deepEqual(KINDS, ["no-sign-in", "bad-sign-in", "turned-away", "slowed"]);
-  assert.equal(kindWords("no-sign-in", 1), "1 call without a sign-in");
-  assert.equal(kindWords("no-sign-in", 40), "40 calls without a sign-in");
+  assert.equal(kindWords("no-sign-in", 1), "1 request without a sign-in");
+  assert.equal(kindWords("no-sign-in", 25), "25 requests without a sign-in");
+  assert.equal(kindRowWords("no-sign-in", 1), "1 request with no sign-in");
+  assert.equal(kindRowWords("no-sign-in", 20), "20 requests with no sign-in");
   assert.equal(kindWords("bad-sign-in", 1), "1 bad sign-in request");
   assert.equal(kindWords("bad-sign-in", 3), "3 bad sign-in requests");
-  assert.equal(kindWords("turned-away", 1), "1 app turned away when it asked to sign up");
-  assert.equal(kindWords("turned-away", 2), "2 apps turned away when they asked to sign up");
+  assert.equal(kindWords("turned-away", 1), "1 registration turned away");
+  assert.equal(kindWords("turned-away", 2), "2 registrations turned away");
   assert.equal(kindWords("slowed", 1), "1 request slowed for asking too often");
   assert.equal(kindWords("slowed", 5), "5 requests slowed for asking too often");
+  for (const kind of ["bad-sign-in", "turned-away", "slowed"]) {
+    assert.equal(kindRowWords(kind, 2), kindWords(kind, 2));
+  }
+  assert.equal(wrongCodes(1), "1 wrong code");
+  assert.equal(wrongCodes(20), "20 wrong codes");
 });
 
 test("closed, the kinds are joined and all refused", () => {
   assert.equal(closedLine(refused({ kinds: { ...NONE, "no-sign-in": 40, "bad-sign-in": 3, slowed: 2 } })),
-               "40 calls without a sign-in, 3 bad sign-in requests, 2 requests slowed for asking too often, all refused");
-  assert.equal(closedLine(refused({ kinds: { ...NONE, "turned-away": 1 } })),
-               "1 app turned away when it asked to sign up, all refused");
+               "40 requests without a sign-in, 3 bad sign-in requests, 2 requests slowed for asking too often "
+               + "all refused");
+  assert.equal(closedLine(refused({ kinds: { ...NONE, "turned-away": 1 } })), "1 registration turned away all refused");
   assert.equal(ALL_REFUSED, "all refused");
-  const codes = [{ client_name: "Claude", registered: null, signed_in: false, misses: 4, first: 1, last: 2 }];
-  assert.equal(closedLine(refused({ codes })), "4 wrong sign-in codes, all refused");
-  assert.equal(closedLine(refused({ ended_calls: 3 })), "3 calls from sign-ins that had ended, all refused");
+  const codes = [{ client_name: "Claude", registered: null, signed_in: false, misses: 20, first: 1, last: 2 }];
+  assert.equal(closedLine(refused({ kinds: { ...NONE, "no-sign-in": 25 }, codes })),
+               "25 requests without a sign-in, 20 wrong codes all refused");
+  assert.equal(closedLine(refused({ codes: [{ ...codes[0], misses: 1 }] })), "1 wrong code all refused");
+  assert.equal(closedLine(refused({ ended_calls: 3 })), "3 calls from sign-ins that had ended all refused");
   assert.equal(closedLine(refused()), NOTHING_REFUSED);
   assert.equal(NOTHING_REFUSED, "nothing refused today");
 });
 
 test("opened, a row per kind, the first with its busiest minute", () => {
-  const answer = refused({ kinds: { ...NONE, "no-sign-in": 40, "bad-sign-in": 3 },
-                           busiest: { at: at("2026-11-10T03:12:00"), count: 22 } });
+  const answer = refused({ kinds: { ...NONE, "no-sign-in": 20, "turned-away": 1, "bad-sign-in": 3 },
+                           busiest: { at: at("2026-11-10T03:14:00"), count: 14 } });
   const lines = refusedLines(answer, NEAR);
   assert.deepEqual(lines.map((one) => [one.text, one.note]), [
-    ["40 calls without a sign-in", "the most in one minute: 22, at 03:12"],
+    ["20 requests with no sign-in", "14 of them in one minute at 03:14"],
     ["3 bad sign-in requests", null],
+    ["1 registration turned away", null],
+  ]);
+  assert.deepEqual(lines.map(lineWords), [
+    "20 requests with no sign-in · 14 of them in one minute at 03:14",
+    "3 bad sign-in requests",
+    "1 registration turned away",
   ]);
   // No busiest minute without one, and none on a kind that isn't calls without a sign-in.
   assert.equal(refusedLines(refused({ kinds: { ...NONE, "no-sign-in": 4 } }), NEAR)[0].note, null);
@@ -84,16 +99,33 @@ test("opened, a row per kind, the first with its busiest minute", () => {
                null);
 });
 
-test("wrong codes by client, with when it signed up and whether it holds a sign-in", () => {
+const typed = (parts) => ({ client_name: "mcp-relay", registered: null, signed_in: false, misses: 1, first: 1,
+                             last: 1, ...parts });
+
+test("wrong codes by one client: all typed by it, when it registered and whether it holds a sign-in", () => {
+  const one = (parts) => refusedLines(refused({ codes: [typed(parts)] }), NEAR).map((line) => [line.text, line.note]);
+  assert.deepEqual(one({ misses: 20, registered: at("2026-11-10T14:03:00") }),
+                   [["20 wrong codes, all typed by mcp-relay", "it registered at 14:03 and holds no sign-in"]]);
+  assert.deepEqual(refusedLines(refused({ codes: [typed({ misses: 20, registered: at("2026-11-10T14:03:00") })] }),
+                                NEAR).map(lineWords),
+                   ["20 wrong codes, all typed by mcp-relay · it registered at 14:03 and holds no sign-in"]);
+  assert.deepEqual(one({ misses: 1, signed_in: true, registered: at("2026-11-10T09:00:00") }),
+                   [["1 wrong code, typed by mcp-relay", "it registered at 09:00 and holds a sign-in"]]);
+  // A registration on another day says its day; one not known leaves that half out.
+  assert.deepEqual(one({ misses: 2, registered: at("2026-11-09T22:15:00") }),
+                   [["2 wrong codes, all typed by mcp-relay", "it registered yesterday at 22:15 and holds no sign-in"]]);
+  assert.deepEqual(one({ misses: 2, client_name: null }), [["2 wrong codes, all typed by an app", "it holds no sign-in"]]);
+  assert.deepEqual(one({ misses: 2, signed_in: true }), [["2 wrong codes, all typed by mcp-relay", "it holds a sign-in"]]);
+});
+
+test("wrong codes by several clients: a row for each, none of them all", () => {
   const answer = refused({ codes: [
-    { client_name: "Claude", registered: at("2026-11-10T09:00:00"), signed_in: true, misses: 3,
-      first: at("2026-11-10T10:00:00"), last: at("2026-11-10T10:04:00") },
-    { client_name: null, registered: null, signed_in: false, misses: 1, first: at("2026-11-10T11:00:00"),
-      last: at("2026-11-10T11:00:00") },
+    typed({ client_name: "Claude", registered: at("2026-11-10T09:00:00"), signed_in: true, misses: 3 }),
+    typed({ client_name: null, misses: 1 }),
   ] });
-  assert.deepEqual(refusedLines(answer, NEAR).map((one) => [one.text, one.note]), [
-    ["Claude typed 3 wrong sign-in codes from 10:00 to 10:04", "signed up 09:00 · holds a sign-in"],
-    ["an app typed 1 wrong sign-in code at 11:00", "holds no sign-in"],
+  assert.deepEqual(refusedLines(answer, NEAR).map(lineWords), [
+    "3 wrong codes typed by Claude · it registered at 09:00 and holds a sign-in",
+    "1 wrong code typed by an app · it holds no sign-in",
   ]);
 });
 

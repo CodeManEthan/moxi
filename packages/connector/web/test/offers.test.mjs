@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  byModule, closedLine, identities, offered, onComms, OWN_NAME, parseRosterNames, ROSTER_UNREADABLE,
+  byModule, closedLine, identities, offered, onComms, OWN_NAME, parseRoster, parseRosterNames, ROSTER_UNREADABLE,
 } from "../src/offers.ts";
+import { Reader } from "../src/frame.ts";
 import { parseSignins } from "../src/signins.ts";
 import { parseCalls } from "../src/today.ts";
 import { parseDoor } from "../src/words.ts";
@@ -76,6 +77,24 @@ test("with comms, each name its roster lists, opening that agent; the rest are l
   assert.equal(parseRosterNames(null), null);
   assert.equal(OWN_NAME, "Messages go out under a name of the connector's own, never yours.");
   assert.ok(ROSTER_UNREADABLE.includes("can't be read"));
+});
+
+test("a roster comms answers offline can't be read, so its line is drawn and no name is", async () => {
+  const offline = { state: "offline", detail: "comms' daemon isn't running", rows: [] };
+  assert.equal(parseRoster(offline), null);
+  assert.equal(parseRoster({ state: "error", detail: "x", rows: [] }), null);
+  assert.deepEqual([...parseRoster({ state: "up", detail: null, rows: [{ qualified: "claude-app" }] }).names],
+                   ["claude-app"]);
+  const reader = new Reader(async () => ({ status: 200, data: offline }), parseRoster, () => {});
+  await reader.refresh();
+  // The page draws ROSTER_UNREADABLE for a roster read with an error, and no `on Comms` name.
+  assert.notEqual(reader.error, null);
+  assert.equal(reader.value, null);
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync(new URL("../src/page.ts", import.meta.url), "utf8");
+  assert.match(page, /new Reader\(\(\) => api\(COMMS, "api\/roster"\), parseRoster,/);
+  assert.match(page, /this\.#roster\?\.error != null \? html`<p class="dim" data-line="roster">\$\{ROSTER_UNREADABLE\}/);
+  assert.doesNotMatch(page, /function parseRoster/);
 });
 
 test("without comms nothing says a word about Comms", async () => {
