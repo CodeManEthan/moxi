@@ -535,3 +535,198 @@ def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monke
 
 
 _REAL_RUN_GIT = past_sessions.run_git
+
+
+# -- the pull --------------------------------------------------------------------------
+
+def transcript(session_id: str, text: str) -> bytes:
+    """A short Claude Code transcript: one user line and one assistant line."""
+    stamp = iso(NOW - 3600)
+    lines = [
+        {"type": "user", "uuid": "u1", "timestamp": stamp, "isSidechain": False,
+         "sessionId": session_id, "cwd": ACME_DIR,
+         "message": {"role": "user", "content": text}},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "timestamp": stamp,
+         "sessionId": session_id, "cwd": ACME_DIR, "requestId": "req_1",
+         "message": {"model": "claude-test", "id": "msg_1", "type": "message",
+                     "role": "assistant", "stop_reason": "end_turn",
+                     "content": [{"type": "text", "text": "answered " + text}],
+                     "usage": {"input_tokens": 2, "output_tokens": 3}}},
+    ]
+    return "".join(json.dumps(line) + "\n" for line in lines).encode("utf-8")
+
+
+def pulled_ids() -> list[str]:
+    return [p.session for p in past_sessions.read_pulled(clone())]
+
+
+def test_a_pull_brings_one_session_whole_and_sessions_read_opens_it(made, monkeypatch,
+                                                                   capsys):
+    sessions_cli = pytest.importorskip("moxi_sessions.cli")
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    wanted_id = made.add(1, changed=NOW - 3600)
+    made.add(2, changed=NOW - 7200)
+    (made.src / made.rows[wanted_id]["path"]).write_bytes(
+        transcript(wanted_id, "where is the parser"))
+    commit = made.commit()
+    assert cli.main(["past-sessions", wanted_id[:8]]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("part 1 of 1: done (1 session, ")
+    assert out[1:] == [f"moxi sessions read {wanted_id}"]
+    assert pulled_ids() == [wanted_id]
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+    assert sorted(held(clone())) == sorted(
+        [past_sessions.LIST_FILE, made.rows[wanted_id]["path"],
+         *(f"-home-you-acme/{wanted_id}/tool-results/r{k}.txt" for k in range(3)),
+         f"-home-you-acme/{wanted_id}/subagents/agent-2.jsonl"])
+    archives = config.load("sessions", _sessions_schema())["claude.archives"]
+    assert list(archives) == [os.fspath(clone())]
+    assert sessions_cli.main(["read", wanted_id]) == 0
+    assert "where is the parser" in capsys.readouterr().out
+
+
+def _sessions_schema():
+    from moxi import modules
+
+    found = modules.load("sessions")
+    if not found.ok:
+        pytest.skip(f"sessions is {found.state}")
+    return config.schema_for(found)
+
+
+def test_archives_keep_what_is_there_and_take_backup(made, monkeypatch, capsys):
+    _sessions_schema()
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    main_id = made.add(1)
+    backup_id = made.add(2, under="backup/-home-you-acme")
+    made.commit()
+    config.set_value("sessions", "claude.archives", ["/old/archive"], by="test")
+    assert cli.main(["past-sessions", main_id, backup_id, main_id]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2:] == [f"moxi sessions read {main_id}", f"moxi sessions read {backup_id}"]
+    archives = config.load("sessions", _sessions_schema())["claude.archives"]
+    assert list(archives) == ["/old/archive", os.fspath(clone()),
+                              os.fspath(clone() / "backup")]
+    assert cli.main(["past-sessions", main_id]) == 0
+    assert list(config.load("sessions", _sessions_schema())["claude.archives"]) == list(
+        archives)
+
+
+@pytest.mark.parametrize(("asked", "why"), [
+    ("ffff", "ffff is no session in the repo's list"),
+    ("0000000", "0000000 is the start of more than one session: "),
+    (sid(3), f"{sid(3)} is older than the limit of 14 days (its last line is from "),
+    (sid(4), f"{sid(4)} is another project's: it was started outside this project's "
+             "sessions_folders"),
+    (sid(5)[:12], f"{sid(5)} is another project's"),
+])
+def test_an_id_is_refused_with_its_reason_and_nothing_is_pulled(made, monkeypatch,
+                                                                 capsys, asked, why):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    made.add(1)
+    made.add(2)
+    made.add(3, changed=NOW - 15 * DAY_S)
+    made.add(4, start_dir=OTHER_DIR, under="-home-you-other")
+    made.add(5, start_dir=ACME_DIR + "-old", under="-home-you-acme-old")
+    made.commit()
+    assert cli.main(["past-sessions", sid(1), asked]) == 1
+    err = capsys.readouterr().err
+    assert why in err
+    assert pulled_ids() == []
+    assert set(held(clone())) == {past_sessions.LIST_FILE}
+
+
+def test_ids_and_all_together_are_refused(made, capsys):
+    assert cli.main(["past-sessions", "--all", sid(1)]) == 1
+    assert "not both" in capsys.readouterr().err
+
+
+def test_left_out_files_are_not_pulled_and_are_named(made, monkeypatch, capsys):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    held_back = "-home-you-acme/" + sid(1) + "/tool-results/r1.txt"
+    made.add(1, left_out=(held_back,))
+    commit = made.commit()
+    assert cli.main(["past-sessions", sid(1)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"left out of {sid(1)}: {held_back} (the repo holds it back)" in out
+    assert held_back not in held(clone())
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+    # A later list that no longer holds it back brings it.
+    del made.rows[sid(1)]["left_out"]
+    commit = made.commit()
+    assert cli.main(["past-sessions"]) == 0
+    assert held_back in held(clone())
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+
+
+def test_all_pulls_in_parts_and_a_second_all_goes_on(made, monkeypatch, capsys):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    ids = [made.add(n, changed=NOW - 60 * (n + 1)) for n in range(5)]
+    made.add(9, changed=NOW - 20 * DAY_S)
+    commit = made.commit()
+    monkeypatch.setattr(past_sessions, "PART_BYTES", 3500)
+    # Sizes 1000 to 5000, newest first: parts [1000, 2000], [3000], [4000], [5000].
+    real_place = past_sessions.place
+    placed = [0]
+
+    def place_then_cut(own, at, pulled):
+        real_place(own, at, pulled)
+        placed[0] += 1
+        if placed[0] == 3:
+            raise Cut
+
+    monkeypatch.setattr(past_sessions, "place", place_then_cut)
+    with pytest.raises(Cut):
+        cli.main(["past-sessions", "--all"])
+    first = capsys.readouterr().out.splitlines()
+    assert first == ["part 1 of 4: done (2 sessions, 3.0 KB)"]
+    assert pulled_ids() == ids[:2]
+    monkeypatch.setattr(past_sessions, "place", real_place)
+    assert cli.main(["past-sessions", "--all"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[:3] == ["part 1 of 3: done (1 session, 3.0 KB)",
+                       "part 2 of 3: done (1 session, 4.0 KB)",
+                       "part 3 of 3: done (1 session, 5.0 KB)"]
+    assert out[3:] == [f"moxi sessions read {s}" for s in ids]
+    assert pulled_ids() == ids
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+
+
+def test_the_json_of_a_pull(made, monkeypatch, capsys):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    made.add(1, left_out=("-home-you-acme/" + sid(1) + "/tool-results/r0.txt",))
+    made.commit()
+    assert cli.main(["past-sessions", sid(1), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["pulled"] == [{"session": sid(1), "path": made.rows[sid(1)]["path"],
+                               "read": f"moxi sessions read {sid(1)}",
+                               "left_out": made.rows[sid(1)]["left_out"]}]
+    assert len(data["parts"]) == 1 and data["days"] == 14
+
+
+def test_a_pull_fetches_only_the_asked_paths_in_one_pack(made, monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    for n in range(6):
+        made.add(n, beside=4)
+    made.commit()
+    past_sessions.list_sessions(now=NOW)
+    pack_dir = clone() / ".git" / "objects" / "pack"
+
+    def packs():
+        return {p.name for p in pack_dir.glob("*.pack")}
+
+    def blobs() -> set[str]:
+        listing = git_cmd(clone(), "-c", "fetch.negotiationAlgorithm=noop", "cat-file",
+                          "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")
+        return {line.split()[1] for line in listing.splitlines() if line.startswith("blob")}
+
+    before_packs, before_blobs = packs(), blobs()
+    past_sessions.pull([sid(2), sid(4)], now=NOW)
+    new_packs = packs() - before_packs
+    assert len(new_packs) == 1
+    asked = {rel for rel in made.tree()
+             if any(rel == made.rows[s]["path"]
+                    or rel.startswith(made.rows[s]["path"][:-len(".jsonl")] + "/")
+                    for s in (sid(2), sid(4)))}
+    want = {git_cmd(made.bare, "rev-parse", f"main:{rel}").strip() for rel in asked}
+    assert blobs() - before_blobs == want

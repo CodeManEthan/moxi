@@ -16,7 +16,10 @@ script, in Bash:
 3. runs `moxi install <module> --none --no-skills` for cloud and each module the session
    installs (`--with` the configured extras), and with `install_from` set, one `--from`
    per Moxi distribution that install needs, as this machine's installed metadata names
-   them (a module not installed here names only itself). Every install comes from
+   them (a module not installed here names only itself). With `sessions_repo` set in
+   any readable row of the repos table, sessions is installed too, with its `secrets`
+   extra, so `moxi sessions read` opens the past sessions `moxi cloud past-sessions`
+   pulls. Every install comes from
    `_installs`, which names each module once: the notes watcher's repo, secrets and turns
    and the guards' modules sit in their own parts below, and a module an earlier part
    installs is not installed again;
@@ -84,6 +87,10 @@ TURNS = "turns"
 TURNS_INTERFACE = 11
 #: turns' setting of the guards that run whatever their switch says.
 TURNS_RUN_KEY = "guards.run"
+#: sessions, which the script installs with its `secrets` extra when a row sets
+#: `sessions_repo`.
+SESSIONS = "sessions"
+SESSIONS_EXTRA = "secrets"
 #: The most the Setup script box takes from a file, in UTF-8 bytes.
 BOX_MAX_BYTES = 64_000
 #: The settings the script sets already, with the same value as a guard's.
@@ -196,15 +203,19 @@ NOTES_INSTALLS = (("repo", "the notes watcher is off"),
                   ("turns", "the notes watcher's hook is off"))
 
 
-def _installs(cloud: Cloud, *, notes: bool = False,
-              guards: tuple[str, ...] = ()) -> list[Install]:
+def _installs(cloud: Cloud, *, notes: bool = False, guards: tuple[str, ...] = (),
+              sessions: bool = False) -> list[Install]:
     """Each `moxi install` the script runs, each module once, in the script's order:
-    cloud, then the session's modules; with `notes`, the notes watcher's; then turns and
-    the `guards` modules. A module an earlier part installs says in its failure line that
-    the guards need it too."""
+    cloud, then the session's modules, with `sessions` sessions among them with its
+    `secrets` extra; with `notes`, the notes watcher's; then turns and the `guards`
+    modules. A module an earlier part installs says in its failure line that the guards
+    need it too."""
     wanted = [(MODULE, SESSION_PART, "the session goes on without it")]
     wanted += [(name, SESSION_PART, "the session goes on without it")
                for name in cloud.session_modules()]
+    if sessions:
+        wanted.append((SESSIONS, SESSION_PART, "moxi sessions read can't open the past "
+                                               "sessions moxi cloud past-sessions pulls"))
     if notes:
         wanted += [(name, NOTES_PART, fails) for name, fails in NOTES_INSTALLS]
     needed = (TURNS, *sorted(set(guards) - {TURNS})) if guards else ()
@@ -212,21 +223,26 @@ def _installs(cloud: Cloud, *, notes: bool = False,
     for name, part, fails in wanted:
         if name in needed:
             fails += ", and your guards allow nothing"
-        out.setdefault(name, Install(name, tuple(cloud.extras.get(name, ())), part, fails))
+        extras = tuple(cloud.extras.get(name, ()))
+        if sessions and name == SESSIONS and SESSIONS_EXTRA not in extras:
+            extras += (SESSIONS_EXTRA,)
+        out.setdefault(name, Install(name, extras, part, fails))
     for name in needed:
         out.setdefault(name, Install(name, tuple(cloud.extras.get(name, ())), GUARDS_PART,
                                      "your guards allow nothing in this session"))
     return list(out.values())
 
 
-def unreleased(cloud: Cloud, *, guards: tuple[str, ...] = ()) -> list[str]:
+def unreleased(cloud: Cloud, *, guards: tuple[str, ...] = (),
+               sessions: bool = False) -> list[str]:
     """The modules the script would install that the core's catalogue marks unreleased,
-    sorted: the session's and the `guards` modules, not the notes watcher's."""
+    sorted: the session's (with `sessions`, sessions too) and the `guards` modules, not
+    the notes watcher's."""
     from moxi import catalogue, names
 
     listed = catalogue.load()
     out = set()
-    for install in _installs(cloud, guards=guards):
+    for install in _installs(cloud, guards=guards, sessions=sessions):
         for dist in distributions(install.module, install.extras):
             name = dist[len(names.HARNESS) + 1:]
             entry = listed.get(name)
@@ -244,6 +260,11 @@ def loadout_source() -> str:
         raise LookupError(f"loadout is {found.state}: {found.reason}")
     value = config.load("loadout", config.schema_for(found))["source"]
     return os.fspath(value) if value else ""
+
+
+def wants_sessions(rows: list[repos.Row]) -> bool:
+    """Whether a readable row of the repos table sets `sessions_repo`."""
+    return any(row.sessions_repo and not row.problem for row in rows)
 
 
 def _row_value(row: repos.Row) -> str:
@@ -346,14 +367,16 @@ def _enable_line(carried) -> str:
                 "moxi cloud setup says why"))
 
 
-def _guards_part(cloud: Cloud, carried, *, notes: bool) -> list[str]:
+def _guards_part(cloud: Cloud, carried, *, notes: bool, sessions: bool = False
+                 ) -> list[str]:
     """The script's lines that carry your guards, after everything else, each step on
     one line."""
     q = word
     out = ["", "# Your guards: turns and the guards' modules, the settings they name, your",
            "# guard files, guards.run, and last the hook, which seals only what matches."]
     out += [_install_line(cloud, i) for i in _installs(cloud, notes=notes,
-                                                       guards=carried.modules)
+                                                       guards=carried.modules,
+                                                       sessions=sessions)
             if i.part == GUARDS_PART]
     for setting in _settings(carried):
         if (setting.module, setting.key) in SET_ALREADY:
@@ -419,8 +442,10 @@ def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str,
     out.append('bin_dir="$(uv tool dir --bin 2>/dev/null)" && export PATH="$bin_dir:$PATH"')
     out += ["", "# cloud and the session's modules; loadout places the skills in the "
                 "session."]
+    sessions = wants_sessions(rows)
     installs = _installs(cloud, notes=catalogue is not None,
-                         guards=carried.modules if carried is not None else ())
+                         guards=carried.modules if carried is not None else (),
+                         sessions=sessions)
     out += [_install_line(cloud, i) for i in installs if i.part == SESSION_PART]
     out += [
         "",
@@ -479,7 +504,7 @@ def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str,
             'rm -rf "$cloud_state/notes-trees"',
         ]
     if carried is not None:
-        out += _guards_part(cloud, carried, notes=catalogue is not None)
+        out += _guards_part(cloud, carried, notes=catalogue is not None, sessions=sessions)
     out += ["", "exit 0"]
     return "\n".join(out) + "\n"
 
@@ -501,7 +526,7 @@ def make(env: Mapping[str, str] | None = None, *, made: str | None = None) -> Sc
         carried, why = carry(env, made=made)
         if carried is None:
             return Script(refused=why, refused_for_guards=True)
-    inside, why = _rest(cloud, carried)
+    inside, why = _rest(cloud, carried, sessions=wants_sessions(rows))
     if inside is None:
         return Script(refused=why, carried=carried)
     text = build(cloud, rows=rows, loadout_dir=inside, made=made,
@@ -575,12 +600,13 @@ def _too_large(size: int, text: str, carried) -> str:
         f"off: moxi config set {MODULE} {SESSION_GUARDS_SWITCH} false")
 
 
-def _rest(cloud: Cloud, carried) -> tuple[str | None, str]:
+def _rest(cloud: Cloud, carried, *, sessions: bool = False) -> tuple[str | None, str]:
     """The loadout folder's path inside its repo, or None and the refusal's line."""
     from moxi.config import ConfigError
 
     if not cloud.install_from:
-        held = unreleased(cloud, guards=carried.modules if carried is not None else ())
+        held = unreleased(cloud, guards=carried.modules if carried is not None else (),
+                          sessions=sessions)
         if held:
             return None, (
                 f"{', '.join(held)} {'is' if len(held) == 1 else 'are'} not on the package "
@@ -611,7 +637,7 @@ def _rest(cloud: Cloud, carried) -> tuple[str | None, str]:
 
 
 __all__ = ["BOX_MAX_BYTES", "BY", "CONFIG_SET", "ENV_HEAD", "GUARD_SET", "HEAD",
-           "PACKAGES_DIR", "PYTHON", "READABLE", "SELF_HOSTED", "SET_ALREADY",
-           "SHELL_STARTER", "TURNS_INTERFACE", "Install", "Script", "build", "carry",
-           "distributions", "env_lines", "guard_count", "loadout_source", "made_now", "make",
-           "told", "unreleased", "word"]
+           "PACKAGES_DIR", "PYTHON", "READABLE", "SELF_HOSTED", "SESSIONS", "SESSIONS_EXTRA",
+           "SET_ALREADY", "SHELL_STARTER", "TURNS_INTERFACE", "Install", "Script", "build",
+           "carry", "distributions", "env_lines", "guard_count", "loadout_source", "made_now",
+           "make", "told", "unreleased", "wants_sessions", "word"]
