@@ -2,8 +2,15 @@
 for one launch, and its doctor rows.
 
 The plugin ships inside the package as a folder marketplace, `moxi_turns/claude/`
-(`claude_root()`), holding `.claude-plugin/marketplace.json` and two plugins: the runner
-(`moxi-turns`) and the gate (`moxi-turns-gate`). Nothing writes into it.
+(`claude_root()`), holding `.claude-plugin/marketplace.json` and three plugins: the runner
+(`moxi-turns`), the gate (`moxi-turns-gate`) and `/previous` (`moxi-turns-previous`).
+Nothing writes into it.
+
+`/previous` opens a pane, which Claude Code has from 2.1.351 (`PANES_CLAUDE`), and Claude
+Code refuses a whole hooks module that names an event it does not know. So its plugin is
+one of its own, and turns installs and loads it only on a Claude Code that has panes
+(`has_panes`, the one place the rule is kept): a version that can't be read counts as
+older. The runner and the gate are installed and loaded the same on every version.
 
 The runner finds the endpoint command it spawns in this order: `MOXI_TURNS_ENDPOINT` in
 its session's environment, else `endpoint.json` beside it. A variable that is set but not
@@ -25,8 +32,9 @@ the record of the last guard table (`moxi_turns.guards.seen`) the same way:
    last guard table's path (`guards_seen`), and the turns version that placed the copy.
    Every run rewrites it, so a changed key or a moved
    environment takes effect at the next `moxi install turns`.
-3. `claude plugin marketplace add <placed folder>`, then install both plugins at user
-   scope, skipping each one already done. Claude Code runs a user-scope plugin from its
+3. `claude plugin marketplace add <placed folder>`, then install the runner and the gate
+   at user scope, and `/previous`'s plugin too where `claude --version` names a Claude
+   Code with panes, skipping each one already done. Claude Code runs a user-scope plugin from its
    own cache, one folder per version, so a plugin installed at another version than the
    placed copy's manifest names is updated (`claude plugin update`), and its new cache
    folder is read from the placed copy. A marketplace of the same name added from a
@@ -39,8 +47,9 @@ succeeds: run `moxi install turns` again once Claude Code is installed.
 
 Only a user-scope install reads `endpoint.json`: it has no launch to name its endpoint.
 A launch that loads the plugins for itself gets them from
-`moxi_turns.launch_additions("claude", ...)`, which names both folders for `--plugin-dir`
-(`claude_plugin_dirs()`), the endpoint command in `MOXI_TURNS_ENDPOINT`
+`moxi_turns.launch_additions("claude", ...)`, which names the runner's and the gate's
+folders for `--plugin-dir` (`claude_plugin_dirs()`), and `/previous`'s third when the
+`claude` the launch's PATH finds has panes, the endpoint command in `MOXI_TURNS_ENDPOINT`
 (`launch_endpoint()`) and the record's path in `MOXI_TURNS_GUARDS_SEEN`. Its folders are
 the placed copy's when that copy belongs to this environment and is current. The owning
 environment's launch places a behind copy again before using it, without waiting for the
@@ -81,6 +90,12 @@ MODULE = "turns"
 MARKETPLACE = "moxi-turns"
 RUNNER = "moxi-turns"
 GATE = "moxi-turns-gate"
+PREVIOUS = "moxi-turns-previous"
+#: The first Claude Code with panes: turns installs and loads `PREVIOUS` only on it or a
+#: newer one (`has_panes`).
+PANES_CLAUDE = (2, 1, 351)
+#: The bound on the `claude --version` that `claude_has_panes` runs.
+PANES_WAIT_S = 10.0
 #: The file a user-scope install's runner reads through `${CLAUDE_PLUGIN_ROOT}`.
 ENDPOINT_FILE = "endpoint.json"
 #: The variable a launch names the endpoint command in; the runner reads it first.
@@ -155,7 +170,7 @@ def volatile_paths(root: Path | None = None) -> tuple[str, ...]:
     root = claude_root() if root is None else root
     base = root.resolve()
     out: list[str] = []
-    for plugin in (RUNNER, GATE):
+    for plugin in (RUNNER, GATE, PREVIOUS):
         try:
             rel = plugin_dir(plugin, root).resolve().relative_to(base)
         except ValueError:
@@ -400,11 +415,13 @@ def refresh_copy() -> Path:
 # -- launches ----------------------------------------------------------------------------
 
 
-def claude_plugin_dirs() -> tuple[Path, Path]:
-    """The runner's and the gate's folders, for a per-launch `--plugin-dir` each: the
-    placed copy's when it is current or can be refreshed, else the package's
-    (`launch_root()`). Internal: a launch reaches it through `launch_additions`. It writes
-    only when refreshing a behind copy.
+def claude_plugin_dirs(claude: str | None = None) -> tuple[Path, ...]:
+    """The runner's and the gate's folders, for a per-launch `--plugin-dir` each, and
+    `/previous`'s third when `claude`, the program the launch runs, is a Claude Code with
+    panes (`claude_has_panes`): the placed copy's when it is current or can be
+    refreshed, else the package's (`launch_root()`). With no `claude`, or one older or
+    whose version can't be read, it is the two. Internal: a launch reaches it through
+    `launch_additions`. It writes only when refreshing a behind copy.
 
     Raises `moxi_turns.TurnsError` when the runner's folder is missing.
     """
@@ -415,7 +432,38 @@ def claude_plugin_dirs() -> tuple[Path, Path]:
     if not runner.is_dir():
         raise TurnsError(f"the Claude plugin cannot be loaded: the runner plugin's folder "
                          f"{runner} does not exist")
-    return runner, plugin_dir(GATE, root)
+    dirs = (runner, plugin_dir(GATE, root))
+    if claude is None or not claude_has_panes(claude):
+        return dirs
+    previous = plugin_dir(PREVIOUS, root)
+    if not previous.is_dir():
+        log.warning("the /previous plugin's folder %s does not exist; the launch loads "
+                    "turns without it", previous)
+        return dirs
+    return (*dirs, previous)
+
+
+def has_panes(version_text: str | None) -> bool:
+    """The version rule: whether the Claude Code whose `claude --version` printed
+    `version_text` has panes, so turns installs and loads `/previous`'s plugin for it. A
+    version that can't be read counts as older."""
+    from .claude_host import claude_version
+
+    version = claude_version(version_text or "")
+    return version is not None and version >= PANES_CLAUDE
+
+
+def claude_has_panes(claude: str) -> bool:
+    """`has_panes` of what `claude --version` prints, bounded by `PANES_WAIT_S`; False
+    when it can't be run, fails or runs out of time."""
+    try:
+        done = subprocess.run([claude, "--version"], capture_output=True, text=True,
+                              check=False, timeout=PANES_WAIT_S, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ))
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.info("`%s --version` could not be read: %s", claude, exc)
+        return False
+    return done.returncode == 0 and has_panes(done.stdout)
 
 
 def launch_endpoint() -> str:
@@ -498,9 +546,11 @@ def _same_dir(a: str, b: Path) -> bool:
 
 def install_plugins(root: Path | None = None) -> list[str]:
     """SETUP's last part: add the marketplace from `root` (default the placed copy) and
-    install both plugins at user scope. Returns one line per action; raises `SetupError`
-    for a step that failed. Without `claude` on PATH it does nothing and returns the
-    one line that says so."""
+    install the runner and the gate at user scope, and `/previous`'s plugin where this
+    Claude Code has panes (`claude_has_panes`); on an older one, or one whose version
+    can't be read, that plugin is skipped with a line. Returns one line per action;
+    raises `SetupError` for a step that failed. Without `claude` on PATH it does nothing
+    and returns the one line that says so."""
     root = placed_root() if root is None else root
     claude = _claude()
     if claude is None:
@@ -527,7 +577,13 @@ def install_plugins(root: Path | None = None) -> list[str]:
     installed = {} if moved else {
         p.get("id"): p.get("version") for p in _json_list(claude, "list")
         if isinstance(p, dict) and p.get("scope") == "user"}
-    for plugin in (RUNNER, GATE):
+    plugins = [RUNNER, GATE]
+    if claude_has_panes(claude):
+        plugins.append(PREVIOUS)
+    else:
+        lines.append(f"skipped {PREVIOUS}@{MARKETPLACE}: this Claude Code has no panes "
+                     f"(they need {_dotted(PANES_CLAUDE)}), so /previous is left out")
+    for plugin in plugins:
         ident = f"{plugin}@{MARKETPLACE}"
         if ident not in installed:
             _must(claude, "install", ident)
@@ -542,6 +598,10 @@ def install_plugins(root: Path | None = None) -> list[str]:
     return lines
 
 
+def _dotted(version: tuple[int, ...]) -> str:
+    return ".".join(str(part) for part in version)
+
+
 def _manifest_version(plugin_dir: Path) -> str | None:
     """The version a plugin folder's manifest names, or None when it names none."""
     try:
@@ -554,7 +614,7 @@ def _manifest_version(plugin_dir: Path) -> str | None:
 
 def setup() -> int:
     """turns' `SETUP`: its Claude step, which places the copy, writes `endpoint.json`
-    there and installs both plugins. Skipped as a whole, returning 0, when `claude` is
+    there and installs the plugins (`install_plugins`). Skipped as a whole, returning 0, when `claude` is
     not on PATH (`installed`). Safe to repeat. Prints what it did; returns 0, or 1 when a
     part that ran failed."""
     if not installed():
@@ -645,13 +705,16 @@ def rows(*, read_entry=None, read_version=None) -> list:
         state, detail = "unreadable", f"the placed copy could not be read: {exc}"
     root = placed_root() if state == "current" else claude_root()
     where = "the placed copy" if state == "current" else "the package"
-    for plugin in (RUNNER, GATE):
+    for plugin in (RUNNER, GATE, PREVIOUS):
         plugin_root_dir = plugin_dir(plugin, root)
         try:
             manifest = json.loads((plugin_root_dir / ".claude-plugin" / "plugin.json")
                                   .read_text("utf-8"))
+            only = (f"; loaded only on Claude Code {_dotted(PANES_CLAUDE)} or newer"
+                    if plugin == PREVIOUS else "")
             out.append(Row(MODULE, f"claude plugin {plugin}", "ok",
-                           f"version {manifest.get('version', '?')} at {plugin_root_dir}"))
+                           f"version {manifest.get('version', '?')} at {plugin_root_dir}"
+                           + only))
         except (OSError, ValueError) as exc:
             if state == "current":
                 out.append(Row(MODULE, f"claude plugin {plugin}", "fail",
@@ -771,7 +834,7 @@ def _not_installed_rows(row_type, module) -> list:
     else:
         detail = (f"{NOT_INSTALLED}, so turns places no plugin for it; moxi install turns "
                   "places it once Claude Code is installed")
-    names = [f"claude plugin {plugin}" for plugin in (RUNNER, GATE)]
+    names = [f"claude plugin {plugin}" for plugin in (RUNNER, GATE, PREVIOUS)]
     return [row_type(module, name, "off", detail)
             for name in (*names, PLACED_ROW, ENDPOINT_ROW)]
 
@@ -1014,7 +1077,8 @@ def _version_row(row_type, module, *, read_version=None):
                problem="This Claude Code version has not been tested with turns")
 
 
-__all__ = ["MARKETPLACE", "RUNNER", "GATE", "ENDPOINT_FILE", "ENDPOINT_SCRIPT",
+__all__ = ["MARKETPLACE", "RUNNER", "GATE", "PREVIOUS", "PANES_CLAUDE", "has_panes",
+           "claude_has_panes", "ENDPOINT_FILE", "ENDPOINT_SCRIPT",
            "PASSED_VERSIONS", "SetupError", "claude_root", "placed_root", "plugin_dir",
            "volatile_paths", "endpoint_command", "write_endpoint_file",
            "read_endpoint_file", "placed_copy", "launch_root", "place_copy",

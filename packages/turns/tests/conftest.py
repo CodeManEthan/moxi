@@ -226,8 +226,9 @@ def claude_root(monkeypatch, tmp_path_factory):
     (root / ".claude-plugin" / "marketplace.json").write_text(json.dumps({
         "name": "moxi-turns",
         "plugins": [{"name": "moxi-turns", "source": "./moxi-turns"},
-                    {"name": "moxi-turns-gate", "source": "./moxi-turns-gate"}]}))
-    for name in ("moxi-turns", "moxi-turns-gate"):
+                    {"name": "moxi-turns-gate", "source": "./moxi-turns-gate"},
+                    {"name": "moxi-turns-previous", "source": "./moxi-turns-previous"}]}))
+    for name in ("moxi-turns", "moxi-turns-gate", "moxi-turns-previous"):
         (root / name / ".claude-plugin").mkdir(parents=True)
         (root / name / ".claude-plugin" / "plugin.json").write_text(
             json.dumps({"name": name, "version": "0.1.0"}))

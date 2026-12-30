@@ -2,10 +2,11 @@
 
 import ast
 import json
+import os
 from pathlib import Path
 
 import pytest
-from conftest import wait_until
+from conftest import turns_plugin_words, wait_until
 
 import moxi_turns
 from moxi_comms import claimfile, listener, paths, scoping
@@ -273,8 +274,7 @@ def test_everything_after_the_double_dash_reaches_claude_unchanged(capsys, turns
                          "--model", "opus", "--", "-n", "z"]) == 0
     out = capsys.readouterr().out
     launch = next(line for line in out.splitlines() if line.startswith("  launch"))
-    plugins = (f"--plugin-dir {turns_plugins / 'moxi-turns'} "
-               f"--plugin-dir {turns_plugins / 'moxi-turns-gate'}")
+    plugins = turns_plugin_words(os.getcwd())
     assert launch.endswith(f"claude --session-id {sid} {plugins} --model opus -- -n z "
                            "-n rev"), "the named id goes ahead of claude's own --"
     # The checkout's own path can hold the word (a branch named for git hooks), so
@@ -290,9 +290,8 @@ def test_moxi_comms_claude_is_the_wrapper(capsys, turns_plugins):
                     prog="moxi comms") == 0
     out = capsys.readouterr().out
     assert out.startswith(f"session {sid}")
-    assert (f"  launch     claude --session-id {sid} --plugin-dir "
-            f"{turns_plugins / 'moxi-turns'} --plugin-dir "
-            f"{turns_plugins / 'moxi-turns-gate'} -n rev") in out
+    assert (f"  launch     claude --session-id {sid} {turns_plugin_words(os.getcwd())} "
+            "-n rev") in out
     assert cli.main(["claude", "--name", "bad name"], prog="moxi comms") == 2
     assert capsys.readouterr().err.startswith("moxi comms claude: --name ")
 
