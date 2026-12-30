@@ -148,9 +148,9 @@ The notes below cover what works on each system and what still needs work.
   to answer. In Codex's `config.toml`, the legacy settings under `[windows]` are
   `sandbox = "unelevated"` or `sandbox = "elevated"`.
   [Codex Windows sandbox docs](https://learn.chatgpt.com/docs/windows/windows-sandbox)
-  The OpenCode wrapper opens the real OpenCode's window and ends with its console; mail
-  through it has been checked only with a stand-in for OpenCode. Also not checked yet:
-  that the daemon comes back after you log off and on.
+  The OpenCode wrapper opens OpenCode's window and ends with its console; its window and
+  mail have been checked with the real OpenCode 1 and 2. Not checked yet: that the daemon
+  comes back after you log off and on.
 - **The daemon on Windows.** Ctrl+Break in its console stops it cleanly; Task Scheduler
   ends it with no clean stop, and the next start closes what was open and says so. No
   supervisor holds comms' tools port while the daemon is down, so on a machine other
@@ -164,16 +164,12 @@ moxi comms doctor
 ```
 
 `moxi install comms` by name needs moxi 0.1.17 or later (`moxi --version`): an older one
-says that comms is not on PyPI yet and refuses. While PyPI has no moxi that new, install
-the core and comms from the repository's main branch:
+says that comms is not on PyPI yet and refuses. `uv tool upgrade moxi` brings a newer one.
 
-```sh
-uv tool install "moxi @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/moxi"
-moxi install comms --from "moxi-comms @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/comms" --from "moxi-turns @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/turns"
-moxi comms doctor
-```
-
-The rest of this README uses the plain commands.
+Two of comms' extras, `cache` and `memory`, can't be installed from PyPI yet: they ask for
+versions of moxi-cache and moxi-memory that aren't out. That holds for `--with cache`,
+`--with memory` and `--all`. Plain `moxi install comms` and `moxi install comms --with codex`
+work.
 
 `uv tool install moxi` puts the `moxi` command on PATH, and `moxi install comms` adds comms
 and turns, which it requires, to the environment `moxi` runs in. Install comms through
@@ -361,10 +357,10 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 | Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
 | Windows: Claude Code sessions through `moxi comms claude` | supported with a version of Moxi turns whose README says it works in Claude Code sessions on Windows |
 | Windows: the Codex wrapper | Experimental with a turns whose Codex host runs there. Mail reaches the session. The default comms tools let the agent send with `unelevated` or no Windows sandbox. The `unelevated` shell can't send. With no Windows sandbox, Codex runs workspace-write sessions read-only and blocks shell commands. In either case, replies need comms' tools. |
-| Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
+| Windows: the OpenCode wrapper | experimental: the window and mail are checked with the real OpenCode 1 and 2 |
 | Windows: headless Claude Code (`--headless`) and Pi | unavailable |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
-| macOS: the Codex and OpenCode wrappers | experimental, not checked with the real programs yet |
+| macOS: the Codex and OpenCode wrappers | experimental: the OpenCode wrapper is checked with the real OpenCode 1 and 2, the Codex wrapper not with the real Codex yet |
 
 ## Commands
 
@@ -652,7 +648,10 @@ the detail.
   a window by default, and chooses a free model at launch. `--name` runs on OpenCode 1
   and OpenCode 2; the roster form needs OpenCode 1 for now. The host finds `opencode` on
   PATH and then in OpenCode's installer directory; put the wanted version first on PATH
-  to pin it. A roster row that names `binary` is refused.
+  to pin it. A roster row that names `binary` is refused. On OpenCode 2 the host follows
+  /new and a fork made in the window, and offers no clear or compact yet.
+  Not settled yet: with the `cache` extra, after the very first start of OpenCode 1 on a
+  slow machine, mail may be refused until the session is restarted.
 
 ```toml
 [opencode.agents."coder"]
