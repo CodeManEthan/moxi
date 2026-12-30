@@ -1,0 +1,19 @@
+{
+  "tip": "56a30160fb005d72001bbf12dfc82b0a633ba99c",
+  "base": "4deba3e786c73e6bd26651a0b2cd5288feddd501",
+  "command": "uv run --locked moxi-dev check --base 4deba3e786c73e6bd26651a0b2cd5288feddd501",
+  "exit": 0,
+  "packages": {
+    "usage": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 5,
+    "services": 1
+  },
+  "duration_s": 1121,
+  "notes": "All steps and suites passed (readers turns/launcher/ui/statusline pass too). Sandbox git is 2.43.0 (PPA blocked), older than 2.54; Chromium 1243 symlinked as 1248."
+}
