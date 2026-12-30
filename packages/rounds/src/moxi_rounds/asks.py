@@ -1,8 +1,8 @@
 """Questions a comms send puts to the user: rounds' member of comms' `moxi.comms.asks`.
 
 comms never imports rounds. It reads the entry point `moxi.comms.asks` and calls the
-three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
-`asks` module holds the contract):
+three functions of `PROVIDER`, and its optional `completed`, each taking plain dicts
+(comms' own `asks` module holds the contract):
 
 - `prepare(request)`, before the post: finds the target, checks every ref and every new
   sentence, runs `rounds ask`'s own gates on a read with nothing appended, and renders
@@ -13,6 +13,9 @@ three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
   with the same pointer. When the request named the send's recipients (`to`), each
   put carries them, and a new question gets a put of its own beside its `question.asked`,
   with the same pointer and `to`, so who it was put to is kept (`app_holds`).
+- `completed(call)`, after each completed call of comms' connector, in a thread of its
+  own: lets go of what the chat app holds past `asking.held_max` (`app_holds`). A put
+  whose request named its recipients does the same, and sends nothing.
 - `replied(reply)`, after a person's reply posts: finds the open questions the message
   it replies to put, and with none answers nothing and asks comms nothing. Else it asks
   comms about the reply, the person mark first (`attributed`) and the operator's words
@@ -63,8 +66,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (answering, asking, corrections, ending, folders, heard, log, pointers,
-               questions, write)
+from . import (answering, app_holds, asking, corrections, ending, folders, heard, log,
+               pointers, questions, write)
 from . import settings as own
 from . import state as states
 from .errors import NoLog, RoundsError, UnfencedTest
@@ -446,7 +449,34 @@ def record(plan, message_id) -> dict:
             commands.append(_put_command(holder, question_id, pointer))
             continue
         lines.append(f"{_said(holder, question_id)} put by this message")
+    if to is not None:
+        _released(app_holds.AT_PUT, settings)
     return {"lines": lines, "failed": "; ".join(failed) or None, "commands": commands}
+
+
+def _released(at: str, settings) -> None:
+    """Let go of what a chat app holds past the count (`app_holds.release`), here at a
+    put or after a completed call. Its failure changes no answer: it is logged, and the
+    next put, call or notice pass looks again."""
+    try:
+        app_holds.release(at=at, settings=settings)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 - a release that fails changes no send
+        _logger.exception("the questions a chat app holds were not looked at")
+
+
+def completed(call: Mapping) -> None:
+    """After a completed call of comms' connector: let go of what the chat app holds past
+    the count (`app_holds.release`). Short, and never raises."""
+    try:
+        settings = own.load()
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 - an unreadable config changes no answer
+        _logger.exception("rounds' config can't be read after a chat's call")
+        return
+    _released(app_holds.AT_CALL, settings)
 
 
 def put(holder: str, question_id: str, *, record: str, by: str, to=None, settings=None,
@@ -696,8 +726,10 @@ def _written(marks: Mapping[str, list[dict]], *, answered: bool, by: str, settin
 
 
 class _Provider:
-    """The object comms' entry point names: the three functions above."""
+    """The object comms' entry point names: the three functions above, and the optional
+    `completed`."""
 
+    completed = staticmethod(completed)
     prepare = staticmethod(prepare)
     record = staticmethod(record)
     replied = staticmethod(replied)
@@ -706,5 +738,5 @@ class _Provider:
 #: What comms' `moxi.comms.asks` group loads.
 PROVIDER = _Provider()
 
-__all__ = ["PUT", "KEPT", "NEW", "REF", "SHOWN", "folded", "prepare", "record", "put",
-           "replied", "PROVIDER"]
+__all__ = ["PUT", "KEPT", "NEW", "REF", "SHOWN", "completed", "folded", "prepare", "record",
+           "put", "replied", "PROVIDER"]
