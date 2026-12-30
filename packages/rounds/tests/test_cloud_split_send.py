@@ -180,6 +180,41 @@ def test_a_pair_is_booked_whole_or_not_at_all_and_each_row_names_its_part():
     assert counted.holds("b-p1", request) and not counted.holds("b-p1", {**request, "n": 8})
 
 
+def test_an_untimed_row_leaves_too_little_room_to_book_a_pair():
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("placed", wait_s=WAIT_S, at_once=2,
+                       placed={"round": ROUND, "stage": "B2"})
+    before = counted.file.read_bytes()
+
+    assert not counted.add_pair(["b-p1", "b-p2"], wait_s=WAIT_S, at_once=2,
+                                request={"round": ROUND, "stage": "B1", "n": 9})
+
+    assert counted.file.read_bytes() == before
+    assert counted.going() == ("placed",)
+
+
+def test_a_pair_sent_at_the_limit_keeps_the_untimed_row(
+        waits, split_set, tmp_path, repo):  # noqa: F811 -- fixtures
+    split_set(at_once=3)
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("placed", wait_s=WAIT_S, at_once=3,
+                       placed={"round": ROUND, "stage": "B2"})
+    before = json.loads(counted.file.read_bytes())["placed"]
+
+    def answer_pair(n):
+        if n == 2:
+            asked = split_of(waits.path)
+            assert set(counted.going()) == {"placed", *(one["branch"] for one in asked["parts"])}
+            answer_parts(waits, tmp_path, repo, "1/2", "2/2")
+
+    waits.on_sleep = answer_pair
+    done = waits.run()
+
+    assert done.state == cloud_check.GREEN
+    assert [task for task, _text in waits.cloud.fires] == ["check-part", "check-part"]
+    assert json.loads(counted.file.read_bytes()) == {"placed": before}
+
+
 # -- after a restart ---------------------------------------------------------------------------
 
 class Killed(BaseException):
