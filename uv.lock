@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -2113,10 +2113,14 @@ launcher = [
 tunnel = [
     { name = "moxi-tunnel" },
 ]
+turns = [
+    { name = "moxi-turns" },
+]
 
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "moxi-turns" },
     { name = "pytest" },
 ]
 
@@ -2125,12 +2129,14 @@ requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
+    { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
 ]
-provides-extras = ["launcher", "tunnel"]
+provides-extras = ["launcher", "tunnel", "turns"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-turns", editable = "packages/turns" },
     { name = "pytest" },
 ]
 
