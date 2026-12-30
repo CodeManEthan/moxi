@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  againRequest, endedFromRunning, hasMore, headWords, homeLaunch, keptOlder, launchTime, listState, olderSessionsPath, onePath,
+  againRequest, endedFromRunning, hasMore, headWords, homeLaunch, keptOlder, launchActionLabel, launchTime, listState, olderSessionsPath, onePath,
   oneSessionPath, PAGE, pastByRequest, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords,
   todayWords, unseenLaunches, withoutRequests,
 } from "../src/launches-model.ts";
@@ -75,6 +75,19 @@ test("a launch made before today shows its date, with the year when that isn't t
   assert.equal(launchTime(new Date(Date.UTC(2026, 10, 26, 0, 1)).toISOString(), TIMES, NOW), "00:01");
   assert.notEqual(launchTime(new Date(Date.UTC(2026, 10, 25, 23, 59)).toISOString(), TIMES, NOW), "23:59");
   assert.equal(launchTime("not a time", TIMES, NOW), "");
+});
+
+test("Resume and Run again name the launch and when it was made in the shown zone and clock", () => {
+  const times = timesFor({ zone: "America/Chicago", clock: "12-hour" });
+  const labels = (stamp) => {
+    const launch = homeLaunch(item({ created_at: stamp }), times, NOW);
+    return [launchActionLabel("Resume", launch), launchActionLabel("Run again", launch)];
+  };
+  assert.deepEqual(labels(at(26, 23, 12)), ["Resume kestrel-lead, launched 5:12 PM", "Run again kestrel-lead, launched 5:12 PM"]);
+  // Both of these were made on the previous day in the shown zone.
+  assert.deepEqual(labels(at(26, 0, 12)), ["Resume kestrel-lead, launched Nov 25, 6:12 PM", "Run again kestrel-lead, launched Nov 25, 6:12 PM"]);
+  assert.deepEqual(labels(at(26, 0, 13)), ["Resume kestrel-lead, launched Nov 25, 6:13 PM", "Run again kestrel-lead, launched Nov 25, 6:13 PM"]);
+  assert.deepEqual(labels(""), ["Resume kestrel-lead", "Run again kestrel-lead"]);
 });
 
 test("a launch that has not started says its launch state; one that started says its run", () => {

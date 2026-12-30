@@ -5755,8 +5755,11 @@ without opening the line. `Run again` stands after it on an ended launch you may
 again: one you made that did not fail, is no relaunch, resume or fork, did not work in a
 scratch folder and recorded where its values came from; a row that can do only one of the
 two has that one. It is a link to `/m/ui/box/again/<request id>`, which shows what will run
-and sends nothing until the box's own button is pressed; to a screen reader it reads `Run
-again` and the launch's name. A plain press on either link goes there with no page load,
+and sends nothing until the box's own button is pressed. A screen reader announces each
+link's visible words, the launch's name and its time to the minute in the shown zone and
+clock. For an earlier day, it announces the date as well, and the date's tooltip shows
+the full launch time. If the time is unavailable, it announces the link and launch name
+alone. A plain press on either link goes there with no page load,
 and one with a modifier key opens a new tab. Click a launch to open it: where it ran and its
 comms name, its folder, `launch <request id>`, `Resume` on an ended launch that can be
 resumed (opening Home's box on `/m/ui/box/resume/<session id>` without launching anything

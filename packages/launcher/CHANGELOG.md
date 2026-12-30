@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Home's Launches rows, screen readers announce the launch's name and time on
+  both Resume and Run again. For an earlier day, they announce the date as well.
 - An ended launch you may run again has Run again after Resume on its row in Home's
   Launches list. It opens Home's box on that launch, which shows what will run and runs
   it on one press of its button. Each row of `/api/launches`, and of the `launches`

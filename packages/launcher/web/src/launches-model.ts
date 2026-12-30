@@ -50,6 +50,8 @@ export interface HomeLaunch {
   request: string;
   /** The time of day for a launch made today, else its date. */
   time: string;
+  /** When the launch was made, with the clock time on older days too. */
+  fullTime: string;
   /** What it is called on Home (`titledName`), and the tooltip that names it in full. */
   name: string;
   title: string;
@@ -83,6 +85,12 @@ export interface HomeLaunch {
 export function launchTime(at: string, times: Times, now: TimeAt): string {
   if (Number.isNaN(Date.parse(at))) return "";
   return times.day(at) === times.day(now) ? times.clock(at) : times.date(at, { now });
+}
+
+/** Both action links start with their visible words and name the launch and its time. */
+export function launchActionLabel(action: "Resume" | "Run again", row: HomeLaunch): string {
+  const label = `${action} ${row.name}`;
+  return row.fullTime ? `${label}, launched ${row.fullTime}` : label;
 }
 
 /** A launch's state in a word: before its session started, its launch state with
@@ -142,9 +150,12 @@ export function againRequest(item: LaunchItem): string | null {
 
 export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
                            pasts?: ReadonlyMap<string, Past>): HomeLaunch {
+  const time = launchTime(item.at, times, now);
+  const fullTime = time && times.day(item.at) !== times.day(now) ? `${time}, ${times.clock(item.at)}` : time;
   return {
     request: item.request,
-    time: launchTime(item.at, times, now),
+    time,
+    fullTime,
     name: titledName(item.title, undefined,
                      { name: item.name, identity: item.identity, folder: folderOf(item.cwd), started_at: item.at },
                      times),

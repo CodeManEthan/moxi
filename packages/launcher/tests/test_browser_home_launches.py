@@ -656,7 +656,6 @@ def test_run_again_stands_after_resume_on_an_ended_launch_that_can_run_again(ui_
     expect(link).to_have_text("Run again")
     expect(link).to_have_attribute("data-act", "again")
     assert _acts(both) == ["resume", "again"]
-    # Each link reads its launch's name, so no two rows' links read the same.
     expect(_launch(ui_page, ids["alone"]).get_by_role("link", name="Run again again-alone")).to_be_visible()
     assert _acts(_launch(ui_page, ids["alone"])) == ["again"]
     assert _acts(_launch(ui_page, ids["resume"])) == ["resume"]
@@ -671,16 +670,24 @@ def test_run_again_stands_after_resume_on_an_ended_launch_that_can_run_again(ui_
     assert _acts(both) == ["resume", "again"]
 
 
-def test_a_press_on_run_again_opens_the_box_on_that_launch_and_posts_nothing(ui_shell, ui_page):
-    ids = _again_rows(ui_shell)
-    sent = _all_posts(ui_page)
-    ui_page.goto("/m/ui/#launches")
+def test_a_press_on_run_again_opens_the_box_on_that_launch_and_posts_nothing(ui_shell, ui_times):
+    at = datetime(2020, 11, 24, 17, 12, tzinfo=ZoneInfo(ui_times.zone))
+    request_id = seed(ui_shell, "again-both", at=at, again=True)
+    page = ui_times.context(ui_shell).pages[0]
+    sent = _all_posts(page)
+    page.goto(f"/m/ui/#launch-{request_id}")
     before = _launch_count(ui_shell)
-    link = _launch(ui_page, ids["both"]).locator("[data-act='again']")
-    expect(link).to_be_visible()
+    row = _launch(page, request_id)
+    clock = "5:12 PM" if ui_times.clock == "12-hour" else "17:12"
+    when = f"2020-11-24, {clock}"
+    expect(row.locator(".time")).to_have_attribute("title", when)
+    suffix = f"again-both, launched {when}"
+    expect(row.get_by_role("link", name=f"Resume {suffix}", exact=True)).to_have_text("Resume")
+    link = row.get_by_role("link", name=f"Run again {suffix}", exact=True)
+    expect(link).to_have_text("Run again")
     press(link)
-    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/again/{re.escape(ids['both'])}$"))
-    expect(kit.home_prompt(ui_page).locator("[data-box='again']")).to_be_visible()
+    expect(page).to_have_url(re.compile(rf"/m/ui/box/again/{re.escape(request_id)}$"))
+    expect(kit.home_prompt(page).locator("[data-box='again']")).to_be_visible()
     assert sent == []
     assert _launch_count(ui_shell) == before
 
@@ -695,10 +702,12 @@ def test_both_links_and_a_long_name_fit_at_every_width(ui_shell, ui_page, ui_wid
     expect(row.locator("[data-act='again']")).to_be_visible()
     # The pin shows while the row holds the focus.
     row.locator("[data-act='again']").focus()
+    if width > 720:
+        expect(row.locator("moxi-ui-pin").get_by_role("button", name=f"Pin {long}", exact=True)).to_be_visible()
     # Every act on the row can be pressed: in sight, and the top element at its middle.
     acts = row.locator("button.line + .act > *")
     shown = [index for index in range(acts.count()) if acts.nth(index).is_visible()]
-    assert len(shown) == (2 if width < 720 else 3), shown
+    assert len(shown) == (3 if width > 720 else 2), shown
     for index in shown:
         act = acts.nth(index)
         assert act.evaluate("""act => {
