@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Claude Code gets `/previous`: the session this one replaced, read-only in Claude Code's
+  panel at its end, one page of at most 80,000 characters at a time, with "Earlier
+  turns" and "Later turns"; typed again it closes. It is registered where sessions is
+  installed, and its plugin, `moxi-turns-previous`, is installed and loaded only on
+  Claude Code 2.1.351 or newer.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - Opening a turns endpoint clears relaunch request files older than a day. Claude
