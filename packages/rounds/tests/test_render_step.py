@@ -390,6 +390,14 @@ def kept_worktree(path: Path) -> Path:
     return scratch.expanduser() / render_step.WORKTREE
 
 
+def listed_worktrees(repo) -> list[Path]:
+    """The worktrees git lists for `repo`, as paths: git prints forward slashes on
+    every system, so its text is never compared with a path's own."""
+    return [Path(line.removeprefix("worktree "))
+            for line in repo.git("worktree", "list", "--porcelain").splitlines()
+            if line.startswith("worktree ")]
+
+
 def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, repo,
                                                                 command):
     command["now"] = "same"
@@ -431,7 +439,7 @@ def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, re
     assert work.git("rev-parse", "--abbrev-ref", "HEAD").strip() == "work"
     kept = kept_worktree(opened)
     assert kept.is_dir() and not (kept / "loose.txt").exists()
-    assert str(kept) in repo.git("worktree", "list")
+    assert kept in listed_worktrees(repo)
 
 
 def test_a_command_whose_pictures_differ_reads_differs(opened, work, command):
@@ -458,7 +466,7 @@ def test_the_kept_worktree_is_moved_to_the_next_tip_or_made_again(opened, work, 
     again = shoot()
 
     assert again.has_set and again.compare is not None and kept.is_dir()
-    assert repo.git("worktree", "list").count(str(kept)) == 1
+    assert listed_worktrees(repo).count(kept) == 1
 
 
 def test_a_failed_base_half_leaves_the_tip_set_standing(opened, work, command):
@@ -1549,5 +1557,5 @@ def test_the_base_argv_is_recorded_with_home_paths_contracted(opened, work, fenc
 
     argv = ran(opened)[-1]["base_half"]["argv"]
     shots_word = argv[2]
-    assert shots_word.startswith("~") and shots_word.endswith("/base")
+    assert shots_word.startswith("~") and Path(shots_word).name == "base"
     assert ran(opened)[-1]["argv"][2].startswith("~")
