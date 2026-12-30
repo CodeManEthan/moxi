@@ -503,8 +503,8 @@ own events without blocking the loop.
 ### `session`
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
-endpoint_version, mod_version, cache_source?, agent_model?, transport?, trouble?,
-after_tool_dropped?, window?, guards?, code}`.
+endpoint_version, mod_version, cache_source?, agent_model?, cache_store?, transport?,
+trouble?, after_tool_dropped?, window?, guards?, code}`.
 
 - `harness` is one of the names under "Finding an endpoint". A caller with no note for a
   name treats it as a harness it knows nothing about and reads what the session offers
@@ -526,7 +526,9 @@ after_tool_dropped?, window?, guards?, code}`.
   session database, or the `sessions` folder of the Codex home the host's app-server runs
   with. `agent_model` is
   `{agent, model}`, the agent a prompt that names none runs on and its model, as the host
-  read them. Each is absent when the harness did not report it.
+  read them. `cache_store` names the kind of store the harness keeps the session in
+  (`opencode-2` for an OpenCode 2 session); it says nothing about what a reader of that
+  store can do. Each is absent when the harness did not report it.
 - `transport` is `acp` on an ACP host, `terminal` on the terminal host, and absent on
   another endpoint.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
