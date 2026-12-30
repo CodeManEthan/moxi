@@ -139,11 +139,20 @@ wait on the process or `wait_for`). The line's own tests stand unchanged.
   passed each time; one run of the thirteen took 19.6 s in all against 2.9 s for the
   rest, with no test above 0.53 s in the runs that reported durations: its cause was not
   found here.
-- WHOLE_SUITE_LINE
-- BROWSER_LINE
+- Whole rounds suite (not browser), at 6f826276e: 13155 passed, 68 failed, 7 skipped in
+  1603 s. All 68 failures are `test_rule.py`, red at the base as well (the first
+  builder's run at fc14ce7: 68 failed there); nothing else is red.
+- Rounds browser tests, Chromium (1243 linked as the 1248 Playwright asks for),
+  `-m browser`: 228 passed in 623 s. Run since `check_line.py`, `checking.py` and
+  `render_step.py` changed after the first builder's run.
 - `moxi-dev check --only names|pronouns|machine|times|refs packages/rounds`: each exit 0.
   `moxi-dev check --only lint packages/rounds`: pass (sync, lint, deptry). ruff on every
-  file touched: pass. STATIC_LINE
+  file touched: pass.
+  `moxi-dev check --static` at the tip (138105e31, the code of 6f826276e plus the report
+  draft): exit 1, `tags` alone failing, on `CLOUD-REPORT.md` lines 1 and 3 (the stage and
+  round named in the report's own title); every code check passes (refs, names, ruff,
+  release, pronouns, machine, times, reads, starts). The report is not code and goes
+  behind the first builder's in the round's folder.
 
 **What a reader of the stage must know.** The stop is sent from a thread of the render
 process, not by a timeout inside `proc.run`: the core was not changed (one package), so
@@ -202,8 +211,48 @@ that starts its picture sets with a script of its own should stop running
 
 ## The cloud session
 
-CLOUD_SESSION
+- **The notes copy** was at `/home/user/moxi-notes`, beside the moxi checkout: 777 MB,
+  37611 files (with `.git`). Its clone was there before the first command; its time
+  can't be told from here. Read, in `notes/designs/pictures-beside-checks/`:
+  `cloud-prompt-pbc-b3-build-2.md`, `cloud-brief-pbc-b3-build-2.md`, `b3-build.md`,
+  `note-b3-2.md`, `slices-b3-2.txt`, `lead-notes.md`, `design.md` (sections 2, 4 to 7
+  and its record block), `base-b3-2.md` (its commission and headings; the rest is the
+  design again). Not read: `b2-build.md` (its names were read from the code: `half_problem`,
+  `write_half`, `_clear_set`, the `.new` staging) and no skill. No file the brief or the
+  design named was missing; the helper scripts under the lead's tmp were not needed.
+- **What this session could not do** that a builder on the lead's computer does:
+  - the rounds commands (claim, next, check, merge-target, finish, switch): no round
+    store; no switch was added, so none to record;
+  - Windows (mini-2) and macOS (mac-1) runs: owed, below;
+  - the commit step's `moxi repo rules` and its Commit-Check trailer: commits end with
+    `[skip ci]` instead;
+  - the commit and module-shaping skills: from CONTRIBUTING.md alone, the new public
+    names follow the module's own (constants and functions in `__all__`, one per line,
+    sorted among themselves), no module or package added or moved, no core change;
+  - Firefox and WebKit runs, a render set, a look at a render test's picture.
+- **Installed or worked around**: `native-tls` for uv, the `checker` user, uv and the CA
+  bundle copied, tini from apt (about 2 minutes); Chromium 1243 linked as 1248 (1
+  minute). Foreground commands here end after about 2 minutes, so every run past that
+  went detached with its log under `/home/checker` and was waited on; none is left
+  running.
+- **Times (UTC)**: first command 19:26:46; last push just after 20:34. Test and check
+  runs took about 50 minutes of the wall time (whole suite 27, browser 10, the line's
+  files 8, static 3, the rest smaller).
+- **Token count**, from `/root/.claude/projects/-home-user/<session>.jsonl`, each
+  assistant message counted once by its id, taken at 20:33 UTC: input_tokens 168,
+  cache_read_input_tokens 13791630, cache_creation_input_tokens 196075, output_tokens
+  59172, requests 85.
 
 ## Hand-in
 
-HANDIN
+state: done
+left: none
+owed: Windows run on mini-2, in the checkout: uv run --locked python -m pytest packages/rounds/tests/test_pictures_give_way.py packages/rounds/tests/test_render_step.py packages/rounds/tests/test_check_slots.py packages/rounds/tests/test_pictures_start.py packages/rounds/tests/test_settings.py packages/rounds/tests/test_driving.py packages/rounds/tests/test_step_launch.py packages/rounds/tests/test_step_workers.py -n 2
+owed: macOS run on mac-1, the same command
+owed: the give-way stop live on Windows and on macOS, five times: uv run --locked python -m pytest packages/rounds/tests/test_pictures_give_way.py -n 2 -k "giving_way_ends or comes_while_the_run_stops or ends_by_itself or stop_once_sent" (the stop's Windows path, TerminateProcess then the job ended, ran nowhere here)
+owed: Firefox and WebKit runs of the rounds browser tests: uv run --locked python -m pytest packages/rounds -m browser -n 2 --ui-browser firefox, and the same with --ui-browser webkit
+owed: test_rule.py's 68 failures, red at the base fc14ce7 as well, are not this build's; they need a look of their own
+
+Both slices of B3 are in: S1 in 7823f4036 (first builder), S2 in 6f826276e. Their tests
+are green on Linux but for `test_rule.py`, red at the base too. No page file changed in
+either slice, so no picture set is owed. The lead or the queue sends the tip to its check.
