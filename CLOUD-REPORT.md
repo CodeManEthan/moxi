@@ -1,229 +1,126 @@
-# Build report: moxi/build-usual-usage, stage B3 (cloud session)
+# Fix pass (buu-b3-f1)
 
-Branch `claude/cloud-build-buu-b3`, from the build's base 153a3d1e58d1d8fc637a56e5dfe0f7ca42f00225
-(the `ci/queue-153a3d1e58d1-1136` ref was gone; the commit was fetched by its id). All
-four slices are built, each committed and pushed with its tests green. Machine for every
-run: this cloud sandbox, Linux, 4 cores, Python 3.12.3, runs as the user `checker`, `-n 2`.
+Branch `claude/cloud-build-buu-b3-f1`, from 1629d162a5 (the first cloud builder's tip:
+the same files as 15a0c9a875). Machine for every run: this cloud sandbox, Linux, 4 cores,
+Python 3.12, runs as the user `checker`, `-n 2`, one pytest run at a time.
 
-**Baseline at the base:** the whole rounds suite at 153a3d1e5: 68 failed, 12,829
-passed, 7 skipped in 1,631 s. All 68 are in `tests/test_rule.py` (argparse answers
-`unrecognized arguments: Q1` to `moxi rounds rule ROUND Q1 ...`): red at the base, not
-touched by this build.
+**Merge:** none. The lead's note says this fix takes no merge of main, and the cloud
+prompt forbids one. Nothing was brought in.
 
-## S1: the link to usage, the part names, the guess at a commission
+**Fix commit:** a7ecf85cc (all four findings in one commit; packages/rounds alone).
 
-Commit a99e3209f.
+## Findings
 
-- New `packages/rounds/src/moxi_rounds/build_usage.py`: usage reached only through
-  `moxi.modules.load("usage", interface=24)` after `modules.available("usage")`
-  (`usage_api`); the group `<round>:<stage>` (`group`); the part names in one place,
-  `BUILDING = ("builder/build", "build")`, used for the guess and for every range read
-  here; `spans`, each build of a log with its commission time, its events and its end,
-  read as `builds.builds` reads them (a new commission after a drop is a new build).
-- `after_write(name, appended, history)`: at a `build.commissioned`, the stage's ended
-  builds are closed first (S1: a dropped one as dropped, so the group opens again), then
-  `guess_group(group, repo, opened_at=<commission at>, parts=BUILDING)`. Never raises but
-  the test fence's refusal.
-- `commissioning.commission` calls it once `write.record` returned, so no round or
-  project lock is held; its docstring says so.
-- `pyproject.toml`: the `usage` extra, `moxi-usage>=0.2.3,<0.3` (a new extra, no floor
-  raised); `uv.lock` relocked. `module.py` OPTIONAL gains `usage`; `tests/test_module.py`
-  pins it.
-- `usual_time.py`: one comment line above `NEWEST`, `NEEDED`, `CUTS`: usage's usual ranges
-  use the same numbers (`moxi_usage.usual`) and the two are kept the same.
-- Tests, `tests/test_build_usage.py`: the group's name; the building names hold no fix;
-  spans with a drop and a new commission; a commission with no time or repo is no span;
-  the guess with the building names; events that neither commission nor end ask nothing;
-  a guess that fails raises nothing; a stage commissioned again closes its dropped opening
-  first; without usage and with an older usage nothing is asked; in usage's own fenced
-  store, the guess saved and the group opened again with the dropped opening closed; a
-  commission tells usage once its write is done; a commission goes through with usage
-  failing.
-- Run: test_build_usage, test_module, test_commission, test_usual_time: 182 passed,
-  2 skipped (existing skips). ruff and `moxi-dev check --only names packages/rounds`: clean.
+- **L1 (fixed).** `build_usage.gather`, the one place every close goes through (the
+  lander's `after_landing`, a retry, a commission's close of ended builds, a person's
+  `show` and `first_pass`), now adds one `missing_runs` unless one of the build's runs
+  holds a building label (`BUILDING`) after the labelling: the launcher's, given at the
+  run's start (read from what `label_run` answers), or one given at the close from a
+  `build` step, that is a `drive.ended` for `build` with a launch or a queue job of
+  round step `build` with a run id. A builder claim alone never proves it. So a build
+  with no builder run, one whose build job was removed (its `drive.ended` with no
+  launch), one made in the cloud or by hand, or one with only runs in the builder's role
+  whose step the log can't tell closes incomplete. A building run usage has no record of
+  is counted missing once, not twice. A drop still gathers nothing.
+- **L2 (fixed).** A run's part comes from the surest source that names it: the step it
+  ran (`drive.ended`, its queue job's round step) first, then a verdict's step, then a
+  claim's role, then a brief line (`other`). Before, the log's part went first and a
+  claim's won. A claim in the flow's builder role (`usual_time.builder_role`) now gives
+  the role alone (`builder`), not `builder/build`, since that role builds, fixes and
+  merges and a claim does not say which. So a fix or merge run that claims as builder
+  is never labelled building, whether or not the launcher labelled it at start, and it
+  can't pass the L1 check. Claims in other roles keep their part as built (M4 stands).
+- **L3 (fixed).** New tests, each red at 1629d162a5 (11 cases failed with the old
+  `build_usage.py` and the new tests):
+  - `test_build_usage_close.py`:
+    `test_a_build_whose_builder_ran_outside_the_queue_closes_incomplete` (the check
+    report's probe: one check claim, a fix claim and a merge claim as builder, the build
+    job ended removed with no launch, so `missing_runs` 1 and the labels `checker/verify`,
+    `builder`, `builder`);
+    `test_a_build_with_no_builders_run_closes_incomplete` (no run at all, only a check,
+    its build job removed);
+    `test_a_run_that_claims_as_builder_keeps_the_part_of_the_step_it_ran` (fix and merge
+    jobs);
+    `test_a_fix_run_alone_is_no_builders_run`;
+    `test_a_run_the_launcher_labelled_at_its_start_keeps_that_label`.
+  - `test_build_usage_pass.py`:
+    `test_a_build_whose_builder_ran_outside_the_queue_is_saved_incomplete`, for no
+    builder run, its build job removed, and a fix and a merge run that claim as builder,
+    each by the one pass and by the lander's close (`after_landing`): 6 cases.
+  - Changed so that they keep proving what they did with a builder run on record (each
+    gains the build job's `drive.ended` or a `build` job): the landing test, the
+    command-job test, the four what-makes-it-incomplete cases, the 90-day keep test and
+    the new commission's close (close file); in the pass file, the before-labels test and
+    the older-than-the-queue test. `test_a_run_the_log_and_a_job_both_name_is_labelled_once_by_the_log`
+    is now `..._by_its_step` (the job's step wins over the claim), and
+    `test_a_builder_from_a_step_and_one_from_a_brief_line_both_count_as_building` now
+    proves it from runs the launcher labelled at start (`builder/build`, `build`).
+- **L4 (fixed, docs).** The README's example line reads `acct-a's week`. The words test in
+  `test_build_usage_show.py` named the same accounts, so its figures use `acct-a`,
+  `acct-b` and `acct-c` too. No test needed.
+- L5 to L7 and M1 to M4 stand as built, apart from the claim part of M4 that L2 takes up.
+- **Citations moved:** none.
 
-## S2: the close at a landing and at a drop
+**Decision made here (light; forecloses nothing):** a claim in the builder's role gives
+the part `builder` (the role alone) where no step names its run. It is neither building
+nor a fix, so the build's building range never takes it. A brief line's `build` part is
+counted as the builder's run only where the launcher gave it at start.
 
-Commit 609722cb7.
+## Runs (this cloud sandbox)
 
-- `build_usage.close(name, span, steps, usage=, launcher=)`: a dropped build's opening is
-  closed as dropped (`close_dropped`), with nothing gathered and no result. A landed one:
-  `gather` labels each agent run made for it that has no label (`label_run`), then
-  `close_group(group, <finish at>, opened_at=<commission at>, outcome=GROUP_FINISHED,
-  missing_runs=N)`, then `save_result(group, opened_at=..., repo=..., cloud_checks=K)`.
-  Each call is made only where usage has none on record, so the close and the result are
-  two calls and each is made again when it failed.
-- The runs: the `launch` of every `build.claimed`, `verdict.recorded` and `drive.ended`
-  of the build in the round's log; and the `run_ids` of every queue job `stage_jobs`
-  (launcher interface 19, from the commission's time) ties to the build by its round step
-  (`round`, `stage`) or by rounds' brief line alone (`brief_round`, `brief_stage`). A
-  run's part: `<role>/<step>` from the flow, as the launcher labels a round step's run; a
-  claim in the builder's role is the `build` step's (`builder/build`); a brief-line job
-  whose run no log record names is `other`.
-- Incomplete (`missing_runs`): +1 per claim with no launch id (a session that was no
-  queue run), +1 per run usage has no record of (`label_run` answers None), +1 once when
-  the queue can't be read for the build: no launcher at interface 19, or a commission
-  older than the queue keeps ended jobs (the launcher's `queue.keep_days`, read through
-  its config, 90 where it can't be read). A command job has no run ids and adds nothing.
-  A `stage_jobs` read that raises (a busy store) makes no close: it is made again later.
-- Cloud checks sent: each `check.sent` of the build whose outcome is `started` or
-  `unclear`.
-- Where the close runs, and no lock held: `finishing.finish` calls `after_write` after
-  `finish_lock.release`; `dropping.drop_build` and `dropping.drop` after `write.record`
-  returned; the merge queue's lander calls `after_landing(name, stage)` after it lets go
-  of the finish lock, both after a batch lands (each member) and in
-  `retry_owed_finishes`. `after_landing` reads the round's log without a lock. Cost in
-  the lander, per landed member: one read and fold of the round's log, one `stage_jobs`
-  read (read-only, no lock a queue writer waits for), one `group_records` read, one
-  `label_run` per run, one `close_group` and one `save_result`, each a short write to
-  usage's store. A failure costs nothing but a retry later.
-- Tests, `tests/test_build_usage_close.py`: the log's launches and the queue jobs' runs
-  labelled with their parts, other rounds' and stages' jobs left out, the result with two
-  cloud checks of three sends; a run both name labelled once; a builder from a round step
-  and one from a brief line both count as building (with the launcher's own
-  `round_step.run_label`); a command job makes nothing incomplete; a claim with no
-  launch, a run usage has no record of, no launcher and a build older than the queue
-  keeps its jobs each make it incomplete; a build open more than 90 days reads incomplete
-  with the shipped keep; a failed close made again with its result; a failed result
-  saved again with no second close; a queue that can't be read makes no close; a drop
-  closes as dropped and gathers nothing; a round's drop closes each build it ended; the
-  new build's close reads the queue from its own commission; a drop with usage failing
-  goes through; in usage's fenced store, a finish closes its group once the finish lock
-  is let go (incomplete, with its guess) and a drop closes its group as dropped.
-  `tests/test_build_usage_lander.py`: a landing by the lander closes its group with the
-  finish lock let go.
-- Runs: test_build_usage_close, test_build_usage, test_finish, test_build_drop,
-  test_drop: 175 passed; with test_build_usage_lander, test_queue_batch and test_lander:
-  238 passed. ruff and names: clean.
-
-## S3: the one pass over the builds landed in the last 90 days
-
-Commit 8ab72645f.
-
-- `build_usage.first_pass(settings=...)`: every project's rounds (`folders.homes`,
-  `folders.slugs`), every build that landed in the 90 days before it runs, closed by the
-  same `close` (so with a result and no guess, and incomplete where the queue no longer
-  keeps its jobs). It writes its mark (`<rounds state>/usage-first-pass`) only once every
-  build it read is closed and every log was read; from then on it reads nothing. A build
-  already closed is left as it is, so a pass stopped or failing part way is taken up
-  again by the next one and closes nothing twice.
-- **What starts it:** the notice timer's pass (`moxi-rounds-notices`), a new guarded step
-  `usage pass` after the lander look, while `notices.tell_stalls` is true (the default).
-  No step after the landing is needed where the notice timer is installed, so no switch
-  is recorded. With `tell_stalls` false the pass reads no round, as that key's doc says,
-  and the one pass waits.
-- Tests, `tests/test_build_usage_pass.py`: the builds landed in the last 90 days closed
-  with no guess, the older, dropped and open ones left; the mark ends it; a pass failed
-  part way taken up again without a second close; a build landed before runs were
-  labelled closed with its queue jobs' runs, a command job making nothing incomplete; one
-  older than the queue keeps saved incomplete; nothing without usage; the notice timer's
-  pass runs it.
-- Run: with test_notice_timer, test_self_start, test_stall_scan, test_small_fixes and
-  test_drive_failed: 281 passed. ruff and names: clean.
-
-## S4: the line in `moxi rounds show`; README and CHANGELOG
-
-Commit 4fa94b447. It also carries three fixes the whole suite found in S2 and S3's code: the close reads the launcher's jobs through `queue_read.stage_jobs_of` (the queue's one reader, pinned by `test_queue_read`), the pass writes its mark through `moxi.files.atomic_write` (contract check 8), and `tests/test_unfenced.py`'s ALLOWED names `build_usage.keep_days`' read of the launcher's config; `tests/test_show.py`'s last-line test reads past the new line.
-
-- `build_usage.show_lines(name, history)`: one line per open build, `usual usage B<n>: `
-  then the words of 7.1 from the guess saved for it: per account the repo's builds ran
-  on (usage's `usual_ranges(...).accounts`, with the guess's range put in), "usually X to
-  Y of the 100 points of <account>'s week, if it all ran there", a value under 0.1 as
-  "under 0.1", "<account>: rate not steady yet", then "cloud checks not counted"; "usual
-  usage not known yet" for a guess on too few builds; "no guess was saved". Reading the
-  lines also makes again any close of the round's builds landed in the last 90 days that
-  has no result.
-- Only to a person: `is_person` is true only with neither usage's `CLI_ENV` stamp (any
-  value, empty included) nor the launcher's request id (`acts.launch_id`). The cli's
-  `show` writes the lines after `as_text` and never with `--json`; `showing.data`, the
-  read API, the connector, briefs, commission blocks, start texts and queue messages are
-  untouched, so the figure reaches none of them.
-- README: a section "A build's usage"; CHANGELOG: one bullet under Unreleased; `show`'s
-  help names the line.
-- Tests, `tests/test_build_usage_show.py`: the words with figures, under 0.1 and a rate
-  not steady; not known yet and no guess; a person is only a reader with no stamp (no
-  stamp, `all`, `off`, empty); the launcher's request id is no person; the lines from
-  usage's fenced store and none for a launched agent; `moxi rounds show` prints the line
-  to a person and not in `--json`; prints none to a launched agent; without usage prints
-  nothing and fails nothing.
-- Run: test_build_usage_show and test_build_usage: 24 passed. ruff and names: clean.
-
-## Decisions the design left open
-
-1. **The part of a claim and of an old job** (light; forecloses nothing): a claim in the
-   flow's builder role is labelled `<builder role>/build`, which is `builder/build` in
-   every shipped flow; another role takes its first step in the flow; a brief-line job
-   whose run no log record names is `other`. A flow whose builder role is not `builder`
-   labels building runs `<role>/build`, outside the lead's two names.
-2. **Incomplete for a queue that can't be seen** (light): no launcher, a launcher older
-   than interface 19, and a commission older than `queue.keep_days` each add one
-   `missing_runs`; a read that raises makes no close, to be made again later. Leans to
-   "incomplete", never to a short complete build.
-3. **Cloud checks sent** (light): a `check.sent` whose outcome is `started` or `unclear`
-   counts; `refused` does not.
-4. **A launched agent** (medium; forecloses nothing): any value of usage's `CLI_ENV`,
-   or the launcher's request id, makes the reader a launched agent; rounds keeps no rule
-   of its own beyond reading the two stamps.
-5. **What starts the one pass** (medium): the notice timer's pass, only while
-   `notices.tell_stalls` is true, so that a pass with stalls off still reads no round.
-   With it false the pass waits; no new setting.
-6. **The retry of a failed close** happens at the stage's next commission, at the next
-   landing the lander records for that stage, in the one pass until its mark is written,
-   and whenever a person's `moxi rounds show` reads the round (builds landed in the last
-   90 days). A launched agent's `show` makes no retry.
-7. **`moxi rounds show` writes to usage**: its help keeps "Nothing is recorded" for the
-   round; the only write is usage's close made again (light).
-
-## Whole suite and checks
-
-- The whole rounds suite, after S4's code and before its fixes: 72 failed, 12,875 passed,
-  7 skipped in 1,690 s: the 68 red at the base (`test_rule.py`) and 4 new
-  (`test_contract`, `test_queue_read`, `test_show`, `test_unfenced`), each fixed in S4's
-  commit and run green again with every new test file: 184 passed. The whole suite was
-  not run a second time after those fixes (context mark).
-- `moxi-dev check --static`: exit 0 (tags, refs, names, ruff, release, pronouns, machine,
-  times, reads, starts pass). `moxi-dev check --only lint packages/rounds`: pass (tests
-  may not import the launcher: the one test that did was rewritten). `--only names`: pass.
-- Browser tests: none run; the stage changes no page file. Timed tests: none added.
-
-## Deploy step for the lead
-
-None needed beyond installing rounds with its new `usage` extra beside usage 0.2.3 or
-later. The one pass runs on the notice timer's next pass where `moxi-rounds-notices` is
-installed and `notices.tell_stalls` is on (the default); no switch is recorded.
+- The nine B3 files (test_build_usage, _close, _lander, _pass, _show, test_show,
+  test_unfenced, test_module, test_contract): 204 passed, 2 skipped (existing skips).
+- The whole rounds suite (`uv run --locked python -m pytest packages/rounds -n 2`) at
+  a7ecf85cc: 68 failed, 12,894 passed, 7 skipped in 1,683 s. All 68 failures are in
+  `tests/test_rule.py`. They were red at the base too: the first builder's base run had
+  the same 68.
+- The rounds browser suite in Chromium (`-m browser -n 2`), in two parts: the seven files
+  other than test_browser_page.py had 100 passed in 267 s, and test_browser_page.py had
+  128 passed in 350 s.
+- `moxi-dev check --static`: exit 0 (tags, refs, names, ruff, release, pronouns,
+  machine, times, reads, starts pass). `moxi-dev check --only lint packages/rounds`:
+  sync pass, lint pass, exit 0. `--only names packages/rounds` and ruff on the touched
+  files: clean.
+- No timed test was added or changed.
 
 ## The cloud session
 
-- The notes copy: /home/user/moxi-notes, 757M, 36,492 files; its clone time can't be told
-  here. Read: notes/designs/build-usual-usage/cloud-prompt-b3.md, brief-b3-build-1.md,
-  base-b3-1.md (its commission and data block; the rest repeats design.md), note-b3.md,
-  note-b3-lead.md, slices-b3.txt, lead-notes.md, design.md. Sent to and not there: none
-  needed (the earlier stages' build reports b1/b2/b5-build.md are there and were not read;
-  the code on the base was read instead).
-- Not possible here: the rounds commands (claim, next, check, merge-target, finish,
-  switch: no round store; no switch to record); the test machines mini-2 and mac-1 and
-  `moxi remote run`; the commit step's `moxi repo rules` Commit-Check line; the commit and
-  module-shaping skills (CONTRIBUTING.md read instead: names, keep-sorted lists, CHANGELOG
-  rules, no raised floor).
-- Installed or worked around: uv's native-tls, the `checker` user, uv and the CA bundle
-  copied, tini from apt (about 2 minutes together); the base commit fetched by its id
-  after the ref was gone (under a minute); Playwright's Chromium 1243 linked under the
-  revision 1248 it asks for (not used in the end).
-- Times (UTC): first command 07:49:44; last push about 09:22. Test and check runs: about
-  75 of the 93 minutes ran a suite or a check (the base suite 27 min, the whole suite
-  28 min, the rest short runs and three static checks of about 3 min).
-- Tokens, taken 09:21 UTC from /root/.claude/projects/-home-user/<session>.jsonl, each
-  message id once: input 282, cache read 30,024,104, cache creation 269,457, output
-  96,203, requests 149.
+- The notes copy was at /home/user/moxi-notes. It is 762M with 36,712 files. Its clone
+  time can't be told here. From notes/designs/build-usual-usage I read
+  cloud-prompt-buu-b3-f1-fix.md, cloud-brief-buu-b3-f1-fix.md,
+  verify-b3-buu-b3-vb1.md, b3-build.md, note-b3-lead.md and design.md sections 2 to 4.
+  Two things it was sent to were not there: the round's own round.jsonl, which the
+  check report read (not needed, since the brief and report give the probe), and the
+  comms messages the brief cites (it was enough to go on from the brief's text).
+- Not possible here:
+  - the rounds commands (claim, next, check, merge-target, finish, switch), with no
+    switch to record;
+  - mini-2, mac-1, mini-1, mac1-vm and `moxi remote run`, so no vm-suite.sh or
+    vm-static.sh;
+  - the commit step's `moxi repo rules` Commit-Check line;
+  - the commit skill. I read CONTRIBUTING.md's ways instead and committed in git log's
+    style with no trailers.
+- Installed or worked around, about 3 minutes in all:
+  - uv's native-tls, the `checker` user, uv and the CA bundle copied, and tini from apt;
+  - Playwright's Chromium 1243 (and headless shell) linked under the revision 1248 it
+    asks for, under /home/checker/.cache/ms-playwright.
+- Times (UTC): first command 10:17:19; fix pushed about 10:26; last push about 11:13.
+  Test and check runs took about 45 of the 56 minutes: the whole suite 28 minutes, the
+  browser parts 10, the static check and lint 5, short runs 2.
+- Tokens, taken at 11:11 UTC from
+  /root/.claude/projects/-home-user/ebd3f7f1-57ed-55a0-9f16-89d1c4a55d27.jsonl, each
+  message id once: input 139, cache read 8,236,940, cache creation 111,370, output
+  30,266, requests 74.
 
 ## Hand-in
 
 state: done
-left: the whole rounds suite once more after S4's fixes (`uv run --locked python -m pytest packages/rounds -n 2`), run here only in part
-owed: Windows: `uv run --locked python -m pytest packages/rounds/tests/test_build_usage.py packages/rounds/tests/test_build_usage_close.py packages/rounds/tests/test_build_usage_lander.py packages/rounds/tests/test_build_usage_pass.py packages/rounds/tests/test_build_usage_show.py packages/rounds/tests/test_show.py packages/rounds/tests/test_unfenced.py packages/rounds/tests/test_module.py -n 2`
+left: none
+owed: Windows: `uv run --locked python -m pytest packages/rounds/tests/test_build_usage.py packages/rounds/tests/test_build_usage_close.py packages/rounds/tests/test_build_usage_lander.py packages/rounds/tests/test_build_usage_pass.py packages/rounds/tests/test_build_usage_show.py packages/rounds/tests/test_show.py packages/rounds/tests/test_unfenced.py packages/rounds/tests/test_module.py packages/rounds/tests/test_contract.py -n 2`
 owed: macOS: the same command
-owed: the rounds browser suite in Chromium, Firefox and WebKit (`uv run --locked python -m pytest packages/rounds -m browser -n 2`), not run here; no page file changed
+owed: the rounds browser suite in Firefox and WebKit (`uv run --locked python -m pytest packages/rounds -m browser -n 2 --browser firefox` and `--browser webkit`); no page file changed
 
-All four slices are built and pushed: S1 a99e3209f, S2 609722cb7, S3 8ab72645f, S4
-4fa94b447. The usage line is printed only by `moxi rounds show` in text, to a reader with
-no launch stamp. Nothing is left uncommitted. The lead queues the check and the finish.
+All four findings are fixed in a7ecf85cc and pushed. The whole rounds suite is green
+apart from the 68 test_rule.py failures that were red at the base, and the Chromium
+browser suite and the static check pass. Nothing is left uncommitted. The lead queues
+the check and the finish.
