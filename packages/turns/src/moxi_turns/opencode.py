@@ -856,7 +856,8 @@ class OpenCodeHarness(Harness):
         if status == 404 and (self.resume is not None or self.fork is not None):
             raise OpenCodeOffline(f"{doing}: the server has no such session in "
                                   f"{self.cwd}")
-        if status != 200 or not isinstance(body, dict) or not body.get("id"):
+        body = self.wire.session_of(body) if status == 200 else None
+        if body is None or not body.get("id"):
             raise OpenCodeOffline(f"{doing} answered {status}")
         if self.resume is not None and body["id"] != self.resume:
             raise OpenCodeOffline(f"{doing} answered session {body['id']}")

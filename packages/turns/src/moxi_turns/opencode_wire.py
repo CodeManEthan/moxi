@@ -105,6 +105,11 @@ class Wire1:
         return "creating the session", "POST", "/session", {}
 
     @staticmethod
+    def session_of(body) -> dict | None:
+        """The session record in a session request's answer, or None."""
+        return body if isinstance(body, dict) else None
+
+    @staticmethod
     def messages(sid: str) -> str:
         return f"/session/{sid}/message"
 
@@ -190,6 +195,12 @@ class Wire2(Wire1):
             return f"forking session {fork}", "POST", f"/api/session/{fork}/fork", {}
         return "creating the session", "POST", "/api/session", {}
 
+    @staticmethod
+    def session_of(body) -> dict | None:
+        """OpenCode 2 answers `{"data": record}`."""
+        data = body.get("data") if isinstance(body, dict) else None
+        return data if isinstance(data, dict) else None
+
 
 #: What a start, a session, a delivery and a turn need of an OpenCode 2 server, each
 #: `(name, method, path)`; `/openapi.json` must list every one, or the host refuses it.
@@ -198,7 +209,7 @@ NEEDED_ROUTES = (
     ("load", "GET", "/api/session/{sessionID}"),
     ("prompt", "POST", "/api/session/{sessionID}/prompt"),
     ("inbox", "GET", "/api/session/{sessionID}/inbox"),
-    ("inbox item", "DELETE", "/api/session/{sessionID}/inbox/{itemID}"),
+    ("inbox item", "DELETE", "/api/session/{sessionID}/inbox/{inboxID}"),
     ("active", "GET", "/api/session/active"),
     ("messages", "GET", "/api/session/{sessionID}/message"),
 )

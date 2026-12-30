@@ -107,8 +107,8 @@ def test_paths_compare_with_their_parameters_names_blanked():
     ("POST /api/session", "POST /api/session"),
     ("GET /api/session/{sessionID}", "GET /api/session/{sessionID}"),
     ("GET /api/session/{sessionID}/inbox", "GET /api/session/{sessionID}/inbox"),
-    ("DELETE /api/session/{sessionID}/inbox/{itemID}",
-     "DELETE /api/session/{sessionID}/inbox/{itemID}"),
+    ("DELETE /api/session/{sessionID}/inbox/{inboxID}",
+     "DELETE /api/session/{sessionID}/inbox/{inboxID}"),
     ("GET /api/session/active", "GET /api/session/active"),
     ("GET /api/session/{sessionID}/message", "GET /api/session/{sessionID}/message"),
     ("session.inbox.delivered", "the event session.inbox.delivered"),
@@ -216,7 +216,7 @@ def test_an_undelivered_item_stays_after_an_interrupt(fake):
     sid = fake.make_session()["id"]
     fake.type_prompt(sid, "long answer")
     until(lambda: "session.step.started" in fake.kinds(sid))
-    assert _post(fake, sid, "msg_mail1") == 204
+    assert _post(fake, sid, "msg_mail1") == 200
     fake.interrupt(sid)
     assert _ended(fake, sid)
     assert fake.kinds(sid)[-1] == "session.execution.interrupted"
@@ -226,7 +226,7 @@ def test_an_undelivered_item_stays_after_an_interrupt(fake):
 def test_a_delete_answers_204_for_a_delivered_item(fake):
     fake.auto = True
     sid = fake.make_session()["id"]
-    assert _post(fake, sid, "msg_mail2") == 204
+    assert _post(fake, sid, "msg_mail2") == 200
     assert _ended(fake, sid)
     http = Http(fake.url, fake.password)
     assert http.request("DELETE", f"/api/session/{sid}/inbox/msg_mail2")[0] == 204
@@ -239,7 +239,7 @@ def test_a_known_id_runs_nothing(fake):
     _post(fake, sid, "msg_mail3")
     assert _ended(fake, sid)
     before = len(fake.events)
-    assert _post(fake, sid, "msg_mail3") == 204
+    assert _post(fake, sid, "msg_mail3") == 200
     time.sleep(0.2)
     assert len(fake.events) == before
 
@@ -251,11 +251,11 @@ def test_a_post_alone_doesnt_start_an_item_an_ended_execution_left(fake):
     _post(fake, sid, "msg_mail4")
     assert _ended(fake, sid)
     assert fake.kinds(sid)[-1] == "session.execution.failed"
-    assert _post(fake, sid, "msg_mail4") == 204
+    assert _post(fake, sid, "msg_mail4") == 200
     time.sleep(0.2)
     assert fake.kinds(sid).count("session.execution.started") == 1
     Http(fake.url, fake.password).request("DELETE", f"/api/session/{sid}/inbox/msg_mail4")
-    assert _post(fake, sid, "msg_mail4") == 204
+    assert _post(fake, sid, "msg_mail4") == 200
     assert _ended(fake, sid, 2)
     assert fake.kinds(sid)[-1] == "session.execution.succeeded"
     assert fake.inbox(sid) == []
@@ -280,6 +280,10 @@ def test_a_fork_is_announced_as_forked_with_a_notice_in_its_inbox(fake):
     http = Http(fake.url, fake.password)
     status, made = http.json("POST", f"/api/session/{sid}/fork", {})
     assert status == 200
+    made = made["data"]
     forked = [e for e in fake.events if e["type"] == "session.forked"]
-    assert forked[-1]["properties"]["info"] == {"id": made["id"], "parentID": sid}
-    assert [i["delivery"] for i in fake.inbox(made["id"])] == ["steer"]
+    assert forked[-1]["data"]["sessionID"] == made["id"]
+    assert forked[-1]["data"]["parentID"] == sid
+    assert made["fork"]["sessionID"] == sid and "parentID" not in made
+    assert [(i["type"], i["delivery"]) for i in fake.inbox(made["id"])] == [
+        ("synthetic", "steer")]
