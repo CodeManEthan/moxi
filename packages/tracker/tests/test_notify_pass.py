@@ -1,6 +1,7 @@
 """The pass ends an ask once, at a change later than the ask or when its hours run out,
 and then tells it once through comms' teller."""
 
+import http.client
 import json
 import threading
 from types import SimpleNamespace
@@ -240,6 +241,52 @@ def test_a_report_through_the_door_runs_the_pass(comms, agent, clock, capsys):
     assert tell["text"].startswith("tracker, ask 1: the person arrived at home at ")
 
 
+def test_the_door_answers_the_phone_at_once_while_a_telling_waits(comms, agent, clock, capsys):
+    change = keys.KeyAdd("phone", keys.facts(None), take=False)
+    with store.changing() as conn:
+        change.apply(conn)
+    ask(capsys, "arrives:home")
+    ask(capsys, "driving")
+    held, release = threading.Event(), threading.Event()
+    real_tell = comms.tell
+
+    def blocking(*args, **kwargs):
+        held.set()
+        assert release.wait(30)
+        return real_tell(*args, **kwargs)
+
+    comms.tell = blocking
+    listener = door.Door(0, keys_fresh_s=0, clock=clock)
+    serving = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01})
+    serving.start()
+
+    def call(body):
+        conn = http.client.HTTPConnection("127.0.0.1", listener.port, timeout=5)
+        try:
+            conn.request("POST", "/", body=json.dumps(body).encode(),
+                         headers={"Authorization": f"Bearer {change.key}"})
+            answer = conn.getresponse()
+            return answer.status, answer.read()
+        finally:
+            conn.close()
+
+    try:
+        assert call({"at": 1100, "event": "enter", "place": "home"}) == (200, b"[]")
+        assert held.wait(10)
+        assert call({"at": 1200, "driving": True}) == (200, b"[]")
+        assert comms.tells == []
+        with store.reading() as conn:
+            assert len(store.read_reports(conn)) == 2
+    finally:
+        release.set()
+        listener.shutdown()
+        serving.join()
+        listener.server_close()
+    first, second = (tell["text"] for tell in comms.tells)
+    assert first.startswith("tracker, ask 1: the person arrived at home at ")
+    assert second.startswith("tracker, ask 2: the person started driving at ")
+
+
 def test_the_timer_is_declared_behind_the_switch():
     found = modules.load("tracker")
     timer = found.timers["notify"]
@@ -269,3 +316,57 @@ def test_the_timer_with_notifications_off_or_no_comms_says_so(settle, monkeypatc
         state="absent", ok=False, api=None, reason=""))
     assert notify.main([]) == 0
     assert "comms isn't installed" in capsys.readouterr().out
+
+
+def off_while_hours_pass(settle, clock, capsys, *argv, report_argv=()):
+    """Ask, turn notifications off, maybe report, and turn them on again."""
+    ask(capsys, *argv)
+    settle("notify.enabled", "false")
+    if report_argv:
+        report(clock, capsys, *report_argv)
+    settle("notify.enabled", "true")
+
+
+def test_an_ask_more_than_a_day_past_its_hours_is_ended_and_not_told(
+        comms, agent, settle, clock, capsys):
+    off_while_hours_pass(settle, clock, capsys, "awake", "--within-hours", "1")
+    clock.now = 1000 + HOUR_S + 25 * HOUR_S
+    assert notify.run_pass(now=clock.now) == []
+    assert notify.run_pass(now=clock.now + 60) == []
+    assert comms.tells == []
+    words = "not told: it ran out more than 24 hours before it could be told"
+    row, = ended(capsys)
+    assert row["ended_by"] == "hours"
+    assert row["told"] == {"state": "too-old", "words": words}
+    assert cli.main(["notify", "list", "--ended"]) == 0
+    assert capsys.readouterr().out.endswith(f"; {words}\n")
+
+
+def test_a_change_more_than_a_day_past_the_hours_is_ended_and_not_told(
+        comms, agent, settle, clock, capsys):
+    off_while_hours_pass(settle, clock, capsys, "driving", "--within-hours", "1",
+                         report_argv=("--at", "1100", "--driving", "yes"))
+    clock.now = 1000 + HOUR_S + 25 * HOUR_S
+    assert notify.run_pass(now=clock.now) == []
+    assert comms.tells == []
+    row, = ended(capsys)
+    assert (row["ended_by"], row["told"]["state"]) == ("change", "too-old")
+
+
+def test_an_ask_less_than_a_day_past_its_hours_is_told_once(comms, agent, settle, clock,
+                                                           capsys):
+    off_while_hours_pass(settle, clock, capsys, "awake", "--within-hours", "1")
+    told, = notify.run_pass(now=1000 + HOUR_S + 23 * HOUR_S)
+    assert told.ended_by == "hours"
+    assert notify.run_pass(now=1000 + HOUR_S + 23 * HOUR_S + 60) == []
+    assert len(comms.tells) == 1
+
+
+def test_a_change_while_off_is_told_when_the_switch_comes_on_in_the_hours(
+        comms, agent, settle, clock, capsys):
+    off_while_hours_pass(settle, clock, capsys, "driving", "--within-hours", "6",
+                         report_argv=("--at", "1100", "--driving", "yes"))
+    told, = notify.run_pass(now=1000 + HOUR_S)
+    assert told.ended_by == "change"
+    tell, = comms.tells
+    assert tell["text"].startswith("tracker, ask 1: the person started driving at ")
