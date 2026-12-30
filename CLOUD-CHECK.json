@@ -1,0 +1,17 @@
+{
+  "tip": "9f65fc88af9ee9d8a8af709e4fcfffb401fb2ae3",
+  "base": "b297ffe2cc9d52bcaa0c392c40161df6f6942b09",
+  "command": "uv run --locked moxi-dev check --base b297ffe2cc9d52bcaa0c392c40161df6f6942b09",
+  "exit": 0,
+  "packages": {
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 28
+  },
+  "duration_s": 526,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Playwright Chromium 1248 linked to preinstalled 1243, browser tests ran. Check total 435.4s, all steps and readers passed."
+}
