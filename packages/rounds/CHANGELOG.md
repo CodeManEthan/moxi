@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
+  records it and says it again, and a build report's `[[switch]]` row may give it as
+  `pick`, which its verdict's event carries. The typed command refuses a new switch with
+  `--needs lead` and no pick while no answer stands for it, printing the same command
+  with `--pick` added; an install step, a row with `needs = "none"`, an answered switch
+  and a step only the operator does need none. The pick turns nothing on and changes no
+  answer or owner. `list --waiting`, `--json`, `waiting()`, `operator_items()`,
+  `open_questions` and `show` give it beside the switch's question, and say `the lead's
+  pick: still pending` for a switch with none, as an older log or report has. The
+  index's rows are made again once.
+- A dropped or closed round takes the answer (`moxi rounds rule ROUND N<n>=on|off`, the
+  page's answers and the connector's `answer` tool) and the mark
+  (`moxi rounds mark ROUND N<n> --done`) for an open switch of its landed work, without
+  reopening the round or admitting another switch. Such a switch stays in
+  `list --waiting` and `open_questions` until it is settled. A switch whose stage never
+  landed, or that left the plan, takes neither.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's
