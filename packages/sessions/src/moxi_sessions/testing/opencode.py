@@ -639,6 +639,30 @@ def tokens_2(*, input_tokens: int = 0, output: int = 0, reasoning: int = 0,
             "cache": {"read": cache_read, "write": cache_write}}
 
 
+def _item_2(part: dict[str, Any]) -> dict[str, Any] | None:
+    """A 1.x part as OpenCode 2.7.0 copies it into a message's `data.content`, or None
+    for the parts it leaves out (a step's start and finish)."""
+    if part.get("type") == "text":
+        return {"type": "text", "text": part.get("text", "")}
+    if part.get("type") == "reasoning":
+        item = {"type": "reasoning", "text": part.get("text", "")}
+        if isinstance(part.get("time"), dict):
+            item["time"] = {"created": part["time"].get("start"),
+                            "completed": part["time"].get("end")}
+        return item
+    if part.get("type") == "tool":
+        state = dict(part.get("state", {}))
+        timing = state.pop("time", {})
+        output = state.pop("output", None)
+        state.pop("title", None)
+        if output is not None:
+            state["content"] = [{"type": "text", "text": output}]
+        return {"type": "tool", "id": part.get("callID"), "name": part.get("tool"),
+                "state": state,
+                "time": {"created": timing.get("start"), "completed": timing.get("end")}}
+    return None
+
+
 class OpenCode2Db(OpenCodeDb):
     """`<root>/<name>`, an OpenCode 2 store. Nothing touches the disk until `write`, which
     writes as `OpenCodeDb.write` does and creates the 2.x tables, beside 1.x ones where
@@ -691,6 +715,64 @@ class OpenCode2Db(OpenCodeDb):
             self._dirty.pop(("session_part", key), None)
         self._deleted.append(("session_message", message_id))
         self.sessions2[message["session_id"]].sum_now()
+
+    def copy_of(self, first: OpenCodeDb, session_id: str) -> OpenCode2Session:
+        """Copy a session of OpenCode 1's store into this one, as OpenCode 2.7.0 does at
+        its first start: the same session id and message ids, `seq` from 0, the times
+        the 1.x rows carry, no `session_part` rows, and an assistant message's content
+        in its own `data.content` (its text, thoughts and tool calls, in order), with the
+        tokens and cost of its steps added up."""
+        old = first.rows["session"][session_id]
+        totals = {column: old[column] for column in ("cost", *_TOTALS_2)}
+        self.put("session_v2", {
+            **{column: None for column in _COLUMNS_2["session_v2"]},
+            **{column: old[column] for column in _COLUMNS["session"]
+               if column in _COLUMNS_2["session_v2"]},
+            **totals, "path": "", "fork_session_id": None, "fork_boundary": None})
+        handle = OpenCode2Session(self, session_id)
+        self.sessions2[session_id] = handle
+        handle.seq = -1
+        messages = sorted((m for m in first.rows["message"].values()
+                           if m["session_id"] == session_id),
+                          key=lambda m: (m["time_created"], m["id"]))
+        for message in messages:
+            data = json.loads(message["data"])
+            parts = [json.loads(p["data"]) for p in sorted(
+                (p for p in first.rows["part"].values()
+                 if p["message_id"] == message["id"]), key=lambda p: p["id"])]
+            handle.seq += 1
+            when = data.get("time", {})
+            if data.get("role") == "user":
+                mtype = "user"
+                copied: dict[str, Any] = {
+                    "text": "".join(p.get("text", "") for p in parts
+                                    if p.get("type") == "text"),
+                    "time": {"created": when.get("created", message["time_created"])}}
+            else:
+                mtype = "assistant"
+                used = tokens_2()
+                for part in parts:
+                    if part.get("type") == "step-finish":
+                        step = part.get("tokens", {})
+                        used = tokens_2(
+                            input_tokens=used["input"] + step.get("input", 0),
+                            output=used["output"] + step.get("output", 0),
+                            reasoning=used["reasoning"] + step.get("reasoning", 0),
+                            cache_read=used["cache"]["read"]
+                            + step.get("cache", {}).get("read", 0),
+                            cache_write=used["cache"]["write"]
+                            + step.get("cache", {}).get("write", 0))
+                copied = {"agent": data.get("agent"),
+                          "model": {"providerID": data.get("providerID"),
+                                    "id": data.get("modelID"), "variant": "default"},
+                          "content": [item for item in map(_item_2, parts) if item],
+                          "finish": data.get("finish"), "cost": data.get("cost", 0),
+                          "tokens": used, "time": when}
+            self.put("session_message", {
+                "id": message["id"], "session_id": session_id, "type": mtype,
+                "seq": handle.seq, "time_created": message["time_created"],
+                "time_updated": message["time_updated"], "data": _dump(copied)})
+        return handle
 
     def _schema(self, conn: sqlite3.Connection, *, new: bool) -> None:
         """Create the 2.x tables where the database has none yet."""
