@@ -1,0 +1,17 @@
+{
+  "tip": "a3e5b6c1e5697f1ba226568482d4f080198d9ffd",
+  "base": "c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "command": "uv run --locked moxi-dev check --base c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 6
+  },
+  "duration_s": 406,
+  "notes": "All steps and the loadout suite passed (2901 passed, 6 skipped). Sandbox git is 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 linked as 1248."
+}
