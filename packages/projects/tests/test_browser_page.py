@@ -7,7 +7,8 @@ without and whose warning the panel shows beside the success; an add with create
 git; an add whose answer is lost, after which the page reads its list again and says it
 may have been added; the Edit panel, which changes the folder and the kind, refuses a
 relative folder, and sends only what the user changed when a terminal has changed the
-project since it was opened. Edit stays open with the note when a new folder is missing.
+project since it was opened. Edit stays open with the note when a new folder is missing,
+and a list read between the save and the next press keeps the opened project's `Edit`.
 The tests also cover setting, adding, taking off and clearing the lead and associated
 agents, and check the page at 360 px.
 
@@ -164,7 +165,10 @@ def edit_panel(panel, key: str):
     item = row(panel, key)
     if item.get_attribute("open") is None:
         open_row(panel, key)
-    item.locator('[data-part="foot"] [data-action="edit"]').click()
+    # Pressed from the keyboard: the installed modules' rows of the opened project come in
+    # above the foot as each one reports, some after the list's read, and move `Edit` down
+    # the page, so a pointer aimed at it before a late report lands on the row above.
+    item.locator('[data-part="foot"] [data-action="edit"]').press("Enter")
     aside = panel.locator('moxi-projects-panel [data-part="panel"]')
     expect(aside).to_have_attribute("data-panel", "edit")
     return aside
@@ -422,6 +426,31 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
     expect(said).to_contain_text("fix:")
     expect(aside.get_by_label("Folder", exact=True)).to_have_value("work/relative")
     assert shown(ui_shell, "editable")["root"] == moved
+
+
+def test_a_list_read_between_the_save_and_the_press_keeps_the_edit_button(
+        seeded, ui_shell, ui_page):
+    add(ui_shell, "read-again")
+    panel = open_panel(ui_page)
+    aside = edit_panel(panel, "read-again")
+    moved = root(ui_shell, "read-again-away")
+    aside.get_by_label("Folder", exact=True).fill(moved)
+    aside.get_by_role("button", name="Save").click()
+    close_after_missing_root_note(panel, aside, moved)
+    item = row(panel, "read-again")
+    expect(root_row(item)).to_contain_text(f"{tilde(ui_shell, moved)} doesn't exist")
+    edit = item.locator('[data-part="foot"] [data-action="edit"]')
+    edit.evaluate("button => { button.heldAcross = true; }")
+
+    # The list is read and drawn again: the row and its `Edit` are the same elements, so a
+    # press on them still reaches the page.
+    with ui_page.expect_response(lambda answer: answer.url.endswith("/m/projects/api/projects")):
+        changed(ui_page)
+    panel.evaluate("page => page.updateComplete")
+    assert edit.evaluate("button => button.heldAcross === true")
+    expect(item).to_have_attribute("open", "")
+    aside = edit_panel(panel, "read-again")
+    expect(aside.get_by_label("Folder", exact=True)).to_have_value(tilde(ui_shell, moved))
 
 
 def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(

@@ -234,9 +234,13 @@ var wt=globalThis,kt=wt.ShadowRoot&&(wt.ShadyCSS===void 0||wt.ShadyCSS.nativeSha
   .folders-table { --moxi-row-columns: minmax(0, 1.8fr) minmax(0, 1.6fr) minmax(0, 1.2fr) 64px; }
   .folders-table .c-active { font-variant-numeric: tabular-nums; }
 
+  /* At 720 px and under the label row isn't drawn, so the first card takes the frame's top
+     corners from it: an open card's background then stays inside the rounded border. */
   @media (max-width: 720px) {
     .projects-table .c-act, .folders-table .c-act { justify-content: flex-start; padding-top: 6px; }
     .projects-table [slot="cell"]:empty, .folders-table [slot="cell"]:empty { display: none; }
+    .moxi-box > .moxi-table > .moxi-labels:first-child + * {
+      border-radius: var(--moxi-radius-lg) var(--moxi-radius-lg) 0 0; }
   }
 
   /* Earlier fold bar and More folders bar inside their boxes. */

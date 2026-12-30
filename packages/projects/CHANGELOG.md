@@ -16,6 +16,8 @@
 - Home's Add project form has `Lead agent` right under the name, filled with the
   project's name and `-lead` until you type in it; cleared, it stays empty. The prefilled
   lead's questions show before anything is sent, as a typed lead's do.
+- On a page 720 px wide or less, the Projects list's first card takes the frame's
+  rounded top corners, so an open first card no longer paints over the frame's top edge.
 - A project can keep the packages its agents aren't told about: the setting
   `packages.left_out_by_project`, a table from a project's key to package names, empty as shipped.
   Only the operator changes it: an agent's `moxi config set` of it becomes a request
