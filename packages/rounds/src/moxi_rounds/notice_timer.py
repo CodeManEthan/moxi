@@ -45,7 +45,9 @@ not installed gives no jobs; one that can't be read leaves the pass telling noth
 **The pass's steps and its record.** A pass runs its steps in order, each guarded: the
 install steps, the lander notices, the stall notices comms holds, the driver (its
 self-start and its sweep, `driving.notices_pass`), the small fixes, the look for a lander
-that is gone, and the stall reading. A fault in one fails the pass at that step in the
+that is gone, usage's one pass over the builds landed before it (`build_usage.first_pass`,
+which reads nothing once it is done; only while `notices.tell_stalls` is true, since with
+it false the pass reads no round), and the stall reading. A fault in one fails the pass at that step in the
 timer's record (`pass_record`, the loop `pass_record.NOTICES_LOOP`); the later steps
 still run and the stalls are told. The third failed pass in a row is told once, to
 comms' queue owner, or with none set to the lead of each round in the driver's due set,
@@ -77,7 +79,7 @@ from dataclasses import dataclass, field
 
 from moxi import times
 
-from . import (builds, cut_notices, driving, ending, flows, folders, gitreads, landed, leads, log,
+from . import (build_usage, builds, cut_notices, driving, ending, flows, folders, gitreads, landed, leads, log,
                needs, next_step, notices, on_hold, open_builds, pass_record, places,
                queue_file, queue_read, showing, small_fixes, stages, starting, steps,
                switches, telling, versions, write)
@@ -1518,6 +1520,7 @@ LANDER_NOTICES_STEP = "lander notices"
 DRIVER_STEP = "driver"
 SMALL_FIXES_STEP = "small fixes"
 LOOK_STEP = "lander look"
+USAGE_PASS_STEP = "usage pass"
 STALLS_STEP = "stalls"
 PASS_STEP = "pass"
 #: The passes in a row that find builds waiting in a repo's queue, the queue not paused
@@ -1771,6 +1774,8 @@ def _steps(done: _Steps, *, settings, env, api, interface: int, now: float) -> l
                                                           comms=api))
     if fault:
         done.mark(LOOK_STEP, fault)
+    if stalls_on:
+        done.run(USAGE_PASS_STEP, lambda: build_usage.first_pass(settings=settings))
     if not stalls_on or loaded is None:
         return written
     told = done.run(STALLS_STEP, lambda: _tell_free(
