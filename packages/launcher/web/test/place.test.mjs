@@ -203,6 +203,16 @@ test("each other group cuts after three rows, keeps the row in force past the cu
   assert.equal(kept.rows[3].current, true);
 });
 
+test("each group's more row names one item in the singular and several in the plural", () => {
+  assert.deepEqual(GROUPS.map((group) => [moreWords(group, 1), moreWords(group, 3)]), [
+    ["1 more agent", "3 more agents"],
+    ["1 more project", "3 more projects"],
+    ["1 more topic", "3 more topics"],
+    ["1 more inbox folder", "3 more inbox folders"],
+    ["1 more folder", "3 more folders"],
+  ]);
+});
+
 test("a search reads every group at once and shows every match, with no cut", () => {
   const f = one({ agents: answer([agent("atlas-helper"), agent("planner")]) });
   const views = groups(f, "ATL");

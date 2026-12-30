@@ -1,7 +1,6 @@
 // <moxi-launcher-prompt>: the launcher's piece for Home's main spot: a box to say what the
-// agent should do, the line above it that says where the session starts, the title that
-// says what the session will be called, the chip in it that says which harness and model
-// run it, the two beside that say what the agent may do, and the button that starts it.
+// agent should do, the title of the session, the harness and model chip, the place menu,
+// the chips that say what the agent may do, and the button that starts it.
 //
 // Home places it in its spot and expects no report from it: a main piece is shown as it
 // is. The caret is in the box as soon as the piece is drawn.
@@ -39,10 +38,10 @@
 //
 // While it is connected the piece listens on `document` for the event projects' add form
 // sends once an add succeeds (`PROJECT_ADDED_EVENT`). It reads `/api/places` again, puts
-// the new project on the line and takes off a project preset, as a pick does, and a seat
+// the new project on the place button and takes off a project preset, as a pick does, and a seat
 // too. The project's lead fills the comms name as a filled value, before the name
 // `/api/last` gives for a key that was a project before (`leadFirst`), and over a name set
-// by hand or given by the page's address, which was for what the line held; with no lead
+// by hand or given by the page's address, which was for the previous place; with no lead
 // such a name stays. The box's text, the caret and every other row set by hand stay. A box
 // open on a session to resume or on an earlier launch stays as it is, and so does one
 // where projects is not there; an event whose detail can't be read is passed over.

@@ -376,18 +376,22 @@ def test_the_tools_chip_leaves_a_narrow_box_first_and_nothing_leaves_a_narrow_wi
 @pytest.mark.timeout(600, method="thread")
 def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
     shots: list[str] = []
+    done = shell.moxi("projects", "set", "proj-a", "--lead", "planner")
+    assert done.returncode == 0, done.stdout + done.stderr
 
     def shoot(page, state: str, width: int, scheme: str) -> None:
-        page.wait_for_timeout(150)
         shot = tmp_path / f"box-{state}-{width}-{scheme}.png"
-        page.screenshot(path=str(shot))
+        page.screenshot(path=str(shot), animations="disabled")
         shots.append(str(shot))
 
-    folded = 0
     for scheme in ("light", "dark"):
         for width in (390, 1280, 1440, 1920):
             page = ui_contexts(shell, viewport={"width": width, "height": 900}, color_scheme=scheme).pages[0]
             piece = kit.open_home(page)
+            place = piece.get_by_role("button", name=re.compile(r"^Where it works:"))
+            place.click()
+            piece.get_by_role("option", name=re.compile(r"^proj-a\b")).click()
+            expect(place).to_have_accessible_name("Where it works: Project proj-a, agent planner")
             expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: \S"))
             shoot(page, "closed", width, scheme)
             title(piece).click()
@@ -398,14 +402,15 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             expect(piece.locator('[data-menu="perm"]')).to_be_visible()
             shoot(page, "perm", width, scheme)
             page.keyboard.press("Escape")
-            # The place's button shares the row: where it is full the Tools chip is in Options.
-            if tools_chip(piece).is_visible():
+            # The named project shares the row with Tools. At 1280 px the chip moves into Options.
+            if width == 1280:
+                expect(tools_chip(piece)).to_have_count(0)
+            else:
+                expect(tools_chip(piece)).to_be_visible()
                 tools_chip(piece).click()
                 expect(piece.locator('[data-menu="tools"]')).to_be_visible()
                 shoot(page, "tools", width, scheme)
                 page.keyboard.press("Escape")
-            else:
-                folded += 1
             perm_chip(piece).click()
             menu = piece.locator('[data-menu="perm"]')
             menu.locator('[data-list="permission_mode"] .row[data-value="bypassPermissions"]').click()
@@ -416,4 +421,4 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             if scheme == "light" and width == 1280:
                 ui_render(page, module="ui", route="box/project/proj-a")
             page.close()
-    assert len(shots) == 40 - folded
+    assert len(shots) == 38

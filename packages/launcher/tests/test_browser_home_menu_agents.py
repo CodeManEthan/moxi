@@ -82,17 +82,40 @@ def add_project(shell, key: str) -> Path:
 
 
 @pytest.fixture(scope="module")
-def shell(ui_shells, tmp_path_factory, on_path):
-    fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
-    fake.script(placed=2, slots=kit.free(2))
-    shell = ui_shells(**fake.options())
-    inside = add_project(shell, "proj-a")
-    add_project(shell, "proj-b")
-    # One launch before, so Home opens on a place and its button is on.
-    kit.place(shell, "menu-place", cwd=str(inside), project_key="proj-a", at="2098-01-01T09:00:00.000000Z")
-    file = presets.path(env=shell.env)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS)
+def make_shell(ui_shells, tmp_path_factory, on_path):
+    def start():
+        fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
+        fake.script(placed=2, slots=kit.free(2))
+        shell = ui_shells(**fake.options())
+        inside = add_project(shell, "proj-a")
+        add_project(shell, "proj-b")
+        # One launch before, so Home opens on a place and its button is on.
+        kit.place(shell, "menu-place", cwd=str(inside), project_key="proj-a", at="2098-01-01T09:00:00.000000Z")
+        file = presets.path(env=shell.env)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(PRESETS)
+        return shell
+
+    return start
+
+
+@pytest.fixture(scope="module")
+def shell(make_shell):
+    return make_shell()
+
+
+@pytest.fixture(scope="module")
+def logged_shell(make_shell):
+    shell = make_shell()
+    place_dir = Path(shell.env["HOME"]) / "work" / "proj-a"
+    launch = {"by": kit.actor(shell), "cwd": str(place_dir), "project_key": "proj-a"}
+    for request, model in (("archivist-first", "opus"), ("archivist-latest", "sonnet")):
+        kit.seed(shell, request, identity="archivist", **launch,
+                 values={"model": model, "identity": "archivist",
+                         "sources": {"cwd": "typed", "model": "typed", "identity": "typed"}})
+    kit.seed(shell, "archivist-resumed", identity="archivist", resume_of="archivist-latest", **launch,
+             values={"sources": {"cwd": "typed"}})
+    kit.seed(shell, "visitor-old-launch", identity="visitor", **launch)
     return shell
 
 
@@ -170,3 +193,31 @@ def test_an_agent_picked_takes_another_agents_preset_off_and_a_place_keeps_a_sea
     body = previewed(page, piece)
     assert body["project_preset"] == "crew-b" and "seat" not in body, body
     assert body["values"]["identity"] == "crew", body
+
+
+def test_a_logged_agent_opens_the_newest_launch_it_can_run_again_without_posting(logged_shell, ui_contexts):
+    page = ui_contexts(logged_shell).pages[0]
+    piece = kit.open_home(page)
+    menu = open_where(piece)
+    posted: list[str] = []
+    page.on("request", lambda request: posted.append(request.url) if request.method == "POST" else None)
+    menu.get_by_role("option", name=re.compile(r"^archivist\b")).click()
+    expect(page).to_have_url(re.compile(r"/m/ui/box/again/archivist-latest$"))
+    expect(piece.locator("[data-again] [data-runs]")).to_have_text("claude · sonnet")
+    expect(piece.get_by_role("button", name=re.compile(r"^Run again"))).to_be_enabled()
+    assert posted == []
+
+
+def test_a_logged_agent_with_no_preset_takes_the_previous_seat_off(logged_shell, ui_contexts):
+    page = ui_contexts(logged_shell).pages[0]
+    piece = kit.open_home(page)
+    open_where(piece).locator('.prow[data-place="agent:planner:seat:planner"]').click()
+    seat = piece.locator('[data-item="seat-preset"] button.pre')
+    expect(seat).to_contain_text("planner")
+    open_where(piece).get_by_role("option", name=re.compile(r"^visitor\b")).click()
+    expect(seat).to_contain_text("none")
+    face = piece.get_by_role("button", name=re.compile(r"^Where it works:"))
+    expect(face).to_have_accessible_name("Where it works: Project proj-a, agent visitor")
+    body = previewed(page, piece)
+    assert "seat" not in body and "project_preset" not in body, body
+    assert body["values"]["identity"] == "visitor", body

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Home's place menu uses singular labels such as `1 more project` when one row remains.
 - Where a launch from Home's box works is a button in the box, after the harness and
   model chip, naming the place and the agent on it, as `planner in kestrel`. Its menu is
   one list under headings in place of the four tabs: Agents, Projects, Topics, Inbox and

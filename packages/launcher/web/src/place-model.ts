@@ -37,7 +37,7 @@ export type Tab = "oneoff" | "project" | "topic" | "agent";
 /** The menu's title on a narrow page, where it fills the screen. */
 export const MENU_TITLE = "Where this launch goes";
 
-/** The line a tab with no row draws, where one is drawn: how to add one. */
+/** How to add a row to an empty group. */
 export const EMPTY_WORDS: Readonly<Partial<Record<Tab, string>>> = {
   topic: "No topics yet. moxi projects add KEY --kind topic --create makes one.",
   agent: "No agent homes yet. moxi projects add KEY --kind agent adds one.",
@@ -54,9 +54,7 @@ function unreadPart(unread: string, start: string): string {
   return unread.split("; ").find((part) => part.startsWith(start)) ?? "";
 }
 
-/** The line an empty tab draws with no search, or undefined: none while the tab has rows or a
- * search is typed, and none on a tab of projects rows while those could not be read, where
- * the read failure is the whole story. */
+/** The empty-group hint when there are no rows, no search and no failed read for the group. */
 export function emptyLine(tab: Tab, rows: number, query: string, unread: string): string | undefined {
   if (rows > 0 || query.trim() !== "") return undefined;
   if (tab !== "oneoff" && unread.startsWith(PROJECTS_UNREAD)) return undefined;
@@ -104,8 +102,8 @@ function tabOf(kind: string): Tab {
   return kind === "agent" ? "agent" : kind === "topic" ? "topic" : "project";
 }
 
-/** The tabs drawn: One-offs always; Projects and Agents with projects; Topics with projects
- * while notes is there (its answer lists the inbox) or a row of kind `topic` is listed. */
+/** Place kinds available from the read: one-offs always, projects and agent homes with
+ * projects, and topics when projects is present and notes or a listed topic is available. */
 export function tabsShown(listed: readonly Listed[] | null, inbox: readonly InboxOne[] | null): Tab[] {
   if (listed === null) return ["oneoff"];
   const topics = inbox !== null || listed.some((row) => row.kind === "topic");
@@ -128,7 +126,7 @@ function launchedAt(places: readonly Place[], projects: boolean, home: string): 
   return at;
 }
 
-/** Every row of every tab, before a search: each tab's rows in its order. */
+/** Place rows before a search, in display order within each kind. */
 export function menuRows(facts: MenuFacts, pick: Pick, times: Times, now: TimeAt): MenuRow[] {
   const { home } = facts;
   const projects = facts.listed !== null;
@@ -203,7 +201,7 @@ export function placeLine(pick: Pick, listed: readonly Listed[] | null, running:
   return holder === null ? null : { word: kindWord("agent"), name: pick.key, said: runningWords(holder), holder };
 }
 
-/** The row a typed folder path offers on One-offs, or null when `query` is not a path. */
+/** The row offered in Neither for a typed folder path, or null when `query` is not a path. */
 export function typedRow(query: string, pick: Pick, home: string): MenuRow | null {
   const path = typedFolder(query);
   if (path === null) return null;
@@ -282,10 +280,10 @@ export const FOLDER_MISSING = "folder missing";
 export const OWN_FOLDER = "own folder";
 export const NEEDS_FIX = "needs a fix";
 
-/** What a group's `more` row says: `10 more agents`, `6 more projects`. */
+/** What a group's `more` row says: `1 more agent`, `6 more projects`. */
 export function moreWords(group: Group, count: number): string {
-  const noun = { agent: "agents", project: "projects", topic: "topics", inbox: "inbox folders", neither: "folders" }[group];
-  return `${count} more ${noun}`;
+  const noun = { agent: "agent", project: "project", topic: "topic", inbox: "inbox folder", neither: "folder" }[group];
+  return `${count} more ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** The line a search with no match at all draws. */
@@ -356,12 +354,9 @@ export interface OneRow {
   hay: string;
 }
 
-/** The groups the one menu draws: Agents with an answer that lists one, an agent folder, or
- * a read that failed in whole or in part, to say so; Projects with projects; Topics as the
- * Topics tab was; Inbox while notes is there and it has a row or its read failed; Neither
- * always. A group that
- * can't be filled, as Projects and Topics without projects, or Topics and Inbox without
- * notes, is left out. */
+/** The menu shows Agents when there are names, agent folders or an agent read failure.
+ * Projects shows when projects is installed. Topics also needs notes or a listed topic.
+ * Inbox shows with notes when there is a row or an inbox read failure. Neither always shows. */
 export function groupsShown(facts: OneFacts): Group[] {
   const listed = facts.listed;
   const out: Group[] = [];
@@ -435,11 +430,10 @@ function placeRow(row: MenuRow, group: Group): OneRow {
            holder: row.holder, open: null, openAt: null, hay: row.hay };
 }
 
-/** Every row of the one menu, before a search, each group's in its order: Agents in
- * `ordered`'s order, each agent folder reached through the agent whose `project_key` it is
- * (a row of its own under the name, after its presets' rows, where a preset starts the
- * name) and one no agent holds after them; then Projects, Topics and Inbox as the tabs had them;
- * then Neither: Scratch and the folders launched in that are no project's. */
+/** Every row before a search. Agents follows `ordered`, with each agent's own folder
+ * under its name after any preset rows, and unclaimed agent folders after the named agents.
+ * Projects and Topics keep their place order. Inbox lists New inbox folder and the kept
+ * inbox folders. Neither lists Scratch and the folders launched in outside projects. */
 export function oneRows(facts: OneFacts, pick: Pick, times: Times, now: TimeAt): OneRow[] {
   const rows = menuRows(facts, pick, times, now);
   const folders = new Map((facts.listed ?? []).filter((row) => row.kind === "agent").map((row) => [row.key, row]));

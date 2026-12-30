@@ -5236,6 +5236,8 @@ back at once.
 agent should do and press the button. A button in the box, after the harness and model
 chip, says where the session works, with the agent on it beside, as `planner in kestrel`:
 a project, a folder, `inbox/<slug>`, or `Scratch`, a throwaway folder the launcher makes.
+The launch starts under the name beside the place, including when the last launch or the
+project's lead filled it in.
 A long folder is written with its dim middle shortened; the whole path is the button's
 title, and a screen reader hears `Where it works: Project kestrel, agent planner`. It opens
 on the place you last launched in (after a launch in `Scratch`, which is not kept as a
