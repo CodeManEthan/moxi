@@ -42,8 +42,8 @@ child that awaits a reply, held within the harness's `stop_ceiling_s` (the Claud
 code, unless the user set `listen.wait_ms`; else `listen_wait_ms`. Every later `ready`, a
 late one and every other event keep their own bounds, and a late one leaves the first
 bound for the next. The runner waits that plus its margin for that ready's context; a
-runner that finds no `first_ready_wait_ms` waits `listen_wait_ms`. The runner itself waits
-for this first line up to 12 s on Windows and 2 s elsewhere.
+runner that finds no `first_ready_wait_ms` waits `listen_wait_ms`. The runner waits up to
+12 s for the endpoint's first line on every system.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
