@@ -1,141 +1,149 @@
-# b1-build: launchd-install-again, stage B1
+## Fix pass (lia-b1-f1)
 
-Written in a cloud session in place of b1-build.md in the round folder. One slice, one package: packages/moxi.
+Written in a cloud session in place of the first builder's text. It goes after the sections already in b1-build.md.
 
-## Slice 1: the whole of scope.md
+Base: `6228e4bdb` on `claude/cloud-build-lia-b1`. That is the lead's `33b7b7b693`, the same files under another hash. Fix commit: `2ab225f66` on `claude/cloud-build-lia-b1-f1`. The report commit comes after it.
 
-Commit: `cd56775b2` on `claude/cloud-build-lia-b1` (base 0ea338773ce6fd3e396a292be76bc690f43bc0fe).
+**Merge:** none. Main was not fetched or merged. The brief's lead note says this pass takes no merge.
 
-The commit message has no blank line after its subject, so git reads its first paragraph as part of the subject. It was pushed before I saw this, and a pushed commit is not amended. The lead may want to fix the message when the branch lands.
+### Findings
 
-### What changed
-
-- `units/_load_again.py`: new `gone(listed)`, the one wait. It reads the domain every `POLL_S` until the label is gone, for at most `UNLOADED_WAIT_S` (5 s). The detached restart now uses it too. If the label is still listed at the bound, the restart fails with the label and `moxi install <module> --units-only`, and bootstraps nothing. Before, it bootstrapped anyway.
-- `units/_launchd.py`:
-  - `_unload` is now `_boot_out` plus `_left` (the wait). Every bootout of the backend waits: `_write` for a changed unit, the new `_remove` for a removed unit (also used by uninstall), the `stop` and `disable` acts, and `stop_id`. A bootout of a label that was not loaded does not wait.
-  - At the bound the step fails with "`launchctl bootout gui/<uid>/<label>` failed: <label> was still loaded 5 s after its bootout; launchd may still be ending it". It never reports ok. A changed unit's plist is still written, with the remedy "once the job has ended, `moxi install <module> --units-only` loads it". A removed unit's plist is still deleted. `disable` still sets the override after a bootout that was sent.
-  - `_load`: a bootstrap refused while the label is listed now waits by the same `gone`. If the label goes, the plist is bootstrapped again and that answer counts. If it is still listed at the bound, the job stays loaded and the start is done.
-  - New `loads_kept = True` and `_load_kept`. A `keep` of a unit declared enabled whose label is not in the domain read, and which the domain does not list disabled, is bootstrapped from its plist with the line "<label> was not loaded; loaded it from its current plist". One `print gui/<uid>` serves every unit (`_domain`, which also returns the disabled block).
-- `units/_apply.py`: a `keep` goes to the backend without `restart` only where the backend has `loads_kept` (`_loader`). systemd and Task Scheduler don't have it, so nothing changes for them. `units/_backend.py` documents the optional attribute. It is left out of the runtime-checkable Protocol on purpose, because adding it would break `isinstance` for the other backends.
-- `_settle.py`:
-  - `--units-only` adds to its current line: "…nothing was written, and the 1 that the supervisor had not loaded was loaded".
-  - `--setup-only` runs `_load_current` after SETUP, and also when the module declares no SETUP. It plans the module, applies only the keeps, writes nothing, and a failed load makes the exit 1.
-  - `install.py` docstrings are updated to match.
-- `doctor/_run.py`: a launchd unit that is `inactive` with detail `not loaded` and is not listed disabled now reads `inactive (not loaded)`, with the problem "… is not loaded". Its fix is the words "Load the background jobs for <module> again" plus the command `moxi install <module> --units-only`. Every other `inactive` keeps its log path.
-- README (how a unit is brought back, and the wait on macOS) and CHANGELOG (Unreleased).
-
-### Why no path is left without the wait
-
-The wait sits in the bootout itself (`_left`), not in the start. So every path that boots out and then loads finds the label gone before it moves on, whether the load comes from this process or another:
-
-- a changed unit: bootout, then write, then bootstrap
-- stop, then start
-- disable, then enable
-- a remove or an uninstall followed by an install
-- the restart while a put-back's mark counts (`_load_again`)
-
-A bootout made outside Moxi (by hand, or by an older Moxi) is covered by `_load`'s own wait.
+- **L1 (major), fixed.** After a refused bootstrap with the label still listed, `_load` now reads that label's own state with `launchctl print gui/<uid>/<label>` (new `_state`; parsed by `_label_state`).
+  - The line it reads is the one with a single tab in front. The nested coalition lines say `state = active` even while the job is ending, so they are skipped.
+  - A state that names a signal (`SIG…`) is a job on its way out. The load waits for the label to go (by `_load_again.gone`, at most `UNLOADED_WAIT_S`) and then bootstraps again. That second answer counts.
+  - An unknown word, or no readable state (the print failed, or it has no own `state` line), is waited for the same way.
+  - If the label is still listed at the bound, the start **fails**. It never reads ok.
+  - The failure's words say which case it was:
+    - ending: "<label> was still ending (state = SIGTERMed) 5 s after launchd refused its bootstrap"
+    - unreadable: "… still lists 5 s later, with the state 'x' / no state, which Moxi can't read as loaded or ending"
+    - Both end with "`launchctl print gui/<uid>/<label>` looks again, and once the label has gone, `launchctl bootstrap gui/<uid> <plist>` starts it".
+  - If two own-state lines are present, one that names a signal wins. This is how I read the rule "a state that turns from loaded to ending while it is read counts as ending".
+- **L2 (minor), fixed by the same change.** `LOADED_STATES` = `running`, `not running`, `waiting`, `spawn scheduled`. These are "already loaded" and answer at once, with no wait. So `start`, `enable` and `start_id` on a running daemon, and the settle step's resume (through `start_id`), answer after one bootstrap, one domain read and one label read.
+- **The fence (`units/_fence.py`).** Its launchd `print` verb now takes `gui/<uid>` or `gui/<uid>/<label>`. This file is not on the scope's list, but the fence refused the label read without the change, so the fix needs it. The verb set is unchanged (still `print`), so the pinned set test holds.
+- **Texts.**
+  - `_launchd.py` module and `_load` docstrings, `_load_again.gone` docstring.
+  - README: the macOS line under units.
+  - CHANGELOG: the Unreleased entry, which described the old "waits, then already loaded" behaviour.
 
 ### Tests
 
-Added, all with the stand-in launchd. `FakeLaunchctl` gained `lingers` and `ending`: a label stays listed for N domain reads after a bootout, or forever with -1. Bounds are patched to 0.3 s and the poll to 0.01 s, so there is no fixed sleep and no test waits out the real bound.
+The stand-in launchd (`FakeLaunchctl`) now answers `print gui/UID/LABEL`:
+- `SIGTERMed` while the label is ending, `running` with a pid, otherwise `not running`
+- `states` overrides the state, and None means no state line
+- a label that is not listed is exit 113
 
-In `test_units_launchd.py`:
-- test_a_changed_unit_waits_for_its_old_job_to_go_before_its_bootstrap
-- test_a_start_right_after_a_stop_finds_the_label_gone_and_loads_it[0-4]: five stop/start pairs in each of five cases
-- test_an_uninstall_then_an_install_at_once_loads_the_new_unit
-- test_a_label_that_never_goes_fails_the_change_with_its_plist_written
-- test_a_label_that_never_goes_fails_a_stop_a_disable_and_a_remove
-- test_a_start_during_a_bootout_by_hand_waits_and_loads_the_plist_again
-- test_a_bootstrap_refused_with_exit_5_while_the_label_stays_is_already_loaded
-- test_a_bootstrap_that_fails_after_the_label_went_fails_the_start
-- test_a_current_unit_that_is_not_loaded_is_loaded_again_by_apply
-- test_each_install_loads_a_current_unit_launchd_has_not_loaded[install, units-only, setup-only]
-- test_a_setup_only_whose_load_fails_exits_1
-- test_units_that_must_stay_down_stay_down (enabled = false)
-- test_a_unit_the_person_disabled_or_a_hold_disabled_stays_down
-- test_a_daemon_whose_switch_is_off_stays_down
-- test_a_loaded_keep_daemon_is_left_alone
-- test_a_failed_domain_read_loads_nothing_and_fails_no_keep
+Its text is `LABEL_PRINT`, the crashing probe's whole print with the machine's path, uid, asid and environment taken out. `fake_launchctl.py` (the shared fake of the load-again tests) answers a label print too.
 
-In `test_doctor_run.py`:
-- test_on_launchd_a_unit_written_and_not_loaded_is_fixed_by_the_units_only_install[daemon, timer]
-- test_an_inactive_unit_that_is_not_launchds_unloaded_one_keeps_its_log[3 cases]
+New tests, in `test_units_launchd.py`:
+- test_a_labels_state_is_its_own_line_never_a_nested_one[running, SIGTERMed, spawn scheduled, not running]: the fixture, with its nested `state = active` lines.
+- test_a_print_with_no_state_of_its_own_reads_none_and_a_signal_wins
+- test_a_start_of_a_loaded_job_is_already_loaded_at_once[running, not running, waiting, spawn scheduled]: counts the calls exactly, and `gone` is patched to raise. No clock.
+- test_an_enable_and_a_start_id_of_a_running_daemon_answer_at_once
+- test_a_label_still_ending_at_the_bound_fails_the_start_with_its_words: L1
+- test_a_state_moxi_cant_read_fails_at_the_bound_never_ok[frozen, None]
+- test_a_failed_read_of_the_label_waits_and_loads_one_that_goes
+- test_an_unknown_state_of_a_label_that_goes_is_loaded_again
 
-Changed for the new domain reads after a bootout, or the new row:
-- in `test_units_launchd.py`: test_keep_reads_the_domain_once_and_a_change_is_booted_out_and_bootstrapped (renamed from test_keep_makes_no_call_…), test_a_removed_unit_is_booted_out_and_deleted_loaded_or_not, test_replace_moves_a_foreign_plist_aside_and_boots_its_job_out, test_enabled_false_is_written_and_disabled_and_a_flip_takes_effect_now, test_a_daemon_that_gains_a_socket_is_booted_out_and_loads_idle
-- in `test_units_load_again.py`: test_a_turn_on_told_already_loaded_keeps_the_mark
-- in `test_doctor_run.py`: test_on_launchd_a_label_not_loaded_shows_its_socket_in_the_daemon_row
-- The `mac` fixtures of `test_units_launchd.py` and `test_units_load_again.py` now patch the bound.
+Changed tests:
+- test_a_start_during_a_bootout_by_hand_waits_and_loads_the_plist_again: an ending label that goes in time is bootstrapped again; it now also counts one label read.
+- test_a_bootstrap_refused_with_exit_5_while_the_label_stays_is_already_loaded is replaced by the at-once test above. Under the new rule a label still listed at the bound is no longer "already loaded".
+- `test_units_fence.py`: one build row for `print gui/501/moxi.a.b`, and two refusals (`system/…`, and two arguments).
 
-### Runs (Linux sandbox, 4 cores, -n 2)
+Without the fix, 15 of the new and changed tests fail: all of the above apart from the three that pass at the base too (the failed-read, unknown-gone and refused-second ones). The L1 test is among the 15.
 
-- **Base, whole packages/moxi:** 8102 passed, 12 failed, 205 skipped (279 s). All 12 failures are environmental: `test_install_person.py` (10) and `test_terminal_walk.py` (2), which need a person at a terminal or this sandbox's process tree.
-- **Tip, whole packages/moxi:** 8129 passed, the same 12 failed (same names, compared with diff), 205 skipped (264 s).
-- **The touched test files** (units_launchd, units_load_again, doctor_run, settle, units_put_back_whole, units_acts, units, install): all passed apart from the expected updates, then green.
-- **Five repeats** under -n 2 of the waiting tests (`-k` over the new and changed ones, 55 tests): 55 passed each time (4.7 s, 3.1 s, 13.3 s, 3.3 s, 3.3 s).
-- **Checks:** `ruff check` on the touched files passed; `moxi-dev check --only names packages/moxi` exit 0; `--only lint packages/moxi` passed (import contracts kept, deptry clean); `moxi-dev check --static` exit 0, with tags, refs, names, ruff, release, pronouns, machine, times, reads and starts passing. For `--static` the local `main` ref was pointed at the base and then put back; nothing was pushed.
+`test_units_load_again.py::test_a_turn_on_told_already_loaded_keeps_the_mark` passes unchanged. Its fake now says `running`, so the enable answers at once.
+
+### Runs (cloud sandbox, Linux, 4 cores, -n 2)
+
+| Run | Result | Time |
+|---|---|---|
+| Touched files: units_launchd, units_load_again, units_fence | 244 passed, 8 skipped | 5.3 s |
+| Whole packages/moxi at the tip (detached, so the person-at-a-terminal tests run) | 8146 passed, 12 failed, 205 skipped | 271 s |
+| Five repeats of the waiting tests (`-k` over 33 tests of units_launchd and units_load_again) | 33 passed each time | 2.4 to 2.7 s |
+
+- **The 12 failures at the tip:** `test_install_person.py` (10) and `test_terminal_walk.py` (2), the same as in the first builder's report.
+  - At the base, also detached, those two files gave the same 12 failures with the same names (checked with diff).
+  - In the foreground at the tip, under a claude process, both files pass: 433 passed, 50 skipped.
+  - So they come from this sandbox and are not this fix.
+- `tests/test_contract.py` ran in the whole run.
+- **Checks:**
+  - `ruff check` on the touched files: pass.
+  - `moxi-dev check --only names packages/moxi`: exit 0.
+  - `--only lint packages/moxi`: sync pass, lint pass, exit 0.
+  - `moxi-dev check --static`: exit 0, with tags, refs, names, ruff, release, pronouns, machine, times, reads and starts passing. For this run the local `main` ref was pointed at the round base 0ea338773 and then put back at 1395e2aa1; nothing fetched or pushed.
 - **Browser tests:** packages/moxi has none.
 
-## Decisions the scope left open
+### Citations moved
 
-1. **Where the wait sits: in every bootout, not before every start** (weight: medium; forecloses nothing). A stop now takes as long as launchd needs to end the job, up to 5 s. `_load` waits too, but only after a refused bootstrap with the label listed.
-2. **The cost of a start on a job that is already loaded and stays** (weight: low to medium). The refused bootstrap is told apart from a job on its way out only by waiting, so `start`/`enable`/`start_id` on a running daemon now take up to `UNLOADED_WAIT_S` (5 s) before they answer ok. The same applies when the settle step's resume (after a home move) starts a unit the unit step has just loaded. A reader of `launchctl print gui/<uid>/<label>` that says the job is ending would remove this cost. That needs a live Mac to learn its text, and is not built.
-3. **Which layer asks launchd: the launchd backend's `apply`, behind an optional `loads_kept`** (weight: medium; forecloses nothing). The plan still compares the file alone. So `doctor`'s shown plan reads `keep`, while its status row says `inactive (not loaded)` with the command. Nothing that only shows a plan loads anything.
-4. **`--setup-only` loads too** (weight: medium). The note asks for it. It now runs a plan and applies only the keeps after SETUP. It writes no unit, and a failed load makes the exit 1. It also runs for a module that declares no SETUP.
-5. **What stays down:**
-   - declared `enabled = false` (never loaded)
-   - a switch off (planned `skip` or `remove`, never a keep)
-   - anything the domain lists disabled (a person's `moxi services disable`, a hold)
-   - a loaded `upgrade = "keep"` daemon, which is left alone
-   - a kept timer that is not loaded is loaded, like a daemon (its gate still reads its switch)
-6. **A unit stopped with Moxi's own `stop`** is a bootout with no record. The code can't tell it from a bootout by hand, so the next install, `--units-only` or `--setup-only` loads it again. No new record was built.
-7. **A failed domain read** loads nothing and fails no keep (a restart served by the same read still says the failure). This keeps an all-current `--units-only` from failing when the read fails.
-8. **At the bound, the plan's outcome stands:** a changed unit's plist is written and a removed unit's plist is deleted, and the step fails. The next `--units-only` then loads the written plist.
-9. **Linux and Windows, from the code, unchanged.** On systemd and Task Scheduler, a `keep` reaches the backend only with `restart=True`, so a current unit that is stopped (systemd) or not running (a registered task) is left as it is by the next install. A systemd unit stays enabled and starts at the next login; a registered task starts at its trigger. A task whose XML is current but which is not registered is not re-registered. Point 2's change is in the launchd backend, so it was not built for them.
+None.
 
-## Deploy steps for the lead
+### Decisions
 
-None: no config, preset or migration.
+1. **The fence's `print` takes one label as well as the domain.** I chose this over a new verb, so the pinned launchd verb set is unchanged. The command is read-only.
+2. **Which command the failure's words give for starting it.** They name `launchctl bootstrap gui/<uid> <plist>`. `_load` knows only the label and the plist, and that command is exact for every caller (start, enable, start_id, an install's load).
+3. **A domain read that fails during the wait** still returns the refused bootstrap, which is a failure. That is unchanged from B1.
+
+### Commit-step notes (no skill here)
+
+- Without the commit skill, I followed CONTRIBUTING.md's ways and the repo's log style: a short subject, a plain body, `[skip ci]` last.
+- There is no `moxi repo rules` and no Commit-Check trailer.
+- No new public name: `LOADED_STATES` and `_label_state` live in the private `_launchd` module.
 
 ## The cloud session
 
 **The notes copy**
-- It was at /home/user/moxi-notes, beside the checkout: 760M, 36,634 files (without .git). Its clone time can't be told from here.
-- Files read, all in notes/designs/launchd-install-again: cloud-prompt-b1.md, brief-b1-build-1.md, base-b1-1.md, note-b1.md, scope.md (read whole, through the base brief, which holds it whole), lead-notes.md, round-note.md, slices-b1.txt, and the head of queue-lia-b1-vb1.md (the checker's brief; only enough to see it was not mine).
-- Files I was sent to that were missing: none. There are no earlier stage reports, which is right for a one-stage round. The live-proof log the scope cites (live-d131-door-service.md of the tracker round) was not needed.
+- It was at /home/user/moxi-notes, beside the checkout: 762M, 36,765 files (counted with find, `.git` included). Its clone time can't be told from here.
+- Files read, all in notes/designs/launchd-install-again:
+  - cloud-prompt-lia-b1-f1-fix.md
+  - cloud-brief-lia-b1-f1-fix.md
+  - verify-b1-lia-b1-vb1.md
+  - b1-build.md
+  - launchd-state-probe.txt
+  - launchd-crash-probe.txt
+- Not read: the probe scripts (.sh); their output files were enough.
+- Files I was sent to that were missing: none. The comms messages and logs on the lead's computer that the brief cites were not needed; I went on from the brief's text.
 
 **What this session could not do that a builder on the lead's computer does**
-- The rounds commands (claim, next, check, merge-target, finish, switch).
-- The live macOS proof on mac-1, and any Windows run on mini-2.
+- The rounds commands (claim, next, check, merge-target, finish, switch). No switch was added.
+- The test machines: mini-2 (Windows), mac-1 and mac1-vm (macOS), mini-1. There was also no vm-suite.sh or vm-static.sh: the suite and the static check ran here.
 - The commit step's `moxi repo rules` and its Commit-Check trailer.
-- The skills (commit, module-shaping). Without the module-shaping skill, I added no public surface beyond the optional backend attribute `loads_kept` and `_load_again.gone`; both are private modules' names.
-- Firefox and WebKit runs, and a render set (no page changed).
+- The skills: commit, and the rounds skills.
+- The live proof on a Mac.
 
 **Installs and workarounds**
-- uv native-tls, a `checker` user, uv and the CA bundle copied: about 1 minute.
-- tini from apt: about 30 s, in the background.
-- `moxi-dev check --static` can't take `--base`, so the local `main` ref was pointed at the base for that run and then restored: about 1 minute.
-- The Playwright symlink was not needed: there are no browser tests in moxi.
+- uv `native-tls`, a `checker` user, uv and the CA bundle copied, the checkout chowned: under 1 minute.
+- tini from apt: about 20 s.
+- `moxi-dev check --static` reads the local `main`, which has moved past the round base. I pointed it at the base for the one run and then put it back: no extra time.
+- No Playwright symlink: the moxi package has no browser tests.
 
 **Times (UTC)**
-- First command 09:36:40. Last push: see the report commit (about 10:05).
-- Test and check runs took about 15 of the session's roughly 29 minutes: base 4.7 min, tip 4.4 min, the targeted runs about 2 min, static 3 min.
+- First command 10:24:43. Fix pushed 10:41:49. The report push follows at about 10:43.
+- Test and check runs took about 11 of the roughly 18 minutes:
 
-**Tokens** (at 10:02:48 UTC, from /root/.claude/projects/-home-user/<session>.jsonl, each message id counted once)
-- input_tokens 186
-- cache_read_input_tokens 15,078,807
-- cache_creation_input_tokens 194,759
-- output_tokens 59,616
-- 98 requests
+| Run | Time |
+|---|---|
+| Whole suite | 4.5 min (while lint and names ran beside it) |
+| Base run of the two red files | 1.4 min |
+| Static check | 3.1 min |
+| Targeted runs and repeats | about 1 min |
+
+**Tokens** (at 10:41:54 UTC, from /root/.claude/projects/-home-user/<session>.jsonl, each message id counted once)
+
+| Figure | Count |
+|---|---|
+| input_tokens | 100 |
+| cache_read_input_tokens | 5,231,036 |
+| cache_creation_input_tokens | 100,746 |
+| output_tokens | 24,746 |
+| requests | 53 |
 
 ## Hand-in
 
 state: done
 left: none
-owed: the live proof on a Mac (macOS) before the build lands, with a throwaway home: `export HOME=$(mktemp -d) MOXI_HOME=$HOME/moxi MOXI_ANCHOR_HOME=$HOME/anchor; moxi install comms` → change PATH (for example `export PATH=$HOME/bin:$PATH; moxi terminal record` from your terminal) → `moxi install comms` (the daemon is booted out, waited for, bootstrapped, and answers: `moxi doctor comms`) → `launchctl bootout gui/$(id -u)/<comms daemon label>` → `moxi install comms --units-only` (says it was loaded; the daemon answers) → five times `moxi services stop comms/<daemon> && moxi services start comms/<daemon>`, each followed by `launchctl print gui/$(id -u) | grep <label>` and the daemon answering; then `moxi uninstall comms && moxi install comms`.
+owed: a Windows run of the touched files on mini-2: `uv run --locked python -m pytest packages/moxi/tests/test_units_launchd.py packages/moxi/tests/test_units_load_again.py packages/moxi/tests/test_units_fence.py -n 2`
+owed: a macOS run of the same files on mac-1 (or mac1-vm): `uv run --locked python -m pytest packages/moxi/tests/test_units_launchd.py packages/moxi/tests/test_units_load_again.py packages/moxi/tests/test_units_fence.py -n 2`
 owed: the real-launchctl rows on a Mac: `MOXI_TEST_REAL_SUPERVISOR=1 uv run --locked python -m pytest packages/moxi/tests/test_units_launchd.py -k proof`
-owed: a Windows run of the touched files on mini-2: `uv run --locked python -m pytest packages/moxi/tests/test_units_launchd.py packages/moxi/tests/test_units_load_again.py packages/moxi/tests/test_doctor_run.py packages/moxi/tests/test_settle.py -n 2`
 owed: the scoped cloud check by the queue: `moxi rounds check moxi/launchd-install-again B1 --wait`
 
-The slice is built in cd56775b2 and its tests are green apart from the 12 environmental tests that were already red at the base. The brief says the builder finishes; per its repo lines, I hand in instead and the lead queues the finish.
+L1 and L2 are fixed in `2ab225f66` by the lead's one rule: a refused bootstrap reads the label's own state. Its tests are green. The 12 reds come from the sandbox and are red at the base as well. The live four-part proof on a Mac is a job behind this pass, as the lead note says, so it is not listed here. Per the repo's lines, I hand in rather than finish; the lead queues the finish.
