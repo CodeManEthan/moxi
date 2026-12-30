@@ -90,11 +90,16 @@ def test_on_and_well_every_row_is_ok():
     assert got["grants"].detail == "2 grants"
 
 
-RESTART = "restart the connector's server, which cuts the calls chat apps have in hand"
+DISABLE_ENABLE = ("Without services, run moxi connector disable, then moxi connector enable. "
+                  "Disabling revokes every grant")
+RESTART = ("restart the connector's server with moxi services restart connector/server "
+           "if services is installed. Restarting cuts the calls chat apps have in hand. "
+           + DISABLE_ENABLE)
 SILENCES = {
     "cold": ("Nothing listens on the connector's control socket, so its door may have stopped",
-             "Install the connector again, which starts its door if it has stopped",
-             line("moxi", "install", "connector")),
+             "If the server has stopped, start the connector's server with "
+             "moxi services start connector/server if services is installed. "
+             + DISABLE_ENABLE, None),
     "late": ("The connector's control socket gave no answer in time, so its door may be "
              "stuck or busy",
              f"Check again in a moment. If it still gives no answer, {RESTART}",
@@ -279,9 +284,8 @@ REFUSED = {"module": "odd", "state": "refused", "tools": [],
     ([FAILED], {}, (
         "The tools the notes module gives the connector could not start, so they are not "
         "served",
-        "See the notes module's own checks, which may say why. Once it is mended, restart the "
-        "connector's server, which cuts the calls chat apps have in hand, so it starts "
-        "them again",
+        "See the notes module's own checks, which may say why. To load its tools once "
+        f"the module is fixed, {RESTART}",
         line("moxi", "doctor", "notes"))),
     ([REFUSED], {}, (
         "The tools offered to the connector as odd were refused, so they are not served",
@@ -325,8 +329,8 @@ def test_a_provider_row_names_its_module_and_the_connector_s_own_rows_say_theirs
         "Read the detail, which is that module's own words", None)
     assert said(got["startup"]) == (
         "The connector's startup tool is withheld, so chat apps get no startup sections",
-        "Take startup off tools.withheld in the connector's settings if chat apps should "
-        f"have it, then {RESTART}, since the door reads that list when it starts", None)
+        "The server reads tools.withheld when it starts. If chat apps should have startup, "
+        f"take it off that list in the connector's settings, then {RESTART}", None)
 
 
 LATE = ("serves the sections work (launcher); the work section's read from launcher has "
@@ -346,12 +350,12 @@ def test_the_startup_row_says_why_it_is_not_served_or_late():
         None)
     assert startup(LATE) == (
         "A startup section's read has run past a minute, so that section shows late",
-        f"Wait for the read to end. If it does not, {RESTART}, which ends the read too",
+        f"Wait for the read to end. To cut it short, {RESTART}",
         None)
     two = LATE + "; the mail section's read from comms has run 61 s, so it shows late"
     assert startup(two) == (
         "Startup sections' reads have run past a minute, so those sections show late",
-        f"Wait for the reads to end. If they do not, {RESTART}, which ends the reads too",
+        f"Wait for the reads to end. To cut them short, {RESTART}",
         None)
 
 

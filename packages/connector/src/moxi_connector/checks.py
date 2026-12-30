@@ -19,18 +19,23 @@ CONTROL = "control"
 ASK_WAIT = 2.0
 #: The control socket's protocol versions this side speaks.
 VERSIONS = (1, 1)
-#: The fix of a daemon that doesn't answer, as `moxi connector check` prints it.
+#: The fix printed by `moxi connector check` when the daemon doesn't answer, and by
+#: `moxi connector code` and `moxi connector key` when they can't reach it to mint a grant.
 RESTART = "moxi install connector"
-#: The words of a restart of the door's server, which no command here gives alone: it
-#: cuts the calls in hand.
-RESTART_WORDS = "restart the connector's server, which cuts the calls chat apps have in hand"
+#: The connector's own way to start or restart the server without services.
+_DISABLE_ENABLE = ("Without services, run moxi connector disable, then moxi connector enable. "
+                   "Disabling revokes every grant")
+RESTART_WORDS = ("restart the connector's server with moxi services restart connector/server "
+                 "if services is installed. Restarting cuts the calls chat apps have in hand. "
+                 + _DISABLE_ENABLE)
+START_WORDS = ("start the connector's server with moxi services start connector/server "
+               "if services is installed. " + _DISABLE_ENABLE)
 #: Each kind of silence of the control socket (`silence`): its sentence, its remedy's
 #: words and the command they name, as `(problem, words, command)`.
 SILENCES = {
     "cold": ("Nothing listens on the connector's control socket, so its door may have "
              "stopped",
-             "Install the connector again, which starts its door if it has stopped",
-             ("moxi", "install", MODULE)),
+             f"If the server has stopped, {START_WORDS}", None),
     "late": ("The connector's control socket gave no answer in time, so its door may be "
              "stuck or busy",
              "Check again in a moment. If it still gives no answer, " + RESTART_WORDS,
@@ -91,4 +96,4 @@ def health():
 
 
 __all__ = ["ASK_WAIT", "CONTROL", "MODULE", "RESTART", "RESTART_WORDS", "SILENCES",
-           "VERSIONS", "ask", "health", "silence"]
+           "START_WORDS", "VERSIONS", "ask", "health", "silence"]

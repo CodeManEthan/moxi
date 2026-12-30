@@ -45,7 +45,7 @@ from importlib import metadata
 from moxi import aio, doctor
 from moxi import exit as codes
 
-from . import calllog, facilitate, grants, instructions, listen
+from . import calllog, checks, facilitate, grants, instructions, listen
 from .callbacks import Callbacks
 from .codes import mint_key_method, mint_method
 from .control import Control, Method
@@ -61,11 +61,14 @@ log = logging.getLogger("moxi.connector")
 MODULE = "connector"
 #: The doctor record a run leaves when it can't listen.
 LISTEN_RECORD = "listen"
-#: The record's words for each reason `listen.take` gives (`Taken.why`), as `(problem,
-#: words, command)`. A free port is the person's to choose, so a fix that sets one is
-#: words alone.
+_APPLY_PORT = ("run moxi install connector to apply the new port to the server. "
+               "If you use tunnel, run moxi tunnel repair to forward connector/mcp to "
+               "the new port")
+#: A free port is the person's to choose, so the port change goes in the words alone.
 _SET_PORT = ("set the connector's port to a free one with moxi config set connector port "
-             "PORT, putting the free port in place of PORT")
+             f"PORT, putting the free port in place of PORT. Then {_APPLY_PORT}")
+#: The record's words for each reason `listen.take` gives (`Taken.why`), as `(problem,
+#: words, command)`.
 LISTEN_FAULTS = {
     "port-taken": ("Another program holds the door's port, so the connector could not listen "
                    "for chat apps",
@@ -76,14 +79,12 @@ LISTEN_FAULTS = {
                     + _SET_PORT, None),
     "supervised": ("The door was started by hand while its server holds the port, so this "
                    "start did not listen",
-                   "Leave the door to its server, which holds the port. If the port changed "
-                   "since the server was written, install the connector again",
-                   ("moxi", "install", "connector")),
+                   "Leave the door to its server, which holds the port. If you changed the "
+                   f"connector's port, {_APPLY_PORT}", None),
     "failed": ("The door could not use the socket its server handed it, so the connector "
                "could not listen",
-               "Install the connector again, which writes its server again where it differs "
-               "from what it should be",
-               ("moxi", "install", "connector")),
+               "Check the server log and its socket configuration. Once the socket is fixed, "
+               + checks.START_WORDS, None),
 }
 #: Seconds calls in flight get to finish before the stop cuts them.
 DRAIN_S = 5.0

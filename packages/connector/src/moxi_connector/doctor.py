@@ -474,8 +474,8 @@ def _entry_fault(entry: dict[str, Any]) -> Fault:
     if entry.get("state") == "failed":
         return Fault(f"The tools the {module} module gives the connector could not start, so "
                      "they are not served",
-                     f"See the {module} module's own checks, which may say why. Once it is mended, "
-                     f"{_RESTART}, so it starts them again",
+                     f"See the {module} module's own checks, which may say why. To load its tools "
+                     f"once the module is fixed, {_RESTART}",
                      ("moxi", "doctor", module))
     return Fault(f"The tools offered to the connector as {module} were refused, so they "
                  "are not served",
@@ -537,8 +537,8 @@ _DECLARED = (
 #: The connector's own `startup` row: withheld, served by nothing, or a read running late.
 STARTUP_WITHHELD = Fault(
     "The connector's startup tool is withheld, so chat apps get no startup sections",
-    "Take startup off tools.withheld in the connector's settings if chat apps should have "
-    f"it, then {_RESTART}, since the door reads that list when it starts")
+    "The server reads tools.withheld when it starts. If chat apps should have startup, "
+    f"take it off that list in the connector's settings, then {_RESTART}")
 STARTUP_UNSERVED = Fault(
     "No module gives a startup section and layered instructions are off, so startup is not "
     "served",
@@ -546,10 +546,10 @@ STARTUP_UNSERVED = Fault(
     "layered instructions in the connector's settings, if chat apps should have startup")
 STARTUP_LATE = Fault(
     "A startup section's read has run past a minute, so that section shows late",
-    f"Wait for the read to end. If it does not, {_RESTART}, which ends the read too")
+    f"Wait for the read to end. To cut it short, {_RESTART}")
 STARTUP_LATE_SEVERAL = Fault(
     "Startup sections' reads have run past a minute, so those sections show late",
-    f"Wait for the reads to end. If they do not, {_RESTART}, which ends the reads too")
+    f"Wait for the reads to end. To cut them short, {_RESTART}")
 
 
 def status_fault(name: str, state: str, text: str, modules: list[str]) -> Fault:

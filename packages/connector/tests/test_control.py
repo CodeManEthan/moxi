@@ -24,7 +24,13 @@ def said(row) -> tuple:
     return row.problem, row.fix_words, row.fix_command
 
 
-RESTART = "restart the connector's server, which cuts the calls chat apps have in hand"
+DISABLE_ENABLE = ("Without services, run moxi connector disable, then moxi connector enable. "
+                  "Disabling revokes every grant")
+RESTART = ("restart the connector's server with moxi services restart connector/server "
+           "if services is installed. Restarting cuts the calls chat apps have in hand. "
+           + DISABLE_ENABLE)
+START = ("start the connector's server with moxi services start connector/server "
+         "if services is installed. " + DISABLE_ENABLE)
 
 
 def test_health_fails_with_no_daemon_and_passes_once_it_serves(make_host):
@@ -32,8 +38,7 @@ def test_health_fails_with_no_daemon_and_passes_once_it_serves(make_host):
     assert row.state == "fail" and "doesn't answer" in row.detail
     assert said(row) == (
         "Nothing listens on the connector's control socket, so its door may have stopped",
-        "Install the connector again, which starts its door if it has stopped",
-        pasted_line(["moxi", "install", "connector"]))
+        f"If the server has stopped, {START}", None)
     with Running(started_host(make_host), ORIGIN):
         row = checks.health()
     assert row.state == "ok", row
@@ -72,29 +77,34 @@ def test_health_says_what_the_socket_did_in_place_of_answering(monkeypatch, rais
     assert said(row) == (problem, fix_words, pasted_line(command) if command else None)
 
 
+APPLY_PORT = ("run moxi install connector to apply the new port to the server. "
+              "If you use tunnel, run moxi tunnel repair to forward connector/mcp to "
+              "the new port")
+
+
 @pytest.mark.parametrize(("why", "words"), [
     ("port-taken", (
         "Another program holds the door's port, so the connector could not listen for chat "
         "apps",
         "Stop the program that holds the port, or set the connector's port to a free one "
-        "with moxi config set connector port PORT, putting the free port in place of PORT",
+        "with moxi config set connector port PORT, putting the free port in place of PORT. "
+        f"Then {APPLY_PORT}",
         None)),
     ("bind-failed", (
         "The door could not listen on its port, so chat apps cannot reach the connector",
         "If the detail names a listener that is not the connector's own server, set the "
         "connector's port to a free one with moxi config set connector port PORT, putting "
-        "the free port in place of PORT", None)),
+        f"the free port in place of PORT. Then {APPLY_PORT}", None)),
     ("supervised", (
         "The door was started by hand while its server holds the port, so this start did "
         "not listen",
-        "Leave the door to its server, which holds the port. If the port changed since the "
-        "server was written, install the connector again",
-        ["moxi", "install", "connector"])),
+        "Leave the door to its server, which holds the port. If you changed the "
+        f"connector's port, {APPLY_PORT}", None)),
     ("failed", (
         "The door could not use the socket its server handed it, so the connector could not "
         "listen",
-        "Install the connector again, which writes its server again where it differs from "
-        "what it should be", ["moxi", "install", "connector"])),
+        f"Check the server log and its socket configuration. Once the socket is fixed, {START}",
+        None)),
 ])
 def test_a_door_that_cannot_listen_leaves_a_record_with_its_words(config_file, monkeypatch,
                                                                   why, words):
