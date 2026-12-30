@@ -6,6 +6,24 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.fixture
+def doctor_terminal(monkeypatch, capsys):
+    """Print a browsers row through the public doctor command and return its fix line."""
+    from moxi import cli
+
+    from moxi_browsers import doctor
+
+    def rendered(row):
+        with monkeypatch.context() as patch:
+            patch.setattr(doctor, "rows", lambda: iter([row]))
+            cli.main(["doctor", "browsers"])
+        out = capsys.readouterr().out
+        return next(line for line in out.splitlines()
+                    if line.startswith(f"{row.state:<4}  browsers  {row.name}  "))
+
+    return rendered
+
+
 @pytest.fixture(autouse=True)
 def no_launcher(monkeypatch):
     """No test reaches the launcher installed beside browsers: an agent's request finds

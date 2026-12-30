@@ -1188,9 +1188,15 @@ def after_snapshot(paths, *, places=None, wait_s: float = COMMIT_WAIT_S) -> list
 def _leave_record(name: str, ran: Ran) -> None:
     from moxi import doctor
 
+    refused = ("Notes refused to export a notes folder after a snapshot, so its copy "
+               "is behind")
+    failed = "The export of a notes folder after a snapshot failed, so its copy is behind"
     doctor.record(_settings.MODULE, f"the export of {name} after a snapshot ended "
                                     f"{ran.state}: {ran.reason}",
-                  key=RECORD_PREFIX + name, fix=f"moxi notes export {name}")
+                  key=RECORD_PREFIX + name,
+                  problem=refused if ran.state == "refused" else failed,
+                  fix_words="Run the export by hand, which says what stops it",
+                  fix_command=["moxi", "notes", "export", name])
 
 
 def _clear_record(name: str) -> None:

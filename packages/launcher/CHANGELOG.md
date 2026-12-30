@@ -5,6 +5,14 @@
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.
+- A self relaunch the person hurried by typing `/relaunch` in Claude Code no longer waits
+  for them to be away from the terminal: while turns gives the session the person's ask,
+  neither a client's use of the pane nor their recent turn holds it, at the wait or at
+  the exit dialog. An open turn, subagents at work, a draft in the prompt box and copy
+  mode still hold it. `relaunch --status` says when a run is asked for by the person, and
+  `relaunch --self --dry-run` with no `--handoff` says whether the session can relaunch
+  itself and whether a run is open. The handoff skill tells the agent what to do when the
+  person typed `/relaunch`.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no

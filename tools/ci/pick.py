@@ -50,15 +50,29 @@ from pathlib import Path
 #: The systems the Windows and macOS legs run on, in the jobs' order.
 SYSTEMS = ("windows-latest", "macos-latest")
 
-#: The package groups of the `other` job, one leg per system and group, each group's
-#: packages in the workspace's order. Every workspace package but rounds is in exactly
-#: one group; rounds runs in legs of its own (`ROUNDS`).
+#: The package groups of the `other` job, one leg per system and group (`group_legs`), each
+#: group's packages in the workspace's order. Every workspace package but rounds is in
+#: exactly one group; rounds runs in legs of its own (`ROUNDS`).
 GROUPS = {
     "group-1": ("moxi", "sessions", "cache", "comms", "connector", "statusline"),
     "group-2": ("turns", "launcher", "repo", "slots", "services", "ui", "notes"),
     "group-3": ("usage", "moxi-dev", "secrets", "projects", "loadout", "tunnel",
                 "publishing", "memory", "directories", "fleet", "cloud", "machines",
                 "remote", "browsers", "tracker"),
+}
+
+#: The groups a system splits: each new group, after the table's own, takes the packages
+#: named here out of the group it names, on that system alone. On a slow Windows runner
+#: group-2 took 68 minutes and group-3 was cut at the job's 75 inside cloud; by that
+#: run's package times each of the four legs is about 45 minutes or less with its setup.
+#: macOS runs each group whole: its legs fit, and its runners are the scarcer, so a leg
+#: more waits there longer than it saves.
+SPLITS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
+    "windows-latest": {
+        "group-4": ("group-2", ("turns", "services", "ui", "notes")),
+        "group-5": ("group-3", ("publishing", "memory", "directories", "fleet", "cloud",
+                                "machines", "remote", "browsers", "tracker")),
+    },
 }
 
 #: A group leg's suite bound in seconds, where it isn't the check's default: keyed
@@ -69,10 +83,13 @@ GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     ("windows-latest", "group-2"): 1800,
 }
 
-#: The package that runs in its own jobs, one per system, each in the legs named here.
+#: The package that runs in its own jobs, one per system, each in the legs named here
+#: for its system. Windows runs a leg more: on its slow runners `rest` outgrew its job's
+#: two hours, while macOS's fits, on the scarcer runners.
 ROUNDS = "rounds"
 ROUNDS_JOBS = {"windows-latest": "rounds-windows", "macos-latest": "rounds-macos"}
-ROUNDS_LEGS = ("first", "second", "rest")
+ROUNDS_LEGS = {"windows-latest": ("first", "second", "third", "rest"),
+               "macos-latest": ("first", "second", "rest")}
 
 #: The packages `every-os` runs alone, with only the package and what it needs
 #: installed, on each of `SYSTEMS`.
@@ -166,7 +183,7 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
     chosen = set(picked)
     other = []
     for system in SYSTEMS:
-        for group, members in GROUPS.items():
+        for group, members in group_legs(system).items():
             packages = [name for name in members if name in chosen]
             if not packages:
                 continue
@@ -175,11 +192,11 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
             if bound is not None:
                 row["bound"] = bound
             other.append(row)
-    legs = [{"leg": leg} for leg in ROUNDS_LEGS] if ROUNDS in chosen else []
     found: dict[str, list[dict[str, object]]] = {"browser": browser_rows(picked),
                                                   "other": other}
     for system, job in ROUNDS_JOBS.items():
-        found[_output_of(job)] = list(legs)
+        found[_output_of(job)] = ([{"leg": leg} for leg in ROUNDS_LEGS[system]]
+                                  if ROUNDS in chosen else [])
     found["every_os"] = [{"os": system, "part": part} for system in SYSTEMS
                          for part in EVERY_OS if part in chosen]
     found["browser_other"] = [{"package": package, "os": system, "engine": engine,
@@ -187,6 +204,19 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
                               for package, system, engine in BROWSER_OTHER
                               if package in chosen]
     found["secrets"] = [{"package": SECRETS}] if SECRETS in chosen else []
+    return found
+
+
+def group_legs(system: str) -> dict[str, tuple[str, ...]]:
+    """The `other` job's groups on `system`, each with its packages, in the job's order:
+    the table's groups less what `SPLITS` takes out of them there, then its own."""
+    split = SPLITS.get(system, {})
+    found = {}
+    for group, members in GROUPS.items():
+        taken = {name for source, moved in split.values() if source == group
+                 for name in moved}
+        found[group] = tuple(name for name in members if name not in taken)
+    found.update((group, moved) for group, (_source, moved) in split.items())
     return found
 
 

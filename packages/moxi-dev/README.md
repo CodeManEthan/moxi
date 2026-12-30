@@ -605,7 +605,10 @@ commits from `--since` to HEAD change and finds the pages:
   of the other modules' render tests, in the band's order, up to `--max-pages` pages; the
   rest are listed under `left_out`;
 - each page of `--pages` is shot by its package's render tests; one no module or test
-  shoots is listed under `missing`.
+  shoots is listed under `missing`. With `--at base`, a page the tip's set shot is shot
+  by the test the tip's index names for it (its record's `test`), where the base holds
+  that test; the tip's index is the `index.json` in the folder above `--out`, where
+  `moxi rounds render` keeps the tip's set.
 
 Each package's run is `pytest -m render --ui-shots DIR` in its own directory, in the
 check's environment, so its conftest and the test kit's fence hold. Only pages of modules
