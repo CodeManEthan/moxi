@@ -2489,6 +2489,8 @@ class OpenCodeHarness(Harness):
                 self._end_own(http, own)
             elif idle:
                 later.append(own)
+            else:
+                unshown = True          # posted again once the session is idle
         if open_turn:
             # Ended first: mail posted after it opens a turn of its own.
             self._turn_over(outcome, dropped=dropped, turn_id=turn)
