@@ -73,8 +73,27 @@ test("Edit writes the unticked rows and sends back the names the page doesn't sh
   ticks.set("boxes", false);
   ticks.set("recall", true);
   assert.equal(ticksChanged(value, ticks), true);
-  assert.deepEqual(editList(value, ticks), ["boxes", "audio", "launcher"]);
-  assert.deepEqual(editList(null, ticks), []);
+  assert.deepEqual(editList(value, value, ticks), ["boxes", "audio", "launcher"]);
+  assert.deepEqual(editList(null, value, ticks), null);
+  assert.deepEqual(editList(value, null, ticks), null);
+});
+
+test("Edit applies only its changed ticks to the list as read again at Save", () => {
+  const drawn = read({ packages: [{ ...BOXES }, { ...RECALL, ticked: true }, ROUNDS], left_out: [] });
+  const ticks = ticksOf(drawn);
+  ticks.set("boxes", false);
+  // Meanwhile another page left recall out and took audio off the list.
+  const fresh = read({ left_out: ["recall"] });
+  assert.deepEqual(editList(fresh, drawn, ticks), ["boxes", "recall"]);
+  // A tick put back on takes its name off the fresh list; untouched names stay.
+  const back = ticksOf(drawn);
+  back.set("rounds", false);
+  assert.deepEqual(editList(read({ left_out: ["audio", "boxes"] }), drawn, back), ["boxes", "rounds", "audio"]);
+  const on = ticksOf(read({ left_out: ["recall"] }));
+  on.set("recall", true);
+  assert.deepEqual(editList(read({ left_out: ["recall", "audio"] }), read({ left_out: ["recall"] }), on), ["audio"]);
+  // No tick changed: the fresh list as it stands.
+  assert.deepEqual(editList(read({ left_out: ["recall", "audio"] }), drawn, ticksOf(drawn)), ["recall", "audio"]);
 });
 
 test("More settings' line names the list while there is one", () => {

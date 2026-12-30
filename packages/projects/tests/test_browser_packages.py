@@ -19,7 +19,9 @@ The tests verify:
 - the longest summary stands whole at 390 px, under the name and over the whole width;
 - Edit on the project's page lists every package, rounds among them, ticked and unticked
   as the project's list holds them, with its two lines below; a save sends the whole list
-  back, the names the page doesn't show among them; without the mark the boxes are off;
+  back, the names the page doesn't show among them; two Edit pages saved one after the
+  other each keep their own tick, as Save reads the list again; a list Save can't read
+  again it doesn't write, and says so; without the mark the boxes are off;
 - a remove that can't let go of what a package keeps draws its warning;
 - render tests shoot the form with More settings open and the project's Edit, each with
   a ticked and an unticked package and the longest summary.
@@ -390,6 +392,45 @@ def test_edit_lists_every_package_as_the_list_holds_it_and_saves_it_whole(shell,
     aside = edit_of(page, "zebra-mid")
     expect(aside.get_by_role("checkbox", name=re.compile(r"^rounds"))).not_to_be_checked()
     expect(aside.get_by_role("checkbox", name=re.compile(r"^recall"))).to_be_checked()
+
+
+def test_two_edits_saved_one_after_the_other_both_stand(shell, page, ui_contexts):
+    write_kept(shell, '[packages.left_out_by_project]\n"delta.web" = ["audio"]\n')
+    first = edit_of(page, "delta.web")
+    other = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    other.goto("/m/ui/")
+    second = edit_of(other, "delta.web")
+    second.get_by_role("checkbox", name=re.compile(r"^recall")).uncheck()
+    second.get_by_role("button", name="Save").click()
+    expect(second).to_have_count(0)
+    assert kept(shell)["delta.web"] == ["recall", "audio"]
+    # The first page still shows recall ticked, as it read it; its own tick is boxes.
+    expect(first.get_by_role("checkbox", name=re.compile(r"^recall"))).to_be_checked()
+    first.get_by_role("checkbox", name=re.compile(r"^boxes")).uncheck()
+    with page.expect_request(lambda asked: asked.url.endswith("/api/packages-set")) as sent:
+        first.get_by_role("button", name="Save").click()
+    assert sent.value.post_data_json == {"key": "delta.web", "left_out": ["boxes", "recall", "audio"]}
+    expect(first).to_have_count(0)
+    assert kept(shell)["delta.web"] == ["boxes", "recall", "audio"]
+
+
+def test_a_save_that_cant_read_the_list_again_writes_nothing_and_says_so(shell, page):
+    write_kept(shell, '[packages.left_out_by_project]\nzebra-mid = ["audio"]\n')
+    aside = edit_of(page, "zebra-mid")
+    page.route(re.compile(r"/api/packages\?key="), lambda route: route.fulfill(
+        status=500, content_type="application/json", body='{"error": "stand-in"}'))
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    aside.get_by_role("checkbox", name=re.compile(r"^boxes")).uncheck()
+    aside.get_by_role("button", name="Save").click()
+    said = aside.locator('[data-line="said"]')
+    expect(said).to_have_attribute("data-outcome", "refused")
+    expect(said).to_have_text("the list of what its agents are told about couldn't be read again, so it "
+                              "wasn't written; try Save again")
+    assert [url for url in asked if re.search(r"/api/packages\?key=", url)]
+    assert not [url for url in asked if url.endswith("/api/packages-set")]
+    expect(aside).to_be_visible()
+    assert kept(shell)["zebra-mid"] == ["audio"]
 
 
 def test_edit_without_the_mark_draws_the_boxes_off(shell, site, page):

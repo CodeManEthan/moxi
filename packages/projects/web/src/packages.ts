@@ -53,17 +53,24 @@ export class PackagesList {
    * ticks from it. */
   async read(key: string | null = null): Promise<void> {
     const mine = ++this.#version;
+    const value = await this.latest(key);
+    if (mine !== this.#version) return;
+    this.value = value;
+    this.failed = this.value === null;
+    this.ticks = ticksOf(this.value);
+    this.#update();
+  }
+
+  /** The list as `/api/packages` gives it now, for the project `key`, or null when the
+   * read failed; it changes neither the read the page drew nor its ticks. */
+  async latest(key: string | null = null): Promise<Packages | null> {
     let answer;
     try {
       answer = await this.#ask(key === null ? "api/packages" : `api/packages?key=${encodeURIComponent(key)}`);
     } catch {
       answer = { status: 0, data: null };
     }
-    if (mine !== this.#version) return;
-    this.value = answer.status === 200 ? parsePackages(answer.data) : null;
-    this.failed = this.value === null;
-    this.ticks = ticksOf(this.value);
-    this.#update();
+    return answer.status === 200 ? parsePackages(answer.data) : null;
   }
 
   /** Drops a read that is out. */

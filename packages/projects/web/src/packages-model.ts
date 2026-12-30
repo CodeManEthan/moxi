@@ -6,8 +6,10 @@
 // A row's words are the ones ui's own page shows for the package: its short summary where
 // it sets one, else its summary. The add form leaves out of its list each package that
 // puts a question of its own on the form, and writes `rounds` into the list when rounds'
-// question is answered no. Edit shows every package, and sends back the names the list
-// holds that the page doesn't show, so nothing left out comes back by itself.
+// question is answered no. Edit shows every package; at Save it reads the list again and
+// changes in it only the ticks changed on its page, so the names the page doesn't show,
+// and a name another page changed meanwhile, stay as they are: nothing left out comes
+// back by itself.
 
 /** One package that has a text at an agent's start. */
 export interface PackageRow {
@@ -34,6 +36,9 @@ export const NEXT_START = "It counts from an agent's next start.";
 export const NOT_LAUNCHED = "An agent you start without Moxi's launcher is still told about all of them.";
 /** The line for a list that couldn't be read. */
 export const NOT_READ = "Which packages its agents are told about couldn't be read right now.";
+/** What Edit's Save says when the list couldn't be read again before its write. */
+export const NOT_READ_AGAIN = "the list of what its agents are told about couldn't be read again, so it wasn't " +
+  "written; try Save again";
 /** More settings' line names the list with these words. */
 export const MORE_PART = "what its agents are told about";
 /** The package whose own question, answered no, also leaves it out of the list. */
@@ -107,13 +112,17 @@ export function addList(value: Packages | null, ticks: ReadonlyMap<string, boole
   return names;
 }
 
-/** The list Edit writes: each row that is unticked, then each name the project's list
- * holds that the page doesn't show, so it stays. */
-export function editList(value: Packages | null, ticks: ReadonlyMap<string, boolean>): string[] {
-  if (value === null) return [];
-  const shown = new Set(value.packages.map((row) => row.name));
-  return [...value.packages.filter((row) => ticks.get(row.name) === false).map((row) => row.name),
-          ...value.left_out.filter((name) => !shown.has(name))];
+/** The list Edit writes, or null without both reads: `fresh`, the project's list read
+ * again at Save, with each tick changed on this page since `read`, the one the page drew,
+ * applied to it. A name the page didn't change stays as `fresh` holds it, so a name
+ * another page left out in the meantime stays out. */
+export function editList(fresh: Packages | null, read: Packages | null,
+    ticks: ReadonlyMap<string, boolean>): string[] | null {
+  if (fresh === null || read === null) return null;
+  const changed = new Map(read.packages.filter((row) => ticks.has(row.name) && ticks.get(row.name) !== row.ticked)
+    .map((row) => [row.name, ticks.get(row.name) === false]));
+  const names = new Set([...fresh.packages.map((row) => row.name), ...fresh.left_out, ...changed.keys()]);
+  return [...names].filter((name) => changed.get(name) ?? fresh.left_out.includes(name));
 }
 
 /** Whether a tick differs from the read. */
