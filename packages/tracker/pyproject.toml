@@ -34,9 +34,11 @@ Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
-# The daemon: the door, run by the core's writer behind the `door.enabled` switch.
+# The daemon: the door, run by the core's writer behind the `door.enabled` switch. The
+# timer: one pass over the asks, behind `notify.enabled`.
 [project.scripts]
 moxi-tracker-door = "moxi_tracker.door:main"
+moxi-tracker-notify = "moxi_tracker.notify:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
