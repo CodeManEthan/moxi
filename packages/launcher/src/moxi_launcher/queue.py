@@ -189,6 +189,7 @@ COMMAND_TAKES_NO = {
     "handoff_of": "--handoff-of",
     "round": "--round", "step": "--step", "stage": "--stage",
     "hand_in_root": "--hand-in-root", "stop_at_commit": "--stop-at-commit",
+    "counts_for": "--counts-for",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
@@ -289,6 +290,8 @@ class Asked:
     round: str | None = None  # noqa: A003 -- the flag's own name
     step: str | None = None
     stage: str | None = None
+    #: `--counts-for BUILD`: the build a job nothing else ties is counted to in usage.
+    counts_for: str | None = None
 
 
 @dataclass(frozen=True)
@@ -357,6 +360,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
+        _counts_for(settings, asked, stepped=found_step is not None, brief=brief)
         harnesses = harness_list(asked.harness if asked.harness is not None
                                  else (base.harnesses if base else None))
         settings["harness"] = harnesses
@@ -1677,6 +1681,7 @@ def _plan_replace(conn, job_id: str, asked: Asked, here: str, *, fresh: bool,
     brief = _brief(asked.brief_file, here, None)
     warnings = _brief_tie_ok(job, mark, brief)
     settings = dict(job.settings)
+    _counts_for(settings, asked, stepped=mark is not None, brief=brief)
     harnesses = harness_list(asked.harness if asked.harness is not None
                              else job.harnesses)
     settings["harness"] = harnesses
@@ -1798,6 +1803,38 @@ def _brief_tie_ok(job: queue_store.Job, mark: Mapping[str, Any] | None,
                            "a job keeps its build; remove it and add the new one",
                            row="brief")
     return []
+
+
+#: What `--counts-for` takes: a build as `<round>:<stage>`, with no space.
+_BUILD = re.compile(r"[^\s:]+:[^\s:]+")
+
+
+def _counts_for(settings: dict[str, Any], asked: Asked, *, stepped: bool,
+                brief: str) -> None:
+    """Lay `--counts-for` over `settings`, or check the one an `--again` copy or a
+    replace keeps, against the job as it now stands: refused where the value is no
+    build (`bad-value`) and where the job's round step (`stepped`) or its brief's rounds
+    line already ties it to its build (`counts-for-tied`). It sets the runs' label in
+    usage alone: no place in the order, no tie and no round step."""
+    named = asked.counts_for if asked.counts_for is not None \
+        else settings.get(round_step.COUNTS_FOR)
+    if named is None:
+        return
+    if not isinstance(named, str) or not _BUILD.fullmatch(named):
+        raise QueueRefused("bad-value", f"--counts-for is {named!r}, which names no "
+                           "build", "give the build as ROUND:STAGE, such as "
+                           "project/round:B1", row=round_step.COUNTS_FOR,
+                           exit_code=codes.USAGE)
+    fixed = round_step.brief_round(brief)
+    if stepped or fixed is not None:
+        how = "its round step" if stepped else "its brief's rounds line"
+        raise QueueRefused("counts-for-tied", f"the job is counted to its build by {how}, "
+                           f"and --counts-for {named} names one for a job nothing ties",
+                           "leave --counts-for out" if asked.counts_for is not None
+                           else "the job copied or replaced was named with --counts-for: "
+                           "add the new one without --again, or with a brief that has "
+                           "no rounds line", row=round_step.COUNTS_FOR)
+    settings[round_step.COUNTS_FOR] = named
 
 
 def _step_words(mark: Mapping[str, Any]) -> str:
@@ -2419,9 +2456,11 @@ def remove(job_id: str, *, end: bool = False,
                              "its session still runs); it is removed then")
                 return Said(tuple(lines), {"outcome": "ending", "job": new.as_json()})
         text = f"queue: {job.chain}: {job.job_id} ended removed."
+        usage_ended = _usage_ended(conn, job, env=env) if "ended" in detail else None
         new = queue_store.update(conn, job.seq, expect=tuple(
             s for s in queue_store.STATES if s not in queue_store.ENDED),
             state="removed", reason="removed by hand",
+            **({"runs": usage_ended} if usage_ended is not None else {}),
             events=[queue_store.NewEvent("removed", detail),
                     *tick.notices(conn, job, text, f"removed:{job.seq}",
                                   needs=queue_store.NEEDS_NOTHING)])
@@ -2434,6 +2473,40 @@ def remove(job_id: str, *, end: bool = False,
                            "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
     lines.append(f"removed {job_id}")
     return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def _usage_ended(conn, job: queue_store.Job, *,
+                 env: Mapping[str, str] | None = None) -> list[dict[str, Any]] | None:
+    """The runs of `job`, whose run `remove` ended, with its last run's usage record
+    ended `removed` as a run's settling ends it, so its tokens are read like any other
+    run's; a fault of usage is kept on the run as `usage_error`. None where there is
+    nothing to end: the job has moved on, its last run began no usage record or its
+    record has ended, or usage is not installed."""
+    import time
+
+    from . import usage_client
+
+    now = queue_store.get(conn, job.seq)
+    if now is None or now.ended or not now.runs:
+        return None
+    runs = [dict(run) for run in now.runs]
+    run = runs[-1]
+    handle = run.get("usage_job")
+    if not isinstance(handle, Mapping) or run.get("usage_result") is not None:
+        return None
+    usage_api = usage_client.api()
+    if usage_api is None:
+        return None
+    request_id = run.get("request_id") or now.request_id
+    row = store.get(conn, request_id) if request_id else None
+    try:
+        run["usage_result"] = usage_client.finish(
+            usage_api, handle, time.time(), "removed",
+            row.session_id if row is not None else None, env=env)
+        run.pop("usage_error", None)
+    except Exception as exc:  # noqa: BLE001 -- usage owns this boundary; the remove goes on
+        run["usage_error"] = str(exc) or type(exc).__name__
+    return runs
 
 
 def _settled_by_hand(conn, job: queue_store.Job) -> queue_store.Job | None:

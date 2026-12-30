@@ -9,7 +9,8 @@ import {
 } from "../src/panel-model.ts";
 
 const at = (fields = {}) => ({
-  path: "/home/me/code/finch-scripts", exists: true, has_git: false, project: null, how: null, key: "finch-scripts",
+  path: "/home/me/code/finch-scripts", exists: true, has_git: false, is_empty: false, project: null, how: null,
+  key: "finch-scripts",
   taken: false, ...fields,
 });
 
@@ -36,10 +37,10 @@ test("the folder is read a quarter second after the last key, its path sent enco
 
 test("an answer of the route's shape is read, and any other is not", () => {
   assert.deepEqual(parseAtPath(at()), at());
-  const none = { path: null, exists: null, has_git: null, project: null, how: null, key: null, taken: null };
+  const none = { path: null, exists: null, has_git: null, is_empty: null, project: null, how: null, key: null, taken: null };
   assert.deepEqual(parseAtPath(none), none);
   for (const bad of [null, [], {}, at({ how: "beside" }), at({ exists: "yes" }), at({ key: 3 }),
-                     { ...at(), taken: undefined }]) {
+                     { ...at(), taken: undefined }, { ...at(), is_empty: undefined }]) {
     assert.equal(parseAtPath(bad), null, JSON.stringify(bad));
   }
 });

@@ -77,6 +77,36 @@ async def _get(app, path: str, query: bytes) -> tuple[int, bytes]:
     return sent["status"], sent["body"]
 
 
+async def _post(app, path: str, body: bytes) -> tuple[int, bytes]:
+    sent = {"status": 0, "body": b""}
+    asked = [False]
+    where = scope(path)
+    where["method"] = "POST"
+    where["headers"] = [*where["headers"], (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii"))]
+
+    async def receive():
+        if not asked[0]:
+            asked[0] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.sleep(3600)
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            sent["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            sent["body"] += message.get("body", b"")
+
+    await app(where, receive, send)
+    return sent["status"], sent["body"]
+
+
+def post(path: str, body: dict) -> tuple[int, dict | None]:
+    """One POST of `body` as JSON to `path` on a fresh app: its status and its JSON."""
+    status, raw = asyncio.run(_post(served(), path, json.dumps(body).encode("utf-8")))
+    return status, (json.loads(raw) if raw else None)
+
+
 def get_raw(path: str, **query) -> tuple[int, bytes]:
     """One GET of `path` on a fresh app: its status and its body's bytes."""
     return asyncio.run(_get(served(), path, urlencode(query).encode("ascii")))
@@ -121,3 +151,36 @@ def seed_grants(grants: dict | None = None, clients: dict | None = None) -> None
     path = grants_mod.grants_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(grants_mod.dump({"version": 1, "clients": clients, "grants": grants}))
+
+
+def log_rows(*rows: dict) -> None:
+    """Append `rows` to the call log in the test's state folder, each in the day file of
+    its `at` (seconds since the epoch here, written as the log writes it)."""
+    from moxi_connector import calllog
+
+    log_dir = calllog.calls_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for row in rows:
+        t = row["at"]
+        with (log_dir / f"{calllog.day(t)}.jsonl").open("ab") as fh:
+            fh.write((json.dumps({**row, "at": calllog.stamp(t)}) + "\n").encode())
+
+
+def noon(days_back: int) -> float:
+    """Noon in the shown zone, `days_back` days before today."""
+    import datetime as dt
+    import time
+
+    from moxi import times
+    from moxi_connector import uipagedigest
+
+    day = dt.date.fromisoformat(times.day(time.time())) - dt.timedelta(days=days_back)
+    return uipagedigest.bounds(day.isoformat())[0] + 12 * 3600
+
+
+def call_row(t: float, request: str, *, grant: str = "0a0b0c0d") -> dict:
+    """A granted tool call's request row at `t`, as the door writes one."""
+    return {"at": t, "kind": "request", "request": request, "method": "POST", "route": "mcp",
+            "rpc": "tools/call", "tool": "check_messages", "provider": "comms",
+            "status": 200, "ms": 41.5, "grant": grant, "client": SECRETS["client"],
+            "user_agent": "Claude-User", "returned": 2, "more_waiting": 0}

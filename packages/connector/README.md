@@ -13,8 +13,17 @@ one-time code minted at your own terminal, and each key is minted there too.
 
 ## Commands
 
-- `moxi connector enable` turns it on and prints the next steps. `moxi connector disable` revokes
-  every grant, then turns it off; the tunnel entry stays until you remove it.
+- `moxi connector enable` turns it on and prints the next steps. When its server doesn't
+  answer within 5 s and its unit isn't running, `enable` starts it again once; when the
+  unit runs, or its state can't be read, it prints `The connector's server is still
+  starting.` to stderr and waits until 30 s have passed, then starts a server that still
+  doesn't answer again as hung. It asks once more right before a restart, and waits up to
+  30 s for a server it started again, printing `The connector's server was started
+  again.` first; a server that still doesn't answer ends it in exit 1 with what the
+  restart said and `moxi doctor connector`.
+  A server that answers is left alone, so `enable` is also the fix the doctor gives for a
+  server that is down. `moxi connector disable` revokes every grant, then turns it off;
+  the tunnel entry stays until you remove it.
 - `moxi connector status [--json]` shows the URL to paste into an assistant app, the line
   for its instructions while `startup` is served ("Using it from an assistant app" below), the
   ports, the process, each provider with its tools, the grants, the last call and every
@@ -29,7 +38,11 @@ one-time code minted at your own terminal, and each key is minted there too.
   every one and forgets every client, so each app needs the connector added again.
 - `moxi connector check` probes the public address the way the apps reach it. It is the
   one command here that uses the network, and runs only when you type it.
-- `moxi connector log [--days N] [--json]` prints the call log.
+- `moxi connector log [--days N] [--json]` prints the call log. It is a file per UTC
+  day under the connector's state folder, 30 days kept; the oldest are deleted at start
+  and at each UTC midnight. Readers close files after each read so pruning can delete
+  them. The `ui` extra's page server opens today's and yesterday's UTC files on each
+  refresh and reopens older files when their listed size or modification time changes.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
 `callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
@@ -108,6 +121,14 @@ moxi connector code --label phone
 
 Type the code it prints into the page. A wrong code costs a try; after five, start the
 sign-in again from the app. Use a code only for a sign-in you started yourself.
+Twenty wrong codes in ten minutes, across every sign-in, drop every live code; the
+`code-burned` row in `moxi connector log` lists the labels of the codes it dropped
+(`dropped`, with `null` for an unlabelled code and an empty list when none was live).
+The Connector page's Refused read lists burns that dropped codes on the day you
+request. The Door shows today's latest burn that dropped a code, or today's latest
+burn if none did. When it can match a single labelled code to its mint record, the
+Door gives you a command that keeps its label and identity. Otherwise, if the burn
+dropped any codes, make a fresh one for each app you still want to sign in.
 
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live

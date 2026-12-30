@@ -607,6 +607,7 @@ def test_a_file_with_no_block_or_two_is_refused_as_a_designs(design):
 
 FILL = {
     ("", "checklist"): "[]", ("", "done_when"): '"an archived note is found by name"',
+    ("", "finished_line"): '"Notes are found by name on the notes page."',
     ("[[question]]", "id"): '"Q1"', ("[[question]]", "text"): '"Which?"',
     ("[[question]]", "blocks"): '["B1"]',
     ("[[question]]", "options"): '{ a = "this", b = "rebuild that" }',

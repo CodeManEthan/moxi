@@ -4,9 +4,11 @@ import test from "node:test";
 import { duration } from "../../../ui/web/src/times.ts";
 
 import { parseBoard } from "../src/feed.ts";
+import { boardForProject } from "../src/boxes-model.ts";
+import { openCount } from "../src/model.ts";
 import {
-  askButton, asksOf, buildName, holdsLine, runningOf, stepWords, stuckOf, stuckSentence, turnsOf, turnWhy, turnWords,
-  alsoJob,
+  askButton, asksOf, buildName, holdsLine, nowCounts, runningOf, stepWords, stuckOf, stuckSentence, summaryParts, turnsOf,
+  turnWhy, turnWords, alsoJob,
 } from "../src/now-model.ts";
 
 const COLUMNS = [
@@ -191,4 +193,49 @@ test("why a build waits its turn, from its commission's waits", () => {
   assert.equal(why(["need", "k/b:B1"]), "waits for another round");
   assert.equal(why(["moved", null]), "waits for its design");
   assert.equal(why(["odd", null]), "own words");
+});
+
+/** Two projects' rounds: kestrel with two asks, one stuck and two running; heron with one
+ * ask, one running and one round that can't be read. */
+function twoProjects(more = {}) {
+  return board({
+    rounds: [round("kestrel/a", [line(null), line("B1"), line("B2")]), round("kestrel/b", [line(null), line("B1")]),
+             round("heron/c", [line(null), line("B1")])],
+    unreadable: [{ name: "heron/d", why: "unreadable" }],
+    waiting: { questions: [{ holder: "kestrel/a", id: "Q1", text: "Which?" }, { holder: "heron/c", id: "Q1", text: "Why?" }],
+               decisions: [{ holder: "kestrel/b", id: "D1", text: "Pick" }], waits: [], switches: [], parked: 0 },
+    doing: [doing("kestrel/a", "B1", "stuck"), doing("kestrel/a", "B2", "running"), doing("kestrel/b", "B1", "running"),
+            doing("heron/c", "B1", "running")],
+    ...more,
+  });
+}
+
+const words = (parts) => parts.map((one) => `${one.n} ${one.words}`).join(" · ");
+
+test("the summary line's counts are the lists' numbers, the open rounds first", () => {
+  const whole = twoProjects();
+  const counts = nowCounts(whole, false);
+  assert.deepEqual(counts, { asks: asksOf(whole).length, stuck: stuckOf(whole.doing).length,
+                             running: runningOf(whole.doing).length });
+  assert.equal(words(summaryParts(whole, false)),
+               `${openCount(whole)} open · 3 waiting on you · 1 stuck · 3 running`);
+  assert.equal(openCount(whole), "4");
+});
+
+test("the summary line counts the picked project only, its unreadable rounds among the open", () => {
+  const kestrel = boardForProject(twoProjects(), "kestrel");
+  assert.equal(words(summaryParts(kestrel, false)), "2 open · 2 waiting on you · 1 stuck · 2 running");
+  const heron = boardForProject(twoProjects(), "heron");
+  assert.equal(words(summaryParts(heron, false)), "2 open · 1 waiting on you · 0 stuck · 1 running");
+  assert.deepEqual(nowCounts(heron, false), { asks: 1, stuck: 0, running: 1 });
+});
+
+test("a list still being read is left out of the summary line, and so are the open rounds", () => {
+  const unread = twoProjects({ doing: null });
+  assert.deepEqual(nowCounts(unread, true), { asks: 3, stuck: null, running: null });
+  assert.equal(words(summaryParts(unread, true)), "3 waiting on you");
+  const none = twoProjects({ doing: null, waiting: { questions: [], decisions: [], waits: [], switches: [], parked: 0 } });
+  assert.deepEqual(nowCounts(none, true), { asks: null, stuck: null, running: null });
+  assert.deepEqual(summaryParts(none, true), []);
+  assert.equal(words(summaryParts(none, false)), "4 open · 0 waiting on you");
 });

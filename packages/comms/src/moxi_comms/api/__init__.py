@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 15: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 16: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -12,6 +12,8 @@ Interface 13 is interface 12 plus a send-only name's message that takes replies:
 what a send that asks to steer is told: `Recipient.steers`, and `steered_by`, `lead` and
 `takes_steer` on `Agent` and `RosterRow`.
 Interface 15 is interface 14 plus `steer=` on every call that takes `interrupt=`.
+Interface 16 is interface 15 plus the chat's activity, `chat_activity()`, and where a
+process stands, `session_place()`.
 A module for which comms is optional loads the interface it needs to tell an older
 comms without it.
 
@@ -189,7 +191,10 @@ every other refusal and comms' `unknown` end the send.
   call trying (waits of 2 s, doubling, up to 60 s), and a hold equal to `bound_s` ends
   what is left before it returns. `retry_reserved` also tries again after
   `name-reserved`. `keep_days` is how long the key is remembered after its last line.
-  `fields` is the caller's JSON object, kept on the record. `dry_run` takes no lock and
+  `fields` is the caller's JSON object, kept on the record. `held` (interface 16) sends
+  `[held]` mail, tried only from a process outside every session (`session_place`), and
+  `recheck` runs before the call's tries as `retry_told`'s does, before every try of a
+  held key. `dry_run` takes no lock and
   writes nothing to the record: it resolves the recipients and runs comms' own check of
   each send (as `moxi comms send --check`), in state `would-send`. Raises `ValueError`
   for an argument it refuses and, before anything is written, `OSError` when the record
@@ -202,7 +207,8 @@ every other refusal and comms' `unknown` end the send.
   still owed a try, and ends those past their bound; `prefix`, a tuple of whole
   segments, selects the keys whose leading segments equal it. `recheck(told, fields)`
   runs before a key's try with the record's lock free (it may call `tell`): it returns
-  why the message is no longer owed (the send ends `unsent`) or None, and may change
+  why the message is no longer owed (the send ends `unsent`), None, or `Fresh(text)`, the
+  text the send now goes with, which its try keeps (interface 16), and may change
   `fields`, which the try records. Returns the `Told` of each key it wrote to.
 * `told_records(module, *, key, prefix)` reads the record, newest key last; it writes
   nothing and asks no daemon.
@@ -240,6 +246,23 @@ every other refusal and comms' `unknown` end the send.
   last day's mail, and reads nothing addressed only to other names. A caller that counts
   a reply as someone's answer checks its `attribution` and keeps its `message_id`.
 
+**The chat's activity (interface 16).**
+
+* `chat_activity(ids=())` reads the connector's record of its chats (`ChatActivity`): the
+  time of the read and its last sequence number, the names a chat app acts as
+  (`identities`), the calls of its four tools in flight (`live`), each identity's latest
+  completed call, its completed call that started last (`last_started`, which differs
+  when an older call ended later) and its latest receipt, and the receipts of the
+  message ids asked for. A
+  receipt (`ChatReceipt`) says a message's text was handed to the chat, by a tool's answer
+  that was written or a ring that carried it and was accepted (`RECEIPT_BY`); a message
+  cleared, only counted by a ring, pushed or in a digest still open has none. A call whose
+  process ended in it reads as ended when it started. It writes nothing and asks no
+  daemon.
+* `session_place()` says where this process stands: inside a live session
+  (`SESSION_INSIDE`), where comms can't tell (`SESSION_UNPLACED`), or None outside every
+  session, where a send under a send-only name goes.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -263,6 +286,9 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
+* `CODEX_INSTRUCTIONS_FILE`: True when the Codex wrapper, `moxi comms codex --name N`,
+  takes `--instructions-file F` and joins F's text after its own in the thread's
+  developer instructions; a comms without it takes no file from its caller.
 * `TERMINAL_WRAPPER` (interface 10): True when `moxi comms terminal` takes `--harness`,
   `--name`, scope and director flags and the tool's command line after `--`, and starts
   the tool in the person's own terminal through turns' terminal host. Which tools that
@@ -329,6 +355,7 @@ import math
 import os
 import sqlite3
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -336,6 +363,7 @@ from types import SimpleNamespace
 from moxi import modules as _modules
 
 from .. import cache as _cache
+from .. import chat_activity as _chat_activity
 from .. import chat_address as _chat_address
 from .. import checks as _checks
 from .. import delivered as _delivered
@@ -378,11 +406,15 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 15).
-INTERFACE = 15
+#: The newest interface this module is (it offers 2 through 16).
+INTERFACE = 16
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
+
+#: The Codex wrapper takes `--instructions-file F` (with `--name`): the caller's text,
+#: after layer one in the thread's developer instructions.
+CODEX_INSTRUCTIONS_FILE = True
 
 #: `moxi comms terminal` takes `--harness`, `--name`, scope and director flags and the
 #: tool's command line after `--` (interface 10).
@@ -555,7 +587,8 @@ def _texts(value, name: str) -> list:
 
 def send_as(module: str, name: str, to, text: str, *, expires=None,
             steer: bool = False, interrupt: bool = False,
-            replies_until: float | None = None, timeout_s: float = 30.0) -> SendResult:
+            replies_until: float | None = None, timeout_s: float = 30.0,
+            held: bool = False) -> SendResult:
     """Send `text` to `to` under `name`, a send-only name reserved for `module`, as that
     module's own code: its token is read through this process's credential chain and
     presented to the daemon, which refuses a sender inside a live session. The posture is
@@ -570,10 +603,12 @@ def send_as(module: str, name: str, to, text: str, *, expires=None,
     result's `outcome` and `refusal` (`credential` when the token can't be read: run
     `moxi doctor`; `not-reserved` for a name a program registered), as for `send`; it
     raises only for arguments `send` would refuse. `steer` asks to steer, as for `send`;
-    `interrupt` is its older spelling."""
+    `interrupt` is its older spelling. `held` (interface 16) sends `[held]` mail, as
+    `moxi comms send --held` does: it waits for each recipient's next turn and never
+    steers, so with `steer` it is refused `interrupt-with-held`."""
     return _send_only("send_as", str(module), name, to, text, expires=expires,
                       interrupt=interrupt or steer, replies_until=replies_until,
-                      timeout_s=timeout_s)
+                      timeout_s=timeout_s, held=held)
 
 
 def send_under(name: str, to, text: str, *, expires=None, steer: bool = False,
@@ -595,13 +630,15 @@ def send_under(name: str, to, text: str, *, expires=None, steer: bool = False,
 
 def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
                timeout_s: float, replies_until: float | None = None,
-               check: bool = False) -> SendResult:
+               check: bool = False, held: bool = False) -> SendResult:
     """`send_as` (with `module`) and `send_under` (without): one send under a send-only
-    name, with no reply unless `replies_until` marks it. With `check`, every check and
-    no post (`moxi comms send --check`), as the teller's dry run runs it."""
+    name, with no reply unless `replies_until` marks it, `[held]` with `held`. With
+    `check`, every check and no post (`moxi comms send --check`), as the teller's dry run
+    runs it."""
     args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt,
                            replies_until=replies_until)
     args.check = bool(check)
+    args.held = bool(held)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
         return _sending.run_reserved(ctx, args, module=module, name=str(name), tags=tags)
@@ -694,6 +731,7 @@ SEND_STATES = _teller.SEND_STATES
 RETRIED = _teller.RETRIED
 
 Told = _teller.Told
+Fresh = _teller.Fresh
 Send = _teller.Send
 Try = _teller.Try
 
@@ -704,7 +742,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
-         replies_until: float | None = None) -> Told:
+         replies_until: float | None = None, held: bool = False, recheck=None) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -736,6 +774,15 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     neither name is set, to the recipient itself, or to a name this tell already sent
     to. A send posted by a later `retry_told` gets its heads-up there.
 
+    `held` (interface 16) sends each try as `[held]` mail (`send_as`'s `held`), which
+    waits for its recipient's next turn; with `steer` it raises `ValueError`. Before every
+    try of a held key, this call's and each later `retry_told`'s, comms asks where the
+    process stands (`session_place`): inside a live session, or where it can't tell, it
+    tries nothing and the send stays owed for a `retry_told` from outside. `recheck`
+    (interface 16) runs before this call's tries as `retry_told`'s does, and for a held
+    key before every try, the first included. A recheck may answer `Fresh(text)`: the
+    send goes with that text, which its try keeps, and `Told.text` is the newest.
+
     Raises `ValueError` for an argument it refuses, and, before the key is recorded,
     `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
     process holds it; nothing is then written or sent. Once the key is recorded it
@@ -746,7 +793,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         interrupt=interrupt or steer, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
                         fields=fields, why_nobody=why_nobody, heads_up=heads_up,
-                        dry_run=dry_run, replies_until=replies_until)
+                        dry_run=dry_run, replies_until=replies_until, held=held,
+                        recheck=recheck)
 
 
 def queue_owner() -> str:
@@ -784,7 +832,9 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     bound: with `prefix` (whole leading segments), only the keys it selects.
     `recheck(told, fields)` runs before a key's try with the record's lock free and may
     call `tell`: it returns why the message is no longer owed (the send ends `unsent`
-    with that reason) or None to try it, and may change `fields`, which the try records.
+    with that reason), None to try it, or `Fresh(text)` to try it with new text (interface
+    16; a held key's recheck runs before every try), and may change `fields`, which the
+    try records.
     `hold_s` keeps trying that long. Then it sends each heads-up the keys it selects owe
     (`tell`'s `heads_up`); a heads-up's own key is tried with no `recheck` and left out
     of what it returns. Returns the record of each key it wrote to; raises
@@ -1624,6 +1674,74 @@ def ring_chat(*, by: str, what: str, identity: str | None = None) -> Ringing:
     return _ring.ring_chat(by=by, what=what, identity=identity)
 
 
+# --------------------------------------------------------------------------- the chat's activity
+
+#: What carried a receipt's text (`ChatReceipt.by`): a tool's answer, or an accepted ring.
+RECEIPT_BY = (_chat_activity.BY_ANSWER, _chat_activity.BY_RING)
+
+ChatCall = _chat_activity.Call
+ChatReceipt = _chat_activity.Receipt
+
+
+@dataclass(frozen=True)
+class ChatActivity:
+    """The connector's record of its chats, as one read saw it (interface 16).
+
+    `now` is the time of the read and `seq` the record's last sequence number;
+    `identities` the names a chat app acts as (the connector's names, then the app names
+    it can act for). `live` holds the calls in flight; `completed` each identity's latest
+    completed call, its `start`, `end` and `seq`; `last_started` each identity's completed
+    call with the highest `start_seq`, which is not `completed` when calls overlapped and
+    an older one ended later, so a call that started after a receipt and has completed
+    stays to be seen; `latest` each identity's latest receipt;
+    `receipts` the kept receipts that name one of the ids asked for, oldest first. A
+    `ChatReceipt` says the text of the messages `ids` was handed to `identity`'s chat at
+    `at`, the record's event `seq`, `by` a tool's answer or an accepted ring. Times are Unix
+    seconds; a later event has a higher `seq`, even in the same second."""
+
+    now: float
+    seq: int
+    identities: tuple[str, ...]
+    live: tuple[ChatCall, ...]
+    completed: Mapping[str, ChatCall]
+    latest: Mapping[str, ChatReceipt]
+    receipts: tuple[ChatReceipt, ...]
+    last_started: Mapping[str, ChatCall]
+
+
+def chat_activity(ids=()) -> ChatActivity:
+    """The connector's record of its chats' calls and of the mail they were handed
+    (interface 16): which calls are in flight, each identity's latest completed call, its
+    completed call that started last and its latest receipt, and the receipts of the
+    message ids `ids`. A call of every one of the
+    connector's four tools counts, a refused one too; a call whose process ended in it
+    reads as ended when it started. A receipt is written only when a tool's answer that
+    carried a message's text was written, or a ring that carried it was accepted: a
+    cleared message, one a ring only counted, a push and a message still in an open digest
+    have none. Writes nothing and asks no daemon; raises `OSError` when the record can't
+    be read and `ConfigError` when comms' config can't."""
+    names = tuple(_config.load().connector.name_set)
+    snap = _chat_activity.read(ids)
+    return ChatActivity(now=snap.now, seq=snap.seq, identities=names, live=snap.live,
+                        completed=snap.completed, latest=snap.latest,
+                        receipts=snap.receipts, last_started=snap.last_started)
+
+
+#: Where `session_place` finds this process: inside a live session, or where comms
+#: can't tell.
+SESSION_INSIDE = _reserved_mod.INSIDE
+SESSION_UNPLACED = _reserved_mod.UNPLACED
+
+
+def session_place() -> str | None:
+    """Where this process stands against the live sessions (interface 16), as comms'
+    daemon judges a sender under a send-only name: `SESSION_INSIDE` a live session,
+    `SESSION_UNPLACED` when its ancestry can't be read far enough to tell, or None
+    outside every session, where such a send goes. Reads the claim files only, so it
+    answers with the daemon down."""
+    return _reserved_mod.session_place()
+
+
 def record_dir() -> Path:
     """The directory that holds the box's record file (`[local] record`, else comms.db
     under comms' state directory)."""
@@ -1650,7 +1768,7 @@ __all__ = [
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER",
+    "Recipient", "Refusal", "CODEX_INSTRUCTIONS_FILE", "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER",
     "WRAPPERS",
     "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
@@ -1681,4 +1799,13 @@ __all__ = [
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
     "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
     "operator_words", "OperatorWords",
+    "ChatActivity",
+    "ChatCall",
+    "ChatReceipt",
+    "RECEIPT_BY",
+    "SESSION_INSIDE",
+    "SESSION_UNPLACED",
+    "Fresh",
+    "chat_activity",
+    "session_place",
 ]

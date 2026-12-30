@@ -637,6 +637,12 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                                     configured=configured)
         return lines
 
+    if slug is not None and (form.rules or "").startswith(questions.UNSTAGE):
+        # A stage that leaves the plan may leave the round ready: the project's first
+        # use of finished lines is taken first, so the round is not filed with those
+        # that were ready before it.
+        from . import finished
+        finished.first_use_by_act(home, slug, by=by, wait_s=wait_s)
     try:
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                                gates=[has_a_pointer, *gates, tags_fit], act=levels_set,

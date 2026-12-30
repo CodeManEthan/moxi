@@ -92,9 +92,9 @@ test("the offline page says the case the worker saw and when the gateway last an
 
   const { reach, last } = offlineInfo({ reach: "down", lastAnswered: "1700000000123" });
   const shown = bandText(reach, "box.example.test", last, SHOWN);
-  assert.match(shown, /answered, but Moxi isn't running or the gateway is off\. Moxi last answered at/);
+  assert.match(shown, /^The computer answered, but Moxi didn't\. Moxi isn't running on box\.example\.test, or its phone access is off\. Moxi last answered /);
   noRawTimes(shown, "12-hour");
-  assert.match(bandText("away", "box.example.test", null, SHOWN), /^Can't reach the computer \(box\.example\.test\)/);
+  assert.match(bandText("away", "box.example.test", null, SHOWN), /^Can't reach the computer\. box\.example\.test may be asleep/);
   assert.equal(RETRY_MS, 30_000);
 });
 
@@ -220,7 +220,7 @@ class Navigation extends Request {
 
 test("the built worker answers its own offline page and script, never a stored copy", async () => {
   const script = fs.readFileSync(new URL("offline.js", BUILT), "utf8");
-  const page = fs.readFileSync(new URL("../../web/offline.html", import.meta.url), "utf8");
+  const page = fs.readFileSync(new URL("offline.html", BUILT), "utf8");
   const { answer, read } = sandbox("1700000000123");
   const js = await answer("/offline.js");
   assert.equal(await js.text(), script);
@@ -228,13 +228,15 @@ test("the built worker answers its own offline page and script, never a stored c
   const offline = await answer("/offline");
   const html = await offline.text();
   assert.equal(html, offlineDocument(page, "away", 1_700_000_000_123));
+  // The built page, with its theme colour per scheme.
+  assert.equal(html.match(/<meta name="theme-color" media="\(prefers-color-scheme: (light|dark)\)"/g).length, 2);
   for (const [name, value] of GATEWAY_HEADERS) assert.equal(offline.headers.get(name), value);
   await assert.rejects(answer("/m/ui/client.js"), /no network/);
   assert.deepEqual([...new Set(read)].sort(), [ANSWERED, CLOCK, ZONE].sort());
 });
 
 test("the built worker writes the kept zone and clock on the offline page, only in their closed forms", async () => {
-  const page = fs.readFileSync(new URL("../../web/offline.html", import.meta.url), "utf8");
+  const page = fs.readFileSync(new URL("offline.html", BUILT), "utf8");
   let { answer } = sandbox("1700000000123", { zone: "Asia/Kolkata", clock: "12-hour" });
   assert.equal(await (await answer("/offline")).text(),
                offlineDocument(page, "away", 1_700_000_000_123, { zone: "Asia/Kolkata", clock: "12-hour" }));

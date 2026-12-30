@@ -30,6 +30,12 @@ class Access:
     reason: str = ""
 
 
+def switched_on(env: Mapping[str, str]) -> bool:
+    """Whether `env` is a launch switched on for the tracker: the launcher's stamp on, in
+    a run that is no job of the launcher's queue. Reads `env` alone."""
+    return _QUEUE_RUN_ENV not in env and env.get(TRACKER_ACCESS_ENV) in ("on", "true")
+
+
 def who(env: Mapping[str, str] | None = None) -> Access:
     """Classify the command before it reads the store or handles arguments."""
     run_env = os.environ if env is None else env
@@ -37,7 +43,7 @@ def who(env: Mapping[str, str] | None = None) -> Access:
     if _QUEUE_RUN_ENV in run_env:
         return Access(Caller.REFUSED, "a queued job cannot use the tracker")
     stamp = run_env.get(TRACKER_ACCESS_ENV)
-    if stamp in ("on", "true"):
+    if switched_on(run_env):
         return Access(Caller.SWITCHED_ON)
     # The core marks its own children. Only the stamp this process started with
     # tells us whether Moxi started the process itself.

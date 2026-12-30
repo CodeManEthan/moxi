@@ -887,6 +887,8 @@ class Waiting:
     found: tuple[tuple[str, tuple], ...]
     unreadable: tuple[str, ...] = ()
     unplaced: tuple[str, ...] = ()
+    #: How many finished rounds are ready to use, which `moxi rounds finished` lists.
+    finished: int = 0
 
     def data(self) -> dict:
         kinds = {kind.key: kind for kind in WAITING}
@@ -938,10 +940,12 @@ def waiting(project: str | None = None, *, settings=None,
         switches.read_shows(_shown_modules(readable))
         rows = tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
                      for kind in WAITING)
+    from . import finished
     return Waiting(
         computed=now, project=given.project, found=rows,
         # One line for a log, whichever reading could not read it.
-        unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced)
+        unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced,
+        finished=finished.pending(readable))
 
 
 def waiting_as_text(listing: Waiting) -> str:
@@ -957,6 +961,9 @@ def waiting_as_text(listing: Waiting) -> str:
             rows = [row for row in found[key] if keep is None or keep(row)]
             lines += ["", f"{title}:"]
             lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
+    if listing.finished:
+        lines += ["", f"finished, ready to use: {listing.finished}; moxi rounds finished "
+                      "lists them"]
     trouble = _trouble(listing.unreadable, listing.unplaced)
     return "\n".join([*lines, *([""] if trouble else []), *trouble]) + "\n"
 

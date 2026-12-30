@@ -19,6 +19,19 @@
   phone's. The Modules page's value gives each module's row `has_phone_page` and
   `has_phone_acts`, worked out from it and from what the gateway reaches, and ui's own
   page says `[]`.
+- The phone's offline page shows when Moxi last answered as a row between rules, the
+  key on the left and the day and time on the right, and leaves the row out when it
+  isn't known. The retry line sits close under `Try again`, and a last line says that
+  nothing from Moxi is kept on the phone, so its pages show again when it answers.
+- The phone's gate pages no longer carry the error colour: each says a problem in heavy
+  words, and their shared sheet holds only the colours they draw.
+- The phone's offline page has the gate pages' top line with `Offline` in place of a
+  heading, and the title `Offline - Moxi`. It says `Can't reach the computer.` or `The
+  computer answered, but Moxi didn't.` in heavy words, then the sentence for that case,
+  which names the whole host and no tunnel provider, then when Moxi last answered, as
+  `today` or `yesterday` and the time in the desk's zone and clock. A signed-in page's
+  band says the same in one line. Like the other gate pages, it carries the default
+  theme's background as a `theme-color` per scheme.
 - Explain UI doctor warnings and failures in plain language, with a copyable command
   when it can run on its own. Describe the browser shell in Services.
 - A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in

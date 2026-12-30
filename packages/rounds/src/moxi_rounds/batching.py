@@ -567,6 +567,8 @@ DIAGNOSING_WHY = "diagnosing"
 HALVED_WHY = queue_file.HALVED
 CONFIRM_WHY = "confirm"
 HELD_WHY = "held"
+#: What a notice of main green again after a red spell is about, as its record names it.
+GREEN_ABOUT = "green"
 #: Why the critical hold ended a batch built of others, whatever the level's name.
 CRITICAL_WHY = "held for a critical build"
 #: The kind of the `run` event that records the critical hold's decision on a batch.
@@ -5456,11 +5458,11 @@ class _Pass:
         lead and its owner (or the director), naming every landing the run covers and
         its lead, since with sparse reads the owner is only the likely one; a red run
         that differs from the one before to the owner; a green one after red to the
-        owner, the spell over."""
+        owner, the spell over, and to the director as `director_notice` says it of green."""
         head = str(event["head"])
         if event["event"] == queue_file.GREEN:
             if before is not None and before.get("event") == queue_file.RED:
-                self.reach_owner(before, "green", f"green:{head}",
+                self.reach_owner(before, GREEN_ABOUT, f"green:{head}",
                                  f"main is green again at {head[:12]}, run "
                                  f"{_runs(event)}: the red spell since "
                                  f"{str(before.get('since'))[:12]} is over.")
@@ -5510,25 +5512,29 @@ class _Pass:
         running session for the owner (`offline`, comms not reached, included) or no
         owner is recorded, the director's notice. Both records name the spell (`spell`,
         its red run's head, and `spell_key`), so each try of either reads the owner's
-        state again (`reread_owner`)."""
+        state again (`reread_owner`). A notice `about` green tells the director that the
+        spell is over and nothing is owed."""
         owner = red.get("owner")
         state = self.identity(owner) if owner else "no owner"
         if owner:
             self.teller.tell_many([str(owner)], about, key, text, summary=summary, owner_state=state,
                                   spell_owner=owner, spell=red.get("head"), spell_key=key)
-        self.tell_no_session(red, key, text, owner, state, summary=summary)
+        self.tell_no_session(red, key, text, owner, state, summary=summary,
+                             green=about == GREEN_ABOUT)
 
     def tell_no_session(self, red: dict, key: str, text: str, owner: str | None,
-                        state: str, *, summary: str | None = None) -> None:
+                        state: str, *, summary: str | None = None,
+                        green: bool = False) -> None:
         """The director's notice of the spell `red` names, once, when `state`, the
-        owner's as comms reads it, is no running session."""
+        owner's as comms reads it, is no running session; with `green`, of its end."""
         if state == HELD or self.teller.comms is None:
             return
         director = self.director()
         self.teller.tell_many(
             [director] if director else [], "director", f"{key}:director",
-            self.director_notice(red, text, owner, state),
-            summary=(self.director_notice(red, summary, owner, state, short=True)
+            self.director_notice(red, text, owner, state, green=green),
+            summary=(self.director_notice(red, summary, owner, state, short=True,
+                                          green=green)
                      if summary is not None else None),
             why_nobody="no director set", spell_owner=owner, owner_state=state,
             spell_director=director,
@@ -5565,7 +5571,7 @@ class _Pass:
             else:
                 summary = None
             self.tell_no_session(red, str(fields.get("spell_key")), text, str(owner), state,
-                                 summary=summary)
+                                 summary=summary, green=fields.get("about") == GREEN_ABOUT)
         return None
 
     def identity(self, name: str) -> str:
@@ -5610,9 +5616,14 @@ class _Pass:
         return phrase.replace("(lead ", f"({detail}lead ", 1)
 
     def director_notice(self, red: dict, text: str, owner: str | None, state: str, *,
-                        short: bool = False) -> str:
-        """The director's notice about a red main whose owner has no running session."""
+                        short: bool = False, green: bool = False) -> str:
+        """The director's notice about a red main whose owner has no running session.
+        With `green`, the notice that main is green and the spell `red` began is over:
+        it says nothing is owed, and asks for no launch and no fix."""
         lines = [f"For the director of {self.repo}: {text}"]
+        if green:
+            lines.append("Nothing is owed: no fix to give and no lead to bring back.")
+            return " ".join(lines)
         if not red.get("starts"):
             lines.append(self.cover_words(self.cover_phrases(red), short=short))
         if owner and state == telling.OFFLINE:

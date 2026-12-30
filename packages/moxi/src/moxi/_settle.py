@@ -87,8 +87,11 @@ exits interrupted, the parent runs nothing more and exits 1.
 
 `moxi install MODULE --setup-only` runs the third form: step 2 of the settle step alone
 (`SETUP` called, then its `setup.json` record) on the module as it is installed here, with
-no home move, units, skills, install choices or listeners (`setup_only`). It takes the same
-signals, the same lock claim and the same exit codes.
+no home move, units, skills, install choices or listeners (`setup_only`). It writes no
+unit, but where the backend loads a current unit its supervisor has not loaded (launchd's
+`loads_kept`), it loads each of the module's units whose file is current and is not loaded
+(`_load_current`), as an install does. It takes the same signals, the same lock claim and
+the same exit codes.
 
 `moxi install MODULE --units-only` runs the fourth form: step 3 alone (`units_only`), with
 no home move, `SETUP`, `setup.json` write, skills, install choices or listeners. It restarts no
@@ -983,12 +986,49 @@ def _units(step: Settle) -> bool:
     step.gone = _gone_ids(module, applied)
     if (step.units_only and not step.noted
             and all(c.action in ("keep", "skip") for c in changes)):
-        say(_current_line(module))
+        say(_current_line(module, _loaded_again(applied)))
     return ok and all(a.ok for a in applied)
 
 
-def _current_line(module: str) -> str:
-    return f"{module}: its units are current; nothing was written"
+def _current_line(module: str, loaded: int = 0) -> str:
+    """The line for a unit step that wrote nothing; `loaded` counts the current units it
+    loaded again (`_loaded_again`)."""
+    line = f"{module}: its units are current; nothing was written"
+    if loaded:
+        line += (f", and the {loaded} that the supervisor had not loaded "
+                 f"{'was' if loaded == 1 else 'were'} loaded")
+    return line
+
+
+def _loaded_again(applied) -> int:
+    """How many of `applied` are a `keep` the backend loaded again: ok, with its line."""
+    return sum(1 for a in applied if a.change.action == "keep" and a.ok and a.lines)
+
+
+def _load_current(module: str) -> bool:
+    """After `--setup-only`: each of `module`'s units whose file is current and which its
+    supervisor has not loaded is loaded again, where the backend does that (`loads_kept`);
+    nothing is written. False when one failed to load; True when there is nothing to do,
+    and when the plan can't be made, which is said."""
+    from . import units
+    from .units import _backend
+
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return True
+    if impl is None or not getattr(impl, "loads_kept", False):
+        return True
+    try:
+        changes = [c for c in units.plan(module) if c.action == "keep"]
+    except ValueError as exc:
+        say(f"{module}: its units were not looked at: {exc}", err=True)
+        return True
+    if not changes:
+        return True
+    with held():
+        applied = units.apply(changes, say=say)
+    return all(a.ok for a in applied)
 
 
 def _switches(step: Settle, changes) -> bool:
@@ -1709,10 +1749,11 @@ def _listeners(step: Settle) -> bool:
 
 def setup_only(module: str) -> int:
     """Run `module`'s `SETUP` in this process and record it, as step 2 of the settle step
-    does, on the module as it is installed here; nothing else of the settle step runs.
-    Returns 0 when it ran, and when the module declares no `SETUP`, which is said and
-    records nothing; 1 when the module isn't present or `SETUP` failed, its record
-    untouched; `INTERRUPTED` on a stop request."""
+    does, on the module as it is installed here; then its current units the supervisor
+    has not loaded are loaded again (`_load_current`); nothing else of the settle step
+    runs. Returns 0 when it ran, and when the module declares no `SETUP`, which is said
+    and records nothing; 1 when the module isn't present or `SETUP` failed, its record
+    untouched, or a unit failed to load; `INTERRUPTED` on a stop request."""
     from . import modules
 
     found = modules.load(module)
@@ -1724,13 +1765,12 @@ def setup_only(module: str) -> int:
     if not found.setup:
         say(f"setup {module}: the module declares no SETUP; nothing ran and nothing was "
             f"recorded")
-        return 0
     step = Settle(module, found, again=setup_command(module))
     ok = False
     try:
         try:
             _state.raising = True
-            ok = _setup(step)
+            ok = (_setup(step) if found.setup else True) and _load_current(module)
         except Interrupted:
             pass
         except Exception as exc:

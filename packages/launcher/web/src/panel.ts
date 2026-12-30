@@ -998,6 +998,8 @@ export interface LaunchItem {
   identity: string | null;
   /** The title the user gave its session (`LaunchRow.title`); null for none. */
   title: string | null;
+  /** The reader may run it again (`LaunchRow.again`); false when the row says none. */
+  again: boolean;
 }
 
 export interface LaunchesView {
@@ -1049,6 +1051,7 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     where: launchWhere(row),
     identity: row.identity,
     title: typeof row.title === "string" && row.title !== "" ? row.title : null,
+    again: row.again === true,
   }));
   if (launches.gone) return { state: "gone", rows: [], detail: null };
   if (launches.failure !== null) return { state: "failed", rows, detail: launches.failure.why };

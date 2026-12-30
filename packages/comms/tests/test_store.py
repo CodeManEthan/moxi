@@ -431,7 +431,8 @@ def test_comms_declares_its_stores():
         "root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
         "retention": "keep", "rebuildable": False}
     assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
-                                  "chat-address", "chat-address-lock", "chat-addresses",
+                                  "chat-activity", "chat-address", "chat-address-lock",
+                                  "chat-addresses",
                                   "message-files", "ring", "wakes", "wakes-lock"}
     addresses = module.STORES["chat-addresses"]
     assert addresses == {"root": "state", "path": "chat-addresses", "kind": "dir",

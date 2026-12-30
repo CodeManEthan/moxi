@@ -211,8 +211,8 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.names(f"round {FULL}   flow full   step docket   by operator",
             f"round {FULL}   flow full   stage B1   step commission",
             "waits: Q1 holds B2: Should the writer keep a backup?")
-    made = s.do("moxi rounds commission proj-a/scripted B1 --builder NAME --kind KIND",
-                BUILDER, "work")
+    made = s.do("moxi rounds commission proj-a/scripted B1 --builder NAME --kind KIND "
+                "--finished-line TEXT", BUILDER, "work", "The writer keeps a backup.")
     reader = after("worktree ", made)
 
     # The builder works in the worktree with `next`, `check` and `finish` alone.
@@ -340,7 +340,8 @@ def test_a_fix_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/a-fix")
     s.names(f"round {FIX}   flow fix   step commission")
     made = s.do("moxi rounds commission proj-a/a-fix --repo KEY --branch NAME "
-                "--builder NAME --kind KIND", "proj-a", "fix-typo", BUILDER, "work")
+                "--builder NAME --kind KIND --finished-line TEXT", "proj-a", "fix-typo",
+                BUILDER, "work", "quiet")
     fix = after("worktree ", made)
 
     tree = s.repo(fix)

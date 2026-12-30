@@ -238,10 +238,11 @@ def test_wrap_marks_note_names_turns_reason_its_codex_host_cant_start(monkeypatc
     """A headless Codex entry's wrap_marks note says why turns' host can't start here,
     as presets check does, and stays as it was when turns gives no reason."""
     entry = dataclasses.replace(queued_entry("codex"), target="headless")
-    monkeypatch.setattr(presets, "codex_host_refusal", lambda: "it doesn't run on Windows yet")
+    monkeypatch.setattr(presets, "codex_host_refusal",
+                        lambda: "its app-server socket path is too long")
     assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
         "wrap_marks can't reach its runs: turns' Codex host can't start here"
-        " (it doesn't run on Windows yet)")
+        " (its app-server socket path is too long)")
     monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
     assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
         "wrap_marks can't reach its runs: turns' Codex host can't start here")

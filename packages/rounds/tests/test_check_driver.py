@@ -10,12 +10,12 @@ import threading
 import time
 
 import pytest
-from moxi import files
+from moxi import files, proc
 from moxi_dev.testing import PROC_WAIT_S
 from quiet_kit import is_free, update  # noqa: F401 -- a fixture
 from test_check import PY, ROUND, build, ran, repo, stepped  # noqa: F401 -- fixtures
 from test_check_count import STAMP, FakeLauncher
-from test_check_slots import SLEEP, a_tag, record, started  # noqa: F401 -- a fixture
+from test_check_slots import SLEEP, a_tag, ended, record, started  # noqa: F401 -- a fixture
 from test_lane_check import WAITING_HERE, lanes  # noqa: F401 -- a fixture
 from test_quiet_places import met, starting
 
@@ -122,8 +122,10 @@ def test_the_lock_is_free_after_a_check_that_is_refused(listed, build, holder):
 
 def test_a_driver_that_is_killed_leaves_the_lock_to_the_next(listed, holder):
     other = holder(build_lock())
+    named = proc.identity(other.own_pid)
     other.kill()
     other.wait(timeout=PROC_WAIT_S)
+    ended(named)
     assert check(wait=False).passed
 
 

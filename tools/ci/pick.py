@@ -108,6 +108,7 @@ BROWSER_ENGINES = ("chromium", "firefox")
 #: n)`.
 BROWSER_PARTS: dict[tuple[str, str | None], int] = {
     ("launcher", None): 3,
+    ("sessions", "firefox"): 2,
     ("ui", "firefox"): 2,
 }
 

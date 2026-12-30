@@ -8,6 +8,7 @@ import asyncio
 import pytest
 from kit import Fake, Running, echo_tool, http, provider
 
+from moxi.terminal import pasted_line
 from moxi_connector import checks
 from moxi_connector.origin import Origin
 from moxi_connector.provider import Gate, Provider
@@ -19,14 +20,114 @@ def started_host(make_host, **kw):
     return asyncio.run(make_host(**kw))
 
 
+def said(row) -> tuple:
+    return row.problem, row.fix_words, row.fix_command
+
+
+ENABLE = ("run moxi connector enable, which gives a server that runs time to answer and "
+          "then starts it again if it still doesn't answer. If the server answers but "
+          "has to start again, run moxi connector disable, then moxi connector enable. "
+          "Disabling revokes every grant")
+RESTART = ("restart the connector's server with moxi services restart connector/server "
+           "if services is installed. Restarting cuts the calls chat apps have in hand. "
+           "Without services, " + ENABLE)
+START = ("start the connector's server with moxi services start connector/server "
+         "if services is installed. Without services, run moxi connector enable, "
+         "which starts a server that is down")
+
+
 def test_health_fails_with_no_daemon_and_passes_once_it_serves(make_host):
     row = checks.health()
     assert row.state == "fail" and "doesn't answer" in row.detail
+    assert said(row) == (
+        "Nothing listens on the connector's control socket, so its door may have stopped",
+        f"If the server has stopped, {START}", None)
     with Running(started_host(make_host), ORIGIN):
         row = checks.health()
     assert row.state == "ok", row
     assert ORIGIN.url in row.detail
     assert checks.health().state == "fail"
+
+
+@pytest.mark.parametrize(("raised", "words"), [
+    ("Timeout", (
+        "The connector's control socket gave no answer in time, so its door may be stuck or "
+        "busy",
+        f"Check again in a moment. If it still gives no answer, {RESTART}",
+        ["moxi", "doctor", "connector"])),
+    ("NotRpc", (
+        "Something answered on the connector's control socket, but not with the door's "
+        "status",
+        f"A door left running from an older version answers this way: {RESTART}", None)),
+    ("IpcError", (
+        "Moxi could not use the connector's control socket, so whether its door serves is "
+        "not known",
+        f"Check again in a moment. If it still fails, {RESTART}",
+        ["moxi", "doctor", "connector"])),
+])
+def test_health_says_what_the_socket_did_in_place_of_answering(monkeypatch, raised, words):
+    from moxi import ipc
+
+    def ask(*_args, **_kw):
+        if raised == "NotRpc":
+            raise ipc.NotRpc(b"HTTP/1.1 400", "not JSON-RPC")
+        raise getattr(ipc, raised)("no answer")
+
+    monkeypatch.setattr(checks, "ask", ask)
+    row = checks.health()
+    assert row.state == "fail"
+    problem, fix_words, command = words
+    assert said(row) == (problem, fix_words, pasted_line(command) if command else None)
+
+
+APPLY_PORT = ("run moxi install connector to apply the new port to the server. "
+              "If you use tunnel, run moxi tunnel repair to forward connector/mcp to "
+              "the new port")
+
+
+@pytest.mark.parametrize(("why", "words"), [
+    ("port-taken", (
+        "Another program holds the door's port, so the connector could not listen for chat "
+        "apps",
+        "Stop the program that holds the port, or set the connector's port to a free one "
+        "with moxi config set connector port PORT, putting the free port in place of PORT. "
+        f"Then {APPLY_PORT}",
+        None)),
+    ("bind-failed", (
+        "The door could not listen on its port, so chat apps cannot reach the connector",
+        "If the detail names a listener that is not the connector's own server, set the "
+        "connector's port to a free one with moxi config set connector port PORT, putting "
+        f"the free port in place of PORT. Then {APPLY_PORT}", None)),
+    ("supervised", (
+        "The door was started by hand while its server holds the port, so this start did "
+        "not listen",
+        "Leave the door to its server, which holds the port. If you changed the "
+        f"connector's port, {APPLY_PORT}", None)),
+    ("failed", (
+        "The door could not use the socket its server handed it, so the connector could not "
+        "listen",
+        f"Check the server log and its socket configuration. Once the socket is fixed, {START}",
+        None)),
+])
+def test_a_door_that_cannot_listen_leaves_a_record_with_its_words(config_file, monkeypatch,
+                                                                  why, words):
+    import moxi.log
+    from moxi import doctor
+
+    from moxi_connector import daemon, listen
+
+    config_file("enabled = true\n")
+    monkeypatch.setattr(moxi.log, "setup", lambda *args, **kw: None)
+    monkeypatch.setattr(listen, "take",
+                        lambda port: listen.Taken(None, why, f"{port} is held"))
+    recorded = []
+    monkeypatch.setattr(doctor, "record", lambda *a, **kw: recorded.append((a, kw)))
+    assert daemon.main([]) == 1
+    [(args, kw)] = recorded
+    problem, fix_words, command = words
+    assert args == ("connector", f"the door couldn't listen ({why}): 8452 is held")
+    assert kw == {"key": daemon.LISTEN_RECORD, "problem": problem, "fix_words": fix_words,
+                  "fix_command": command}
 
 
 def test_status_tells_the_origin_the_port_and_the_providers(make_host, fake):

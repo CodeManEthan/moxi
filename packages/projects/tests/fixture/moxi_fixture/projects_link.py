@@ -1,6 +1,7 @@
 """The fixture's link with projects: while a file named `hold` is in the fixture's state
 directory, it refuses to remove any project. While `asks` is there, an add asks about
-the folder, and an add or change of lead asks about the lead's launch settings. Each
+the folder, and one that makes the folder about a README too, and an add or change of
+lead asks about the lead's launch settings. Each
 answer is kept as a line of `answers.jsonl` beside it."""
 
 import json
@@ -50,6 +51,9 @@ def questions(fields):
          "suggested": "yes", "later": "moxi fixture tidy " + fields["root"]},
         {"key": "where", "text": "Which shelf?", "after": ["tidy", "yes"],
          "later": "moxi fixture shelf NAME"},
+        *([{"key": "readme", "text": "Put a README in the new folder?", "choices": ["yes", "no"],
+            "suggested": "no", "later": "moxi fixture readme " + fields["root"]}]
+          if fields.get("mint") is not None else []),
     ]
 
 

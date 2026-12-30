@@ -6,6 +6,7 @@
 import type { ConfirmOutcome } from "./client.ts";
 import type { Times } from "./client.ts";
 import { MAY_HAVE_ACTED, NOT_SENT, SIGNED_OUT } from "./confirm-model.ts";
+import { heavy, type Line, plain } from "./gate-model.ts";
 import type { Ending } from "./push.ts";
 
 /** What the gateway's shell document carries, as it stood when the shell sent it. */
@@ -127,15 +128,33 @@ export function reachOf(status: number, json: boolean): Reach {
   return "up";
 }
 
-/** The band's text for `reach`, naming the computer by `host`; `last` is when the gateway
- * last answered this page, when it has. */
+/** What the offline page says for `reach`, naming the computer by the whole `host`: the
+ * reason in heavy words and the sentence under it. `up` says nothing. */
+export function offlineLines(reach: Reach, host: string): Line[] {
+  if (reach === "up") return [];
+  return reach === "away"
+    ? [heavy("Can't reach the computer."),
+       plain(`${host} may be asleep or off, or the connection to it may be off on this phone or on the computer.`)]
+    : [heavy("The computer answered, but Moxi didn't."),
+       plain(`Moxi isn't running on ${host}, or its phone access is off.`)];
+}
+
+/** The key of the offline page's one fact, when Moxi last answered. */
+export const LAST_ANSWERED = "Moxi last answered";
+
+/** When Moxi last answered, `last`, in `times`' zone and clock with today and yesterday
+ * said in words, or null when it isn't known. */
+export function lastAnswered(last: Date | null, times: Times): string | null {
+  if (last === null) return null;
+  return times.near(last.getTime() / 1000, { sayToday: true, words: true });
+}
+
+/** The band's one line for `reach`: the offline page's lines and its fact, said in one. */
 export function bandText(reach: Reach, host: string, last: Date | null, times: Times): string {
-  const when = last === null ? "" : ` Moxi last answered at ${times.near(last.getTime() / 1000)}.`;
-  if (reach === "away") {
-    return `Can't reach the computer (${host}). It may be asleep or off, or Tailscale may be off on this phone or on the computer.${when}`;
-  }
-  if (reach === "down") return `The computer (${host}) answered, but Moxi isn't running or the gateway is off.${when}`;
-  return "";
+  const lines = offlineLines(reach, host).map((line) => line.text);
+  const when = lastAnswered(last, times);
+  if (lines.length > 0 && when !== null) lines.push(`${LAST_ANSWERED} ${when}.`);
+  return lines.join(" ");
 }
 
 /** What one end of the push stream says about reaching the gateway, or null when it says

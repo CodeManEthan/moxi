@@ -15,10 +15,12 @@ from .errors import BadArgument
 
 def default() -> str:
     """The name of the OS user this process runs as. Raises `BadArgument` when that
-    user has no name to give."""
+    user has no name to give: no variable names it and the system's user database has
+    none for it, or has no such database to ask (Windows, where `getpass.getuser`
+    then fails to import `pwd`)."""
     try:
         return getpass.getuser()
-    except (KeyError, OSError):
+    except (ImportError, KeyError, OSError):
         raise BadArgument("the user this runs as has no name",
                           "run it as a user that has one") from None
 
