@@ -87,6 +87,14 @@ path, the round's lock held only to read and to append:
    new one is asked. A newest request that ended in a `check.unfinished` is said, as by
    any check, and nothing is asked.
 
+**A request run in two parts** (`is_split`) is read in step 3 by both its parts' branches,
+not its own (`cloud_split.read_pair`), and judged as a pair (`cloud_split.judge`). While
+it is pending nothing is recorded. Once it is decided, under the lock again and with the
+request still the newest at the tip and no outcome on record for its `branch`, one
+`check.ran` (green or red) or one `check.unfinished` is appended, with the ordinary
+fields, `branch` the request's own, `result_commit` a part's result that is there and
+`parts` naming both (`cloud_split.outcome_parts`). No part's result is recorded by itself.
+
 **The gate** is the one rule of the project's whole check (`checking.why_not`): the
 newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`
 meets the check step, finish and join under either `check_by`, and a later red here ends
@@ -175,6 +183,7 @@ TIME = "time"
 MAY_BE_CHANCE = (DEAD, KILLED, LOST)
 #: The clock and the sleep `check` waits with; a test that fakes them patches these.
 _monotonic = time.monotonic
+_now = time.time
 _sleep = time.sleep
 
 
@@ -455,6 +464,29 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
     With `within_s`, the read of the remote and of what it fetched shares that many
     seconds: each of its git calls gets what is left of them, never more than
     `FETCH_TIMEOUT_S`, and one that has none left, or runs out, raises `ReadFailed`."""
+    read = read_branch(cwd, remote=remote, branch=branch, tip=tip, file=RESULT_FILE,
+                       within_s=within_s)
+    if read.data is None:
+        return read
+    why, data = list(read.why), read.data
+    if data.get("tip") != tip:
+        why.append(f"{RESULT_FILE} names the tip {str(data.get('tip'))[:12]}, not "
+                   f"{tip[:12]}")
+    if data.get("base") != base:
+        why.append(f"{RESULT_FILE} names the base {str(data.get('base'))[:12]}, not "
+                   f"{base[:12]}")
+    return Read(UNUSABLE if why else RESULT, read.head, tuple(why), data)
+
+
+def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
+                within_s: float | None = None) -> Read:
+    """What `branch` on `remote` holds of a session's result in `file`, fetched into the
+    repo at `cwd` and read by the commit the fetch gave: pending with no branch or with
+    the tip's tree and no `file`; else unusable, said with why, unless the head's one
+    parent holds the tip's tree, the head changes `file` alone, its message holds `[skip
+    ci]` and `file` is a JSON object, which is then the read's `data` (its state
+    `RESULT` with nothing found against it, its fields not read). Raises `ReadFailed`
+    when git can't read the remote; `within_s` as `read_result` says."""
     ends_s = None if within_s is None else _monotonic() + within_s
 
     def git_(argv: list[str], *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
@@ -475,14 +507,14 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
     git = Git(cwd)
     try:
         tip_tree = git.tree(tip)
-        holds = git_(["git", "cat-file", "-e", f"{head}:{RESULT_FILE}"],
+        holds = git_(["git", "cat-file", "-e", f"{head}:{file}"],
                      ok=(0, 1, 128))[0] == 0
         if not holds:
             if git.tree(head) == tip_tree:
                 return Read(PENDING, head, (f"{branch} holds the check's code at "
                                             f"{head[:12]} and no result yet",))
             return Read(UNUSABLE, head, (f"{branch} is at {head[:12]}, which holds neither "
-                                         f"the tip's tree nor {RESULT_FILE}",))
+                                         f"the tip's tree nor {file}",))
         why = []
         parents = git.parents(head)
         if len(parents) != 1:
@@ -492,13 +524,13 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
                        f"tip's tree, so the session checked other code")
         else:
             changed = sorted(git.changed_paths(parents[0], head))
-            if changed != [RESULT_FILE]:
+            if changed != [file]:
                 why.append(f"the result commit changes {', '.join(changed) or 'nothing'}, "
-                           f"not {RESULT_FILE} alone")
+                           f"not {file} alone")
         message = git_(["git", "log", "-1", "--format=%B", head])[1]
         if SKIP_CI not in message:
             why.append(f"the result commit's message has no {SKIP_CI}")
-        text = git_(["git", "show", f"{head}:{RESULT_FILE}"])[1]
+        text = git_(["git", "show", f"{head}:{file}"])[1]
     except GitError as exc:
         raise ReadFailed(list(exc.argv), exc.reason) from None
     try:
@@ -506,14 +538,8 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
-        why.append(f"{RESULT_FILE} is not a JSON object")
+        why.append(f"{file} is not a JSON object")
         return Read(UNUSABLE, head, tuple(why))
-    if data.get("tip") != tip:
-        why.append(f"{RESULT_FILE} names the tip {str(data.get('tip'))[:12]}, not "
-                   f"{tip[:12]}")
-    if data.get("base") != base:
-        why.append(f"{RESULT_FILE} names the base {str(data.get('base'))[:12]}, not "
-                   f"{base[:12]}")
     return Read(UNUSABLE if why else RESULT, head, tuple(why), data)
 
 
@@ -804,7 +830,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     committed in the worktree refuse neither the read nor the record beside a newest
     request that was sent, or may have been, and has no recorded end
     (`cloud_send.sent_unended`); they refuse a request asked for here."""
-    from . import cloud_send
+    from . import cloud_send, cloud_split
 
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
@@ -856,6 +882,9 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             return None
         table = own.cloud_check(settings, look.build.repo)
         try:
+            if is_split(found.request):
+                return cloud_split.read_pair(look.worktree, found.request,
+                                             remote=str(table["remote"]), now_s=_now())
             return read_result(look.worktree, remote=str(table["remote"]),
                                branch=str(found.request["branch"]), tip=look.tip,
                                base=look.merge_base)
@@ -888,6 +917,9 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         if read is None:
             return None
         branch = found.request.get("branch")
+        if isinstance(read, cloud_split.Pair):
+            return _pair_entry(view.state, stage, found, read, fields=fields, look=look,
+                               pick=pick)
         if read.state != RESULT:
             ended = None if cut is None else cut(view.state, found.request, read)
             if ended is None:
@@ -938,6 +970,15 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     request = {**found.request, "repo": look.build.repo}
     branch = str(found.request["branch"])
     read: Read | None = written.result
+    if isinstance(read, cloud_split.Pair):
+        if found.recorded is not None:
+            return _from_ran(base, branch, request, found.recorded, already=True)
+        ran = next((one for one in written.events
+                    if one["type"] in (checking.RAN, UNFINISHED_EVENT)), None)
+        if ran is None:
+            return CloudChecked(**base, branch=branch, state=PENDING, request=request,
+                                why=read.why)
+        return _from_ran(base, branch, request, ran)
     if found.recorded is not None:
         return _from_ran(base, branch, request, found.recorded, already=True, read=read)
     if read is None:
@@ -950,6 +991,42 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         return CloudChecked(**base, branch=branch, state=read.state, request=request,
                             read=read, why=read.why)
     return _from_ran(base, branch, request, ran, read=read)
+
+
+def _pair_entry(state: states.State, stage: str, found: _Found, pair, *, fields: dict,
+                look, pick: Mapping | None) -> write.Entry | None:
+    """The one outcome of the split request `found.request` that `pair` decides
+    (`cloud_split.judge`), to append under the round's lock: none while it is pending,
+    where the request is no longer the newest at the tip, or where its outcome is on
+    record already (`found.recorded` then names it). `check.ran` for a green or red pair,
+    `check.unfinished` else, each with the ordinary fields and `parts`."""
+    from . import cloud_split
+
+    request = found.request
+    newest = asked_at(state, stage, tip=look.tip, base=look.merge_base)
+    if pair.state == PENDING or newest is None or newest["n"] != request["n"]:
+        return None
+    found.recorded = result_of(state, stage, request)
+    if found.recorded is not None:
+        return None
+    parts = cloud_split.outcome_parts(pair, request)
+    branch = request.get("branch")
+    data = pair.data or {}
+    if pair.state == UNFINISHED:
+        return write.Entry(UNFINISHED_EVENT, {
+            **fields, "place": checking.BY_CLOUD, "cause": pair.cause, "branch": branch,
+            "result_commit": pair.result_commit, "result_exit": data.get("exit"),
+            "why": "; ".join(pair.why), "parts": parts, **(pick or {})})
+    return write.Entry(checking.RAN, {
+        **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
+        "place": checking.BY_CLOUD,
+        "exit_code": 0 if pair.state == GREEN else 1, "branch": branch,
+        "result_commit": pair.result_commit, "result_exit": data.get("exit"),
+        "packages": data.get("packages") if isinstance(data.get("packages"), dict) else {},
+        "failed_ids": _listed(data.get("failed_ids")),
+        "flaky": _listed(data.get("flaky")),
+        "environment_failures": _listed(data.get("environment_failures")),
+        "parts": parts, **checking.first_at(look)})
 
 
 def _from_ran(base: dict, branch: str, request: Mapping, ran: Mapping, *,
@@ -994,6 +1071,6 @@ __all__ = ["REQUESTED", "REQUEST_TYPES", "SPLIT_REQUESTED", "UNFINISHED_EVENT", 
            "asked_at",
            "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
-           "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
+           "ReadFailed", "read_branch", "read_result", "not_green", "is_unfinished", "why_unfinished",
            "not_run_there", "KeptHere", "why_here", "CloudChecked",
            "check", "refuse_elsewhere", "storable"]

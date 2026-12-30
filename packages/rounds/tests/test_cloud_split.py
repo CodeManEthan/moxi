@@ -4,6 +4,7 @@ older rounds that keeps the record in its history and takes it for none."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,10 @@ from test_check_in_cloud import CHECK, ROUND, ask, configure, events  # noqa: F4
 from test_ci import bare_remote  # noqa: F401 -- used by the made fixture
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
-from moxi_rounds import board, builds, checking, cloud_check, log, settings
+from moxi_rounds import board, builds, checking, cloud_check, cloud_split, log, settings
 from moxi_rounds import events as types
 from moxi_rounds import state as states
+from moxi_rounds.errors import Refused
 
 SPLIT = 'split = { parts = 2, with = ["launcher", "ui"], start = "check-part" }'
 CLOUD = f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n{CHECK}'
@@ -188,3 +190,338 @@ def test_a_split_request_after_an_ordinary_one_takes_the_next_number(
         first, f"{first}-r2"]
     assert cloud_check.open_request(state, "B1") == asked
 
+
+# -- the intake of a pair --------------------------------------------------------------------
+
+def session(package: str, role: str, collected: int, part: str, **fields) -> dict:
+    """A receipt's entry for a session of `part` that ran every test its stride gives."""
+    k = int(part[0])
+    selected = len(range(k - 1, collected, 2))
+    return {"package": package, "role": role, "files": [],
+            "selector": {"changed": True, "findings": [], "leave_out": [], "marks": None,
+                         "part": part, "tiers": "plain", "timed": "hold"},
+            "browser": None, "collected": collected, "digest": f"d-{package}-{role}",
+            "selected": selected, "ran": selected, "omitted": {}, "agree": True,
+            "empty": selected == 0, "exit": 0 if selected else 5, "cut": False, **fields}
+
+
+def receipt(tip: str, base: str, part: str, *, sessions: list | None = None,
+            **fields) -> dict:
+    steps = {name: "pass" for name in ("lock", "tags", "names", "ruff", "stamps", "sync")}
+    return {"format": 1, "tip": tip, "base": base, "part": part,
+            "packages": ["launcher", "ui"], "steps": {**steps, "lint": "pass"},
+            "complete": True,
+            "sessions": sessions if sessions is not None else [
+                session("launcher", "suite", 5, part), session("ui", "suite", 4, part),
+                session("rounds", "readers", 1, part)], **fields}
+
+
+def part_data(request: dict, part: str, **fields) -> dict:
+    return {"format": 1, "request": request["n"], "part": part,
+            "receipt": receipt(request["commit"], request["merge_base"], part),
+            "exit": 0, "packages": {"launcher": "passed", "ui": "passed"},
+            "failed_ids": [], "flaky": [], "environment_failures": [], **fields}
+
+
+def request_of(tip: str = "a" * 40, base: str = "b" * 40, **fields) -> dict:
+    return {"n": 7, "type": cloud_check.SPLIT_REQUESTED, "stage": "B1", "commit": tip,
+            "merge_base": base, "branch": "cc-b1", "format": 1,
+            "pick": ["launcher", "ui"], "deadline": "2099-01-01T00:00:00Z",
+            "parts": [{"part": "1/2", "branch": "cc-b1-p1"},
+                      {"part": "2/2", "branch": "cc-b1-p2"}], **fields}
+
+
+def got(data: dict, head: str) -> cloud_check.Read:
+    return cloud_check.Read(cloud_check.RESULT, head, (), data)
+
+
+NOW_S = 1_000_000_000.0
+
+
+def pair_of(request: dict, first: dict | None, second: dict | None, *,
+            now_s: float = NOW_S) -> cloud_split.Pair:
+    reads = {}
+    for part, data, head in (("1/2", first, "1" * 40), ("2/2", second, "2" * 40)):
+        reads[part] = (cloud_check.Read(cloud_check.PENDING) if data is None
+                       else got(data, head))
+    return cloud_split.judge(request, reads, now_s=now_s)
+
+
+def test_a_good_pair_is_green_and_names_both_parts():
+    request = request_of()
+
+    pair = pair_of(request, part_data(request, "1/2"), part_data(request, "2/2"))
+
+    assert (pair.state, pair.why, pair.result_commit) == (cloud_check.GREEN, (), "1" * 40)
+    assert pair.data["packages"] == {"launcher": "passed", "ui": "passed"}
+    assert [(row["part"], row["branch"], row["status"])
+            for row in cloud_split.outcome_parts(pair, request)] == [
+        ("1/2", "cc-b1-p1", cloud_split.READ), ("2/2", "cc-b1-p2", cloud_split.READ)]
+
+
+def test_a_part_that_is_complete_and_red_makes_the_pair_red():
+    request = request_of()
+    red = part_data(request, "2/2", exit=1, failed_ids=["t::broken"],
+                    packages={"launcher": "failed", "ui": "passed"})
+    assert red["receipt"]["complete"] is True
+
+    pair = pair_of(request, part_data(request, "1/2"), red)
+
+    assert pair.state == cloud_check.RED
+    assert pair.data["failed_ids"] == ["t::broken"]
+    assert [row["status"] for row in pair.parts] == [cloud_split.READ, cloud_check.RED]
+
+
+def test_red_with_the_peer_missing_is_red_before_the_deadline():
+    request = request_of()
+    red = part_data(request, "1/2", exit=1, failed_ids=["t::broken"])
+
+    pair = pair_of(request, red, None)
+
+    assert pair.state == cloud_check.RED
+    assert [(row["status"], row["result_commit"]) for row in
+            cloud_split.outcome_parts(pair, request)] == [
+        (cloud_check.RED, "1" * 40), (cloud_split.MISSING, None)]
+
+
+def test_a_failed_common_step_is_red_before_any_test_was_collected():
+    request = request_of()
+    first = part_data(request, "1/2")
+    first["receipt"] = receipt(request["commit"], request["merge_base"], "1/2",
+                               sessions=None, steps={"lock": "pass", "ruff": "fail"})
+    first["receipt"]["sessions"] = None
+
+    pair = pair_of(request, first, None)
+
+    assert pair.state == cloud_check.RED
+    assert "ruff fail" in pair.why[0]
+
+
+def test_a_missing_part_is_waited_for_until_the_deadline_then_unfinished():
+    request = request_of(deadline="2001-09-09T01:46:40Z")
+    first = part_data(request, "1/2")
+
+    waiting = pair_of(request, first, None, now_s=NOW_S - 1)
+    late = pair_of(request, first, None, now_s=NOW_S + 1)
+
+    assert waiting.state == cloud_check.PENDING
+    assert (late.state, late.cause) == (cloud_check.UNFINISHED, cloud_check.DEAD)
+    assert "2/2 gave no result by the deadline" in late.why[0]
+
+
+def test_a_part_cut_or_unusable_makes_the_pair_unfinished():
+    request = request_of()
+    cut = part_data(request, "2/2", exit=124, packages={})
+
+    assert pair_of(request, part_data(request, "1/2"), cut).state == cloud_check.UNFINISHED
+    reads = {"1/2": got(part_data(request, "1/2"), "1" * 40),
+             "2/2": cloud_check.Read(cloud_check.UNUSABLE, "2" * 40, ("other code",))}
+    pair = cloud_split.judge(request, reads, now_s=NOW_S)
+    assert pair.state == cloud_check.UNFINISHED and "other code" in pair.why[0]
+
+
+def _differ(request: dict, part: str, how: str) -> dict:
+    data = part_data(request, part)
+    found = data["receipt"]
+    if how == "tip":
+        found["tip"] = "c" * 40
+    elif how == "base":
+        found["base"] = "c" * 40
+    elif how == "packages":
+        found["packages"] = ["launcher"]
+    elif how == "sessions":
+        found["sessions"] = found["sessions"][:2]
+    elif how == "count":
+        found["sessions"][0]["collected"] = 7
+    elif how == "digest":
+        found["sessions"][0]["digest"] = "other"
+    elif how == "ran":
+        found["sessions"][0]["ran"] -= 1
+    elif how == "browser":
+        found["sessions"][1]["browser"] = "left out"
+    elif how == "selector":
+        found["sessions"][1]["selector"]["marks"] = "not slow"
+    elif how == "empty":
+        found["sessions"][2]["empty"] = False
+    elif how == "agree":
+        found["sessions"][0]["agree"] = False
+    elif how == "step":
+        found["steps"]["sync"] = "not run"
+    return data
+
+
+@pytest.mark.parametrize("how, said", [
+    ("tip", "names the tip"), ("base", "names the base"),
+    ("packages", "picked other packages"), ("sessions", "list 3 and 2 sessions"),
+    ("count", "differs in collected"), ("digest", "differs in digest"),
+    ("ran", "ran 1 of 2 selected"), ("browser", "differs in browser"),
+    ("selector", "differs in its selector"), ("empty", "proves no empty half"),
+    ("agree", "collected differently"), ("step", "did not all pass"),
+])
+def test_a_receipt_that_differs_makes_the_pair_unfinished_and_names_how(how, said):
+    request = request_of()
+
+    pair = pair_of(request, part_data(request, "1/2"), _differ(request, "2/2", how))
+
+    assert pair.state == cloud_check.UNFINISHED
+    assert any(said in one for one in pair.why), pair.why
+
+
+def test_a_pair_whose_packages_are_not_the_request_s_pick_is_unfinished():
+    request = request_of(pick=["launcher", "ui", "rounds"])
+
+    pair = pair_of(request, part_data(request, "1/2"), part_data(request, "2/2"))
+
+    assert pair.state == cloud_check.UNFINISHED
+    assert "not the request's pick" in pair.why[0]
+
+
+def test_an_equal_browser_omission_is_allowed():
+    request = request_of()
+    first, second = part_data(request, "1/2"), part_data(request, "2/2")
+    for data in (first, second):
+        data["receipt"]["sessions"][1]["browser"] = "left out"
+
+    assert pair_of(request, first, second).state == cloud_check.GREEN
+
+
+def test_the_ordinary_rules_apply_after_the_coverage_rule():
+    request = request_of()
+    flaky = part_data(request, "1/2", exit=1, flaky=["t::flaky"])
+
+    assert pair_of(request, flaky, part_data(request, "2/2")).state == cloud_check.GREEN
+    bus = part_data(request, "2/2", exit=1, environment_failures=[
+        {"id": "t::bus", "kind": "no-system-bus", "rerun": "failed"}])
+    pair = pair_of(request, part_data(request, "1/2"), bus)
+    assert pair.state == cloud_check.RED and "t::bus" in pair.why[0]
+
+
+# -- the record --------------------------------------------------------------------------------
+
+def part_push(tree, repo, tmp_path, bare, branch: str, data: dict) -> str:  # noqa: F811
+    """What a part's session pushes: the seed (the tip's tree on the tip) and on top of it
+    the part's file alone."""
+    from test_check_in_cloud import lane_push
+
+    lane_push(tree, branch)
+    clone = tmp_path / f"part-{len(list(tmp_path.glob('part-*')))}"
+    repo.git("clone", "-q", "--branch", branch, str(bare), str(clone))
+    session_repo = type(repo)(clone)
+    (clone / cloud_split.PART_FILE).write_text(json.dumps(data))
+    session_repo.git("add", "-A")
+    session_repo.git("-c", "user.name=s", "-c", "user.email=s@example.test", "commit",
+                     "-q", "-m", "cloud check part [skip ci]")
+    session_repo.git("push", "-q", "origin", f"HEAD:{branch}")
+    return session_repo.rev()
+
+
+def outcomes(path: Path) -> list[dict]:
+    return [one for one in log.read_round(path)
+            if one["type"] in (checking.RAN, cloud_check.UNFINISHED_EVENT)]
+
+
+def test_intake_of_a_good_pair_records_one_green_check_ran_for_two_waiters(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    [one, two] = asked["parts"]
+    heads = [part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, "1/2")),
+             part_push(tree, repo, tmp_path, bare, two["branch"], part_data(asked, "2/2"))]
+
+    done = ask()
+    again = ask()
+
+    [ran] = outcomes(path)
+    assert (ran["type"], ran["exit_code"], ran["by"], ran["branch"], ran["result_commit"]) == (
+        checking.RAN, 0, checking.BY_CLOUD, asked["branch"], heads[0])
+    assert [(row["request"], row["part"], row["result_commit"], row["status"])
+            for row in ran["parts"]] == [(asked["n"], "1/2", heads[0], cloud_split.READ),
+                                         (asked["n"], "2/2", heads[1], cloud_split.READ)]
+    assert (done.state, done.passed) == (cloud_check.GREEN, True)
+    assert (again.state, again.already) == (cloud_check.GREEN, True)
+    state = fold(path)
+    assert cloud_check.open_request(state, "B1") is None
+    assert cloud_check.why_not(state, "B1", tip=tree.rev()) is None
+
+
+def test_a_pair_with_a_part_missing_records_nothing_until_its_deadline(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    part_push(tree, repo, tmp_path, bare, asked["parts"][0]["branch"],
+              part_data(asked, "1/2"))
+
+    waiting = ask()
+
+    assert waiting.state == cloud_check.PENDING and "2/2 has no result" in waiting.why[0]
+    assert outcomes(path) == []
+    monkeypatch.setattr(cloud_check, "_now", lambda: 4_102_444_800.0 + 1)
+    late = ask()
+
+    [cut] = outcomes(path)
+    assert (late.state, cut["type"], cut["cause"], cut["branch"]) == (
+        cloud_check.UNFINISHED, cloud_check.UNFINISHED_EVENT, cloud_check.DEAD,
+        asked["branch"])
+    assert [row["status"] for row in cut["parts"]] == [cloud_split.READ,
+                                                        cloud_split.MISSING]
+    assert cloud_check.unfinished(fold(path), "B1")["n"] == cut["n"]
+
+
+def test_red_with_the_peer_missing_is_recorded_once_as_the_check(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    part_push(tree, repo, tmp_path, bare, asked["parts"][1]["branch"],
+              part_data(asked, "2/2", exit=1, failed_ids=["t::broken"],
+                        packages={"launcher": "failed", "ui": "passed"}))
+
+    done = ask()
+
+    [ran] = outcomes(path)
+    assert (done.state, ran["exit_code"], ran["failed_ids"]) == (
+        cloud_check.RED, 1, ["t::broken"])
+    assert [row["status"] for row in ran["parts"]] == [cloud_split.MISSING, cloud_check.RED]
+
+
+def test_a_read_git_can_t_make_records_nothing_and_the_retry_records_once(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    for one in asked["parts"]:
+        part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, one["part"]))
+    calls = []
+    real = cloud_split.read_part
+
+    def flaky_read(*args, **kwargs):
+        calls.append(args[2]["part"])
+        if len(calls) == 2:
+            raise cloud_check.ReadFailed(["git", "fetch"], "no answer")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_split, "read_part", flaky_read)
+    with pytest.raises(Refused):
+        ask()
+    assert outcomes(path) == []
+
+    assert ask().state == cloud_check.GREEN
+    assert len(outcomes(path)) == 1
+
+
+def test_an_older_rounds_reads_the_outcome_with_parts_as_an_ordinary_check(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    for one in asked["parts"]:
+        part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, one["part"]))
+    ask()
+    older = types.EventType(checking.RAN, tuple(
+        one for one in types.TYPES[checking.RAN].fields if one != "parts"))
+    monkeypatch.setitem(types.TYPES, checking.RAN, older)
+    monkeypatch.delitem(states._HANDLERS, cloud_check.SPLIT_REQUESTED)
+    monkeypatch.setattr(cloud_check, "REQUEST_TYPES", (cloud_check.REQUESTED,))
+
+    state = fold(path)
+
+    decides = checking.deciding(state, "B1", tip=tree.rev())
+    assert (decides["exit_code"], decides["by"]) == (0, checking.BY_CLOUD)
+    assert cloud_check.why_not(state, "B1", tip=tree.rev()) is None
