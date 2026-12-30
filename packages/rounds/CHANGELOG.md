@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi doctor rounds`'s `ci <repo>` row reads `gh auth status --active`, with
+  `--hostname` when `GH_HOST` names the host, so a second stored account whose token is
+  invalid no longer reads as a lost login while the active account reads CI. A gh that
+  refuses `--active` is read with `gh auth status` as before, and the keyring check
+  follows the command that runs.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's
