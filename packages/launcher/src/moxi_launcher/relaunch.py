@@ -837,6 +837,11 @@ PASSED_STALE = "passed-stale"
 #: delivery opened (`no_delivery`; None when turns could not say: the turn not yet tied to
 #: what opened it, or none open).
 ASKED_IN = "asked-in"
+#: The run event of a self run's job that read a standing ask of the person's for its
+#: session (`asked_at`, the ask's time in epoch seconds), once per ask it read; and the
+#: one when a later read found that ask gone.
+ASKED = "asked"
+ASK_ENDED = "ask-ended"
 
 
 def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None:
@@ -1352,6 +1357,8 @@ def _span(seconds: float) -> str:
 
 __all__ = [
     "ARMED",
+    "ASKED",
+    "ASK_ENDED",
     "HANDOFF_CAP",
     "JOB_SCRIPT",
     "LOOK",
