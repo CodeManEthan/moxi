@@ -2,6 +2,7 @@
 
     moxi cloud script [--env]
     moxi cloud setup
+    moxi cloud past-sessions [ID...] [--all] [--json]
     moxi cloud start [KEY] [--task TEXT] [--open | --cli]
     moxi cloud triggers check [--all]
 
@@ -14,6 +15,13 @@ carries into the session and who can read it; stdout holds the script alone.
 `setup` runs inside a cloud session (`moxi_cloud.setup`): one line per piece, then exit
 0 whatever it skipped; outside a session it refuses and exits 1. It runs only in a cloud
 session's VM, so on Windows, macOS and your own Linux machine it refuses.
+
+`past-sessions` runs inside a cloud session (`moxi_cloud.past_sessions`): with no ID it
+brings its own clone of the project's sessions repo to the newest state and lists the
+project's sessions within the limit, newest first, the last line saying how many; with
+`--json` the same as data. It exits 0; 1 when it refuses, outside a cloud session too;
+3 when the remote refuses git, after the two lines that say to attach the repo; and 75
+while another run holds its lock.
 
 `start` runs on your machine and is a front on `api.start` (`moxi_cloud.start`): it
 prints each line of the start's steps, then the session link, and exits 0; with
@@ -92,6 +100,29 @@ def _setup(args) -> int:
     return setup.run(say=lambda line: print(line, flush=True),
                      say_err=lambda line: print(line, file=sys.stderr),
                      no_own_notes=getattr(args, "no_own_notes", False))
+
+
+def _past_sessions(args) -> int:
+    import json as _json
+
+    from . import past_sessions
+
+    try:
+        found = past_sessions.list_sessions()
+    except past_sessions.Refused as exc:
+        text = str(exc)
+        if exc.code == past_sessions.REFUSED_EXIT:
+            for line in text.splitlines():
+                print(line, flush=True)
+            return exc.code
+        print(f"{PROG} past-sessions: {text}", file=sys.stderr)
+        return exc.code
+    if args.json:
+        _write(_json.dumps(past_sessions.as_json(found), indent=1) + "\n")
+        return 0
+    for line in past_sessions.list_lines(found):
+        print(line, flush=True)
+    return 0
 
 
 def _notes(args) -> int:
@@ -256,6 +287,17 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
     p.add_argument("--no-own-notes", action="store_true",
                    help="leave this project's own notes out (the launch choice)")
     p.set_defaults(run=_setup)
+    p = verbs.add_parser(
+        "past-sessions", help="list this project's past sessions (run inside the session)",
+        description="Inside a Claude Code cloud session: list this project's past "
+                    "sessions from the repo its repos row names in sessions_repo, those "
+                    "started in one of its sessions_folders and younger than "
+                    "sessions_days, newest first. The command works in a clone of its "
+                    "own in cloud's state folder, never in one made by anyone else. When "
+                    "git is refused, attach the repo, without cloning it, and run the "
+                    "command again.")
+    p.add_argument("--json", action="store_true", help="print the list as JSON")
+    p.set_defaults(run=_past_sessions)
     p = verbs.add_parser("notes", help="pull a notes export into this session")
     p.add_argument("names", nargs="*", metavar="EXPORT")
     p.add_argument("--json", action="store_true")
