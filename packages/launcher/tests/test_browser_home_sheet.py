@@ -189,7 +189,7 @@ def preset_file(shell):
 
 
 def trigger(piece, kind: str):
-    return piece.locator(f'.where [data-item="{kind}-preset"] button.pre')
+    return piece.locator(f'[data-item="{kind}-preset"] button.pre')
 
 
 def open_palette(piece, kind: str):

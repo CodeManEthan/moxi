@@ -110,7 +110,7 @@ def page(shell, fake, ui_contexts):
 
 def seat_face(piece):
     """The `Seat preset` trigger's face."""
-    return piece.locator('.where [data-item="seat-preset"] button.pre')
+    return piece.locator('[data-item="seat-preset"] button.pre')
 
 
 def expect_seat(piece, name: str, model: str) -> None:
@@ -229,7 +229,7 @@ def test_no_seat_preset_takes_the_seat_off_and_it_stays_off_on_that_project(page
     expect(piece.locator(".where .face")).to_have_text("orchard▾")
     expect(piece.locator(".chip")).not_to_contain_text("opus")
     # The project still fills its lead's name, as a bare name, and applies no seat again.
-    expect(piece.locator('.where [data-item="fill"] > button')).to_have_text("Comms identity▾")
+    expect(piece.locator('[data-item="fill"] > button')).to_have_text("Comms identity▾")
     body = previewed(page, piece)
     assert "seat" not in body and body["values"]["project"] == "orchard", body
     assert body["values"]["identity"] == "orchard-lead", body

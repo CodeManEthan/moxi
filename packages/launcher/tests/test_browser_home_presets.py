@@ -192,7 +192,7 @@ def page(shell, fake, ui_contexts):
 
 def trigger(piece, kind: str):
     """The `Project preset` (`project`) or `Seat preset` (`seat`) trigger's face."""
-    return piece.locator(f'.where [data-item="{kind}-preset"] button.pre')
+    return piece.locator(f'[data-item="{kind}-preset"] button.pre')
 
 
 def palette(piece, kind: str):
