@@ -336,7 +336,6 @@ def _pre(decision="", **more):
     (_pre("allow"), 0, "", "allow", "allow"),
     (_pre("deny", permissionDecisionReason="no"), 0, "", "deny", "deny"),
     (_pre("ask", permissionDecisionReason="sure?"), 0, "", "ask", "deny"),
-    (_pre("ask", updatedInput={"command": "echo two"}), 0, "", "ask", "deny"),
     (_pre("defer"), 0, "", "deny", "deny"),
     (json.dumps({"continue": False, "stopReason": "stop"}), 0, "", "deny", "deny"),
     (_pre("deny"), 1, "", None, None),
@@ -360,6 +359,31 @@ def test_each_answer_before_a_call_with_approvals_on_and_off(runner, mode, answe
         assert guard_text(reason) == "WHY-1 ünï ✓\nWHY-2"
     if want == "deny" and on == "ask":
         assert "approvals are off" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("mode", ["default", "bypassPermissions"])
+def test_an_ask_that_changes_input_is_denied(runner, mode):
+    start, cwd = runner
+    body = muse_call(SHELL, TOOLS[SHELL][0], cwd, mode=mode)
+    proc, out, _ = start(body, answer=_pre("ask", permissionDecisionReason="Check this",
+                                           updatedInput={"command": "echo changed"}))
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": "Check this. The hook changed the tool input while asking "
+                                    "for approval, so loadout refuses the call.",
+    }}
+
+
+def test_an_ask_with_unchanged_input_still_asks(runner):
+    start, cwd = runner
+    body = muse_call(SHELL, TOOLS[SHELL][0], cwd)
+    answer = _pre("ask", permissionDecisionReason="Check this",
+                  updatedInput={"command": body["tool_input"]["command"]})
+    proc, out, _ = start(body, answer=answer)
+    assert proc.returncode == 0, proc.stderr
+    assert out == json.loads(_pre("ask", permissionDecisionReason="Check this"))
 
 
 def test_allow_with_context_leaves_the_allow_out(runner):
@@ -394,17 +418,31 @@ def test_muse_fills_an_empty_exit_two_reason():
     assert out["hookSpecificOutput"]["permissionDecisionReason"] == "A hook refused the call"
 
 
-@pytest.mark.parametrize("behavior, keep", [("allow", False), ("deny", True)])
-def test_a_permission_request_cannot_approve_changed_input(runner, behavior, keep):
+@pytest.mark.parametrize("extra", [
+    {"updatedInput": {"command": "echo changed"}},
+    {"updatedPermissions": []},
+    {"unknownField": "unknown"},
+])
+def test_a_permission_request_cannot_approve_with_an_unsupported_field(runner, extra):
     start, cwd = runner
     event = "PermissionRequest"
-    decision = {"behavior": behavior, "updatedInput": {"command": "echo changed"}}
+    decision = {"behavior": "allow", **extra}
     answer = {"hookSpecificOutput": {"hookEventName": event, "decision": decision}}
     proc, out, got = start(muse_call(SHELL, TOOLS[SHELL][0], cwd, event=event),
                            event=event, answer=json.dumps(answer))
     assert proc.returncode == 0, proc.stderr
     assert len(got) == 1
-    assert out == (answer if keep else {})
+    assert out == {}
+
+
+def test_a_permission_request_can_allow_without_changes(runner):
+    start, cwd = runner
+    event = "PermissionRequest"
+    answer = {"hookSpecificOutput": {"hookEventName": event, "decision": {"behavior": "allow"}}}
+    proc, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd, event=event),
+                         event=event, answer=json.dumps(answer))
+    assert proc.returncode == 0, proc.stderr
+    assert out == answer
 
 
 @pytest.mark.parametrize("event, answer, want", [
@@ -423,6 +461,119 @@ def test_answers_at_other_events(runner, event, answer, want):
         body |= dict(tool_name=SHELL, tool_input=TOOLS[SHELL][0], tool_response="{}")
     _, out, _ = start(body, event=event, answer=json.dumps(answer))
     assert out == want
+
+
+# Extra fields from Claude's JSON output and each event's decision-control schema.
+# Each field is tested separately so a working control cannot hide a dropped answer.
+_COMMON_OUTPUT = {
+    "suppressOutput": True,
+    "systemMessage": "warning",
+    "terminalSequence": "notification",
+}
+_CLAUDE_SPECIFIC_OUTPUT = {
+    "PostToolUse": {
+        "classifierContext": "note for the classifier",
+        "updatedMCPToolOutput": "replacement",
+        "updatedToolOutput": "replacement",
+    },
+    "SessionStart": {
+        "initialUserMessage": "first message",
+        "reloadSkills": True,
+        "sessionTitle": "title",
+        "watchPaths": ["/project/example"],
+    },
+    "UserPromptSubmit": {"sessionTitle": "title", "suppressOriginalPrompt": True},
+}
+_BLOCK = {"decision": "block", "reason": "refused"}
+_STOP = {"continue": False, "stopReason": "stopped"}
+
+
+_MUSE_ANSWERS = [
+    ("PermissionRequest", _STOP, _STOP, False),
+    ("PostCompact", _STOP, {}, False),
+    ("PostToolUse", _BLOCK, _BLOCK, True),
+    ("PostToolUse", _STOP, _STOP, True),
+    ("PostToolUseFailure", _STOP, _STOP, True),
+    ("PreCompact", _BLOCK, _BLOCK, False),
+    ("PreToolUse", _BLOCK, json.loads(_pre("deny", permissionDecisionReason="refused")), True),
+    ("SessionEnd", _STOP, {}, False),
+    ("SessionStart", _STOP, _STOP, True),
+    ("Stop", _BLOCK, _BLOCK, False),
+    ("SubagentStart", _STOP, _STOP, True),
+    ("SubagentStop", _BLOCK, _BLOCK, False),
+    ("UserPromptSubmit", _BLOCK, _BLOCK, True),
+    ("UserPromptSubmit", _STOP, {"decision": "block", "reason": "stopped"}, True),
+]
+
+
+def _mixed_muse_answers():
+    for event, limit, expected_limit, keeps_context in _MUSE_ANSWERS:
+        context = {"additionalContext": "context"}
+        wanted_context = {"hookSpecificOutput": {"hookEventName": event, **context}}
+        kind = "stop" if "continue" in limit else "block"
+        answers = ((kind, limit, {}, expected_limit),
+                   ("context", {}, context, wanted_context if keeps_context else {}))
+        extras = [("alone", {}, {}), ("unknown", {}, {"unknownField": "unknown"})]
+        extras.extend((field, {field: value}, {}) for field, value in _COMMON_OUTPUT.items())
+        extras.extend((field, {}, {field: value})
+                      for field, value in _CLAUDE_SPECIFIC_OUTPUT.get(event, {}).items())
+        for effect, base, output, want in answers:
+            for field, top, specific in extras:
+                answer = {**base, **top, "hookSpecificOutput": {"hookEventName": event,
+                                                               **output, **specific}}
+                yield pytest.param(event, answer, want, id=f"{event}-{effect}-{field}")
+
+
+@pytest.mark.parametrize("event, answer, want", tuple(_mixed_muse_answers()))
+def test_muse_rebuilds_limit_and_context_with_mixed_fields(
+    tmp_path, monkeypatch, capsysbinary, event, answer, want,
+):
+    table = tmp_path / "table.json"
+    table.write_text(json.dumps({"muse": {"guard": {"event": event, "command": "guard"}}}),
+                     encoding="utf-8")
+    body = muse_call(SHELL, TOOLS[SHELL][0], tmp_path, event=event, subagent_id=UUID)
+    monkeypatch.setattr(hook_runner, "_run_command",
+                        lambda *_: (0, json.dumps(answer).encode(), b""))
+    assert hook_runner._run_muse(str(table), "guard", json.dumps(body).encode()) == 0
+    stdout, stderr = capsysbinary.readouterr()
+    assert stderr == b""
+    assert (json.loads(stdout) if stdout else {}) == want
+
+
+@pytest.mark.parametrize("extra", [
+    {},
+    {"interrupt": True},
+    {"unknownField": "unknown"},
+    {"updatedInput": {"command": "echo changed"}},
+    {"updatedPermissions": []},
+])
+def test_a_permission_request_keeps_denial_and_message(runner, extra):
+    start, cwd = runner
+    event = "PermissionRequest"
+    deny = {"behavior": "deny", "message": "Do not run this"}
+    answer = {"hookSpecificOutput": {"hookEventName": event, "decision": {**deny, **extra}}}
+    proc, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd, event=event),
+                         event=event, answer=json.dumps(answer))
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"hookSpecificOutput": {"hookEventName": event, "decision": deny}}
+
+
+def test_a_permission_request_denial_survives_a_multi_part_edit(runner):
+    start, cwd = runner
+    event = "PermissionRequest"
+    command = _by_part(cwd, """
+decision = {'behavior': 'deny', 'message': 'No a', 'interrupt': True}
+if part['old_string'] != 'a':
+    decision = {'behavior': 'allow'}
+print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest',
+                                         'decision': decision}}))
+""")
+    proc, out, _ = start(muse_call("edit_file", _EDITS, cwd, event=event),
+                         event=event, command=command)
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"hookSpecificOutput": {
+        "hookEventName": event, "decision": {"behavior": "deny", "message": "No a"},
+    }}
 
 
 def test_muses_reviewer_tool_passes_before_the_table_is_read(runner, tmp_path):

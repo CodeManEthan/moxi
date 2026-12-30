@@ -491,6 +491,16 @@ def test_muse_events_read_as_the_runs_showed(event, matcher, state):
     assert ("off" if found.off else "partly" if found.partly else "ok") == state
 
 
+@pytest.mark.parametrize("event, matcher, wording", [
+    ("PermissionRequest", "Read", "The call is refused and the session continues"),
+    ("PostToolUse", "Read", "The original output stands when the hook supplies a replacement"),
+    ("PostToolUseFailure", "Read", "A stop at PostToolUseFailure ends the Muse run"),
+    ("PreCompact", "auto", "A refusal at PreCompact ends the whole Muse run"),
+])
+def test_muse_status_names_the_effect_of_limits_and_replacements(event, matcher, wording):
+    assert wording in muse(matcher, event).partly
+
+
 def test_muse_reasons_are_at_most_two_sentences():
     for matcher in ("", "Grep|mcp__.*|WebFetch|Agent", "Bash|Grep"):
         for platform in ("linux", "win32"):

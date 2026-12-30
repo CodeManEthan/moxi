@@ -1,6 +1,5 @@
-"""Muse's hook calls beside Claude's: each tool's names, its fields in Claude's terms, and the
-events and values Muse has been shown to start a hook on. Read by the reach, by placement and
-by the runner, which loads it alone for a call of Muse's.
+"""Muse's hook protocol beside Claude's: tool names and fields, events and values, and the
+fields the runner uses to answer each event. Read by the reach, by placement and by the runner.
 
 Every name and field here is one a run of Muse 1.5.5 showed. A field Muse sends that has no
 counterpart in Claude keeps its own name; a field of Claude's that Muse has no name for is in
@@ -100,12 +99,13 @@ CALLS: dict[str, MuseCall] = {
 #: The events a run showed Muse start a hook on, each with what still doesn't hold behind the
 #: runner; empty where it holds as in Claude.
 EVENTS = {
-    "PermissionRequest": "Muse takes no yes from a PermissionRequest hook for an approval it "
-                         "wants itself",
+    "PermissionRequest": "The call is refused and the session continues when a deny sets "
+                         "interrupt, and Muse keeps approvals it requires",
     "PostCompact": "",
-    "PostToolUse": "Muse's tool_response has Muse's shape, and an answer can't replace it",
-    "PostToolUseFailure": "No run has shown Muse take a stop at PostToolUseFailure",
-    "PreCompact": "No run has shown Muse take a refusal at PreCompact",
+    "PostToolUse": "The original output stands when the hook supplies a replacement, and "
+                   "tool_response has Muse's shape",
+    "PostToolUseFailure": "A stop at PostToolUseFailure ends the Muse run",
+    "PreCompact": "A refusal at PreCompact ends the whole Muse run",
     "PreToolUse": "",
     "SessionEnd": "",
     "SessionStart": "",
@@ -115,6 +115,28 @@ EVENTS = {
                     "has been shown",
     "UserPromptSubmit": "",
 }
+
+_BLOCK_FIELDS = {"decision": str, "reason": str}
+_LIMIT_FIELDS = {"continue": bool, **_BLOCK_FIELDS, "stopReason": str}
+_CONTEXT = {"additionalContext": str}
+#: Top-level and hookSpecificOutput fields, respectively. An empty pair means the event's
+#: hook runs for side effects. The runner supplies hookEventName.
+ANSWER_FIELDS = {
+    "PermissionRequest": (_LIMIT_FIELDS, {"decision": {"behavior": str, "message": str}}),
+    "PostCompact": ({}, {}),
+    "PostToolUse": (_LIMIT_FIELDS, _CONTEXT),
+    "PostToolUseFailure": (_LIMIT_FIELDS, _CONTEXT),
+    "PreCompact": (_LIMIT_FIELDS, {}),
+    "PreToolUse": ({}, {**_CONTEXT, "permissionDecision": str,
+                        "permissionDecisionReason": str, "updatedInput": dict}),
+    "SessionEnd": ({}, {}),
+    "SessionStart": (_LIMIT_FIELDS, _CONTEXT),
+    "Stop": (_LIMIT_FIELDS, {}),
+    "SubagentStart": (_LIMIT_FIELDS, _CONTEXT),
+    "SubagentStop": (_LIMIT_FIELDS, {}),
+    "UserPromptSubmit": (_BLOCK_FIELDS, _CONTEXT),
+}
+
 #: Events of Claude's that no run of Muse's started, with why.
 OFF_EVENTS = {
     "Notification": "No run has shown Muse start a Notification hook",
@@ -150,6 +172,19 @@ def mcp_names(own: str, servers: dict[str, str] | None = None) -> tuple[str, ...
     return tuple(names)
 
 
-__all__ = ["CALLS", "EVENTS", "EVENT_RENAMES", "EVENT_VALUES", "LONG_PATH", "NO_HOOK",
-           "OFF_EVENTS", "REVIEWER_TOOL", "SHELLS", "SUBAGENT_FIELD", "SUBAGENT_ID", "MuseCall",
-           "mcp_names"]
+__all__ = [
+    "ANSWER_FIELDS",
+    "CALLS",
+    "EVENTS",
+    "EVENT_RENAMES",
+    "EVENT_VALUES",
+    "LONG_PATH",
+    "MuseCall",
+    "NO_HOOK",
+    "OFF_EVENTS",
+    "REVIEWER_TOOL",
+    "SHELLS",
+    "SUBAGENT_FIELD",
+    "SUBAGENT_ID",
+    "mcp_names",
+]

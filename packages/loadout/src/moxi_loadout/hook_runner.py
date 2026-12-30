@@ -707,6 +707,9 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         specific = specific if isinstance(specific, dict) else {}
         if isinstance(context := specific.get("additionalContext"), str) and context:
             contexts.append(context)
+        if event == "PermissionRequest" and isinstance(decision := specific.get("decision"), dict):
+            if decision.get("behavior") == "deny":
+                return part
         if event != "PreToolUse":
             last = part or last
             continue
@@ -766,36 +769,80 @@ def _muse_rewrite(raw: dict, call, changed: dict) -> dict:
 
 
 def _muse_limits(event: str, answer: dict, payload: dict) -> dict:
-    """The answer in the form Muse takes it, with every limit kept: what Muse would take as a
-    yes or ignore becomes a refusal."""
+    """Translate limits that Muse would treat as permission to proceed."""
     stopped = answer.get("continue") is False
-    reason = answer.get("stopReason") or "The hook stopped the session"
-    if event == "UserPromptSubmit" and stopped and answer.get("decision") != "block":
-        return {"decision": "block", "reason": reason}
     specific = answer.get("hookSpecificOutput")
-    if event == "PermissionRequest" and isinstance(specific, dict):
-        decision = specific.get("decision")
-        if (isinstance(decision, dict) and decision.get("behavior") == "allow"
-                and "updatedInput" in decision):
-            return {}
+    specific = specific if isinstance(specific, dict) else {}
+    if event == "UserPromptSubmit" and stopped and answer.get("decision") != "block":
+        reason = answer.get("stopReason")
+        answer = _denied(event, reason if isinstance(reason, str) and reason
+                         else "The hook stopped the session")
     if event != "PreToolUse":
-        return answer
+        return _muse_output(event, answer, specific)
+    refusal = "A hook refused the call"
     if stopped:
-        return _denied(event, reason)
+        reason = answer.get("stopReason")
+        return _denied(event, reason if isinstance(reason, str) and reason
+                       else "The hook stopped the session")
     if answer.get("decision") == "block":
-        return _denied(event, answer.get("reason") or "A hook refused the call")
-    if not isinstance(specific, dict):
-        return answer
-    if specific.get("permissionDecision") == "deny":
-        return _denied(event, specific.get("permissionDecisionReason") or "A hook refused the call")
-    if specific.get("permissionDecision") == "ask" and payload.get("permission_mode") != "default":
-        said = specific.get("permissionDecisionReason") or "The hook asks for approval"
-        return _denied(event, f"{said.rstrip('.')}. Muse lets an asked call through while "
-                              "approvals are off, so loadout refuses it.")
-    if specific.get("permissionDecision") == "allow" and specific.get("additionalContext"):
-        specific.pop("permissionDecision")
-        specific.pop("permissionDecisionReason", None)
-    return answer
+        reason = answer.get("reason")
+        return _denied(event, reason if isinstance(reason, str) and reason else refusal)
+    decision = specific.get("permissionDecision")
+    reason = specific.get("permissionDecisionReason")
+    reason = reason if isinstance(reason, str) else ""
+    if decision == "deny":
+        return _denied(event, reason or refusal)
+    if decision == "ask":
+        said = (reason or "The hook asks for approval").rstrip(".")
+        if "updatedInput" in specific:
+            return _denied(event, f"{said}. The hook changed the tool input while asking "
+                                  "for approval, so loadout refuses the call.")
+        if payload.get("permission_mode") != "default":
+            return _denied(event, f"{said}. Muse lets an asked call through while "
+                                  "approvals are off, so loadout refuses it.")
+    if decision == "allow" and specific.get("additionalContext"):
+        specific = {key: value for key, value in specific.items()
+                    if key not in ("permissionDecision", "permissionDecisionReason")}
+    return _muse_output(event, answer, specific)
+
+
+def _muse_output(event: str, answer: dict, specific: dict) -> dict:
+    """Build Muse's JSON without fields that can make it discard the entire answer."""
+    from moxi_loadout import muse_calls
+
+    top_fields, specific_fields = muse_calls.ANSWER_FIELDS[event]
+    out = _muse_fields(answer, top_fields)
+    if out.get("continue") is not False:
+        out.pop("continue", None)
+        out.pop("stopReason", None)
+    if out.get("decision") != "block":
+        out.pop("decision", None)
+        out.pop("reason", None)
+    fields = _muse_fields(specific, specific_fields)
+    if (decision := fields.get("decision")) and decision.get("behavior") != "deny":
+        # Only a bare allow is safe to forward. Removing a condition could widen permission.
+        if (decision.get("behavior") != "allow"
+                or specific["decision"].keys() != {"behavior"}
+                or specific.keys() - {"decision", "hookEventName"}
+                or answer.keys() - (top_fields.keys() | {"hookSpecificOutput"})
+                or out):
+            del fields["decision"]
+    if fields:
+        out["hookSpecificOutput"] = {"hookEventName": event, **fields}
+    return out
+
+
+def _muse_fields(data: dict, schema: dict) -> dict:
+    """Pick fields of the expected types, including the fields inside a permission decision."""
+    fields = {}
+    for key, kind in schema.items():
+        value = data.get(key)
+        if isinstance(kind, dict):
+            if isinstance(value, dict) and (nested := _muse_fields(value, kind)):
+                fields[key] = nested
+        elif isinstance(value, kind):
+            fields[key] = value
+    return fields
 
 
 def _muse_table(arg: str) -> str:

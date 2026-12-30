@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Muse hook refusals, stops and context survive extra Claude response fields.
 - The hook runner reports a crashed guard on stderr in Muse and Grok.
 - Loadout installs manifest hooks and portable shell ask and deny rules for Muse.
   The hook runner keeps refusals in effect when Muse skips approvals. The page

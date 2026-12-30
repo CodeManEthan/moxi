@@ -344,6 +344,7 @@ also read `partly`: their hook calls have yet to be shown.
 
 If a guard crashes, the runner writes one line to stderr and lets the call go
 on in Muse or Grok, unless another part of the call was refused or limited.
+Grok records the line in the session's `updates.jsonl` and keeps it off screen.
 
 | Event | Best coverage through the runner in Grok 1.0.121 on Linux and macOS |
 |---|---|
@@ -464,22 +465,26 @@ a running shell reaches it only by Muse's own tool name. On Windows, shell
 commands are PowerShell. The runner can start from a local Windows drive,
 including a path with spaces. A runner on a network path reads `off`.
 
+Muse records the runner's stderr line for a crashed guard in the session's
+`session.jsonl` and keeps it off screen. The runner omits Claude-only response
+fields such as `sessionTitle` and keeps the fields Muse takes for that event.
+
 | Event | Coverage through the runner in Muse 1.5.5 |
 |---|---|
 | `PreToolUse` | Can refuse a call or translate changed input back to Muse |
-| `PostToolUse` | Receives Muse's `tool_response`. A hook can add context. The original tool output stands |
-| `PostToolUseFailure` | Runs on failures. Stopping from this event has yet to be shown |
-| `PermissionRequest` | Can deny. Muse keeps its own pending approvals |
+| `PostToolUse` | Receives Muse's `tool_response`. A hook can add context. With `updatedToolOutput` or `updatedMCPToolOutput`, the original tool output stands |
+| `PostToolUseFailure` | Runs on failures. A hook can stop the run |
+| `PermissionRequest` | A deny refuses the call and the session continues, even with `interrupt`. An allow with `updatedInput` or `updatedPermissions` leaves the approval pending. Muse keeps approvals it requires |
 | `UserPromptSubmit` | Can block the prompt or add context |
 | `SessionStart`, `SessionEnd` | `startup` and `compact` for start, `other` for end |
 | `Stop` | Can block. Muse drops added context |
 | `SubagentStart`, `SubagentStop` | Runs for subagents. A matcher on agent type reads `off`. A block at stop is the only answer shown there |
-| `PreCompact`, `PostCompact` | Automatic compaction, with Muse's `hard` reported as `auto`. A refusal before compaction has yet to be shown |
+| `PreCompact`, `PostCompact` | Automatic compaction, with Muse's `hard` reported as `auto`. A refusal at `PreCompact` ends the whole run |
 | `Notification` | `off`. Muse has yet to be shown to start the hook |
 
 An `ask` before a tool call reaches Muse as an approval request only in
 `default` permission mode and with the original input. When approvals are off,
-or an ask tries to change the input, the runner denies the call. A hook that
+or an ask changes the input, the runner denies the call. A hook that
 returns `defer` before a tool call also denies it.
 
 | Muse tool | Input mapping |
