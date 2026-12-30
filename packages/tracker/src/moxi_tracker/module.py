@@ -23,6 +23,8 @@ OPTIONAL = {
                 "your own terminal.",
     "tunnel": "Gives the door an address your phone can reach away from home, on your "
               "private network or on the internet.",
+    "turns": "Gives a launch switched on for the tracker one line at its start that says "
+             "where to read your place and whether you are asleep or driving.",
 }
 SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",

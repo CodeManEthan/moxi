@@ -26,6 +26,9 @@ launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The door's address away from home comes from tunnel. Without it the door is reachable
 # on this computer only.
 tunnel = ["moxi-tunnel>=0.2.2,<0.3"]
+# The start line a launch switched on for the tracker reads. The tracker reaches turns only
+# through the moxi.turns.listeners group and, at its install step, through moxi.modules.
+turns = ["moxi-turns>=0.2.13,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -40,13 +43,17 @@ moxi-tracker-door = "moxi_tracker.door:main"
 [project.entry-points."moxi.modules"]
 tracker = "moxi_tracker.module"
 
+# The start line's row, read by turns' endpoint (standard library only).
+[project.entry-points."moxi.turns.listeners"]
+tracker = "moxi_tracker.listeners"
+
 # The door's two reaches: tunnel gives the one a person adds its address.
 [project.entry-points."moxi.tunnel"]
 "tracker.door" = "moxi_tracker.tunnel:DOOR"
 "tracker.door-public" = "moxi_tracker.tunnel:DOOR_PUBLIC"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+dev = ["pytest", "moxi-dev", "moxi-turns"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
