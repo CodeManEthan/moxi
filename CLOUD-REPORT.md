@@ -1,252 +1,189 @@
-# B1 build: small fixes of rounds (cloud session)
+# Fix pass (fxr4-b1-f1)
 
-Branch `claude/cloud-build-fxr4-b1`, base `31bb5db6db14cd71b4c433e99c226afad73e36fd`.
-The brief's report is `b1-build.md` in the round folder. In this cloud session it is this
-file, CLOUD-REPORT.md, at the root of the moxi repository. No slice was committed on the
-branch before this build (`git log 31bb5db..HEAD` was empty at the start).
+Branch `claude/cloud-build-fxr4-b1-f1`, started at `515d80ae578df3b06dcbb4b6992e9ba4535336bd`
+(the first builder's tip, the same files as ed70729a06 on the lead's computer). This
+file is this pass's part of the round's `b1-build.md`: it goes behind the first
+builder's sections.
 
-## Slice 1 (B1): the 3 fixes of small-fixes.md
+## The merge
 
-I made one commit per fix and pushed each once its tests were green. All changes are in
-packages/rounds.
+None. The brief says this fix takes no merge of main, and none was made or fetched.
 
-| # | Fix | Result | Commit |
-|---|-----|--------|--------|
-| 1 | rounds-killed-holder-tests-race-on-windows | made | 9d0b943a5 |
-| 2 | fix-list-holds-a-packages-fixes-until-the-open-groups-round-closes | made, under the lead's ruling | 708d9e33d |
-| 3 | lander-asks-for-old-target-runs-beside-a-waiting-batch | left out | none |
+## The findings
 
-### 1. rounds-killed-holder-tests-race-on-windows: made (9d0b943a5)
+| id | severity | what changed | commit |
+|----|----------|--------------|--------|
+| L1 | major | a claim takes a fix out of another group however that group ends | 47e58d594 |
+| L2 | minor | the two docstrings reflowed | 47e58d594 |
+| L3 | note | no action, as the check says | none |
 
-Files: packages/rounds/tests/test_check_slots.py, packages/rounds/tests/test_check_driver.py,
-as the fix names them.
+Both are in packages/rounds/src/moxi_rounds/small_fixes.py and its test file, as the
+scope says. No other file changed. The CHANGELOG bullet of the first commit already says
+what the fix makes true ("the group holds again only those of its fixes no other group
+took"), so it is unchanged.
 
-- After the kill, both tests now wait until the process named in the holder's record has
-  ended (`ended`, polling `proc.alive` on the record's pid and start time, bounded by
-  `PROC_WAIT_S`). They no longer stop waiting when the launcher they started ends.
-  - In test_check_slots.py the process comes from the holder record (`named_by`).
-  - In test_check_driver.py it is the `own_pid` the lock records, read through
-    `proc.identity` before the kill.
-- The Linux stand-in: the spacing test has a third case, `behind a launcher` (POSIX
-  only).
-  - The holder runs as the child of a stand-in launcher (`LAUNCHER`).
-  - The child ends 0.3 s after it sees its launcher is gone (`ENDS_AFTER_ITS_LAUNCHER`),
-    the way the real Python outlives a killed venv launcher on Windows.
-  - Without the new wait, this case fails here with the Windows error, `NotFree: ...
-    held by proj-a/parts B1 ...; waiting between starts`. With the wait it passes.
-  - The stand-in's 0.3 s is how long the stand-in's child outlives its launcher. It is
-    not a wait in the test: the test itself polls for the end of the process.
-- The case ids `nothing left` and `its run still runs` are unchanged.
-- Tests:
-  - both whole files at -n 2: 439 passed, 1 skipped.
-  - the two tests, 4 cases in all, five times at -n 2: 4 passed each time.
-- No CHANGELOG entry: the change is to tests only.
+### L1: fixed
 
-### 2. fix-list-holds-a-packages-fixes-until-the-open-groups-round-closes: made (708d9e33d)
+The cause: in `fold`, `takes` let a claim take a fix that sat in another group only
+when that group's *final* outcome (from `outcome_of`, read at the end of its log) was
+not `LANDED`. So when the first group's stage was commissioned again and landed, the
+second group's claim, read again, no longer took the fix: it stayed in the first group
+and read fixed there.
 
-Files: packages/rounds/src/moxi_rounds/small_fixes.py, packages/rounds/tests/test_small_fixes.py,
-and two more, each for the reason given:
-- packages/rounds/src/moxi_rounds/cli.py: `_small_fixes_note`, the lines `commission`
-  prints about a group, also prints `small_fixes.left_out_lines`. Ruling 3 has the
-  commission name the fixes it leaves out, and this is where the commission prints its
-  small-fix lines.
-- packages/rounds/CHANGELOG.md: one bullet.
+The fix: `takes` drops that test. A claim now takes a fix that waits, or one that sits
+in another group, whatever that group reads now.
+- Why that holds: a claim is written only under the project's lock, for fixes that wait
+  then (`_claim`'s gate). A fix in another group waits only while that group's build is
+  dropped or its round ended. So a claim that names it is itself the record that the
+  fix waited when the claim was written. Nothing is read from how the groups ended.
+- From then on the fix is the second group's: `left_in` leaves it out of the first
+  group, the first group's landing does not make it fixed, and only the second group's
+  landing does. If the second group is dropped or sends it back, it waits.
+- `fold`'s docstring says so, and the module docstring says that a fix the second
+  commission left out is never the group's again.
 
-Built as the lead's rulings say:
-1. `outcome` reads a group as `LANDED` once its round's log holds `queue.landed` for a
-   stage, with or without a `finish.done` after it.
-2. A new outcome, `DROPPED`: the last `build.commissioned`/`build.dropped` of the round
-   is a `build.dropped` and the round is still open.
-   - It is not an open claim, so it holds no fix of its packages.
-   - Its fixes read as waiting, and the reason is "its group X's build was dropped".
-   - `moxi rounds fix list` prints `back: <that reason>` under each of them
-     (`Fix.dropped_from`).
-3. A fix is in one group at a time.
-   - The fold lets a claim take a fix out of another group that has not landed. A claim
-     is written only for fixes that wait (`_claim`'s gate under the project lock), so
-     the other group's build was dropped when it was written.
-   - When the dropped stage is commissioned again, the round reads `BUILDING`, so the
-     hold is back. The group holds again the fixes no other group took.
-   - The commission prints one `small fix left out: NAME, in a group ROUND` line for
-     each of the others.
-4. Tests in test_small_fixes.py:
-   - `test_a_groups_build_holds_its_packages_other_fixes_only_while_it_is_open`, with
-     cases `finished`, `merged by the lander` and `dropped`. A waiting fix is held while
-     the build is open and groups once the build has ended that way, with the round
-     still open.
-   - `test_a_dropped_builds_fixes_wait_again_and_the_list_says_so_beside_each`.
-   - `test_a_dropped_stage_commissioned_again_holds_only_its_fixes_no_group_took`: a
-     second group takes fix-a alone. When the first stage is commissioned again,
-     fix-a stays in the second group and is named on the commission's output. fix-b and
-     fix-c are back in the first group, and both groups' claims are open.
-   - Without the source change, 4 of the 5 new cases fail. The `finished` case passes
-     at the base as well, as the earlier builder found.
-- Tests: test_small_fixes.py, 130 passed. The other test files that use small fixes
-  (lane_doctor, module, notice_passes, notice_timer, project_settings, queue_telling,
-  settings), with test_commission.py and test_build_drop.py: 693 passed, 2 skipped.
-- None of the new tests waits on time, a process or a socket, so they need no five
-  repeats.
+Tests, all in packages/rounds/tests/test_small_fixes.py. The steps up to the second
+commission are now a helper, `commissioned_again`, which the first builder's test uses
+too.
 
-### 3. lander-asks-for-old-target-runs-beside-a-waiting-batch: left out
+| lead's test | test | without the fix |
+|---|---|---|
+| 1 | `test_a_stage_commissioned_again_that_lands_fixes_only_what_it_held[finished]`, `[merged by the lander]` (first half) | red, both cases: fix-a reads fixed in the first group |
+| 2 | the same tests (second half): the second group lands, fix-a is fixed in it | red (stops at the first half) |
+| 3 | `test_a_fix_the_second_group_lets_go_waits_when_the_first_lands_after[dropped]`, `[sent back]` | red, both cases: fix-a reads fixed in the first group |
+| 4 | `test_a_stage_commissioned_again_and_dropped_again_sends_back_only_what_it_held` | already right: fix-b and fix-c wait, dropped from the first group, fix-a stays in the second |
+| 5 | `test_a_group_never_dropped_fixes_every_fix_it_holds_when_it_lands[finished]`, `[merged by the lander]` | already right |
 
-The rule can't hold beside what `head_state` does today until two things are decided:
-- **Whose reading it is.** For the red batch's exception, the lander asks at `M` only
-  for that batch's red jobs. Is the reading this gives recorded as the target's reading
-  at `M`?
-  - That reading is `main_read`, read back as `queue.main_at(M)`. Every other batch reads
-    it, and so does the red-spell logic. `ci.failures` would count the target's
-    cancelled jobs that were not asked for as failures there.
-  - The other choice is to keep it as that batch's own result. `failing.comparison`
-    today takes only the target's event at `M`.
-- **Whether it still runs.** While a batch waits, `head_state` holds back the rerun of
-  the whole run. Does it then report that head's run as still going? `push_head` pushes
-  no newer owed head while an older head's run reads as going.
+`test_a_dropped_stage_commissioned_again_holds_only_its_fixes_no_group_took` (the first
+builder's test) passes with and without the fix.
 
-What I found, for whoever builds it:
-- The whole-run rerun is `head_state`'s `self.ci.rerun(..., failed=True)`.
-  - `head_state` runs for every owed head at the pass's end (`main_afterwards`) and for
-    a red batch's `M` (`target_failures`).
-  - Neither path looks at whether a batch waits.
-- `rerun_cancelled_jobs` counts a job as asked only when the ask returned code 0. A
-  refused ask is asked again at every pass, with no end. `rerun_untried_jobs` stops
-  after `UNTRIED_REFUSALS_MAX`.
-- "The last finished result of that job at that commit" has to come from the lander's
-  own records: `before_jobs` and the per-job records' `conclusion`. `queue_ci` reads
-  only each run's latest attempt (`latest_jobs`).
+Does the record hold enough? For the probe and the five cases, yes: the order of the
+project log's claims tells what each group holds, and the second commission takes the
+fixes still in the group then. No new line is needed, and old logs fold as before: the
+only claims that now read otherwise name a fix in a group that landed later, and the
+gate writes such a claim only while that group's build is dropped. One gap remains that the record can't close, and this pass does not close it:
+a commission does not take the project's lock. If a second group's claim is written
+between the moment a dropped stage's commission is written and the moment the claim's
+gate reads the round, the fold gives the fix to the second group, though the first
+group's builder may build it too. The smallest line that would tell it: the names of the
+small fixes a commission takes, written on that stage's `build.commissioned` (for
+example a `small_fixes` field), with the fold reading a claim of a fix the commission
+took as taking nothing. That is new data on an event, and so it is the lead's decision,
+not this pass's.
 
-Back to wait, before the finish:
-`moxi rounds fix back moxi lander-asks-for-old-target-runs-beside-a-waiting-batch --reason "the per-job reading at M for one red batch: the target's reading at M or that batch's own; and whether a whole rerun held back beside a waiting batch reads as going for push_head"`
+### L2: fixed
 
-### Tests and checks for the slice
+- The module docstring's long line is reflowed into the paragraph, with the new sentence
+  for L1 in it.
+- The `Claim` docstring's line that passed 90 characters is reflowed.
+- No line the pass wrote passes 91 characters. No test: a docs finding needs none.
 
-- Each fix's own files, before its commit, as its section says.
-- The whole rounds suite at 708d9e33d, -n 2, detached (browser tests deselected by
-  default): 68 failed, 13065 passed, 7 skipped in 1599 s.
-  - All 68 failures are in test_rule.py, red at the base as well. With the base's
-    cli.py and small_fixes.py put back in this checkout, test_rule.py gave 68 failed,
-    102 passed.
-  - Each fails with `moxi rounds: error: unrecognized arguments: Q1`, as the earlier
-    build found. It is not in any fix, so I did not mend it.
-- rounds' browser tests in Chromium (`-m browser`, -n 2), in two parts:
-  - test_browser_page, home_questions, round and answers: 175 passed in 445 s.
-  - test_browser_rounds, home_feed, home_pins and acts: 53 passed in 300 s.
-  - No page file changed (web/, page.py, pagehandlers.py), so no render test is owed.
-- `moxi-dev check --only names packages/rounds` before each commit: exit 0.
-- ruff on each touched file: pass.
-- `moxi-dev check --static` at 708d9e33d: exit 0. Every step it runs passes: tags, refs,
-  names, ruff, release, pronouns, machine, times, reads and starts.
-- `moxi-dev check --only lint packages/rounds`: sync pass, lint pass (import contracts,
-  deptry), exit 0.
-- Changed test files, for the lead's Windows and macOS runs:
-  - packages/rounds/tests/test_check_slots.py
-  - packages/rounds/tests/test_check_driver.py
-  - packages/rounds/tests/test_small_fixes.py
-  - test_queue_batch.py is unchanged: fix 3 is out.
+### L3: no action, as the check says.
 
-## Decisions the design left open
+## Tests and checks of the pass
 
-- Fix 1: the stand-in launcher's child outlives it by 0.3 s after it sees that its
-  parent is gone, so the case shows the race every time.
-  - Weight: small.
-  - It forecloses nothing.
-- Fix 2: a fix is "its group's" on a second commission when it has stayed in the
-  group's claim since the drop. One that went into another group is left out and
-  named, even if it has waited again since (sent back from the second group, or that
-  group ended).
+All runs on this cloud machine (Linux, 4 cores), as a user that isn't root, at -n 2.
+
+- test_small_fixes.py at the base's source with the new tests: 4 failed, 4 passed, of
+  the 8 new and helper-based cases (the red ones are named above).
+- test_small_fixes.py with the fix: 137 passed.
+- The other files that use small fixes, with test_contract.py: test_contract,
+  test_commission, test_build_drop, test_lane_doctor, test_module, test_notice_passes,
+  test_notice_timer, test_project_settings, test_queue_telling and test_settings: 694
+  passed, 2 skipped.
+- The whole rounds suite at 47e58d594 (browser tests deselected): 68 failed, 13072 passed, 7 skipped
+  in 1659 s. All 68 are in test_rule.py, each `moxi rounds: error: unrecognized
+  arguments: Q1`, the same 68 the first builder found red at the base. No other test
+  failed.
+- rounds' browser tests in Chromium (`-m browser`): in two parts, both green. test_browser_page,
+  home_questions, round and answers: 175 passed in 443 s; test_browser_rounds,
+  home_feed, home_pins and acts: 53 passed in 181 s.
+- `moxi-dev check --only names packages/rounds` before the commit: exit 0.
+- ruff on the two files: pass.
+- `moxi-dev check --static` at 47e58d594: every step passes on the code (refs, names, ruff, release,
+  pronouns, times, reads, starts). Its tags and machine steps failed only on the first
+  builder's CLOUD-REPORT.md, which this file replaces; run again with this file in the
+  tree: machine passes. Tags fails only on this file's finding ids
+  (L1, L2, L3), which the brief asks this report to cite. No code, test or doc file is
+  flagged. The check sees this report as part of the tree only because the report sits
+  at the repo's root on this cloud branch; on the lead's computer the section goes in
+  the round's folder.
+- `moxi-dev check --only lint packages/rounds`: sync pass, lint pass (import contracts, deptry), exit 0.
+- No new test waits on time, a process or a socket, so no five repeats are owed.
+
+## Decisions
+
+- L1: a claim is trusted as the record that its fixes waited when it was written. The
+  fold reads no time and no group's end to judge it.
   - Weight: medium.
-  - It forecloses nothing: a later change can have the commission write a new claim
-    instead.
-- Fix 2: the left-out fixes are named on `commission`'s printed output only. The round's
-  `small-fixes.md` note is not rewritten, and the `commission` API (`Commissioned`) does
-  not carry them.
-  - Weight: small.
-  - The builder of a stage commissioned again still reads every original fix in the
-    note.
-- Fix 2: nothing refuses a dropped stage's second commission when every fix of the
-  group went elsewhere. It builds nothing, and the commission names each fix as left
-  out. Only a group emptied before its first commission is refused, as before.
-  - Weight: small.
-- Fix 3 is left out, for the reason in its section.
-- No switch, no deploy step and no setting were added.
+  - It leaves the commission's own race (above) open. That needs a new field, which is
+    the lead's to decide.
+- No switch, setting or deploy step was added.
+
+## Skills
+
+There is no commit skill here. From CONTRIBUTING.md and git log: one commit for both
+findings (they are in the same two files), a subject `rounds: ...`, a plain body, no
+trailers, and `[skip ci]` as the last line. There is no `moxi repo rules`, so there is no
+Commit-Check line.
 
 ## The cloud session
 
-- The notes copy was at /home/user/moxi-notes, beside the moxi checkout: 766M, 36908
-  files, not counting .git. I can't tell how long its clone took: it was there at my
-  first command.
+- The notes copy was beside the moxi checkout, at moxi-notes: 768M, 36991 files, not
+  counting .git. I can't tell how long its clone took: it was there at my first command.
 - Files of it I read, all in notes/designs/fixes-rounds-4:
-  - cloud-prompt-b1.md
-  - brief-b1-build-1.md
-  - base-b1-1.md
-  - small-fixes.md
-  - lead-notes.md (one line, no lead call for B1)
-  - round-note.md
-  - slices-b1.txt
-  - note-b1.md (the lead note, the same text the brief carries)
-- Also read: notes/designs/fixes-rounds-3/b1-build.md, its sections 3 and 8 and its
-  tests section, as the lead note asks.
-- Not read: queue-fxr4-b1-vb1.md (the checker's brief) and small-fixes.md.bak-*.
-- Files I was sent to that were not there:
-  - Fix 1 names "small-fixes.md, rounds-killed-holder-spaces-start-test-windows" for its
-    cause and probe. No small-fixes.md in the copy holds that entry. I could go on
-    without it: the fix's text and the code gave the cause.
-  - The `see:` pointers (two comms messages and a GitHub run log) are on the lead's
-    computer. I went on from the fixes' text.
-  - The brief's b1-build.md for this round and earlier stages' reports don't exist: B1
-    is the first stage.
+  - cloud-prompt-fxr4-b1-f1-fix.md
+  - cloud-brief-fxr4-b1-f1-fix.md
+  - verify-b1-fxr4-b1-vb1.md
+  - b1-build.md
+- Files I was sent to that were not there: none the work needed. The comms messages, the
+  helper scripts and the logs the brief names are on the lead's computer; I went on from
+  the brief's text.
 - What this session could not do that a builder on the lead's computer does:
   - the rounds commands (claim, next, check, merge-target, finish, switch): there is no
-    round store here. No switch was added, so none is owed.
-  - the test machines: no Windows run on mini-2, no macOS run on mac-1, and no `moxi
-    remote run`.
-  - the commit step: no `moxi repo rules`, so there is no Commit-Check trailer. Commits
-    use the repo's subject and body form, end in `[skip ci]`, and are made under this
-    sandbox's identity.
-  - skills: there is no commit or module-shaping skill here. From CONTRIBUTING.md I
-    decided:
-    - no new public surface: `DROPPED`, `LANDED_BY_THE_LANDER` and `left_out_lines` are
-      module names of small_fixes, and small_fixes has no `__all__`.
-    - one CHANGELOG bullet at the top of rounds' `## Unreleased` for fix 2, and none for
-      the test-only fix 1.
-  - Firefox and WebKit browser runs, and a render set.
-- What I had to install or work around:
-  - setup, about 1 minute in all: /etc/uv/uv.toml `native-tls = true`, the `checker`
-    user, uv and the CA bundle in /usr/local, the checkout given to checker, and
-    safe.directory.
-  - tini from apt: under 1 minute.
-  - `uv sync --locked --all-packages` as checker: about 1 minute.
-  - Chromium: Playwright asks for revision 1248. I linked /opt/pw-browsers/chromium-1243
-    and chromium_headless_shell-1243 under those names in
-    /home/checker/.cache/ms-playwright. This took seconds.
-  - Every `uv run` rebuilds the 29 workspace packages, a few seconds each time.
-- Times (UTC): first command 13:00:30; last push at this report's commit, about 14:03.
-  - Test and check runs took about 50 minutes of the wall time: the whole suite 27 min,
-    the browser tests 12.5 min, static and lint about 5 min, and the per-fix runs,
-    base comparisons and repeats about 5 min.
-- My own token count, taken at 14:01:28 UTC from this session's transcript (the newest
+    round store here. No switch was added.
+  - the test machines: no run on mini-2, mac-1, mini-1 or mac1-vm, and no `moxi remote
+    run`.
+  - the commit step: no `moxi repo rules`, so no Commit-Check trailer.
+  - skills: none is here (see Skills).
+  - Firefox and WebKit runs, a render set.
+- What I had to install or work around, about 3 minutes in all:
+  - uv's `native-tls` setting, the `checker` user, uv and the CA bundle under /usr/local,
+    the checkout given to checker, safe.directory: under a minute.
+  - tini from apt: under a minute.
+  - `uv sync --locked --all-packages` as checker: about a minute (its first try failed:
+    the checker's cache folder had been made by root).
+  - Chromium: Playwright asks for revision 1248; I linked the preinstalled 1243 builds
+    under those names in the checker's Playwright folder. Seconds.
+  - The static check's tags and machine steps failed at my commit on the first
+    builder's CLOUD-REPORT.md alone (a stage tag on its line 8, a home path on its line
+    220). This report replaces it and is checked again below.
+- Times (UTC): first command 14:26:23; first push 14:33:41; last push at this report's commit, about 15:24.
+  - Test and check runs: about 47 minutes of the wall time: the whole suite 28 min,
+    the browser tests 10.5 min, the static check three times at about 3.3 min each, and
+    lint, names and the fix's own runs about 2 min.
+- My own token count: taken at 15:22:14 UTC from this session's transcript (the newest
   .jsonl under /root/.claude/projects/-home-user/), each assistant message counted once
   by its id:
-  - input_tokens 140
-  - cache_read_input_tokens 9550796
-  - cache_creation_input_tokens 167011
-  - output_tokens 50329
-  - requests 74
+  - input_tokens 123
+  - cache_read_input_tokens 6876182
+  - cache_creation_input_tokens 100204
+  - output_tokens 30404
+  - requests 66
 
   The report's commit came after these figures were taken.
 
 ## Hand-in
 
 state: done
-left: fix 3, lander-asks-for-old-target-runs-beside-a-waiting-batch, left out until two terms are decided (see its section); back to wait with moxi rounds fix back moxi lander-asks-for-old-target-runs-beside-a-waiting-batch --reason TEXT
-left: the killed-holder race seen fixed on Windows on mini-2: uv run --locked moxi-dev check --full --package rounds --test-file test_check_slots.py --test-file test_check_driver.py
-owed: Windows run of the changed test files on mini-2: uv run --locked moxi-dev check --full --package rounds --test-file test_check_slots.py --test-file test_check_driver.py --test-file test_small_fixes.py
-owed: macOS run of the same on mac-1: uv run --locked moxi-dev check --full --package rounds --test-file test_check_slots.py --test-file test_check_driver.py --test-file test_small_fixes.py
+left: none
+owed: Windows run of the changed test file on mini-2: uv run --locked moxi-dev check --full --package rounds --test-file test_small_fixes.py
+owed: macOS run of the same on mac-1: uv run --locked moxi-dev check --full --package rounds --test-file test_small_fixes.py
+owed: rounds' plain suite and the static check on mac1-vm, as the brief's load rule says: vm-suite.sh rounds, then vm-static.sh
 owed: rounds' browser tests in Firefox and WebKit (none changed): uv run --locked python -m pytest -n 2 -m browser packages/rounds/tests --ui-browser firefox, then the same with --ui-browser webkit
-owed: test_rule.py's 68 failures, red at the base too: uv run --locked python -m pytest packages/rounds/tests/test_rule.py on the lead's computer
 owed: the scoped check at the tip: moxi rounds check moxi/fixes-rounds-4 B1 --wait
+owed: the lead's decision on a commission's own record of the small fixes it takes (see L1), not needed for this pass
 
-Fixes 1 and 2 are made, in 9d0b943a5 and 708d9e33d. Fix 3 is left out, with what has to
-be decided. Nothing is in the tree uncommitted. test_queue_batch.py is unchanged, so its
-long Windows run is not owed for this build. No switch, setting or deploy step was added.
-No page file changed, so no render test is owed. This build runs no finish: the lead
-queues it.
+The two findings to fix are fixed in 47e58d594, and the note needs no action. Nothing
+is in the tree uncommitted. No page file changed, so no render test is owed. This pass runs no finish:
+the lead queues it.
