@@ -8,7 +8,9 @@ index"): the PNGs and `index.json`, version 1, in `--out`. Which pages:
    `web/` or `src/<name>/web/` folder, or its `src/<name>/page.py` or `pagehandlers.py`,
    or a Python file under its `tests/` folder that holds a `render` mark at HEAD,
    names its package (`check.pick`) and so the modules it declares. Their pages are the
-   package's tests marked `render`, each shot by `ui_render`.
+   package's tests marked `render`, each shot by `ui_render`. A merge on the line
+   changes only the paths where it differs from the merged side as well
+   (`changed_since`), so a merge of the target brings in none of the target's changes.
 2. **Shared kit.** A changed path under `packages/ui/web/` or
    `packages/ui/src/moxi_ui/web/` can move every page: a sample of the other modules'
    render tests in the band's order (`group`, then `order`, read from the module's
@@ -219,20 +221,45 @@ def is_page_path(path: str) -> bool:
         (parts[4] == "web" and len(parts) > 5) or (len(parts) == 5 and parts[4] in PAGE_FILES))
 
 
-def _git(root: Path, *args: str, what: str) -> git.Answer:
-    def refusal(answer: git.Answer) -> ShotsError:
-        if answer.state == git.NOT_RUN:
-            return ShotsError(f"could not run git ({answer.error})")
-        return ShotsError(f"git {what}: {gitcalls.words(answer)}")
+def _refusal(answer: git.Answer, what: str) -> ShotsError:
+    if answer.state == git.NOT_RUN:
+        return ShotsError(f"could not run git ({answer.error})")
+    return ShotsError(f"git {what}: {gitcalls.words(answer)}")
 
-    return gitcalls.read(root, *args, refusal=refusal)
+
+def _git(root: Path, *args: str, what: str) -> git.Answer:
+    return gitcalls.read(root, *args, refusal=lambda answer: _refusal(answer, what))
+
+
+def _diff(root: Path, one: str, other: str) -> set[str]:
+    out = _git(root, "diff", "--name-only", "--no-renames", "-z", one, other,
+               what=f"diff {one} {other}").text
+    return {name for name in out.split("\0") if name}
 
 
 def changed_since(root: Path, rev: str) -> list[str]:
-    """The paths the commits from `rev` to HEAD change, sorted."""
-    out = _git(root, "diff", "--name-only", "--no-renames", "-z", rev, "HEAD",
-               what=f"diff {rev} HEAD").text
-    return sorted(name for name in out.split("\0") if name)
+    """The paths the commits from `rev` to HEAD change, sorted: those that differ between
+    the two and that a commit of HEAD's first-parent line since `rev` changed on its own.
+    A commit's own change is its diff against its first parent; a merge's is only the
+    paths where it differs from each merged parent as well, so a merge of the target
+    brings none of the target's own changes, and a conflict it resolves in a path is its
+    own. Where `rev` is no ancestor of HEAD, the paths that differ between the two."""
+    paths = _diff(root, rev, "HEAD")
+    if not paths:
+        return []
+    ancestor = gitcalls.answered(root, "merge-base", "--is-ancestor", rev, "HEAD",
+                                 refusal=lambda answer: _refusal(answer, "merge-base"))
+    if ancestor.code != 0:
+        return sorted(paths)
+    line = _git(root, "rev-list", "--first-parent", "--parents", f"{rev}..HEAD",
+                what=f"rev-list {rev}..HEAD").text
+    own: set[str] = set()
+    for commit, *parents in (entry.split() for entry in line.splitlines() if entry):
+        found = _diff(root, parents[0], commit)
+        for merged in parents[1:]:
+            found &= _diff(root, merged, commit)
+        own |= found
+    return sorted(paths & own)
 
 
 def head_of(root: Path) -> str:
