@@ -1,0 +1,24 @@
+{
+  "tip": "1d461d11cf7c318ff38e5314518e8e93215857eb",
+  "base": "a06ab10f1b36e0a380e8e502ac364e7e763c373e",
+  "command": "uv run --locked moxi-dev check --base a06ab10f1b36e0a380e8e502ac364e7e763c373e",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[12-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "services": 1
+  },
+  "duration_s": 2543,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[12-hour]": "            found.get_by_role(\"button\", name=\"Save template\").click()\n        expect(found).to_have_count(0)\n>       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261230-1240-fresh-4 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261230-1240-fresh-4\">\u2026</button>\nE              - unexpected value \"Title: 20261230-1240-fresh-4\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261230-1240-fresh-4\"': 20261230-1240-fresh-4\n\ntests/test_browser_home_title.py:151: AssertionError"
+  },
+  "notes": "All static steps passed; launcher had 1 failure (browser home-title test) that passed alone on rerun, so flaky; services passed. git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248."
+}
