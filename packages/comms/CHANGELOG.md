@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Mail to an OpenCode 2 session goes in, with comms' `cache` extra installed.** Before,
+  every send to one was refused, since its cache read `unknown`. A session's host now
+  names the kind of store the session is kept in (`cache_store` in turns' `session`
+  answer, and in the adapter's report), and the daemon reads a named store `no-cache`,
+  code `no-clock` ("cache has no clock for OpenCode 2 yet"), unless cache lists it in
+  its `STORES` and the host reported the store's database; then cache's clock reads it
+  as before. A session read so is logged once, since its mail has no cold-cache hold.
+  An OpenCode 1 session names no store and reads exactly as before.
+- The ACP adapter reads OpenCode's version before it asks anything else. On OpenCode 2
+  it asks nothing more, so it no longer starts OpenCode's background service with
+  `opencode debug config`, and it names the store. A version it can't read as 1.x or
+  2.x is asked nothing more either, and its cache reads `unknown` as an OpenCode 1
+  whose database can't be read does.
 - A reply that carries the operator's words, such as one from a name in `[words] from`,
   is now handed to the module that keeps questions whoever sent it, so the module can
   mark the question it answers. Before, only a person's reply was handed over. An

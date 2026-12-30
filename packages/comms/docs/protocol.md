@@ -859,7 +859,10 @@ The OpenCode adapter adds `agent_model`, `{"agent": <name>, "model": "<provider>
 or null}`, the default agent and its model as turns' host reports them in its `session`
 answer, or `null` when the host could not name one or the session has not been found yet,
 so a first `bind` before the session is found reports `agent_model: null` (which withdraws
-an earlier report). A `ready` with
+an earlier report). An OpenCode adapter whose host names the kind of store its
+session is kept in adds `cache_store` (`opencode-2` on OpenCode 2), and leaves it out
+when the host names none; the daemon reads a named store `no-cache`, code `no-clock`,
+unless cache's api lists it in `STORES` and `cache_source` was reported. A `ready` with
 no `source` only carries a new report; it releases nothing.
 
 Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149

@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from conftest import cache_api, record_rows, reregister, wait_until, write_transcript
+from conftest import cache_absent, cache_api, record_rows, reregister, wait_until, write_transcript
 
 from moxi_comms import cache, cli, codex_threads, paths
 from moxi_comms.cache import CacheState
@@ -524,6 +524,73 @@ def test_an_exception_inside_a_reader_queues(rig, adapters, tmp_path, monkeypatc
     msg = post(rig, [CODER_Q])
     assert queued(rig, msg)
     assert coder.ids() == []
+
+
+#: The store turns' host names for an OpenCode 2 session.
+OC2 = "opencode-2"
+
+
+def lists_store(monkeypatch, *stores):
+    """cache's api lists `stores` in `STORES`, as a cache with their clocks would."""
+    monkeypatch.setattr(cache_api(), "STORES", tuple(stores), raising=False)
+
+
+@pytest.mark.parametrize("with_db", [False, True])
+def test_a_store_cache_lists_no_clock_for_gets_its_mail_at_once(rig, adapters, tmp_path,
+                                                                 monkeypatch, with_db):
+    # Today's cache has no STORES: that lists no store, and is no error.
+    monkeypatch.delattr(cache_api(), "STORES", raising=False)
+    oc = oc_bind(adapters, real_oc(tmp_path, 3600) if with_db else None,
+                 cache_store=OC2)
+    assert rig.daemon.bindings[CODER_Q].named_store == OC2
+    msg = post(rig, [CODER_Q])
+    assert delivered(oc, msg)
+    clock = rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.NO_CLOCK)
+    assert clock.reason == "cache has no clock for OpenCode 2 yet"
+
+
+def test_a_listed_store_with_its_database_is_read_as_today(rig, adapters, tmp_path,
+                                                            monkeypatch):
+    lists_store(monkeypatch, OC2)
+    oc = oc_bind(adapters, real_oc(tmp_path, 3600), cache_store=OC2)
+    msg = post(rig, [CODER_Q])
+    assert queued(rig, msg), "a cold session read by cache's clock waits"
+    assert oc.ids() == []
+
+
+def test_a_listed_store_whose_host_reported_no_database_is_sent_and_logged(
+        rig, adapters, monkeypatch, caplog):
+    lists_store(monkeypatch, OC2)
+    caplog.set_level(logging.WARNING, logger="comms")
+    oc = oc_bind(adapters, None, cache_store=OC2)
+    msg = post(rig, [CODER_Q])
+    assert delivered(oc, msg)
+    clock = rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.NO_CLOCK)
+    assert "reported no database" in clock.reason
+    assert wait_until(lambda: logged_about(caplog, "its mail goes in at once"))
+
+
+@pytest.mark.parametrize("cache_on", [True, False])
+def test_an_opencode_1_session_names_no_store_and_reads_as_before(rig, adapters,
+                                                                   monkeypatch, cache_on):
+    # The report of a host from before the store's name, or of OpenCode 1: no
+    # `cache_store`, no database. With cache it waits as before; without it, it goes.
+    lists_store(monkeypatch, OC2)
+    if not cache_on:
+        cache_absent(monkeypatch)
+    oc = oc_bind(adapters, None)
+    assert rig.daemon.bindings[CODER_Q].named_store is None
+    clock = rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    msg = post(rig, [CODER_Q])
+    if cache_on:
+        assert clock.kind == cache.UNKNOWN
+        assert queued(rig, msg)
+        assert oc.ids() == []
+    else:
+        assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.MODULE_ABSENT)
+        assert delivered(oc, msg)
 
 
 def test_went_cold_is_the_age_less_the_lifetime_for_claude_too(rig):
