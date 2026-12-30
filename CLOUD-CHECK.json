@@ -1,0 +1,17 @@
+{
+  "tip": "32e67e61d9fb0bd3851fe8bc6e7501c434afb8c1",
+  "base": "a06ab10f1b36e0a380e8e502ac364e7e763c373e",
+  "command": "uv run --locked moxi-dev check --base a06ab10f1b36e0a380e8e502ac364e7e763c373e",
+  "exit": 0,
+  "packages": {
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 5
+  },
+  "duration_s": 760.5,
+  "notes": "All steps passed; readers turns/launcher/ui/statusline passed (3/1/1/0 skipped). git 2.43.0 (PPA blocked), older than 2.54; Chromium 1243 symlinked as 1248, browser tests ran."
+}
