@@ -240,3 +240,172 @@ def test_without_a_stop_nothing_changes(tmp_path):
     assert done.returncode == 0 and done.stdout.strip() == b"ok"
     with pytest.raises(subprocess.TimeoutExpired):
         proc.run([PY, "-c", "import time; time.sleep(30)"], timeout_s=0.5)
+
+
+# A run given a `stop` ends what it started by identity alone, on every way out: no
+# signal goes to a bare group number. A stand-in for `os.killpg` records every call that
+# signals, and the test fails on one.
+
+
+def _no_bare_group(monkeypatch) -> list:
+    sent: list = []
+    real = os.killpg
+
+    def killpg(pgid, signum):
+        if signum != 0:
+            sent.append((pgid, signum))
+        return real(pgid, signum)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    return sent
+
+
+def _leader_and_child(tmp_path: Path) -> tuple[list[str], Path]:
+    """A leader that ends at the first SIGINT and a child of its group that lives on
+    through it, its pid written once it ignores the signal."""
+    pid_file = tmp_path / "child-pid"
+    child = script(tmp_path, "child.py", f"""
+        import os, pathlib, signal, time
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))
+        while True:
+            time.sleep(0.05)
+    """)
+    leader = script(tmp_path, "leader.py", f"""
+        import subprocess, sys, time
+        subprocess.Popen([sys.executable, {child!r}])
+        time.sleep(600)
+    """)
+    return [PY, leader], pid_file
+
+
+def _child(pid_file: Path) -> proc.ProcId:
+    pid = int(wait_for(lambda: pid_file.exists() and pid_file.read_text()))
+    found = proc.identity(pid)
+    assert found is not None
+    return found
+
+
+@POSIX
+@pytest.mark.parametrize("ending", [
+    {},
+    {"leader_grace_s": 0.2},
+    {"end_tree": True},
+], ids=["plain", "leader-grace", "end-tree"])
+def test_a_stop_without_end_leftovers_ends_a_child_that_lives_on_by_identity(
+        tmp_path, monkeypatch, ending):
+    """`end_leftovers=False` ends what a timeout ends, the group: its leader, then its
+    child that lives on through the first signal, after the grace; each by identity."""
+    sent = _no_bare_group(monkeypatch)
+    argv, pid_file = _leader_and_child(tmp_path)
+    stop = proc.Stop()
+    run = Running(argv, timeout_s=120, first_signal="SIGINT", grace_s=0.5, stop=stop,
+                  **ending)
+    child = _child(pid_file)
+    stop.ask()
+    run.join()
+
+    assert isinstance(run.raised, proc.Stopped)
+    wait_for(lambda: not proc.alive(child))
+    assert sent == []
+    assert stop.left() == []
+    stop.close()
+
+
+class _Fails(Exception):
+    pass
+
+
+@POSIX
+@pytest.mark.parametrize("end_leftovers", [True, False], ids=["leftovers", "group"])
+def test_an_error_while_a_stopped_run_ends_still_ends_it_by_identity(
+        tmp_path, monkeypatch, end_leftovers):
+    """An error raised while the run ends what it stopped (a second interrupt, say) is
+    the one raised; the run's fallback kills what it started, by identity too."""
+    from moxi import _watch
+
+    sent = _no_bare_group(monkeypatch)
+
+    def fails(*_args, **_kwargs):
+        raise _Fails("while it ends")
+
+    if end_leftovers:
+        monkeypatch.setattr(_watch, "end", fails)
+    else:
+        monkeypatch.setattr(proc, "_said_within", fails)
+    argv, pid_file = _leader_and_child(tmp_path)
+    stop = proc.Stop()
+    run = Running(argv, timeout_s=120, first_signal="SIGINT", grace_s=0.5, stop=stop,
+                  tag=uuid.uuid4().hex, end_leftovers=end_leftovers)
+    child = _child(pid_file)
+    stop.ask()
+    run.join()
+
+    assert isinstance(run.raised, _Fails)
+    wait_for(lambda: not proc.alive(child))
+    assert sent == []
+    stop.close()
+
+
+@pytest.mark.parametrize("given", [
+    {},
+    {"end_leftovers": True},
+    {"stop": True},
+    {"stop": True, "end_leftovers": True},
+], ids=["plain", "leftovers", "stop", "stop-leftovers"])
+def test_an_error_between_the_start_and_the_wait_reaches_the_caller_unchanged(
+        tmp_path, monkeypatch, given):
+    """What fails after the child started and before the wait (here `on_start`) is the
+    error the caller gets, and the child is ended; a run given a `stop` names no bare
+    group for it."""
+    sent = _no_bare_group(monkeypatch) if hasattr(os, "killpg") else []
+    options = dict(given)
+    stop = proc.Stop() if options.pop("stop", False) else None
+    raised = _Fails("on start")
+    started: list[proc.ProcId] = []
+
+    def on_start(first):
+        started.append(first)
+        raise raised
+
+    with pytest.raises(_Fails) as caught:
+        proc.run([PY, "-c", "import time; time.sleep(600)"], timeout_s=120,
+                 on_start=on_start, stop=stop, **options)
+
+    assert caught.value is raised
+    assert started and not proc.alive(started[0])
+    if stop is not None:
+        assert sent == []
+        stop.close()
+
+
+@POSIX
+def test_a_run_that_finishes_with_leftovers_ends_them_by_identity(tmp_path, monkeypatch):
+    """With `end_tree`, what a finished command left in its group is ended by identity
+    too, never asked or not."""
+    sent = _no_bare_group(monkeypatch)
+    pid_file = tmp_path / "child-pid"
+    child = script(tmp_path, "child.py", f"""
+        import os, pathlib, time
+        pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))
+        time.sleep(600)
+    """)
+    leader = script(tmp_path, "leader.py", f"""
+        import pathlib, subprocess, sys, time
+        subprocess.Popen([sys.executable, {child!r}], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        while not pathlib.Path({str(pid_file)!r}).exists():
+            time.sleep(0.02)
+    """)
+    stop = proc.Stop()
+    done = proc.run([PY, leader], timeout_s=30, end_tree=True, stop=stop)
+    child_pid = int(pid_file.read_text())
+
+    assert done.returncode == 0 and not stop.stopped
+    def gone() -> bool:
+        found = proc.identity(child_pid)
+        return found is None or not proc.alive(found)
+
+    wait_for(gone)
+    assert sent == []
+    stop.close()

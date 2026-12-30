@@ -558,6 +558,16 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
             started[1] = -1
     job = None
     ended = False
+    # What every way out below reads has its value before the first step that can fail,
+    # so the first error is the one raised. A run given a `stop` names what it signals
+    # by identity alone (`_Group`): the members it reads by pid and start time, and its
+    # first process while it is not reaped; without a `stop`, by the group's number.
+    members = None
+    group = _Group(proc)
+    if stop is not None and not _WINDOWS:
+        members = stop._members = _run_members(proc.pid, tag)
+        group = _Group(proc, members if end_leftovers or tag is None
+                       else _run_members(proc.pid, None))
     try:
         # Text mode would turn each `\n` into `\r\n` on Windows. Rewrap stdin so the
         # bytes are the UTF-8 of the string as given. Output decoding stays as it is.
@@ -574,13 +584,10 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
             if stop is not None:
                 stop._job = job
             _join_job(proc, job)
-        members = None
-        if stop is not None and not _WINDOWS:
-            members = stop._members = _run_members(proc.pid, tag)
         left_s = timeout_s
         if started_r >= 0:
             left_s = _await_cap(proc, started_r, plan, timeout_s, begun, output=output,
-                                capture=capture)
+                                capture=capture, group=group)
         if on_start is not None:
             # A child that has ended is not reaped before the wait, so its start time
             # still reads; a start time no process has stands in when it doesn't.
@@ -594,29 +601,31 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                     ended = True
                     if end_leftovers:
                         out, err = _end_run(proc, job, tag, first_signal=first_signal,
-                                            grace_s=grace_s, members=members)
+                                            grace_s=grace_s, members=members, group=group)
                     else:
                         out, err = _end_timed_out(proc, job, first_signal=first_signal,
                                                   grace_s=grace_s,
-                                                  leader_grace_s=leader_grace_s)
+                                                  leader_grace_s=leader_grace_s,
+                                                  group=group)
                     raise Stopped(proc.args, output=out, stderr=err)
                 out, err = said
         except subprocess.TimeoutExpired:
             ended = True
             if end_leftovers:
                 out, err = _end_run(proc, job, tag, first_signal=first_signal,
-                                    grace_s=grace_s, members=members)
+                                    grace_s=grace_s, members=members, group=group)
             else:
                 out, err = _end_timed_out(proc, job, first_signal=first_signal,
-                                          grace_s=grace_s, leader_grace_s=leader_grace_s)
+                                          grace_s=grace_s, leader_grace_s=leader_grace_s,
+                                          group=group)
             raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out,
                                             stderr=err) from None
         if end_leftovers:
             ended = True
             _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s,
-                     members=members)
+                     members=members, group=group)
         elif end_tree:
-            _end_left(proc, job)
+            _end_left(proc, job, group)
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt):
             import time
@@ -625,9 +634,9 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                                "at": time.monotonic()}
         if end_leftovers and not ended:
             _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s,
-                     members=members)
+                     members=members, group=group)
         elif proc.returncode is None:
-            _kill_now(proc, job)
+            _kill_now(proc, job, group)
         raise
     finally:
         if stop is not None:
@@ -831,7 +840,7 @@ def _cap_plan_for(cap):
 
 
 def _await_cap(proc: subprocess.Popen, started_r: int, plan, timeout_s: float,
-               begun: float, *, output, capture: bool) -> float:
+               begun: float, *, output, capture: bool, group: _Group | None = None) -> float:
     """Wait for a capped command's started byte; return what is left of `timeout_s`.
 
     A child that closes the pipe without it ended before its command started: the cap
@@ -852,7 +861,7 @@ def _await_cap(proc: subprocess.Popen, started_r: int, plan, timeout_s: float,
     try:
         _, err = proc.communicate(timeout=KILL_GRACE)
     except subprocess.TimeoutExpired:
-        _kill_now(proc, None)
+        _kill_now(proc, None, group)
         err = None
     if isinstance(err, bytes):
         err = err.decode(errors="replace")
@@ -1000,11 +1009,13 @@ def _set_var(env: dict[str, str], name: str, value: str) -> None:
 
 
 def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
-             grace_s: float | None, members: Callable[[], list] | None = None) -> tuple:
+             grace_s: float | None, members: Callable[[], list] | None = None,
+             group: _Group | None = None) -> tuple:
     """End everything a run started, its first process included, and collect what it
     wrote: what `run`'s `end_leftovers` promises. A second interrupt while it waits
     sends SIGKILL to all of it at once, and is raised. `members`, when given, is the
-    run's own reading of what it started (`_run_members`), kept across its ends."""
+    run's own reading of what it started (`_run_members`), kept across its ends;
+    `group` names the group as the run does (`_Group`), by its number when None."""
     grace_s = KILL_GRACE if grace_s is None else grace_s
     if _WINDOWS:
         if job is not None:
@@ -1038,7 +1049,7 @@ def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
         _watch.end(members, first_signal=_sig(first_signal), grace_s=grace_s, wait=wait)
     except BaseException:
         _watch._send(members(), _sig("SIGKILL"))
-        _signal_group(proc.pid, _sig("SIGKILL"))
+        (group or _Group(proc)).signal(_sig("SIGKILL"))
         if proc.returncode is None:
             _drain(proc)
         raise
@@ -1082,14 +1093,14 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
     runs (Linux reads it empty once the process has let go of its memory). One an earlier
     look found by its group stays too while its group can't be read: on macOS that read
     fails for a killed process some milliseconds before the process list lets it go."""
-    import psutil
-
     me = os.getpid()
     # psutil compares processes by pid and start time
     tagged: set = set()
     grouped: set = set()
 
     def members() -> list:
+        import psutil
+
         found = []
         for process in psutil.process_iter():
             if process.pid == me:
@@ -1136,7 +1147,8 @@ def _output_file(output: str | os.PathLike) -> int:
 
 def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
                    grace_s: float | None = None,
-                   leader_grace_s: float | None = None) -> tuple:
+                   leader_grace_s: float | None = None,
+                   group: _Group | None = None) -> tuple:
     """Kill a timed-out child's whole tree and collect what it wrote.
 
     POSIX: `first_signal` to the group, then up to `grace_s` seconds for the group to
@@ -1148,44 +1160,49 @@ def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM"
     With `leader_grace_s`, `first_signal` goes to the first child alone before that, and
     the group gets its own only if a member still runs `leader_grace_s` seconds later.
     The first child's end is no reason to signal the rest: they may be finishing its work.
+
+    `group` names the group as the run does (`_Group`): by its number when None.
     """
     if job is not None:
         job.terminate()
         return _drain(proc)
+    group = group or _Group(proc)
     try:
         return _end_group(proc, _sig(first_signal),
-                          KILL_GRACE if grace_s is None else grace_s, leader_grace_s)
+                          KILL_GRACE if grace_s is None else grace_s, leader_grace_s,
+                          group)
     except BaseException:
         # `communicate` may have reaped the first child as it was interrupted, and then
         # nothing after this would end the rest of the group.
-        _signal_group(proc.pid, _sig("SIGKILL"))
+        group.signal(_sig("SIGKILL"))
         raise
 
 
 def _end_group(proc: subprocess.Popen, signum: int, grace_s: float,
-               leader_grace_s: float | None) -> tuple:
-    """`_end_timed_out`'s POSIX end: the signals and the waits between them."""
+               leader_grace_s: float | None, group: _Group) -> tuple:
+    """`_end_timed_out`'s POSIX end: the signals and the waits between them, each sent
+    and read through `group`."""
     import time
 
     said = None
     if leader_grace_s is not None:
         deadline = time.monotonic() + leader_grace_s
         try:
-            os.kill(proc.pid, signum)  # not reaped yet, so the pid is still its own
+            group.leader(signum)  # not reaped yet, so the pid is still its own
         except PermissionError:
             pass  # it runs as another account; the group's signal is tried after the grace
         said = _said_within(proc, leader_grace_s)
-        if said is not None and _group_ends(proc.pid, deadline):
+        if said is not None and group.ends(deadline):
             return said
-    _signal_group(proc.pid, signum)
+    group.signal(signum)
     deadline = time.monotonic() + grace_s
     if said is None:
         said = _said_within(proc, grace_s)
     if said is None:
-        _signal_group(proc.pid, _sig("SIGKILL"))
+        group.signal(_sig("SIGKILL"))
         return _drain(proc)
-    if not _group_ends(proc.pid, deadline):
-        _signal_group(proc.pid, _sig("SIGKILL"))
+    if not group.ends(deadline):
+        group.signal(_sig("SIGKILL"))
     return said
 
 
@@ -1212,17 +1229,17 @@ def _group_ends(pgid: int, deadline: float) -> bool:
     return True
 
 
-def _end_left(proc: subprocess.Popen, job) -> None:
+def _end_left(proc: subprocess.Popen, job, group: _Group | None = None) -> None:
     """End what an exited child left running in its tree."""
     if job is not None:
         job.terminate()
     else:
-        _signal_group(proc.pid, _sig("SIGKILL"))
+        (group or _Group(proc)).signal(_sig("SIGKILL"))
 
 
-def _kill_now(proc: subprocess.Popen, job) -> None:
+def _kill_now(proc: subprocess.Popen, job, group: _Group | None = None) -> None:
     if not _WINDOWS:
-        _signal_group(proc.pid, _sig("SIGKILL"))
+        (group or _Group(proc)).signal(_sig("SIGKILL"))
     else:
         if job is not None:
             job.terminate()
@@ -1254,6 +1271,57 @@ def _group_alive(pgid: int) -> bool:
     except (ProcessLookupError, PermissionError):
         return False
     return True
+
+
+class _Group:
+    """How a run names its process group (POSIX) when it signals it or asks whether it
+    still lives. Without `members`, by its number, as a run without a `stop` does: the
+    kernel gives no new process a pid that still names a group, so the number stays the
+    run's while a member lives. With `members` (`_run_members`), as a run given a `stop`
+    does, by identity alone: its first process through its `Popen`, which signals only
+    while it is not reaped, and every other process `members` reads, each by its pid and
+    start time (`moxi._watch`), so no signal goes to a bare number."""
+
+    def __init__(self, proc: subprocess.Popen, members: Callable[[], list] | None = None):
+        self.proc = proc
+        self.members = members
+
+    def signal(self, signum: int) -> None:
+        """`signum` to the group: each member once."""
+        if self.members is None:
+            _signal_group(self.proc.pid, signum)
+            return
+        from . import _watch
+
+        self._own(signum)
+        _watch._send([one for one in self.members() if one.pid != self.proc.pid], signum)
+
+    def leader(self, signum: int) -> None:
+        """`signum` to the first process alone, which is not reaped yet."""
+        if self.members is None:
+            os.kill(self.proc.pid, signum)
+        else:
+            self._own(signum)
+
+    def ends(self, deadline: float) -> bool:
+        """Wait until the group, its first process reaped, is empty or the
+        `time.monotonic` time `deadline` passes; whether it is empty."""
+        if self.members is None:
+            return _group_ends(self.proc.pid, deadline)
+        import time
+
+        while self.members():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def _own(self, signum: int) -> None:
+        # `Popen.send_signal` sends nothing once the process is reaped.
+        try:
+            self.proc.send_signal(signum)
+        except ProcessLookupError:
+            pass
 
 
 def _signal_group(pgid: int, signum: int) -> None:

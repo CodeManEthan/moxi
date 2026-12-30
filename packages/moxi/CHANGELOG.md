@@ -5,8 +5,12 @@
 - `moxi.proc.run(..., stop=Stop())` takes a stop from outside: another thread asks
   (`Stop.ask`) and the run alone decides, under the stop's lock, whether its command had
   finished by then, when it ends as without a stop, or is stopped: ended as a timeout
-  ends it, then `moxi.proc.Stopped` is raised. Only the run signals, only while its first
-  process is not reaped, and none once it has returned. `Stop.left()` names what of the
+  ends it, then `moxi.proc.Stopped` is raised. Only the run signals, and on every way
+  out (stopped, timed out, leftovers after its end, an interrupt or an error, one while
+  it ends included) by identity alone: its first process while it is not reaped, every
+  other process by pid and start time, on Windows its job; never a bare group number,
+  and none once it has returned. An error after the start is the one raised, on Windows
+  too when the job can't be made or joined. `Stop.left()` names what of the
   run still lives (a process seen before counts until it is seen to end; on Windows the
   job, kept open until `Stop.close()`). Without `stop` nothing changes.
 
