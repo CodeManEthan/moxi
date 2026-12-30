@@ -1,5 +1,11 @@
 """`moxi-rounds-sweep`: one run of the sweep of leftover folders (`sweeping`), as the
-hourly timer starts it, so the sweep runs where turns is not installed too.
+hourly timer `sweep` starts it, so the sweep runs where turns is not installed too.
+
+The timer is declared at run time (`declared`, rounds' `UNITS_FROM`) with no switch: an
+install sets a switched timer off, whoever runs it, and this one reads its own settings
+at each run instead. So a full `moxi install rounds` installs it on, and `moxi install
+rounds --units-only` asks at the keyboard and, with nobody there, leaves it out and says
+so, as the core does for every timer with no switch.
 
 A run reads rounds' settings first. A config it can't read removes nothing: the run says
 so on stderr and exits 1. While `sweep.armed` or `sweep.at_start` is false it does
@@ -30,6 +36,24 @@ COMMAND = "moxi-rounds-sweep"
 EVERY = "1h"
 #: The keys that must both be true for a run to sweep, in the order they are named.
 KEYS = ("sweep.armed", "sweep.at_start")
+
+
+#: The timer's name for a person, and what it is for, in one sentence.
+TITLE = "Rounds sweep"
+PURPOSE = ("Removes the leftover folders of ended builds that the sweep proves may go, "
+           "while sweep.armed and sweep.at_start are on.")
+
+
+def declared() -> dict[str, dict[str, dict[str, object]]]:
+    """The sweep's timer as a run-time declaration: no switch, so an install sets
+    nothing off, and each run reads `sweep.armed` and `sweep.at_start` itself."""
+    return {"timers": {TIMER: {
+        "command": COMMAND,
+        "every": EVERY,
+        "doc": "remove ended builds' leftover folders that the sweep proves may go",
+        "title": TITLE,
+        "purpose": PURPOSE,
+    }}}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -100,7 +124,10 @@ __all__ = [
     "COMMAND",
     "EVERY",
     "KEYS",
+    "PURPOSE",
     "TIMER",
+    "TITLE",
+    "declared",
     "main",
     # keep-sorted end
 ]

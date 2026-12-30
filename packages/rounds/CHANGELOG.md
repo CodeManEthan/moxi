@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The sweep of leftover folders gets a timer of its own, `sweep`, every hour, which runs
+  the new command `moxi-rounds-sweep`, so the sweep also runs where turns is not
+  installed. It does nothing while `sweep.armed` or `sweep.at_start` is false, or within
+  ten minutes of another removing run, and never touches CI's refs on a remote. It has no
+  switch: a full `moxi install rounds` installs it, on, and `moxi install rounds
+  --units-only` asks first and, with nobody at the keyboard, leaves it out. To keep the
+  sweep off, run `moxi config set rounds sweep.armed false` before you update.
+  `sweep.at_start` now covers both the timer and a session's start.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and
