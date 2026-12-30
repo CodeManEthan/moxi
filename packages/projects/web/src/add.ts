@@ -48,12 +48,17 @@ import { browseRoute, browseView, parseBrowse } from "./browse-model.ts";
 import type { Browse } from "./browse-model.ts";
 
 import { CHANGED, Feed, parseAdded, parseKinds, parseProjects, saidOf } from "./feed.ts";
+import {
+  askingLine, BOX_SAYS, boxShown, CHECK_MORE, CHECK_SAYS, checkShown, createBody, emptyPick, githubNameRoute, githubSaid,
+  NOTHING_UPLOADED, parseCreated, parseGithubAccount, parseGithubName, repoLine, takenLine,
+} from "./github-model.ts";
+import type { GithubAccount, GithubPick, NameState } from "./github-model.ts";
 import type { Kinds, Question } from "./feed.ts";
 import { FOLDER_WAIT_MS, folderRoute, parseAtPath, questionId, QuestionPreview, questionsRoute } from "./panel-model.ts";
 import type { AtPath } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
 import {
-  actedOf, addBody, addSaid, brokenLines, createLine, createOf, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
+  actedOf, addBody, kindOf, addSaid, brokenLines, createLine, createOf, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
   emptyForm, failureLine, filledLine, folderHint, folderNameLine, folderNameRefused, keyOf, kindLabel, makesLine,
   folderFilled, LEAD_SAYS, leadTyped, missingLine, NAME_RULE, NAME_SAYS, nameTyped, newNameLine, OTHER_NAME_SAYS,
   otherNameLine, otherNameTyped, parentLine, parseNewDir, rootOf, shownForm, startKind, withLead,
@@ -129,6 +134,9 @@ const STYLES = [BASE, css`
   button.link { padding: 0; border: 0; background: none; color: var(--moxi-accent); font-size: var(--moxi-font-size-sm); }
   button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
   p.dim, p.problem { overflow-wrap: anywhere; }
+  .gh { display: grid; gap: 6px; min-width: 0; padding-left: 24px; }
+  .gh p { margin: 0; }
+  .more-line { display: block; font-size: var(--moxi-font-size-sm); }
 `];
 
 /** One folder's read of `/api/folder`, for the value a box holds: a read for another
@@ -218,6 +226,8 @@ export class ProjectsAdd extends LitElement {
     browseOpen: { state: true },
     browse: { state: true },
     browseSaid: { state: true },
+    github: { state: true },
+    asking: { state: true },
   };
 
   cancelable = false;
@@ -231,6 +241,12 @@ export class ProjectsAdd extends LitElement {
   browseOpen = false;
   browse: Browse | null = null;
   browseSaid: string | null = null;
+  /** The GitHub box, and whether its request is out. */
+  github: GithubPick = emptyPick();
+  asking = false;
+  #account: GithubAccount | null = null;
+  #ghName: { name: string; state: NameState | null } = { name: "", state: null };
+  #ghNameStop = (): void => {};
   #browsing = 0;
   #wanted: string | null = null;
   #feed: Feed<Kinds> | null = null;
@@ -271,6 +287,8 @@ export class ProjectsAdd extends LitElement {
     this.#rootLook.stop();
     this.#parentLook.stop();
     this.#preview.change(null);
+    this.#ghNameStop();
+    this.#ghName = { name: "", state: null };
     this.#feed?.close();
     this.#feed = null;
     document.removeEventListener("visibilitychange", this.#shown);
@@ -279,11 +297,13 @@ export class ProjectsAdd extends LitElement {
   /** Reads where a new folder goes and the projects' keys; fills the parent box from the
    * setting while nothing is typed there. */
   async #readStart(mine: number): Promise<void> {
-    const [dirs, listed] = await Promise.all([
+    const [dirs, listed, account] = await Promise.all([
       api("projects", "api/new-folder").catch(() => ({ status: 0, data: null })),
       api("projects", "api/projects").catch(() => ({ status: 0, data: null })),
+      api("projects", "api/github-account").catch(() => ({ status: 0, data: null })),
     ]);
     if (mine !== this.#connected) return;
+    this.#account = account.status === 200 ? parseGithubAccount(account.data) : null;
     const newDir = dirs.status === 200 ? parseNewDir(dirs.data) : null;
     this.#newDir = newDir ?? { parent: null, home: null, separator: "/" };
     this.#keys = (listed.status === 200 ? parseProjects(listed.data)?.projects ?? [] : []).map((one) => one.key);
@@ -321,6 +341,7 @@ export class ProjectsAdd extends LitElement {
       }
     }
     this.#preview.change(this.#questionsRoute());
+    this.#lookName(form, root);
   }
 
   protected updated(): void {
@@ -342,7 +363,78 @@ export class ProjectsAdd extends LitElement {
     const root = this.#root(form);
     if (root === "") return false;
     const answer = this.#rootLook.answer(root);
+    if (this.#githubTaken(form, root) !== null) return false;
     return newNameLine(form, answer, this.#keys) !== NAME_RULE && filledLine(form, answer, root) === null;
+  }
+
+  /** Whether the GitHub box shows for `form`, its folder `root`. */
+  #githubShown(form: AddForm, root: string): boolean {
+    const kinds = this.#feed?.value ?? null;
+    const create = createOf(form, kinds);
+    return boxShown(this.#account, { create, mint: kindOf(kinds, form.kind)?.mint ?? null,
+                                     hasGit: create ? null : this.#rootLook.answer(root)?.has_git ?? null });
+  }
+
+  /** The line for a name the account has already, while the box shows ticked, else null. */
+  #githubTaken(form: AddForm, root: string): string | null {
+    if (!this.github.ticked || !this.#githubShown(form, root)) return null;
+    const name = keyOf(form);
+    return takenLine(name, this.#ghName.name === name ? this.#ghName.state : null);
+  }
+
+  /** Reads whether the account has a repo of the form's name, while the box shows ticked,
+   * after the wait the folder box has. */
+  #lookName(form: AddForm, root: string): void {
+    const name = this.github.ticked && this.#githubShown(form, root) ? keyOf(form) : "";
+    if (name === this.#ghName.name) return;
+    this.#ghNameStop();
+    this.#ghName = { name, state: null };
+    if (name === "") return;
+    let stopped = false;
+    const cancel = readLater(async () => {
+      let answer;
+      try {
+        answer = await api("projects", githubNameRoute(name));
+      } catch {
+        answer = { status: 0, data: null };
+      }
+      if (stopped || this.#ghName.name !== name) return;
+      this.#ghName = { name, state: answer.status === 200 ? parseGithubName(answer.data, name) : null };
+      this.requestUpdate();
+    }, FOLDER_WAIT_MS);
+    this.#ghNameStop = (): void => {
+      stopped = true;
+      cancel();
+    };
+  }
+
+  /** The GitHub box, its two choices and the check's line, while it shows. */
+  #githubBox(form: AddForm, root: string) {
+    const account = this.#account?.account ?? null;
+    if (account === null || !this.#githubShown(form, root)) return nothing;
+    const pick = this.github;
+    const set = (change: Partial<GithubPick>): void => {
+      this.github = { ...this.github, ...change };
+    };
+    const taken = this.#githubTaken(form, root);
+    return html`<div class="fd" data-part="github">
+      <label class="tick"><input type="checkbox" name="github" ?disabled=${this.sending} .checked=${live(pick.ticked)}
+        @change=${(event: Event) => set({ ticked: (event.target as HTMLInputElement).checked })}><span>${BOX_SAYS}</span></label>
+      ${pick.ticked ? html`<div class="gh" data-part="github-pick">
+        <div class="row" role="radiogroup" aria-label="Who can see the GitHub repo">
+          <label class="tick"><input type="radio" name="visibility" value="private" ?disabled=${this.sending}
+            .checked=${live(pick.visibility === "private")} @change=${() => set({ visibility: "private" })}><span>Private</span></label>
+          <label class="tick"><input type="radio" name="visibility" value="public" ?disabled=${this.sending}
+            .checked=${live(pick.visibility === "public")} @change=${() => set({ visibility: "public" })}><span>Public</span></label>
+        </div>
+        ${checkShown(this.#account, pick) ? html`<label class="tick" data-part="github-check"><input type="checkbox"
+          name="public_check" ?disabled=${this.sending} .checked=${live(pick.check)}
+          @change=${(event: Event) => set({ check: (event.target as HTMLInputElement).checked })}><span>${CHECK_SAYS}
+          <span class="dim more-line">${CHECK_MORE}</span></span></label>` : nothing}
+        <p class="dim" data-line="github-repo">${repoLine(account, keyOf(form) || "…")}<br>${NOTHING_UPLOADED}</p>
+        ${taken !== null ? html`<p class="problem" data-line="github-taken">${taken}</p>` : nothing}
+      </div>` : nothing}
+    </div>`;
   }
 
   /** Focuses the form's first box: the parent of a new folder, else the path. */
@@ -388,6 +480,7 @@ export class ProjectsAdd extends LitElement {
           .value=${live(form.lead)} @input=${this.#lead}>
         <p class="dim">${LEAD_SAYS}</p>
       </div>
+      ${this.#githubBox(form, root)}
       <button type="button" class="fold" data-action="more" aria-expanded=${this.moreOpen ? "true" : "false"}
         @click=${() => { this.moreOpen = !this.moreOpen; }}>
         <moxi-ui-icon name="chevron" class=${this.moreOpen ? "chev open" : "chev"}></moxi-ui-icon>
@@ -726,6 +819,7 @@ export class ProjectsAdd extends LitElement {
     const kinds = this.#feed?.value ?? null;
     const body = addBody(this.form, { kinds, notes: installed("notes"), separator: this.#newDir?.separator ?? "/" });
     const created = body.create === true;
+    const github = this.#githubShown(this.#now(), this.#root()) ? this.github : emptyPick();
     this.sending = true;
     this.said = null;
     try {
@@ -741,6 +835,7 @@ export class ProjectsAdd extends LitElement {
         this.form = emptyForm(this.form.kind, this.form.parent);
         this.defaultSaid = null;
         this.moreOpen = false;
+        this.github = emptyPick();
         this.dispatchEvent(new CustomEvent(ADDED_EVENT, {
           bubbles: true,
           composed: true,
@@ -751,9 +846,31 @@ export class ProjectsAdd extends LitElement {
         }));
       }
       if (acted.outcome !== "refused") document.dispatchEvent(new Event(CHANGED));
+      if (acted.outcome === "done") await this.#makeRepo(acted.value.project, github, this.said);
     } finally {
       this.sending = false;
     }
+  }
+
+  /** Asks for the GitHub repo of `project` after its add, when `pick` is ticked, and puts
+   * what came of it before the add's own lines (`addSaid`, whose first line it replaces). */
+  async #makeRepo(project: { key: string; root: string }, pick: GithubPick, said: AddSaid): Promise<void> {
+    const body = createBody(project.key, pick, this.#account);
+    if (body === null) return;
+    this.asking = true;
+    this.said = { tone: "ok", lines: [askingLine(project.key)] };
+    let answer;
+    try {
+      answer = await api("projects", "api/github-create", body);
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    const ended = githubSaid(actedOf(answer.status, answer.data, parseCreated), project.key, {
+      asked: body.public_check === true, account: this.#account?.account ?? null, root: project.root,
+      separator: this.#newDir?.separator ?? "/",
+    });
+    this.asking = false;
+    this.said = { ...said, tone: ended.tone === "ok" ? said.tone : ended.tone, lines: [...ended.lines, ...said.lines.slice(1)] };
   }
 }
 
