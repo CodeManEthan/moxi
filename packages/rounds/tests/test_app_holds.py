@@ -4,6 +4,7 @@ makes for an app identity, and the record of the holds let go."""
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 from moxi_dev.testing import PROC_WAIT_S
@@ -96,12 +97,17 @@ def test_a_put_that_cant_be_written_leaves_the_question_recorded(rounds, monkeyp
                                                                     caplog):
     from moxi_rounds.errors import Locked
 
+    from moxi_rounds import write
+
     plan = asks.prepare(request(ask=["Is the export signed?"], on=ROUND, to=[APP]))["plan"]
+    append = write.log.append
 
-    def locked(*_args, **_kwargs):
-        raise Locked("the round's lock", "another act", 5.0)
+    def locked(path, kind, fields, **kwargs):
+        if kind == asks.PUT:
+            raise Locked("the round's lock", "another act", 5.0)
+        return append(path, kind, fields, **kwargs)
 
-    monkeypatch.setattr(asks, "put", locked)
+    monkeypatch.setattr(write.log, "append", locked)
     answer = asks.record(plan, "5005")
 
     assert answer == {"lines": [f"recorded as {ROUND} Q4"], "failed": None, "commands": []}
@@ -402,7 +408,7 @@ def test_a_call_whose_process_died_holds_quiet_off_no_longer(switched):
     assert refs(passed(chat)) == [[f"{ROUND}:Q1"]]
 
 
-def test_a_spell_lets_go_once_though_passes_overlap_or_run_again(switched):
+def test_a_put_is_let_go_once_though_passes_overlap_or_run_again(switched):
     sent("6040", asks=[f"{ROUND}:Q1"], on=ROUND)
     chat = Chat()
     chat.hand("6040", 1)
@@ -555,7 +561,8 @@ def test_set_aside_ends_every_hold_of_the_question_and_leaves_it_open(switched):
 
     done = app_holds.set_aside([(ROUND, "Q1", "skip that one"),
                                 (ROUND, "Q2", "and that"),
-                                (ROUND, "Q3", "this too")], record="page:connector/a-1@x")
+                                (ROUND, "Q3", "this too")], record="page:connector/a-1@x",
+                               comms=Chat())
 
     (row,) = done.rows
     assert done.ignored == (f"{ROUND} Q3",)
@@ -576,10 +583,42 @@ def test_set_aside_ends_every_hold_of_the_question_and_leaves_it_open(switched):
 
 def test_set_aside_needs_no_comms(switched, monkeypatch):
     sent("6210", asks=[f"{ROUND}:Q1"], on=ROUND)
+    sent("6211", asks=[f"{ROUND}:Q2"], on=ROUND)
     monkeypatch.setattr(app_holds, "comms_api", lambda: None)
+    # This computer's record proves the name an app's: a release let go of its hold.
+    release(holds()[(f"{ROUND}:Q2", APP)])
 
     assert len(app_holds.set_aside([(ROUND, "Q1", "skip")], record="r").rows) == 1
     assert holds() == {}
+
+
+def test_without_comms_a_name_nothing_proves_an_app_holds_nothing(switched, monkeypatch):
+    sent("6212", asks=[f"{ROUND}:Q1"], on=ROUND)
+    monkeypatch.setattr(app_holds, "comms_api", lambda: None)
+
+    done = app_holds.set_aside([(ROUND, "Q1", "skip")], record="r")
+
+    assert done.rows == () and done.ignored == (f"{ROUND} Q1",)
+    assert app_holds.read_journal() == []
+
+
+def test_set_aside_ends_no_hold_of_an_ordinary_recipient(switched):
+    sent("6215", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent", to=("ordinary-agent",))
+    teller = Teller()
+
+    done = app_holds.set_aside([(ROUND, "Q1", "skip")], record="r", comms=teller)
+
+    assert done.rows == () and done.ignored == (f"{ROUND} Q1",)
+    assert app_holds.read_journal() == []
+    assert app_holds.send_owed(comms=teller) == [] and teller.posted == []
+
+
+def test_two_names_of_one_moved_question_are_one_question(switched):
+    sent("6216", asks=[f"{ROUND}:Q3"], on=ROUND)
+    moved = moving.move(PROJECT, f"{ROUND}:Q3", record="comms:21", by="atlas-lead")
+
+    assert app_holds.currents([(ROUND, "Q3"), (PROJECT, moved.id)]) == [
+        f"{PROJECT}:{moved.id}"] * 2
 
 
 # -- the message -------------------------------------------------------------------------
@@ -656,8 +695,8 @@ def test_each_putter_is_told_once_as_held_mail_that_asks_nothing(switched):
         assert key[0] == app_holds.TELL_KEY and entry["module"] == entry["name"] == "rounds"
         kwargs = entry["kwargs"]
         assert kwargs["held"] is True and kwargs["steer"] is False
-        assert kwargs["retry_reserved"] is True
-        assert not {"replies_until", "heads_up", "expires"} & set(kwargs)
+        assert kwargs["retry_reserved"] is True and kwargs["expires"] == "never"
+        assert not {"replies_until", "heads_up"} & set(kwargs)
     text = next(text for _key, to, text in teller.posted if to == "second-agent")
     assert f"{ROUND}:Q2" in text and "still open" in text and "quiet for 45 minutes" in text
     assert "?" not in text and "takes no reply" in text
@@ -773,9 +812,420 @@ def test_a_set_aside_tells_each_putter_once_for_the_call(rounds, write_config):
     sent("6380", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
     sent("6381", asks=[f"{ROUND}:Q2"], on=ROUND, by="first-agent")
 
-    app_holds.set_aside([(ROUND, "Q1", "skip"), (ROUND, "Q2", "skip")], record="r")
+    app_holds.set_aside([(ROUND, "Q1", "skip"), (ROUND, "Q2", "skip")], record="r",
+                        comms=teller)
     app_holds.send_owed(comms=teller)
 
     ((_key, to, text),) = teller.posted
     assert to == "first-agent" and "the operator set them aside" in text
     assert f"{ROUND}:Q1" in text and f"{ROUND}:Q2" in text
+
+
+# -- what a row holds is worked out under the record's lock -------------------------------
+
+def test_an_overlapping_cut_tells_no_putter_twice(switched):
+    sent("6400", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
+    (first,) = holds().values()
+    sent("6401", asks=[f"{ROUND}:Q1"], on=ROUND, by="second-agent")
+    (both,) = holds().values()
+    # Two passes read the record at different moments: one saw the first put alone,
+    # the other both. The first commits, then the second.
+    found = app_holds.read(APPS)
+    app_holds.append([app_holds._row(app_holds.COUNT, APP, [first], found=found)],
+                     wanted=app_holds._still_wanted)
+    (row,) = app_holds.append([app_holds._row(app_holds.COUNT, APP, [both], found=found)],
+                              wanted=app_holds._still_wanted)
+
+    assert row["putters"] == {"second-agent": [f"{ROUND}:Q1"]}
+    assert row["items"][0]["ends"] == {APP: [both.puts[1].key]}
+    teller = Teller()
+    app_holds.send_owed(comms=teller)
+    assert sorted(to for _key, to, _text in teller.posted) == ["first-agent", "second-agent"]
+
+
+def test_a_cut_whose_puts_are_all_let_go_is_not_written(switched):
+    sent("6405", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
+    (hold,) = holds().values()
+    app_holds.append([app_holds._row(app_holds.COUNT, APP, [hold])])
+
+    assert app_holds.append([app_holds._row(app_holds.QUIET, APP, [hold], spell_id="s")],
+                            wanted=app_holds._still_wanted) == []
+    assert len(app_holds.read_journal()) == 1
+
+
+def test_a_pass_with_a_stale_read_lets_go_only_what_is_still_held(switched, monkeypatch):
+    for message_id, item in (("6410", "Q1"), ("6411", "Q2")):
+        sent(message_id, asks=[f"{ROUND}:{item}"], on=ROUND, by="first-agent")
+    chat = Chat()
+    chat.hand("6410", 1)
+    chat.hand("6411", 1)
+    chat.minute = 1 + QUIET
+    append = app_holds.append
+
+    def meanwhile(rows, **kwargs):
+        # Another pass lets go of Q1 between this pass's read and its lock.
+        monkeypatch.setattr(app_holds, "append", append)
+        append([app_holds._row(app_holds.QUIET, APP, [holds()[(f"{ROUND}:Q1", APP)]])])
+        return append(rows, **kwargs)
+
+    monkeypatch.setattr(app_holds, "append", meanwhile)
+    (row,) = passed(chat)
+
+    assert refs([row]) == [[f"{ROUND}:Q2"]]
+    assert row["putters"] == {"first-agent": [f"{ROUND}:Q2"]}
+
+
+def test_a_put_seen_after_its_spells_first_cut_goes_in_that_spell(switched):
+    sent("6420", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
+    chat = Chat()
+    chat.hand("6420", 1)
+    # The second put's receipt names the spell, but its put is not yet read.
+    chat.hand("6421", 2)
+    chat.minute = 2 + QUIET
+    (first,) = passed(chat)
+    assert refs([first]) == [[f"{ROUND}:Q1"]] and first["spell"] == f"{APP}@2"
+
+    sent("6421", asks=[f"{ROUND}:Q2"], on=ROUND, by="second-agent")
+    (second,) = passed(chat)
+
+    assert refs([second]) == [[f"{ROUND}:Q2"]] and second["spell"] == f"{APP}@2"
+    assert holds() == {}
+    assert passed(chat) == []
+    teller = Teller(identities=APPS)
+    app_holds.send_owed(comms=teller)
+    assert sorted(to for _key, to, _text in teller.posted) == ["first-agent", "second-agent"]
+
+
+def test_a_release_told_after_its_question_was_put_again_and_let_go_again(switched):
+    teller = Teller()
+    teller.deferred = True
+    released(teller, ("6430", "Q1", "first-agent"), ("6431", "Q2", "first-agent"))
+    app_holds.send_owed(comms=teller)
+    # Put again after the release, and that later put let go too, before the first
+    # message could go.
+    sent("6432", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
+    app_holds.set_aside([(ROUND, "Q1", "skip")], record="r", comms=teller)
+    app_holds.send_owed(comms=teller)
+    teller.deferred = False
+
+    teller.retry_told("rounds", prefix=(app_holds.TELL_KEY,))
+
+    texts = sorted(text for _key, _to, text in teller.posted)
+    assert len(texts) == 2
+    quiet = next(text for text in texts if "quiet" in text)
+    aside = next(text for text in texts if "set them aside" in text)
+    assert f"{ROUND}:Q2" in quiet and f"{ROUND}:Q1" not in quiet
+    assert f"{ROUND}:Q1" in aside
+
+
+def test_the_message_names_a_moved_question_as_it_is_now(switched):
+    teller = Teller()
+    teller.deferred = True
+    released(teller, ("6440", "Q3", "first-agent"))
+    app_holds.send_owed(comms=teller)
+    moved = moving.move(PROJECT, f"{ROUND}:Q3", record="comms:21", by="atlas-lead")
+    teller.deferred = False
+
+    teller.retry_told("rounds", prefix=(app_holds.TELL_KEY,))
+
+    ((_key, _to, text),) = teller.posted
+    assert f"{PROJECT}:{moved.id}" in text and f"{ROUND}:Q3" not in text
+
+
+# -- the record's own line --------------------------------------------------------------
+
+def test_a_torn_last_line_is_closed_before_the_next_row(switched):
+    target = app_holds.journal_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b'{"event": "release", "reason": "count", "items": [{"re')
+
+    (row,) = app_holds.append([{"event": app_holds.TOLD, "batch": "b", "putter": "p"}])
+
+    assert app_holds.read_journal() == [row]
+
+
+def test_a_row_that_cant_be_read_back_is_not_reported_saved(switched, monkeypatch):
+    from moxi import files
+
+    from moxi_rounds.errors import RoundsError
+
+    sent("6450", asks=[f"{ROUND}:Q1"], on=ROUND)
+    monkeypatch.setattr(files, "append_record", lambda *_a, **_k: None)
+
+    with pytest.raises(RoundsError, match="can't be read back"):
+        app_holds.set_aside([(ROUND, "Q1", "skip")], record="r", comms=Chat())
+
+
+# -- one delivery, one put -------------------------------------------------------------
+
+def test_a_put_by_ref_run_again_writes_no_second_put(rounds):
+    plan = asks.prepare(request(asks=[f"{ROUND}:Q1"], on=ROUND, to=[APP]))["plan"]
+
+    first = asks.record(plan, "6460")
+    again = asks.record(plan, "6460")
+
+    assert first["lines"] == again["lines"]
+    assert [one["record"] for one in events(ROUND, asks.PUT)] == ["comms:6460"]
+
+
+def test_a_put_run_again_after_its_release_holds_nothing_again(rounds):
+    plan = asks.prepare(request(asks=[f"{ROUND}:Q1"], on=ROUND, to=[APP]))["plan"]
+    asks.record(plan, "6461")
+    release(holds()[(f"{ROUND}:Q1", APP)])
+
+    asks.record(plan, "6461")
+    new = asks.prepare(request(ask=["Is the export signed?"], on=ROUND, to=[APP]))["plan"]
+    asks.record(new, "6462")
+    release(holds()[(f"{ROUND}:Q4", APP)])
+    asks.record(new, "6462")
+
+    assert holds() == {}
+
+
+@pytest.mark.parametrize("road", ["by-ref", "new"])
+def test_two_records_of_one_delivery_at_once_write_one_put(rounds, monkeypatch, road):
+    from moxi_rounds import write
+
+    plan = asks.prepare(request(**({"asks": [f"{ROUND}:Q1"]} if road == "by-ref" else
+                                   {"ask": ["Is the export signed?"]}),
+                                on=ROUND, to=[APP]))["plan"]
+    path = log.round_log(folders.home(PROJECT).round_dir("billing-export"))
+    record = write.record
+
+    def other_first(*args, **kwargs):
+        # Another process records the same delivery after this one looked and before
+        # it takes the log's lock.
+        monkeypatch.setattr(write, "record", record)
+        if road == "new":
+            log.append(path, "question.asked", {
+                "id": "Q4", "text": "Is the export signed?", "from": "comms:6463",
+                "blocks": "none", "state": "open", "asked_by": SENDER,
+                "asked_at": log.stamp()}, by=SENDER)
+        log.append(path, asks.PUT, {"id": "Q1" if road == "by-ref" else "Q4",
+                                    "record": "comms:6463", "to": [APP]}, by=SENDER)
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(write, "record", other_first)
+    asks.record(plan, "6463")
+
+    assert [(one["id"], one["record"]) for one in events(ROUND, asks.PUT)
+            if one["record"] == "comms:6463"] == [("Q1" if road == "by-ref" else "Q4",
+                                                   "comms:6463")]
+    assert [one["id"] for one in events(ROUND, "question.asked")].count("Q4") == (
+        0 if road == "by-ref" else 1)
+
+
+def test_a_new_question_and_its_put_are_one_write_that_reads_no_log_again(
+        rounds, monkeypatch):
+    from pathlib import Path
+
+    from moxi_rounds import write
+
+    writes, reads = [], []
+    record, read_bytes = write.record, Path.read_bytes
+
+    def counted(*args, **kwargs):
+        writes.append(kwargs.get("by"))
+        return record(*args, **kwargs)
+
+    def read(self):
+        import sys
+
+        if sys._getframe(1).f_code.co_filename == asks.__file__:
+            reads.append(self)
+        return read_bytes(self)
+
+    plan = asks.prepare(request(ask=["Is the export signed?", "Is it sent?"], on=ROUND,
+                                to=[APP]))["plan"]
+    monkeypatch.setattr(write, "record", counted)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    asks.record(plan, "6465")
+
+    assert len(writes) == 2 and reads == []
+    assert [one["id"] for one in events(ROUND, asks.PUT)] == ["Q4", "Q5"]
+
+
+# -- nothing waits for a message --------------------------------------------------------
+
+def test_a_drain_takes_what_fits_in_its_time_and_leaves_the_rest_owed(switched):
+    teller = Teller()
+    released(teller, ("6470", "Q1", "first-agent"), ("6471", "Q2", "second-agent"))
+
+    assert app_holds.send_owed(comms=teller, budget_s=0.0) == []
+    assert teller.told == {} and len(app_holds.owed(app_holds.read_journal())) == 2
+    assert len(app_holds.send_owed(comms=teller)) == 2
+
+
+def test_a_record_it_cant_lock_in_time_leaves_the_work_for_the_next(counted, monkeypatch):
+    chat = Teller()
+    monkeypatch.setattr(app_holds, "comms_api", lambda: chat)
+    monkeypatch.setattr(app_holds, "LOCK_SHORT_S", 0.05)
+    for message_id, item in (("6480", "Q1"), ("6481", "Q2")):
+        sent(message_id, asks=[f"{ROUND}:{item}"], on=ROUND)
+        chat.hand(message_id, int(message_id) - 6479)
+    chat.call(5, 6)
+    call = {"identity": APP, "tool": "agents", "request": "r5", "start": 300.0,
+            "end": 360.0, "seq": 6}
+
+    with app_holds._APPENDING:
+        answer = sent("6482", asks=[f"{ROUND}:Q3"], on=ROUND)
+        assert asks.PROVIDER.completed(call) is None
+        with pytest.raises(app_holds.Locked):
+            app_holds.set_aside([(ROUND, "Q3", "skip")], record="r", comms=chat,
+                                timeout_s=0.05)
+    assert answer["failed"] is None and app_holds.read_journal() == []
+
+    asks.PROVIDER.completed(call)
+    assert [row["reason"] for row in app_holds.read_journal()
+            if row["event"] == app_holds.RELEASE] == [app_holds.COUNT]
+    assert [to for _key, to, _text in chat.posted] == [SENDER]
+
+
+def test_with_all_three_settings_off_nothing_is_let_go_told_or_taken(rounds, write_config):
+    teller = Teller()
+    for message_id, item in (("6490", "Q1"), ("6491", "Q2")):
+        sent(message_id, asks=[f"{ROUND}:{item}"], on=ROUND)
+        teller.hand(message_id, 1)
+    teller.call(2, 3)
+    teller.minute = 900
+
+    for at in (app_holds.AT_PASS, app_holds.AT_CALL, app_holds.AT_PUT):
+        assert passed(teller, at) == []
+    assert app_holds.send_owed(comms=teller) == [] and teller.told == {}
+    from moxi_rounds import settings as own
+
+    assert not app_holds.set_aside_on(own.load())
+    assert app_holds.read_journal() == [] and len(holds()) == 2
+
+
+# -- comms' own teller, its last sending seam stubbed ------------------------------------
+
+class RealComms:
+    """comms' API at its interface, with the chat's record kept by hand (`Chat`): its
+    real teller, keys and recheck, and where this process stands its own."""
+
+    def __init__(self, api, chat):
+        self._api = api
+        self.chat = chat
+
+    def __getattr__(self, name):
+        return getattr(self._api, name)
+
+    def chat_activity(self, ids=()):
+        return self.chat.chat_activity(ids)
+
+    def session_place(self):
+        return None
+
+
+@pytest.fixture
+def real(switched, monkeypatch):
+    """comms' real teller with its last seam, the send itself, kept by the test: each
+    send's `(to, text, keywords)` is recorded, and answered by `outcome(name)`."""
+    from moxi import modules
+
+    if not modules.available("comms"):
+        pytest.skip("comms is not installed")
+    teller = pytest.importorskip("moxi_comms.teller")
+    api = app_holds.comms_api()
+    assert api is not None
+    sends: list[tuple[tuple, str, dict]] = []
+    outcomes: dict[str, str] = {}
+
+    def send(_module, _name, to, text, **kwargs):
+        sends.append((tuple(to), text, kwargs))
+        found = outcomes.get(to[0], "held-cold")
+        if found == "offline":
+            return api.SendResult("offline", refusal=api.Refusal("offline", "comms is down"))
+        if found == "unknown":
+            return api.SendResult("refused",
+                                  refusal=api.Refusal("unknown-name", "no such name"))
+        return api.SendResult("sent", message_id=f"m{len(sends)}",
+                              recipients=tuple(api.Recipient(one, found) for one in to))
+
+    monkeypatch.setattr(teller, "_send_as", send)
+    monkeypatch.setattr(teller, "_session_place", lambda: None)
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "")
+    clock = [teller._clock()]
+    monkeypatch.setattr(teller, "_clock", lambda: clock[0])
+    comms = RealComms(api, Chat())
+    return SimpleNamespace(comms=comms, sends=sends, outcomes=outcomes, api=api,
+                           clock=clock)
+
+
+def real_release(real, *items) -> None:
+    for message_id, item, by in items:
+        sent(message_id, asks=[f"{ROUND}:{item}"], on=ROUND, by=by)
+        real.comms.chat.hand(message_id, 1)
+    real.comms.chat.minute = 1 + QUIET
+    assert passed(real.comms)
+
+
+def test_the_teller_takes_it_as_held_mail_that_never_expires(real):
+    real.outcomes.update({"cold-agent": "held-cold", "unbound-agent": "unbound"})
+    real_release(real, ("6500", "Q1", "cold-agent"), ("6501", "Q2", "unbound-agent"))
+
+    rows = app_holds.send_owed(comms=real.comms)
+
+    assert sorted((row["putter"], row["state"]) for row in rows) == [
+        ("cold-agent", "sent"), ("unbound-agent", "sent")]
+    assert sorted(to for to, _text, _kw in real.sends) == [("cold-agent",),
+                                                          ("unbound-agent",)]
+    for _to, _text, kwargs in real.sends:
+        assert kwargs["held"] is True and kwargs["interrupt"] is False
+        assert kwargs["expires"] == "never" and kwargs.get("replies_until") is None
+    (key,) = {one.key[:1] for one in real.api.told_records("rounds")
+              if one.key[0] == app_holds.TELL_KEY}
+    assert key == (app_holds.TELL_KEY,)
+
+
+def test_an_unknown_name_is_recorded_unsent_and_never_sent_again(real):
+    real.outcomes["gone-agent"] = "unknown"
+    real_release(real, ("6510", "Q1", "gone-agent"))
+
+    (row,) = app_holds.send_owed(comms=real.comms)
+    app_holds.send_owed(comms=real.comms)
+
+    assert row["state"] != "sent" and len(real.sends) == 1
+
+
+def test_a_message_posted_before_its_told_row_is_not_posted_again(real, monkeypatch):
+    real_release(real, ("6520", "Q1", "first-agent"))
+    append = app_holds.append
+
+    def died(rows, **kwargs):
+        if not callable(rows) and any(row.get("event") == app_holds.TOLD for row in rows):
+            raise app_holds.Locked(app_holds.journal_file(), None, 0.0)
+        return append(rows, **kwargs)
+
+    monkeypatch.setattr(app_holds, "append", died)
+    assert app_holds.send_owed(comms=real.comms) == []
+    assert len(app_holds.owed(app_holds.read_journal())) == 1
+    monkeypatch.setattr(app_holds, "append", append)
+
+    (row,) = app_holds.send_owed(comms=real.comms)
+
+    assert len(real.sends) == 1 and row["putter"] == "first-agent"
+    assert app_holds.owed(app_holds.read_journal()) == []
+
+
+def test_the_teller_reads_the_questions_afresh_before_its_retry(real):
+    real.outcomes["first-agent"] = "offline"
+    real_release(real, ("6530", "Q1", "first-agent"), ("6531", "Q2", "first-agent"))
+    app_holds.send_owed(comms=real.comms)
+    answering.mark_answered(ROUND, "Q1", record="comms:55", by="comms", comms=None)
+    real.outcomes["first-agent"] = "held-cold"
+    real.clock[0] += 300.0
+
+    real.api.retry_told("rounds", prefix=(app_holds.TELL_KEY,),
+                        recheck=app_holds._recheck(own_settings(), None, real.api))
+
+    assert len(real.sends) >= 2
+    *_tries, (to, text, _kwargs) = real.sends
+    assert to == ("first-agent",) and f"{ROUND}:Q2" in text and f"{ROUND}:Q1" not in text
+
+
+def own_settings():
+    from moxi_rounds import settings as own
+
+    return own.load()

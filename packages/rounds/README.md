@@ -2426,27 +2426,36 @@ by itself or asked of anyone. Three settings turn it on, each off as shipped:
 
 - `notices.chat_quiet_minutes`: once the app has been quiet that long, counted from the
   later of its last completed call and the last mail handed to it, with no call in
-  flight, every question it was handed goes back, the ones in its last answer too. One
-  quiet spell lets go once. The notice pass checks it every 15 minutes, only while
+  flight, every question it was handed goes back, the ones in its last answer too. A put
+  is let go once: a later pass in the same quiet spell lets go only what an earlier one
+  missed. The notice pass checks it every 15 minutes, only while
   `notices.timer` is on.
 - `asking.held_max`: past that many held, the oldest the app has had a later call to act
   on go back. Checked at each put, after each completed call of the chat, and on the
   pass.
 - `asking.set_aside`: the connector's `answer` takes `set-aside`, with the operator's
-  exact words in `said`, one entry per question: every app's hold of it ends, and it
-  stays open for any agent to put again. A question no app holds is left as it is, with
-  an `ignored` receipt.
+  exact words in `said`, one entry per question (two names of one moved question are one
+  entry): every app's hold of it ends, and it stays open for any agent to put again. A
+  name is an app's only where comms says so, or without comms where the record of the
+  holds let go already shows it; a question no app holds is left as it is, with an
+  `ignored` receipt. The answer comes once the record stands, and the messages go
+  afterwards; off, `set-aside` is refused with a line that says it is turned off and the
+  question stays open.
 
 A question whose text comms never handed to the app (pushed, cleared unread, or only
 counted in a ring) is never let go by quiet or count. Each agent that put a question
 let go is told once, in one message for that agent's questions of the release: the ids,
 why and when, and that they are open on the list. It asks nothing and takes no reply. It
-goes as comms' held mail under rounds' send-only name, so it wakes no cold session, and
-only from a process outside every session (the notice pass, the connector after a call,
+goes as comms' held mail under rounds' send-only name that never expires, so it wakes no
+cold session, and only from a process outside every session (the notice pass, the connector after a call,
 the connector at a set-aside); a release at a put, inside the putter's session, writes
 the message as owed and sends nothing. Before every try the questions are read again: one
 answered, closed or put again since is left out, and a message with none left is not
-sent. The record of the holds let go is `app-holds.jsonl` in rounds' state folder. It all
+sent; a question put to the app again after the release belongs to that later put. One
+message for the same delivery is one put, however often a send's record runs. No put,
+completed call or answer waits for a message: a drain stops starting tries after a few
+seconds, and a record it can't lock at once is left for the next. The record of the
+holds let go is `app-holds.jsonl` in rounds' state folder. It all
 needs comms' interface 16; with an older comms, or none, nothing is let go by quiet or
 count, and set-aside still works.
 

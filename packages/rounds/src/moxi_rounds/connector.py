@@ -61,6 +61,7 @@ import functools
 import hashlib
 import os
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -141,6 +142,11 @@ ANSWER_DESCRIPTION = (
 #: app held it.
 SET_ASIDE_DONE = "set aside; back on your list, still open"
 SET_ASIDE_IGNORED = "not held by the chat, so nothing changed; it is still on your list"
+#: The name of the thread that sends what a set-aside owes.
+SET_ASIDE_SENDER = "rounds-set-aside-tell"
+#: Why a set-aside is refused while `asking.set_aside` is off.
+SET_ASIDE_OFF = ("setting a question aside is turned off here, so nothing changed; the "
+                 "question stays open on your list")
 #: The state of a receipt that changed nothing.
 IGNORED = "ignored"
 ANSWER_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False,
@@ -2064,34 +2070,33 @@ class Questions:
     def _set_aside_check(self, entry: Mapping[str, Any]) -> str | None:
         """Why a set-aside entry can't be taken, or None."""
         if not app_holds.set_aside_on(self._settings()):
-            return f"answer doesn't take {app_holds.SET_ASIDE}"
+            return SET_ASIDE_OFF
         if not str(entry.get("said") or "").strip():
             return "say what the user said; a set-aside keeps the user's exact words"
         return None
 
     def _set_aside(self, named: list[tuple[dict, str, str, str]], at: str) -> list[dict]:
         """Set aside the questions of one call together (`app_holds.set_aside`), so each
-        putter is owed one message for the call, then send what is owed; a receipt for
-        each. The call's pointer is the first entry's act through the connector."""
+        putter is owed one message for the call; a receipt for each, once the row stands.
+        What is owed is sent afterwards, in a thread of its own, so the answer never
+        waits for a message. The call's pointer is the first entry's act through the
+        connector."""
         record = pageacts.pointer(named[0][0]["act"], at, pageacts.CONNECTOR)
+        settings = self._settings()
         try:
             done = app_holds.set_aside([(holder, item, said)
                                         for _base, holder, item, said in named],
-                                       record=record, settings=self._settings(),
-                                       env=self.env)
+                                       record=record, settings=settings, env=self.env)
         except UnfencedTest:
             raise
         except (OSError, RoundsError) as exc:
-            why = getattr(exc, "reason", None) or str(exc)
+            why = (f"not set aside: {getattr(exc, 'reason', None) or exc}; it is still on "
+                   "your list")
             return [{**base, "state": pageacts.REFUSED,
                      "line": f"{holder} {item}: refused: {why}", "reason": why}
                     for base, holder, item, _said in named]
-        try:
-            app_holds.send_owed(settings=self._settings(), env=self.env)
-        except UnfencedTest:
-            raise
-        except Exception:  # noqa: BLE001 - the notice pass sends what is still owed
-            pass
+        if done.rows:
+            self._send_later(settings)
         ignored = set(done.ignored)
         found = []
         for base, holder, item, _said in named:
@@ -2102,6 +2107,36 @@ class Questions:
                 found.append({**base, "state": pageacts.RECORDED, "set_aside": True,
                               "line": f"{where}: {SET_ASIDE_DONE}"})
         return found
+
+    def _send_later(self, settings) -> None:
+        """Send the messages owed (`app_holds.send_owed`) in a thread of its own; what it
+        doesn't send stays owed for the next completed call or notice pass."""
+        env = self.env
+
+        def send() -> None:
+            try:
+                app_holds.send_owed(settings=settings, env=env)
+            except UnfencedTest:
+                raise
+            except Exception:  # noqa: BLE001 - the notice pass sends what is still owed
+                pass
+
+        threading.Thread(target=send, name=SET_ASIDE_SENDER, daemon=True).start()
+
+    def _same_question(self, parsed) -> bool:
+        """Whether two entries of a call with a set-aside name one question, as its
+        current record (two names of one moved question are one item)."""
+        if not any(str(entry.get("kind") or "") == app_holds.SET_ASIDE
+                   for entry, _holder, _item in parsed):
+            return False
+        try:
+            refs = app_holds.currents([(holder, item) for _entry, holder, item in parsed],
+                                      settings=self._settings(), env=self.env)
+        except UnfencedTest:
+            raise
+        except (OSError, RoundsError):
+            return False
+        return len(set(refs)) != len(refs)
 
     def _answer(self, args: Mapping[str, Any], *, deadline: float | None = None):
         deadline = time.monotonic() + self.limit.call_s if deadline is None else deadline
@@ -2131,7 +2166,7 @@ class Questions:
         except ValueError as exc:
             return self.api.Result.refused("answers", str(exc))
         items = [f"{holder} {item}" for _e, holder, item in parsed]
-        if len(set(items)) != len(items):
+        if len(set(items)) != len(items) or self._same_question(parsed):
             return self.api.Result.refused("one-entry-per-item",
                                            "One entry per item in a call.")
         now = self.now()

@@ -71,7 +71,7 @@ from . import (answering, app_holds, asking, corrections, ending, folders, heard
                pointers, questions, write)
 from . import settings as own
 from . import state as states
-from .errors import NoLog, RoundsError, UnfencedTest
+from .errors import Locked, NoLog, RoundsError, UnfencedTest
 
 #: The event that says a message put a question to the user.
 PUT = "question.put"
@@ -408,17 +408,9 @@ def record(plan, message_id) -> dict:
     see = [str(one) for one in plan.get("see") or ()]
     to = plan.get("to")
     to = [str(one) for one in to] if isinstance(to, list) else None
-    puts: list[tuple[str, str]] = []
     for sentence in plan.get("ask") or ():
-        again = _asked_from(target, sentence, pointer, settings)
-        if again is not None:
-            name, question_id, already_put = again
-            lines.append(f"recorded as {name} {question_id}")
-            if to is not None and not already_put:
-                puts.append((name, question_id))
-            continue
         try:
-            asked = asking.ask(target, sentence, by=sender, origin=pointer,
+            asked = asking.ask(target, sentence, by=sender, origin=pointer, to=to, once=True,
                                blocks=questions.NONE if "/" in target else None,
                                see=see, settings=settings)
         except UnfencedTest:
@@ -428,18 +420,6 @@ def record(plan, message_id) -> dict:
             commands.append(_ask_command(target, sentence, pointer, see=see))
             continue
         lines.append(f"recorded as {asked.name} {asked.id}")
-        if to is not None:
-            puts.append((asked.name, asked.id))
-    for holder, question_id in puts:
-        # Who the new question was put to; the question is recorded and on the list
-        # whether or not this is written.
-        try:
-            put(holder, question_id, record=pointer, by=sender, to=to, settings=settings)
-        except UnfencedTest:
-            raise
-        except (RoundsError, OSError) as exc:
-            _logger.warning("%s %s: who it was put to is not recorded: %s", holder,
-                            question_id, getattr(exc, "reason", exc))
     for holder, question_id in plan.get("asks") or ():
         try:
             put(holder, question_id, record=pointer, by=sender, to=to, settings=settings)
@@ -457,12 +437,15 @@ def record(plan, message_id) -> dict:
 
 def _released(at: str, settings) -> None:
     """Let go of what a chat app holds past the count (`app_holds.release`), here at a
-    put or after a completed call. Its failure changes no answer: it is logged, and the
-    next put, call or notice pass looks again."""
+    put or after a completed call, waiting only briefly for the record's lock. Its
+    failure changes no answer: it is logged, and the next put, call or notice pass looks
+    again."""
     try:
-        app_holds.release(at=at, settings=settings)
+        app_holds.release(at=at, settings=settings, timeout_s=app_holds.LOCK_SHORT_S)
     except UnfencedTest:
         raise
+    except Locked:
+        _logger.info("the questions a chat app holds are being looked at elsewhere")
     except Exception:  # noqa: BLE001 - a release that fails changes no send
         _logger.exception("the questions a chat app holds were not looked at")
 
@@ -470,13 +453,17 @@ def _released(at: str, settings) -> None:
 def completed(call: Mapping) -> None:
     """After a completed call of comms' connector: let go of what the chat app holds past
     the count (`app_holds.release`), then send the messages owed from outside every
-    session (`app_holds.send_owed`). Short, and never raises."""
+    session (`app_holds.send_owed`), each bounded: a short wait for the record's lock and
+    a drain that takes what fits in its time. Never raises."""
     try:
         settings = own.load()
     except UnfencedTest:
         raise
     except Exception:  # noqa: BLE001 - an unreadable config changes no answer
         _logger.exception("rounds' config can't be read after a chat's call")
+        return
+    if (app_holds.held_max(settings) <= 0 and app_holds.quiet_minutes(settings) <= 0
+            and not app_holds.set_aside_on(settings)):
         return
     _released(app_holds.AT_CALL, settings)
     try:
@@ -496,7 +483,16 @@ def put(holder: str, question_id: str, *, record: str, by: str, to=None, setting
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
 
+    already: list[dict] = []
+
     def event(view, result):
+        # One delivery is one put: the same message putting the same question again
+        # (a record run again, or two at once) writes nothing, read under the log's lock.
+        for one in (view.events if slug is not None else view.project_events):
+            if (one.get("type") == PUT and one.get("id") == question_id
+                    and one.get("record") == record):
+                already.append(one)
+                return None
         fields = {"id": question_id, "record": record}
         if to is not None:
             fields["to"] = [str(one) for one in to]
@@ -505,36 +501,7 @@ def put(holder: str, question_id: str, *, record: str, by: str, to=None, setting
 
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                            event=event, wait_s=wait_s)
-    return written.events[0]
-
-
-def _asked_from(target: str, sentence: str, pointer: str, settings
-                ) -> tuple[str, str, bool] | None:
-    """The question `target`'s log already holds as `sentence` asked from `pointer`, as
-    its holder, its id and whether a put from that pointer names its recipients; None
-    when there is none. A record that runs again after a post reuses it."""
-    project, slug = folders.split(target) if "/" in target else (target, None)
-    try:
-        home = folders.home(project, settings)
-        path = (log.round_log(home.round_dir(slug)) if slug is not None
-                else log.project_log(home.rounds_dir))
-        if f'"{pointer}"'.encode() not in Path(path).read_bytes():
-            return None
-        events = log.read(path)
-    except UnfencedTest:
-        raise
-    except (OSError, RoundsError, ValueError):
-        return None
-    wanted = folded(sentence)
-    for question in states.fold(events).questions:
-        if question.id is not None and question.origin == pointer and folded(
-                question.text or "") == wanted:
-            already = any(event.get("type") == PUT and event.get("id") == question.id
-                          and event.get("record") == pointer and "to" in event
-                          for event in events)
-            name = f"{home.project}/{slug}" if slug is not None else home.project
-            return name, question.id, already
-    return None
+    return written.events[0] if written.events else already[0]
 
 
 def _put_by(pointer: str, settings) -> list[tuple[str, states.Question, states.State,
