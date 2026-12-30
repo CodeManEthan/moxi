@@ -1,0 +1,24 @@
+{
+  "tip": "4b7df7d925fdecf0cb4751b49821b5948b29925f",
+  "base": "c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "command": "uv run --locked moxi-dev check --base \"c8606453674171f77c2b6a291c7bbf4991dbc972\"",
+  "exit": 1,
+  "packages": {
+    "browsers": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/browsers/tests/test_network_live.py::test_this_systems_routes_read_cleanly",
+      "kind": "no-ipv6",
+      "why": "sandbox can't read an IPv6 route ([Errno 95] Operation not supported)",
+      "rerun": "failed"
+    }
+  ],
+  "skipped": {
+    "browsers": 30
+  },
+  "duration_s": 226.9,
+  "notes": "All static steps passed; browsers suite 815 passed, 1 failed (sandbox IPv6 only), 30 skipped. git 2.43.0 (PPA blocked by proxy), older than 2.54; memory not capped (no systemd user manager)."
+}
