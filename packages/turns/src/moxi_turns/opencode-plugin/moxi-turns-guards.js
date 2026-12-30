@@ -4,7 +4,7 @@
 // load. OpenCode 1 calls `server` and runs the `tool.execute.before` hook it returns,
 // with the call's tool, args, session and call id. OpenCode 2 calls `setup`, which
 // registers an `execute.before` tool hook that gets the same facts in one event. Both
-// judge the call the same way.
+// judge the call the same way. Each also has its after-tool hook (host mode, below).
 //
 // Each starts the guards-only ping (`moxi-turns-ping --guards-only --harness opencode`)
 // with the call on stdin, in Codex's PreToolUse field names: `tool_name` (the tool's
@@ -40,8 +40,10 @@
 // own session tree and leaves any other session to the guards-only judging. Before a
 // call the answer is read as above. After it, the answer is `{"context": text}` or `{}`,
 // and a text is appended to the tool's output after a blank line, so the model reads it.
-// An after ping that doesn't answer adds nothing. OpenCode 2's `setup` registers only
-// the before hook, so the host's after-tool text reaches OpenCode 1 runs alone.
+// An after ping that doesn't answer adds nothing. OpenCode 2's `setup` registers an
+// `execute.after` tool hook too, whose event holds the call's result: the text goes into
+// the result's `content`, as one more text item of a list, or after a blank line of a
+// string.
 //
 // It uses only the runtime's own modules, so it runs wherever OpenCode does. The default
 // export is its only export.
@@ -361,15 +363,36 @@ async function judge(call) {
   throw new Error(reason)
 }
 
-/** Under turns' host, ask it about a call that ran, and append its text to the tool's
- *  output after a blank line. Adds nothing without a host or an answer. */
-async function after(call, output) {
+/** Under turns' host, ask it about a call that ran, and hand its text to `add`. Asks
+ *  nothing without a host; adds nothing without an answer. */
+async function after(call, add) {
   const ping = pingFor(readJson(join(HERE, SETTINGS_FILE)) ?? {}, 'after')
-  if (!ping || !output || typeof output !== 'object') return
+  if (!ping) return
   const answer = await askPing(ping, call, WALL_MS)
   if (!answer.answered || !answer.context) return
-  const before = typeof output.output === 'string' ? output.output : ''
-  output.output = before ? `${before}\n\n${answer.context}` : answer.context
+  add(answer.context)
+}
+
+/** OpenCode 1's tool output: the text after its `output` and a blank line. */
+function addToOutput(output) {
+  return (text) => {
+    if (!output || typeof output !== 'object') return
+    const before = typeof output.output === 'string' ? output.output : ''
+    output.output = before ? `${before}\n\n${text}` : text
+  }
+}
+
+/** OpenCode 2's tool result: the text as one more text item of its `content` list, or
+ *  after its `content` string and a blank line; a result with no content gets a list of
+ *  that one item. A result of another shape takes nothing. */
+function addToResult(result) {
+  return (text) => {
+    if (!result || typeof result !== 'object') return
+    const content = result.content
+    if (Array.isArray(content)) content.push({ type: 'text', text })
+    else if (typeof content === 'string') result.content = content ? `${content}\n\n${text}` : text
+    else if (content === undefined || content === null) result.content = [{ type: 'text', text }]
+  }
 }
 
 export default {
@@ -395,11 +418,11 @@ export default {
           return !r || r.error ? null : (r.data ?? r)
         }
         await after(await callOf(input.tool, input.args, input.sessionID, input.callID,
-                                 directory, read), output)
+                                 directory, read), addToOutput(output))
       },
     }
   },
-  /** OpenCode 2: registers the tool hook for one run. */
+  /** OpenCode 2: registers the tool hooks for one run. */
   async setup(ctx) {
     contact()
     const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
@@ -408,6 +431,12 @@ export default {
       const read = () => ctx.session.get({ sessionID: event.sessionID })
       await judge(await callOf(event.tool, event.input, event.sessionID, event.id,
                                ctx.location?.directory, read))
+    })
+    await ctx.tool.hook('execute.after', async (event) => {
+      if (!process.env[HOST_ENV]) return
+      const read = () => ctx.session.get({ sessionID: event.sessionID })
+      await after(await callOf(event.tool, event.input, event.sessionID, event.id,
+                               ctx.location?.directory, read), addToResult(event.result))
     })
   },
 }
