@@ -1552,9 +1552,11 @@ def render(name: str, stage: str, *, by: str,
                 try:
                     prepare_base(found.root, cwd, found.base)
                 except GitError as exc:
+                    from moxi import files
+
                     output = _output_file(found.scratch)
-                    output.write_text(f"the base {found.base[:12]} could not be checked "
-                                      f"out in {cwd}: {exc.reason}\n", encoding="utf-8")
+                    files.atomic_write(output, f"the base {found.base[:12]} could not be "
+                                       f"checked out in {cwd}: {exc.reason}\n")
                     return tip_half, _Half(AT_BASE, found.base, [], None, 0.0, output,
                                            base_dir, None, [], {}), None
                 base_argv = argv_of(AT_BASE, found.base, base_dir, listed, found.base)
