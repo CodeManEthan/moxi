@@ -110,12 +110,12 @@ def control_s() -> float:
 
 
 def test_a_machine_as_fast_as_the_reference_or_faster_keeps_the_plain_limits():
-    assert scale(CONTROL_S) == 1.0
-    assert scale(CONTROL_S / 3) == 1.0
+    assert scale(CONTROL_S, most=4.0) == 1.0
+    assert scale(CONTROL_S / 3, most=4.0) == 1.0
 
 
 def test_a_slower_machine_scales_the_limits_by_its_measured_start():
-    assert scale(CONTROL_S * 1.5) == pytest.approx(1.5)
+    assert scale(CONTROL_S * 1.5, most=4.0) == pytest.approx(1.5)
     assert scale(0.070, reference_s=0.035, most=4.0) == pytest.approx(2.0)
 
 
