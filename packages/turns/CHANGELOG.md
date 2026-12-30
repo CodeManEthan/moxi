@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `session` answer carries `cache_store`, the kind of store the session is kept in,
+  when the harness names one (`opencode-2` for an OpenCode 2 session). A reader compares
+  it with the stores it can read; the answer never says what a reader can do.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - Opening a turns endpoint clears relaunch request files older than a day. Claude

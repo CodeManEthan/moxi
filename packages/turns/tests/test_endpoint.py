@@ -168,6 +168,17 @@ def test_the_session_answer_carries_the_cache_report_keys_that_are_set(make_endp
                                                {"agent": "build", "model": "prov/m"})
 
 
+def test_the_session_answer_names_the_store_only_when_the_harness_has_one(make_endpoint):
+    ep, fake = make_endpoint()
+    assert "cache_store" not in ep.session()
+    fake.cache_store = None
+    assert "cache_store" not in ep.session()
+    fake.cache_store = "opencode-2"
+    s = turns.find(session_id="s-1")
+    assert ep.session()["cache_store"] == "opencode-2"
+    assert s.info["cache_store"] == "opencode-2"
+
+
 def test_find_by_pid_walks_up_from_a_process_under_the_harness(make_endpoint):
     class Tree:
         def ancestry(self, pid):
