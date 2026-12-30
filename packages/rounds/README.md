@@ -91,10 +91,10 @@ lower-case letters, digits and `-`.
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
-| `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; exits 3 when a row's verb was refused |
+| `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; row 1 reads the stage as the self-start's pass does, so a parked stage reads declined with its hold; exits 3 when a row's verb was refused |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
-| `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
+| `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report. A report named `round-note.md` or `retro.md` in the round's folder is refused: rounds writes those files over |
 | `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions), and `--tags` its tags, which its answer takes (see Tags) |
 | `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none] [--tags LIST]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
 | `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
@@ -439,8 +439,10 @@ tiers, and needs a `build` step. A step of your own may not be called `render`. 
 owes the step at its tip when it has an open render finding, or when a commit since its
 last render verdict (since its base when there is none), read by the paths it changes
 against its first parent, changes a path `render.paths` matches, or when its stage names
-pages, which makes every commit owe it. Nothing else owes it: not the target moving, nor
-commits that touch no render path. A build whose commission recorded no render settings,
+pages, which makes every commit owe it. A merge of the target into the branch is read by
+the paths where its tree differs from the target's side too, so a clean merge of the
+target owes nothing and a conflict it resolved in a page's file owes that file. Nothing
+else owes it: not the target moving, nor commits that touch no render path. A build whose commission recorded no render settings,
 `render.enabled` false or no `render.command` never owes it, and its row reads `done`.
 At an owed render step `next` names what comes next: `moxi rounds render` to take a
 set; once a set waits for it, the judge, who reads the newest set's folder and
@@ -1309,7 +1311,11 @@ tip reads `state: done`, it writes the check brief and marks `verify-build` for 
 queue; a ready `fix` gets a fix brief from the newest verdict's report and is queued,
 while the build has had fewer than `defaults.drive_fix_passes` fix passes and its stage
 declared no slices (else the lead is told once); and a re-check after a verdict is
-queued the same way. With `defaults.land_command` set (empty as shipped), a ready
+queued the same way. To try it on some rounds alone, `defaults.drive_rounds` names them,
+each by its slug or as `<project>/<slug>`; the project's other rounds are then driven as
+with `drive` off. The fix and check briefs it writes carry
+`defaults.drive_load_line`, the load line of the machine its jobs run on, where it is
+set. With `defaults.land_command` set (empty as shipped), a ready
 `finish` is marked for the queue with no brief, the command filled for the build, while
 the repo's merge queue is not paused. The driver also runs the self-start where it is on.
 It writes no build brief, records no verdict, ruling, switch, skip or drop, and gives no
@@ -2254,6 +2260,33 @@ then the question carries a mark, and holds what it held:
 
 A ruling of the question, or a reopen, ends both marks, and an answered mark ends a
 replied one.
+
+**A reply marks only as the operator's answer.** A reply comms hands over marks the
+questions its message put only when comms marks it as sent by the person at their own
+terminal or page, or when it carries the operator's words from a name that may carry
+them (comms' `operator_words`). rounds asks comms the person mark first and the words
+second, and asks nothing when the message put no question still open. A reply with
+neither marks nothing and messages nobody; its sender gets one line, and the send exits
+0:
+
+    Still open: <ids>. This reply marked nothing: <cause>. <cure>.
+
+The ids are the open questions its message put, newest first, at most five, then how
+many more. The cause is said once, with its cure:
+
+| Why it didn't count | The cure |
+|---|---|
+| the operator's own lane, with no person mark and no words | reply again from your own terminal, or more briefly from the comms page |
+| the sender may not carry the operator's words | nothing to send: it stays open until the operator answers, or a name that may carry their words does |
+| the sender may carry them but wasn't a verified standing identity when it sent | have the name provisioned as a standing identity, then reply again with the operator's words |
+| the sender may carry them and sent none that count | reply again with the operator's exact words: in the words field for comms' tools and the chat's, in a message file (`--message-file`) at the terminal |
+
+A comms or a daemon that keeps no person mark gives none, and the words decide; a
+hand-over that doesn't say which door the reply came through names no field. When comms
+can't be asked (not installed or too old, its daemon offline, no such message), nothing
+is marked: the send says `not marked` with the reason, and gives for each question, at
+most five, the `moxi rounds rule ROUND Q<n> --text TEXT --record comms:<id>` that
+copies the words from the reply once comms answers.
 
 **Who is told:** the question's asker, the comms name that sent the asking message or
 recorded the question; when it can't be told (no comms name, a send-only name, or comms
@@ -4189,8 +4222,8 @@ Finish's worktree gate reads the worktree with the same git read, so an untracke
 stays a change whatever the user's git config says.
 
 **The sweep of leftover folders.** The sweep is on from install: it removes the folders
-ended builds left on this machine, once each may go, with no command typed where turns
-is installed. To switch it off:
+ended builds left on this machine, once each may go, with no command typed: every hour
+by its timer, and at each session's start where turns is installed. To switch it off:
 
 ```sh
 moxi config set rounds sweep.armed false
@@ -4198,7 +4231,8 @@ moxi config set rounds sweep.armed false
 
 After that no sweep removes anything, whether it starts by itself or you type it, and
 `moxi rounds drop --leftovers` still lists what it would take. `sweep.at_start = false`
-keeps it on and runs it only when you type it. The switch is for the sweep alone: a
+keeps it on and runs it only when you type it: the timer and a session's start both do
+nothing then. The switch is for the sweep alone: a
 `finish` and a `drop` still remove the folders of the build they end, and have no
 switch.
 
@@ -4233,11 +4267,23 @@ trash entry the sweep, a finish or a drop moved and did not delete, because a ru
 stopped, is deleted by the next run; anything else in the trash is reported and left.
 The doctor's `leftovers` row is the same dry run.
 
-With turns installed, each session's start
-(and resume, clear or compaction) starts the sweep in a detached process of its own,
-unless `sweep.at_start` or `sweep.armed` is false, or the last removing run began less
-than ten minutes ago; the session waits on
-nothing. Without turns the sweep runs only by hand and in the doctor.
+The sweep runs by itself by two routes, and each does nothing while `sweep.at_start` or
+`sweep.armed` is false, or while the last removing run, by any route or by hand, began
+less than ten minutes ago:
+
+- **The timer.** `sweep`, every hour, runs `moxi-rounds-sweep`, which does the removing
+  sweep in its own process and waits for it, starting no other. It says in its log why
+  it did nothing, exits 75 while another run holds the sweep's lock, and with a config
+  it can't read removes nothing and exits 1. The timer has no switch: it reads the two
+  keys at each run. A full `moxi install rounds` installs it, on, with no question;
+  `moxi install rounds --units-only` asks at the keyboard and, with nobody there, leaves
+  it out and says how to install it.
+- **A session's start.** With turns installed, each session's start (and resume, clear or
+  compaction) starts the sweep in a detached process of its own; the session waits on
+  nothing.
+
+Without turns, and before the timer is installed, the sweep runs only by hand and in
+the doctor.
 
 **Refs on a remote.** `moxi rounds drop --leftovers --refs` also lists CI's own stale
 refs on each project's remote. To remove them with `--remove`, set `sweep.refs_armed`
@@ -4559,6 +4605,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.start_kind` | `"work"` | the kind of a stage the self-start commissions when no kind was set ahead for it and its round has none; a kind that can't be given leaves the build with no kind, at the plain level; the config check refuses a value set to name no configured kind; a project's `start_kind` replaces it (see the self-start, under Stages) |
 | `defaults.drive` | `false` | let the driver queue a build's check, fixes and re-checks by itself (see The driver, under Stages) |
 | `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
+| `defaults.drive_load_line` | `""` | the load line of the machine the driver's queue jobs run on (which tests a worker runs, with how many workers), carried by each fix and check brief the driver writes, in a section of its own that holds over any other line on tests and workers; set it in the machine's own config; empty, no line |
+| `defaults.drive_rounds` | `[]` | the rounds `drive` is kept to, each by its slug or as `<project>/<slug>`; with any named, every other round of the project is driven as with `drive` off; empty, every round |
 | `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.later_again_days` | `7` | days before a reminder about due put-off work, and days again before it waits on you. Set it for one project under `[projects.<key>]`. At 0, it waits on you seven days after the first message. |

@@ -325,17 +325,22 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
     expect(panel.locator('header [data-line="count"]')).to_have_text(f"{len(listed)} services")
     expect(panel.locator("header").get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
 
-    # Every fail, then failed last runs oldest first, then rows it can't tell.
-    # Within each rank and time, sort by title or name, ignoring case.
+    # Every fail, the one that went down first first; then failed last runs oldest first;
+    # then rows it can't tell. A missing time goes after the times; ties go by the name the
+    # page shows (title, else name), case aside as the page's localeCompare has it, then id.
+    def moment(at: str | None) -> tuple:
+        return (1, 0.0) if not at else (0, datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+
     def rank(r: dict) -> tuple | None:
         cause, state = r["verdict"]["cause"], r["verdict"]["state"]
-        title = (r["title"] or r["name"]).casefold()
+        shown = r["title"] or r["name"]
+        tie = (shown.casefold(), shown, r["id"])
         if state == "fail":
-            return (0, "", title)
+            return (0, moment(r.get("ended")), *tie)
         if cause == "last-run":
-            return (1, r["last_run"]["at"] or "~", title)
+            return (1, moment((r.get("last_run") or {}).get("at")), *tie)
         if cause == "unknown":
-            return (2, "", title)
+            return (2, (0, 0.0), *tie)
         return None
     want = [r["id"] for r in sorted((r for r in listed if rank(r) is not None), key=rank)]
     assert {"services/queue-worker", "services/sync-down", "services/dep-audit"} <= set(want), want
@@ -400,9 +405,9 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     moxi = panel.locator('[data-part="group"]').last
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
-    # Switched-off rows come last. Sort each set by module, then by casefolded title or name.
-    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"],
-                                      (r["title"] or r["name"]).casefold()))
+    # By module then name, the rows switched off last.
+    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off",
+                                       r["module"], r["title"] or r["name"]))
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')

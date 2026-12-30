@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseLiveSessions } from "../src/acp-model.ts";
-import { askDetail, askKey, askWords, inWindow, orderByAsk, waitingAsks, waitingCards, windowPlace } from "../src/asks.ts";
+import {
+  askDetail, askKey, askWords, inWindow, orderByAsk, phoneWaitingLine, waitingAsks, waitingCards, windowPlace,
+} from "../src/asks.ts";
 
 const ask = (session_id, opened_at, over = {}) => ({
   interaction: String(opened_at), session_id, opened_at, closed_at: null, title: "Run a command",
@@ -110,4 +112,17 @@ test("a window-only card uses launcher's place if one launch identifies its sess
   assert.equal(inWindow({ options: [], schema: null }), true);
   assert.equal(inWindow({ options: [{}], schema: null }), false);
   assert.equal(inWindow({ options: [], schema: "{}" }), false);
+});
+
+test("a phone with no card says no agent waits, or that the read failed, and nothing before an answer", () => {
+  assert.equal(phoneWaitingLine(undefined, 0), null);
+  assert.equal(phoneWaitingLine([], 0), "No agent is waiting on you.");
+  assert.equal(phoneWaitingLine(null, 0), "Can't read what is waiting on you right now.");
+  // A closed request is no card: the list is empty though turns named one.
+  const closed = [ask("a", 10, { closed_at: 11 })];
+  assert.equal(waitingCards([], closed, new Map()).length, 0);
+  assert.equal(phoneWaitingLine(closed, 0), "No agent is waiting on you.");
+  const open = [ask("a", 10)];
+  assert.equal(phoneWaitingLine(open, waitingCards([], open, new Map()).length), null);
+  assert.equal(phoneWaitingLine(null, 1), null);
 });

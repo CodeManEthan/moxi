@@ -1,6 +1,7 @@
 """`moxi launcher relaunch`: exit a launched session and launch it again in its slot.
 
     arm_self(handoff)              # --self --handoff FILE: the session relaunches itself
+    may_arm()                      # --self --dry-run: can it, and is a run open
     call_director(session, handoff)  # SESSION_ID | IDENTITY [--handoff FILE]: a director
                                      # relaunches it
     status(run)                    # --status RUN: the run and its events, exit by its end
@@ -16,6 +17,12 @@ Claude slot launch; not in a scratch folder; with a handoff folder. It needs no 
 mark: a launch with none is never told, and its agent may still run the verb. Any other is
 refused `no-self-recycle`, a dry run too, with the item it fails. A director's call and a
 repair need no such launch.
+
+`--self --dry-run` with no `--handoff` (`may_arm`) asks only whether the session can
+relaunch itself and whether a run of its launch is open: it answers from `offered` and
+`may_recycle` alone, as exit 0 and JSON `outcome` `dry-run` with a boolean `run_open`, or
+refuses with their codes. It checks no handoff, no live subagents and no launch: the arm
+checks those.
 
 A launch that names no model comes back on the model its session last used (`pin`): the
 arm and the call read it and put it in their `--json` (`model`, `model_how`), and the job
@@ -183,7 +190,7 @@ class Result:
 # -- the self arm -----------------------------------------------------------------------
 
 
-def arm_self(handoff: str, *, dry_run: bool = False,
+def arm_self(handoff: str | None, *, dry_run: bool = False,
              caller_env: Mapping[str, str] | None = None, pid: int | None = None,
              turns: Any | None = None, slots_api: Any | None = None,
              settings: Mapping[str, Any] | None = None,
@@ -192,7 +199,12 @@ def arm_self(handoff: str, *, dry_run: bool = False,
     """Arm a relaunch of the session this process runs in, with `handoff` as the new
     session's first turn. Raises a refusal with nothing written. `sessions` stands in for
     sessions' API, which the model pin reads through (None: not installed), and `check`
-    for the launch check (`job.launch_check`)."""
+    for the launch check (`job.launch_check`). A dry run with no `handoff` is the
+    reachability probe (`may_arm`)."""
+    if handoff is None:
+        if not dry_run:
+            raise ValueError("arm_self needs a handoff unless it is a dry run")
+        return may_arm(pid=pid, turns=turns, slots_api=slots_api, conn=conn)
     env = dict(os.environ if caller_env is None else caller_env)
     current = settings if settings is not None else _settings()
     with _store(conn) as c:
@@ -238,6 +250,36 @@ def arm_self(handoff: str, *, dry_run: bool = False,
                                 model=model, how=how)
             return Result(exits.OK, tuple(text.splitlines()), run,
                           {**data, "run_id": run.run_id, "outcome": "armed"})
+        finally:
+            found.close()
+
+
+def may_arm(*, pid: int | None = None, turns: Any | None = None,
+            slots_api: Any | None = None,
+            conn: sqlite3.Connection | None = None) -> Result:
+    """Whether the session this process runs in can relaunch itself, and whether a run of
+    its launch is open: `--self --dry-run` with no `--handoff`. It answers from `offered`
+    and `may_recycle` alone, refusing with their codes (`not-slot`, `no-self-recycle`
+    among them) and nothing written; it checks no handoff, no live subagents and no
+    launch. The JSON is `outcome` `dry-run` with a boolean `run_open`, and the open run's
+    `run_id` (None when none is open). A run whose job is gone counts as not open, as the
+    arm counts it."""
+    with _store(conn) as c:
+        found = target.caller(pid=pid, conn=c, turns=turns, slots_api=slots_api)
+        try:
+            api = offered(found, slots_api)
+            row, sid = found.row, found.session_id
+            may_recycle(row, slots_here=lambda: True)    # `offered` asked slots already
+            run = store.open_run(c, row.request_id)
+            if run is not None and store.run_stale(run, lambda j: job.gone(j, slots_api=api)):
+                run = None
+            data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot,
+                    "outcome": "dry-run", "run_open": run is not None,
+                    "run_id": None if run is None else run.run_id}
+            line = (f"session {sid} can relaunch itself in slot {row.slot}; "
+                    + ("no relaunch run is open" if run is None
+                       else f"run {run.run_id} is open"))
+            return Result(exits.OK, (line,), run, data)
         finally:
             found.close()
 
@@ -795,6 +837,11 @@ PASSED_STALE = "passed-stale"
 #: delivery opened (`no_delivery`; None when turns could not say: the turn not yet tied to
 #: what opened it, or none open).
 ASKED_IN = "asked-in"
+#: The run event of a self run's job that read a standing ask of the person's for its
+#: session (`asked_at`, the ask's time in epoch seconds), once per ask it read; and the
+#: one when a later read found that ask gone.
+ASKED = "asked"
+ASK_ENDED = "ask-ended"
 
 
 def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None:
@@ -840,7 +887,9 @@ def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None
 
 def status(run_id: str, *, conn: sqlite3.Connection | None = None,
            slots_api: Any | None = None) -> Result:
-    """The run and its events, the latest `wait` first. It exits as a director's call
+    """The run and its events, the latest `wait` first, with "asked for by the person"
+    beside it while the person's ask the job last read stands (`asked_at` in the JSON,
+    None otherwise). It exits as a director's call
     that followed the run would: an ended run by its outcome (`outcome_result`), an open
     one 75. An open run whose job is gone (`store.run_stale`) has no end coming: it says
     so and exits 1. That run, and one ended `exit-pending`, also names the `--from-record`
@@ -853,6 +902,7 @@ def status(run_id: str, *, conn: sqlite3.Connection | None = None,
     stale = store.run_stale(run, lambda j: job.gone(j, slots_api=slots_api))
     waits = [e for e in events if e.kind == "wait"]
     latest = waits[-1] if waits else None
+    asked_at = _asked_at(events) if run.open else None
     lines = [run_line(run, _ended(events))]
     repair = f"moxi launcher relaunch --from-record {run_id}"
     if stale:
@@ -866,16 +916,21 @@ def status(run_id: str, *, conn: sqlite3.Connection | None = None,
     elif run.outcome == "exit-pending":
         lines.append(f"the session was left at its exit dialog: {repair} launches it again "
                      "once a person has answered the dialog and the session has exited")
+    asked = (f"asked for by the person at {times.moment(asked_at, show_seconds=True)}"
+             if asked_at is not None else None)
     if latest is not None and not stale:
         lines.append(f"waiting on: {latest.detail.get('word')}: "
                      f"{latest.detail.get('detail')} "
-                     f"(since {times.moment(latest.at, show_seconds=True)})")
+                     f"(since {times.moment(latest.at, show_seconds=True)})"
+                     + (f"; {asked}" if asked else ""))
+    elif asked and not stale:
+        lines.append(asked)
     lines += [f"{times.moment(e.at, show_seconds=True)} {e.kind}{_detail(e.detail)}"
               for e in events]
     data = {"run": run.as_json(), "outcome": run.outcome or run.state,
             "wait": None if latest is None else {"at": latest.at, **latest.detail},
             "events": [{"at": e.at, "kind": e.kind, "detail": e.detail} for e in events],
-            "job_gone": stale}
+            "job_gone": stale, "asked_at": asked_at}
     code = (exits.ERROR if stale else exits.TEMPFAIL if run.open
             else outcome_result(run).exit_code)
     return Result(code, tuple(lines), run, data)
@@ -988,6 +1043,18 @@ def _came_back_line(run: store.Run, ended: Mapping[str, Any]) -> str:
     if run.new_request_id:
         said += f"; new launch {run.new_request_id}"
     return said
+
+
+def _asked_at(events: Sequence[store.RunEvent]) -> float | None:
+    """The time of the person's ask the run's job last read standing (`ASKED`), or None
+    when it read none or found it ended since (`ASK_ENDED`)."""
+    for event in reversed(events):
+        if event.kind == ASK_ENDED:
+            return None
+        if event.kind == ASKED:
+            at = event.detail.get("asked_at")
+            return float(at) if isinstance(at, (int, float)) else None
+    return None
 
 
 def _ended(events: Sequence[store.RunEvent]) -> Mapping[str, Any] | None:
@@ -1310,6 +1377,8 @@ def _span(seconds: float) -> str:
 
 __all__ = [
     "ARMED",
+    "ASKED",
+    "ASK_ENDED",
     "HANDOFF_CAP",
     "JOB_SCRIPT",
     "LOOK",
@@ -1328,6 +1397,7 @@ __all__ = [
     "from_record",
     "is_director",
     "job_argv",
+    "may_arm",
     "may_recycle",
     "model_words",
     "not_warm",

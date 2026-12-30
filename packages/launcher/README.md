@@ -1453,6 +1453,22 @@ wherever usage is installed, not by the harness. So the row needs no module.
 The stamp is a guard on honest agents, not a security boundary: an agent can change its
 own environment.
 
+### Tracker access
+
+`tracker_access` defaults to false. Set it to true in a seat or preset, or pass
+`--tracker-access` for one launch. A fork made by hand starts with access off, and a
+child fork can opt in through its child preset. The launcher stamps the launch when
+Tracker is installed, and queued jobs get no Tracker stamp.
+
+Codex tool shells receive the Moxi start mark, the launch request id, and the Tracker
+stamp. If Codex uses an include-only shell environment policy, the launcher adds the
+marks to the allowlist for that launch. It warns when it cannot read a policy layer.
+If the process view is blocked and no marks reach the tool shell, Tracker can treat
+that shell as hand-opened. This can happen in a session that showed the warning or
+started before the launcher preserved the marks. Relaunch after fixing the policy
+or updating the launcher. The switch guides honest agents. A launched agent runs
+under your account and can open the Tracker store directly.
+
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
@@ -2242,6 +2258,15 @@ while the job waits because the queue re-queued it for any cause, a quota card i
 and `requeue_at`, the earliest time such a job may run again: None for any other job,
 for a quota card's re-queue, which sets no time, and once `queue release` let it go.
 Both go once the job launches or ends.
+From interface 19 it holds `run_ids`, the request ids of the job's agent runs, oldest
+first, the ids usage keeps their records by: each run that began an agent session, or may
+have, also one usage holds no record of. A run that ended at its launch before its harness
+started (a refusal, a fault at usage's begin, a harness that could not be started) began no
+session and is left out, and a command job starts none and has none. It also holds
+`brief_round` and `brief_stage`, the round and stage of rounds' fixed line in the brief of
+a job with no round step: a job tied to its build by that line alone has None for
+`round`, `stage` and `step` and its build there. Both are None for a job with a round step
+or no such line.
 
 The read opens an existing launch log read-only and does not migrate it. With no launch
 log, or one from before the queue existed, it returns an empty tuple and creates no file
@@ -2490,6 +2515,30 @@ turn is open, for up to `relaunch.wait_s`, and isn't sent once the agent has ask
 it never calls off the next relaunch. The note of a relaunch that gave up waiting
 (`expired`) waits the same way, with its own words. An agent that gets one message after
 another may have to ask more than once.
+
+**When the person types `/relaunch`.** In a Claude Code session whose turns has the
+command, the person can hurry the restart. turns keeps the person's ask (only `/relaunch`
+typed at the session's terminal makes one; it ends at their next line of their own, a new
+session id or an hour), and the job reads it at each read of its wait and again right
+before it answers the exit dialog. While it stands the run doesn't wait for the person
+to be away: neither a client's use of the pane nor a turn no delivery opened holds it,
+nor an old session's longer window of either. Everything else still holds it: an open
+turn (the restart comes once the turn is over), a subagent at work, a draft in the prompt
+box, the pane in copy mode, a read that failed, an update being written, and turns' pace.
+An ask that ended in between counts no more, and an older turns gives no ask, so the run
+waits as before. The run records `asked` when it reads an ask and `ask-ended` when a later
+read finds it gone, and `relaunch --status` says "asked for by the person" beside what the
+run waits on. Nothing of the launcher makes an ask: no command, flag, environment variable
+or file. A program that fakes one gains only this: a relaunch armed with its handoff
+doesn't wait for a person at the terminal.
+
+    moxi launcher relaunch --self --dry-run --json
+
+The command asks this first, with no handoff. It answers only whether the session can
+relaunch itself and whether a run of its launch is open (`outcome` `dry-run`, a boolean
+`run_open` and the open run's `run_id`), or refuses with the reason (`not-slot`: a relaunch
+needs a slot; `no-self-recycle`: the launch isn't set to `recycle_at_limit = relaunch`),
+writing nothing. It checks no handoff and no subagents: the arm does.
 
 Two gaps are left, both when the session's turns endpoint is replaced while the turn the
 agent asked in is still open. If that turn ends before the new endpoint is up, the next turn
@@ -3670,6 +3719,22 @@ stamps and launch row are what they would be without usage. A usage fault while
 watching never fails or holds the run; it is kept on the run as `usage_error`. A
 selected run whose begin fails still fails, with `usage-begin`.
 
+Where usage offers labels (its interface 23), each bracketed run is begun with its build's
+label: the group, `ROUND:STAGE` (the round's name holds its project), and the run's part
+in it. The label comes from the job's round step on a stage, whose part is the step's
+role and step (`builder/build`, the step alone where it names no role); else from the
+first rounds fixed line in its brief, whose part is the line's role; else from
+`--counts-for BUILD`, whose part is `other`. A round's own step, which is no build's, and
+a job with none of them have no label. An older usage, or none, brackets the run as
+before, with no label and no failure. No queue message, start text or listing carries a
+usage figure.
+
+A job removed while running (`queue remove --end`) whose run is gone by then ends its
+run's usage record `removed` at the remove, with the run's session as its launch row
+holds it, so its tokens are read like any other run's; a fault is kept on the run as
+`usage_error` and the job is removed all the same. A run whose session still runs is
+ended, and its record with it, when its end is settled.
+
 A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
 names the harness whose plan readings the rule reads and defaults to the entry harness.
 A cross-plan OpenCode rule with `plan = "codex"` is correct only when the lane spends
@@ -3712,6 +3777,7 @@ The settings, each a flag of `queue add`:
 | `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
+| `--counts-for BUILD` | none | the build, as `ROUND:STAGE` with no space, that usage counts the job's runs to, for a job nothing else ties to one: it sets the runs' label in usage (above) and nothing else, no place in the order, no tie and no round step. Refused where the value names no build (`bad-value`), beside a round step or a brief with rounds' fixed line, which tie the job already (`counts-for-tied`), and on a command job (`command-takes-no-counts-for`). A replace and an `--again` copy keep it, and either may give another; a replace whose new brief has rounds' line is refused while the job keeps it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--handoff-of JOB` | none | replace an unended fix job of the same round and stage from its newest `state: left` hand-off; the old job must be continuing or held after a run. The new job needs its own id and takes the old job's chain and waiters. `--again` does not copy this mark; a command job takes none. A queued job that needs only a new brief takes it with `queue replace` |
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
@@ -6092,6 +6158,7 @@ line saying it couldn't be read.
 | `moxi launcher signins [--harness H]... [--json]` | whether each harness is installed and signed in, read with its status command |
 | `moxi launcher serve` | internal: the far side of a launch or a read another machine asks over ssh |
 | `moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]` | arm a relaunch of this session, with its handoff |
+| `moxi launcher relaunch --self --dry-run [--json]` | whether this session can relaunch itself, and whether a run is open |
 | `moxi launcher relaunch SESSION_ID \| IDENTITY [--handoff FILE] [--dry-run] [--json]` | relaunch a session you direct, with a handoff for its new session |
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
 | `moxi launcher relaunch --stop RUN [--json]` | stop an armed relaunch run |

@@ -1373,6 +1373,7 @@ usage = [
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "moxi-tracker" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -1407,6 +1408,7 @@ provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "memory
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-tracker", editable = "packages/tracker" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
@@ -2105,6 +2107,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+comms = [
+    { name = "moxi-comms" },
+]
 launcher = [
     { name = "moxi-launcher" },
 ]
@@ -2121,10 +2126,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
 ]
-provides-extras = ["launcher", "tunnel"]
+provides-extras = ["comms", "launcher", "tunnel"]
 
 [package.metadata.requires-dev]
 dev = [

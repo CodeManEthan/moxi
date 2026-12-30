@@ -10,6 +10,8 @@ from __future__ import annotations
 import subprocess
 import sys
 
+import pytest
+
 from moxi_services import page, rows
 
 from page_kit import LB
@@ -222,3 +224,24 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 
     page_decl = module.COMPONENTS["page"]
     assert (page_decl["group"], page_decl["order"]) == ("setup", 30)
+
+
+def test_the_page_is_a_paired_phones_and_its_phone_screen_needs_no_other_module():
+    from moxi_services import module
+
+    assert module.COMPONENTS["page"]["phone_needs"] == []
+    for name in ("summary", "project-facts"):
+        assert "phone_needs" not in module.COMPONENTS[name], name
+    # What makes the page readable there is services' own: a gateway read that is no stream.
+    assert any(r["gateway"] and r["kind"] == "read" and not r["stream"]
+               for r in routes().values())
+
+
+def test_the_shells_component_check_places_every_component_services_declares():
+    from moxi_services import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    placed, refused = snapshot.check_components(
+        "services", module.COMPONENTS, has_page=True, assets=LB.export(page.PAGE)["assets"])
+    assert refused == []
+    assert {item["name"] for item in placed} == set(module.COMPONENTS)

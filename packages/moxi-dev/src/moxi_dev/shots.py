@@ -18,6 +18,14 @@ index"): the PNGs and `index.json`, version 1, in `--out`. Which pages:
    package's render tests, whatever the cap says. One whose module no package declares,
    or that no render test shoots, goes under `missing` with why.
 
+**At the base** (`--at base`) a named page is shot by the test the tip's set shot it
+with, where the base holds that test: the tip's index is the `index.json` in the folder
+above `--out` (`moxi rounds render` keeps a base set in its tip set's `base` folder), its
+page's record names the test (`test`), and the package is the first of that index's runs
+whose directory holds the test's file with its function at the base. A page shot so goes
+in no other run. A named page the tip's index names no test for, or whose test the base
+lacks or that did not shoot it, is shot by its package's render tests as above.
+
 A changed module none of whose render tests shot a page is shot on an empty shell
 (`empty_page/test_empty_page.py`, run in moxi-dev's own directory), marked `data = "empty"`.
 Only pages whose `module` a workspace package declares are kept; a record for an
@@ -76,6 +84,8 @@ TAIL_LINES = 20
 _RENDER_MARK = re.compile(rb"\bpytest\s*\.\s*mark\s*\.\s*render\b")
 _GROUP = re.compile(r"""["']group["']\s*:\s*["']([a-z]+)["']""")
 _ORDER = re.compile(r"""["']order["']\s*:\s*(\d+)""")
+#: A test's or its class's name in a pytest node id: what follows `::`, its parameters cut.
+_NODE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 #: Runs `cmd` from `cwd` with `env` and returns its exit code and output. Tests
 #: replace it.
@@ -303,6 +313,56 @@ def _ran(taken: Taken, label: str, code: int, output: str, records: Sequence, *,
     return False
 
 
+def holds_test(package_dir: Path, test: str) -> bool:
+    """Whether the package at `package_dir` holds the test whose pytest node id, from the
+    package's directory, is `test` (`tests/test_x.py::test_y`): its file, and in it a
+    `def` or `class` of each name the id gives after the file."""
+    file_part, *names = test.split("::")
+    parts = file_part.split("/")
+    if not names or not file_part.endswith(".py") or any(part in ("", ".", "..")
+                                                         for part in parts):
+        return False
+    try:
+        text = (package_dir / Path(*parts)).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    for name in names:
+        bare = _NODE_NAME.match(name)
+        if bare is None or re.search(rf"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+"
+                                     rf"{re.escape(bare.group(0))}\b", text,
+                                     re.MULTILINE) is None:
+            return False
+    return True
+
+
+def tip_tests(out_dir: Path, pages: Sequence[str], dirs: Mapping[str, check.Package]
+              ) -> dict[str, tuple[str, str]]:
+    """For a base run into `out_dir`, each of `pages` the tip's index (`index.json` in the
+    folder above `out_dir`) names a test for that the base holds: its package's directory
+    and the test's node id. Empty when that index can't be read or is not a tip's."""
+    try:
+        index = json.loads((out_dir.parent / INDEX_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(index, dict) or index.get("version") != INDEX_VERSION \
+            or index.get("at") != "tip":
+        return {}
+    runs = [run.get("package") for run in index.get("runs") or ()
+            if isinstance(run, Mapping)]
+    ran = [one for one in dict.fromkeys(runs) if isinstance(one, str) and one in dirs]
+    tests = {record["page"]: record["test"] for record in index.get("pages") or ()
+             if isinstance(record, Mapping) and isinstance(record.get("page"), str)
+             and isinstance(record.get("test"), str) and record.get("data") != "empty"}
+    found = {}
+    for page in pages:
+        test = tests.get(page)
+        package_dir = next((one for one in ran if test and holds_test(dirs[one].path, test)),
+                           None)
+        if test and package_dir is not None:
+            found[page] = (package_dir, test)
+    return found
+
+
 def take(root: Path, out_dir: Path, request: Request, *, python: Path,
          env: Mapping[str, str], run: Runner = _run, say: Callable[[str], None] = print
          ) -> Taken:
@@ -337,17 +397,34 @@ def _take(taken: Taken, root: Path, out_dir: Path, request: Request, *, python: 
     shoot = dict(python=python, env=env, run=run, work_dirs=taken.work_dirs,
                  request=request)
 
+    dirs = {package.dir: package for package in packages}
+    declared = frozenset(by_name)
+    named = list(dict.fromkeys(request.pages))
+    if request.shot_at == "base":
+        # Each test of the tip's set to run once, for the named pages it shot there.
+        followed: dict[tuple[str, str], list[str]] = {}
+        for name, key in tip_tests(out_dir, [name for name in named if name.partition(
+                ":")[0] in by_name], dirs).items():
+            followed.setdefault(key, []).append(name)
+        for (package_dir, test), pages in followed.items():
+            say(f"shots: {package_dir}'s {test}, as at the tip, for {', '.join(pages)}")
+            code, output, records = shoot_package(cwd=dirs[package_dir].path,
+                                                  label=package_dir, pages=pages,
+                                                  tests=[test], **shoot)
+            kept = _declared_records(records, declared)
+            if not _ran(taken, package_dir, code, output, kept, has_shots=bool(records)):
+                return taken
+            for record in kept:
+                _keep(taken, out_dir, record, why="named")
+
     # Each package to run once: every page of a changed one, the named pages of another.
     plan: dict[str, list[str] | None] = {module.package.dir: None for module in changed}
-    named = list(dict.fromkeys(request.pages))
     for name in named:
         module = by_name.get(name.partition(":")[0])
         if module is None:
             taken.missing.append({"page": name, "why": "no such module"})
-        elif plan.get(module.package.dir, []) is not None:
+        elif name not in taken.pages and plan.get(module.package.dir, []) is not None:
             plan.setdefault(module.package.dir, []).append(name)
-    dirs = {package.dir: package for package in packages}
-    declared = frozenset(by_name)
     for package_dir, pages in plan.items():
         say(f"shots: {package_dir}'s render tests"
             + (f" for {', '.join(pages)}" if pages else ""))

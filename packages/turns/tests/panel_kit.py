@@ -62,9 +62,9 @@ TEST_S = 120
 #: raise waits on it with no end. A raise that lands in one of asyncio's callbacks is
 #: also caught there, and the test then waits on.
 MARKS = [pytest.mark.browser, pytest.mark.timeout(TEST_S, method="thread"),
-         pytest.mark.skipif(not sys.platform.startswith("linux"),
-                            reason="turns' panel is checked in a browser on Linux; the Windows "
-                                   "and macOS runs are owed")]
+         pytest.mark.skipif(sys.platform == "win32",
+                            reason="turns' panel is checked in a browser on Linux and macOS; "
+                                   "the Windows run is owed")]
 
 
 def others() -> list[str]:

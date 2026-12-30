@@ -22,6 +22,20 @@ export interface AskCard {
   route: string | null;
 }
 
+/** What a paired phone's Sessions page says once turns has answered that no request is
+ * open, and when its read of them failed. */
+export const NO_ASKS = "No agent is waiting on you.";
+export const ASKS_UNREAD = "Can't read what is waiting on you right now.";
+
+/** The line a paired phone shows where the waiting list has no card to draw.
+ * `interactions` is what turns said of the open requests: undefined before it answered,
+ * null when its read failed. With a card to draw, and before an answer, there is none. */
+export function phoneWaitingLine(interactions: readonly Interaction[] | null | undefined,
+                                 cards: number): string | null {
+  if (cards > 0 || interactions === undefined) return null;
+  return interactions === null ? ASKS_UNREAD : NO_ASKS;
+}
+
 export const inWindow = (one: Interaction): boolean => one.options.length === 0 && one.schema === null;
 
 export function windowPlace(session: LiveSession | null, launches: readonly RunningEntry[]): string {
