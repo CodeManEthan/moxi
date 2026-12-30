@@ -17,13 +17,14 @@ from __future__ import annotations
 import re
 import time
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
 from moxi_turns import claude_leg as leg
 from moxi_turns.results import Agent
-from panel_kit import (MARKS, address, cell, chevron, claude_ask, claude_asker, copied, count, full, group,
+from panel_kit import (MARKS, TEST_S, address, cell, chevron, claude_ask, claude_asker, copied, count, full, group,
                        harness, key_of, keys, launch, line, on, open_panel, own_panel, row, rows, shown, small,
                        started, time_pattern)
 
@@ -51,6 +52,16 @@ def panel(request, full, small, turns_env, monkeypatch):
 @pytest.fixture
 def full_panel(full, turns_env, monkeypatch):
     return on(full, monkeypatch)
+
+
+def day_word(times, at: float) -> str:
+    """The pattern of the day's word before a time the page gives as `since`, for a
+    moment seeded at `at` (epoch seconds) or just after it: none, or `yesterday ` too when
+    midnight in `times`' zone comes within the test's bound after `at`, so that the page
+    may be drawn on the next day."""
+    zone = ZoneInfo(times.zone)
+    days = {datetime.fromtimestamp(t, zone).date() for t in (at, at + TEST_S)}
+    return "(?:yesterday )?" if len(days) > 1 else ""
 
 
 # --- the contract and the phone's width -------------------------------------------------------
@@ -132,27 +143,29 @@ def test_which_is_idle_and_which_working_each_since_when(panel, make_endpoint, u
         expect(cell(row(root, key_of(ep)), "state")).to_have_text("idle")
         expect(row(root, key_of(ep)).locator("moxi-ui-mark")).to_have_attribute("state", "idle")
 
+    day = day_word(ui_times, time.time())
     fake.start_turn()
     working = group(root, "working")
     expect(count(root, "working")).to_have_text("1")
     moving_row = working.locator(f'moxi-ui-row[data-key="{key_of(moving)}"]')
-    expect(cell(moving_row, "state")).to_have_text(re.compile(rf"^working since {t}$"))
+    expect(cell(moving_row, "state")).to_have_text(re.compile(rf"^working since {day}{t}$"))
     expect(moving_row.locator("moxi-ui-mark")).to_have_attribute("state", "running")
     expect(count(root, "idle")).to_have_text("1")
     expect(root.locator('[data-line="summary"]')).to_have_text("1 idle · 1 working")
     ui_times.check(root)
 
+    day = day_word(ui_times, time.time())
     fake.end_turn()
     expect(working).to_have_count(0)
     expect(count(root, "idle")).to_have_text("2")
     # The turn ended while the panel was open: idle since it ended, and first, as the
     # latest change.
-    expect(cell(row(root, key_of(moving)), "state")).to_have_text(re.compile(rf"^idle since {t}$"))
+    expect(cell(row(root, key_of(moving)), "state")).to_have_text(re.compile(rf"^idle since {day}{t}$"))
     expect(cell(row(root, key_of(found)), "state")).to_have_text("idle")
     assert keys(root) == [key_of(moving), key_of(found)]
     chevron(row(root, key_of(moving))).click()
     expect(line(root.locator('[data-part="opened"]'), "now")).to_have_text(
-        re.compile(rf"^idle since {t} · turn 1$"))
+        re.compile(rf"^idle since {day}{t} · turn 1$"))
     ui_times.check(root)
 
 
@@ -214,6 +227,7 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
     well, _ = make_endpoint(harness("/srv/work/well"), session_id=SID3)
     busy, busy_fake = make_endpoint(harness("/srv/work/busy"), session_id=SID4)
     panel.listed({key_of(linked), key_of(unread), key_of(well), key_of(busy)})
+    day = day_word(ui_times, time.time())
     linked_fake.start_turn()
     busy_fake.start_turn()
     page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
@@ -229,7 +243,8 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
     trouble = row(root, key_of(linked))
     expect(trouble).to_have_attribute("note", "Its link to Moxi has trouble · the host is loading the thread")
     # A problem row keeps its state, with the failed mark.
-    expect(cell(trouble, "state")).to_have_text(re.compile(rf"^working since {time_pattern(ui_times.clock)}$"))
+    expect(cell(trouble, "state")).to_have_text(
+        re.compile(rf"^working since {day}{time_pattern(ui_times.clock)}$"))
     expect(trouble.locator("moxi-ui-mark")).to_have_attribute("state", "failed")
     unread_row = row(root, key_of(unread))
     expect(unread_row).to_have_attribute(

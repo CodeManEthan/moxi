@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Price `claude-opus-5-5-high`, Antigravity's Claude Opus 5.5 at its high thinking
+  level, at Claude Opus 5.5's prices, in the shipped table and in every price update.
+- Group usage reads openings and runs together and marks figures as lower bounds
+  when runs expire. The CLI rounds lower bounds down. A repeated close leaves a
+  reopened group open.
+- A queue run's usage record can carry a label, the group of work it was made for and
+  its part in it: `begin_job` takes `group` and `part`, and `label_run` gives one later
+  by the run's id. A group is opened and closed with `open_group` and `close_group`,
+  more than once if need be, and a run counts to the opening that was open when it
+  started. `moxi usage points group GROUP` and `group_usage_points` give what an opening
+  used, as a whole and by part, with the runs counted and not counted and whether it is
+  complete. An ended run of an opening that is still open is kept past
+  `points.history_days` until the opening closes. Interface 23.
 - `moxi usage limits` tells a large fall of a Claude window before its reset that was no
   reset: `7d fell to 19% used at today 7:01 PM, 68% used before, ahead of its reset at Thu Dec
   31 7:21 PM`, under the account's line, and as `fall` on the row in `--json`. A fall is 20

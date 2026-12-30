@@ -204,7 +204,7 @@ COMPONENTS = {
              "home": True, "home_as": "row", "order": 200,
              "doc": "Mail waiting for names no session runs, and the asks to you it counts"},
     "panel-feed": {"script": "panel-feed.js", "title": "Comms", "contract": 1,
-                   "place": "block", "panel": "right", "order": 200,
+                   "place": "block", "panel": "right", "order": 200, "icon": "mail",
                    "doc": "Asks to you, for the feed on Home's right side"},
     "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
              "doc": "A message to one address as the operator, checked before it is sent",

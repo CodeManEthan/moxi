@@ -306,6 +306,10 @@ const STYLES = css`
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
 `;
 
+/** What the person does that ends the scroll to an address's row: a press (from its
+ * start, while it is still under way), a key, a wheel or a touch. Heard on the window, so
+ * a press on the shell's own controls counts too. */
+const ACTS = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
 /** How long `Copied` stands in for `Copy`, in milliseconds. */
 const COPIED_MS = 1500;
 /** After a Restart of ui's shell, how often and how long the page reads the rows before it
@@ -439,6 +443,12 @@ export class ServicesPage extends LitElement {
   #menu = false;
   /** What was opened by its address takes the view once drawn. */
   #scrollTo: "row" | null = null;
+  /** The person has pressed, typed or scrolled since the address was taken: what it opens
+   * no longer takes the view. */
+  #acted = false;
+  #onAct = (): void => {
+    this.#acted = true;
+  };
   /** The first read's wait, for its `Reading…`. */
   #waited = new WaitClock(READING_AFTER_MS);
   #reads: OpenReads | null = null;
@@ -470,6 +480,7 @@ export class ServicesPage extends LitElement {
       void this.#projects.refresh();
     }
     document.addEventListener("visibilitychange", this.#shown);
+    for (const type of ACTS) window.addEventListener(type, this.#onAct, { capture: true, passive: true });
     this.#presses = keepPresses(this);
     this.#keys = listKeys({
       find: () => {
@@ -493,6 +504,7 @@ export class ServicesPage extends LitElement {
     this.#waited.stop();
     clearTimeout(this.#reloadTimer);
     document.removeEventListener("visibilitychange", this.#shown);
+    for (const type of ACTS) window.removeEventListener(type, this.#onAct, { capture: true });
     this.#launchGen += 1;
     this.#presses?.();
     this.#presses = null;
@@ -579,7 +591,9 @@ export class ServicesPage extends LitElement {
     const to = this.#scrollTo;
     if (to === null) return;
     this.#scrollTo = null;
-    if (this.#open !== null) {
+    // Dropped, not put off, once the person has acted: a late scroll would move the page
+    // under their next press.
+    if (this.#open !== null && !this.#acted) {
       this.renderRoot.querySelector(`.item[data-id="${CSS.escape(this.#open)}"]`)?.scrollIntoView({ block: "nearest" });
     }
   }
@@ -591,8 +605,10 @@ export class ServicesPage extends LitElement {
 
   // -- the address -------------------------------------------------------------------------
 
-  /** Takes `route` as the address to open once the rows are read. */
+  /** Takes `route` as the address to open once the rows are read. A new address scrolls
+   * to what it opens until the person acts. */
   #take(route: string): void {
+    this.#acted = false;
     const id = logRow(route ?? "");
     this.#setLog(id);
     if (id !== null) {

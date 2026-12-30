@@ -10,9 +10,13 @@ No row reaches a machine or writes anything; `moxi machines check` asks the mach
   missing, with the fix `moxi machines check` gives. `off` when no machine is reached by
   ssh.
 - start line: with turns installed and a machine recorded, `ok` when turns' start plan
-  holds machines; `warn` when it doesn't, naming the command that puts it on the list.
-  With turns installed but broken, `warn` naming `moxi doctor turns`. `off` without
-  turns or without a machine.
+  holds machines. With turns interface 20, machines can also be off `start.order`:
+  every session's start names the machines, and the list only sets the line's place.
+  With older turns, `warn` with the command to add machines to the list. `warn` when
+  the plan skips machines for another reason, in the plan's words, with
+  `moxi install machines` as the fix for a listener registration that doesn't load or
+  holds no start row. With turns installed but broken, `warn` naming
+  `moxi doctor turns`. `off` without turns or without a machine.
 """
 
 from __future__ import annotations
@@ -23,13 +27,19 @@ from moxi.doctor import Row
 
 MODULE = "machines"
 TURNS = "turns"
+#: The turns interface that asks unlisted start rows.
+UNLISTED_START_INTERFACE = 20
 ADD = "moxi machines add NAME"
 ON_LIST = f"moxi config set turns start.order --add {MODULE}"
+REINSTALL = f"moxi install {MODULE}"
 #: The harness whose start plan the row reads. turns keeps one start list for every
 #: harness; only each entry's share differs between them.
 PLAN_HARNESS = "claude"
 #: turns' reason for a module with a start row that its list leaves out.
 NOT_LISTED = "not on start.order"
+#: turns' reasons that installing machines again mends: its listener registration.
+MENDED_BY_INSTALL = ("its listener registration does not load", "registers no start row")
+SEEN = "every session's start names your machines"
 
 
 def rows() -> Iterator[Row]:
@@ -97,15 +107,23 @@ def _start(machines) -> Row:
                    "moxi doctor turns")
     plan = turns.api.start_plan(PLAN_HARNESS)
     if any(e.name == MODULE for e in plan.entries):
-        return Row(MODULE, "start line", "ok", "on turns' start list")
-    why = dict(plan.skipped).get(MODULE)
-    if why is None or NOT_LISTED in why:
+        return Row(MODULE, "start line", "ok", SEEN)
+    said = [why for name, why in plan.skipped if name == MODULE]
+    skipped = [why for why in said if NOT_LISTED not in why]
+    if skipped:
+        why = "; ".join(skipped)
+        fix = REINSTALL if any(known in why for known in MENDED_BY_INSTALL) else None
+        return Row(MODULE, "start line", "warn",
+                   f"turns skips {MODULE} ({why}), so no session's start names your "
+                   "machines", fix)
+    if UNLISTED_START_INTERFACE not in turns.interfaces:
         return Row(MODULE, "start line", "warn",
                    f"{MODULE} is not on turns' start.order, so no session sees your "
                    "machines", ON_LIST)
-    return Row(MODULE, "start line", "warn",
-               f"{MODULE} is on turns' start.order but turns skips it ({why}), so no "
-               "session sees your machines", f"moxi install {MODULE}")
-
+    if said:
+        return Row(MODULE, "start line", "ok",
+                   f"{SEEN}; {MODULE} is not on turns' start.order, which only sets the "
+                   "line's place")
+    return Row(MODULE, "start line", "ok", SEEN)
 
 __all__ = ["MODULE", "rows"]

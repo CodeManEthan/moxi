@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Doctor warnings and failures say what is wrong in one sentence, and separate the
+  instructions from the command. A broken google-re2 or python-stdnum is named for
+  reinstalling by hand, since installing the extra again skips it. The module has a
+  short summary.
+
 ## 0.1.2 (2026-12-24)
 
 - `redact` carries a hit that ends inside a run of the rule's value characters through

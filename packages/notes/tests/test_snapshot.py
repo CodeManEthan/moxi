@@ -12,6 +12,7 @@ from pathlib import Path
 import moxi.modules
 import moxi.paths
 import pytest
+from moxi.terminal import pasted_line
 from moxi_repo.api import Prepared, saved_spec
 
 from moxi_notes import settle, snapshot, spec
@@ -194,10 +195,57 @@ def test_a_failure_reading_config_is_the_snapshot_record_until_a_pass_runs(notes
     config.write_text("max_mib = 'many'\n", encoding="utf-8")
     result, built, ran = snapshot.one_pass()
     assert (result.status, ran) == ("error", False)
-    assert "could not start" in records()["snapshot"]["text"]
+    record = records()["snapshot"]
+    assert "could not start" in record["text"]
+    assert record["problem"] == ("A snapshot of the notes could not start, because "
+                                 "notes' settings cannot be read")
+    assert record["fix_words"] == ("Show notes' settings to find what is wrong, then "
+                                   "correct it")
+    assert record["fix_command"] == ["moxi", "config", "notes"]
+    assert record["fix"] == (f"{record['fix_words']}. Run: "
+                             + pasted_line(["moxi", "config", "notes"]))
     config.unlink()
     assert snapshot.one_pass()[0].status in ("committed", "clean")
     assert "snapshot" not in records()
+
+
+def test_a_spec_that_cannot_be_saved_is_the_snapshot_record(notes, monkeypatch):
+    from moxi_repo.api import SpecError
+
+    def refuse(built):
+        raise SpecError("the repo's config is locked")
+
+    monkeypatch.setattr(spec, "ensure_saved", refuse)
+    result, built, ran = snapshot.one_pass()
+    assert (result.status, ran) == ("error", False) and built is not None
+    record = records()["snapshot"]
+    assert record["text"] == (f"a snapshot of {built.root} could not start: the repo's "
+                              "config is locked")
+    assert record["problem"] == ("A snapshot of the notes could not start, because its "
+                                 "settings could not be saved in the notes repo")
+    assert record["fix_words"] == "Run notes' setup, which saves them and says what stops it"
+    assert record["fix_command"] == ["moxi", "notes", "setup"]
+
+
+@pytest.mark.parametrize("text, problem, words", [
+    (settle.RECORD_TEXT,
+     "The notes repo stayed locked for 5 minutes, so the last "
+     "edits of ended sessions are not committed",
+     "Run a snapshot by hand, which commits what waits"),
+    (settle.PUSH_RECORD_TEXT,
+     "The notes repo stayed locked for 5 minutes, so a snapshot's push has not gone out "
+     "yet",
+     "Run a snapshot by hand, which pushes what waits"),
+])
+def test_giving_up_leaves_the_settle_record_with_what_waits(text, problem, words):
+    ops = snapshot.Real()
+    ops.give_up(text)
+    record = records()["settle"]
+    assert (record["text"], record["problem"], record["fix_words"]) == (text, problem, words)
+    assert record["fix_command"] == ["moxi", "notes", "snapshot"]
+    assert record["fix"] == f"{words}. Run: {pasted_line(['moxi', 'notes', 'snapshot'])}"
+    ops.clear_record()
+    assert "settle" not in records()
 
 
 @pytest.mark.parametrize("with_git", [False, True])

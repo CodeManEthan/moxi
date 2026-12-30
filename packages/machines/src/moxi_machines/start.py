@@ -1,7 +1,7 @@
 """The start line: what every session started here reads about the user's machines.
 
-turns asks `answer(event)` at each session start, resume, clear and compaction, while
-`machines` is on its `start.order` (the row is in `moxi_machines.listeners`). It reads the
+turns asks `answer(event)` at each session start, resume, clear and compaction, with
+`machines` on its `start.order` or off it (the row is in `moxi_machines.listeners`). It reads the
 record and asks no machine whether it answers: that is `moxi machines check`'s to say.
 
 The line is one paragraph, then one line per machine, so a cut at a line break drops

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -59,11 +59,14 @@ def usable_fix(stored: StoredReport, accuracy_max_m: float) -> Fix | None:
 
 
 def newest_fix(reports: Iterable[StoredReport], accuracy_max_m: float) -> Fix | None:
-    return max((fix for stored in reports if (fix := usable_fix(stored, accuracy_max_m))),
+    """The newest usable fix among the reports that count for the place."""
+    return max((fix for stored in reports if stored.counts_for("place")
+                and (fix := usable_fix(stored, accuracy_max_m))),
                key=lambda fix: (fix.at, fix.report_id), default=None)
 
 
-def _place_reading(fix: Fix, positioned: Iterable[Place]) -> str | Location | None:
+def place_reading(fix: Fix, positioned: Iterable[Place]) -> str | Location | None:
+    """What one usable fix says: the place it is inside, elsewhere, or nothing."""
     inside = []
     outside = True
     for place in positioned:
@@ -159,7 +162,7 @@ def _speed_reading(previous: Fix, fix: Fix, threshold_mps: float) -> bool | None
 def _read_place(run: _FactRun, stored: StoredReport, fix: Fix | None,
                 positioned: Mapping[str, Place]) -> None:
     report = stored.report
-    reading = _place_reading(fix, positioned.values()) if fix is not None else None
+    reading = place_reading(fix, positioned.values()) if fix is not None else None
     if report.event is not None:
         word = Location.ELSEWHERE if report.event == "leave" else report.place
         run.word(word, report.at, fix if word == reading else None)
@@ -191,30 +194,42 @@ def _read_driving(run: _FactRun, stored: StoredReport, fix: Fix | None, previous
 
 
 def replay(reports: Iterable[StoredReport], places: Mapping[str, Place], limits: Mapping,
-           *, until: float | None = None) -> Answer:
-    """Work out every change and the latest facts without reading a clock or a store."""
+           *, until: float | None = None,
+           on_fix: Callable[[Fix, Fact | None, Fact | None], None] | None = None) -> Answer:
+    """Work out every change and the latest facts without reading a clock or a store.
+
+    `on_fix` is called for each usable fix, in order, with the place and the driving
+    fact as they stand once its report is read.
+    """
     changes: list[Change] = []
     place = _FactRun("place", changes)
     driving = _FactRun("driving", changes)
     asleep = _FactRun("asleep", changes)
     positioned = {name: saved for name, saved in places.items() if saved.position is not None}
-    previous = None
+    previous = newest = None
     for stored in sorted(reports, key=lambda item: (item.report.at, item.report_id)):
         report = stored.report
         if until is not None and report.at > until:
             break
         if stored.too_far_ahead:
             continue
+        # A report is a reading only for the facts its key gave when it arrived.
         fix = usable_fix(stored, limits["accuracy_max_m"])
-        _read_place(place, stored, fix, positioned)
-        _read_driving(driving, stored, fix, previous, limits)
-        if report.asleep is not None:
+        if stored.counts_for("place"):
+            _read_place(place, stored, fix, positioned)
+            if fix is not None:
+                newest = fix
+        if stored.counts_for("driving"):
+            _read_driving(driving, stored, fix, previous, limits)
+            if fix is not None:
+                previous = fix
+        if report.asleep is not None and stored.counts_for("asleep"):
             asleep.word(report.asleep, report.at)
-        if fix is not None:
-            previous = fix
+        if fix is not None and stored.counts_for("place") and on_fix is not None:
+            on_fix(fix, place.fact, driving.fact)
 
     return Answer({"place": place.fact, "driving": driving.fact, "asleep": asleep.fact},
-                  changes, previous)
+                  changes, newest)
 
 
 def age_s(fact: Fact, *, now: float) -> float:

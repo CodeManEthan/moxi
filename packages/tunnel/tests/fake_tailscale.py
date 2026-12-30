@@ -1,8 +1,9 @@
 """A fake `tailscale` CLI for tests: a small script on PATH that keeps a serve config in a
 JSON file beside it, in the shapes Tailscale 1.104.1 prints.
 
-It answers `status --json`, `serve status --json` (and `funnel status --json`), `debug
-prefs`, `version` (the state's `version`, 1.104.1 unless set), an apply
+It answers `status`, `status --json`, `serve status --json` (and `funnel status --json`),
+`debug prefs`, `version` (the state's `version`, 1.104.1 unless set), `up`, `set` for
+the operator or shields, an apply
 (`serve|funnel --bg --yes --https=<port> <url>`) and an `off`
 (`serve|funnel --https=<port> off`). An apply sets the `/` handler of the machine's
 current `<host>:<port>` and keeps any other mount there; `off` takes out the port's `TCP`
@@ -104,6 +105,17 @@ elif what == "prefs":
 elif what == "version":
     print(state.get("version", "1.104.1"))
     print("  tailscale commit: 0123456789abcdef")
+elif args == ["status"]:
+    print(state["status"]["BackendState"])
+elif args == ["up"]:
+    state["status"]["BackendState"] = "Running"
+    save()
+elif args == ["set", "--shields-up=false"]:
+    state["prefs"]["ShieldsUp"] = False
+    save()
+elif len(args) == 2 and args[0] == "set" and args[1].startswith("--operator="):
+    state["prefs"]["OperatorUser"] = args[1].removeprefix("--operator=")
+    save()
 else:
     port = next(a.split("=", 1)[1] for a in args if a.startswith("--https="))
     key = f"{host}:{port}"

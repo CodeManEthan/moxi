@@ -95,7 +95,10 @@ tailscaled's config outlives the process; tunnel reads it each time it applies t
 and follows a moved port on the same address. A module reads its address with
 `moxi_tunnel.address(module, name)` once `moxi.modules.available("tunnel")` is true, or
 with `moxi tunnel status --json` from outside Python. It uses the URL only while `state` is
-`on`.
+`on`. `address` gives None only when the record was read and holds no entry for the
+target. It raises `Refused` for a record it can't read, and, with `upgrade moxi-tunnel` as
+the fix, for an entry a newer tunnel wrote and for a record of a newer format in which it
+finds no entry it knows.
 
 `moxi tunnel status --json` prints one object, `{"targets": [...], "displaced": [...]}`.
 Each item of `targets` is one declared or recorded target, with `module`, `name`, `reach`,

@@ -42,6 +42,7 @@ test("every row of the opened item's table", () => {
   assert.deepEqual(words({ form: "copy" }), ["placed", "a copy at ~/t", null]);
   assert.deepEqual(words({ form: "junction" }), ["placed", "a link at ~/t", null]);
   assert.deepEqual(words({ form: "entry" }), ["placed", "an entry in ~/t", null]);
+  assert.deepEqual(words({ reason: "Grok's own line hides it" }), ["placed", "a link at ~/t", "Grok's own line hides it"]);
   assert.deepEqual(words({ state: "missing" }), ["not placed", "~/t", "Install places it here."]);
   assert.deepEqual(words({ state: "modified", form: "entry" }), ["changed by hand", "an entry in ~/t",
     "Someone edited loadout's entry after loadout wrote it, so loadout leaves it alone."]);

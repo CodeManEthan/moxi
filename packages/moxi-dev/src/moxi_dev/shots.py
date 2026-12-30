@@ -6,6 +6,7 @@ index"): the PNGs and `index.json`, version 1, in `--out`. Which pages:
 
 1. **Changed modules.** A path changed between `--since` and HEAD under a package's
    `web/` or `src/<name>/web/` folder, or its `src/<name>/page.py` or `pagehandlers.py`,
+   or a Python file under its `tests/` folder that holds a `render` mark at HEAD,
    names its package (`check.pick`) and so the modules it declares. Their pages are the
    package's tests marked `render`, each shot by `ui_render`.
 2. **Shared kit.** A changed path under `packages/ui/web/` or
@@ -168,6 +169,19 @@ def _has_render_test(tests_dir: Path) -> bool:
     return False
 
 
+def is_render_test_path(root: Path, path: str) -> bool:
+    """Whether `path` is a Python file under a package's `tests/` folder whose text in
+    the checkout at `root` holds a `render` mark: a test that shoots its page."""
+    parts = path.split("/")
+    if parts[0] != "packages" or len(parts) < 4 or parts[2] != "tests" \
+            or not path.endswith(".py"):
+        return False
+    try:
+        return _RENDER_MARK.search((root / path).read_bytes()) is not None
+    except OSError:
+        return False
+
+
 def _band_place(package_dir: Path, target: str) -> tuple[str, int]:
     """The `group` and `order` the announcement `target` (`moxi_x.module`) gives its
     page, read from its source; `setup` and 500 for a wrong or absent one."""
@@ -312,8 +326,9 @@ def _take(taken: Taken, root: Path, out_dir: Path, request: Request, *, python: 
     modules = modules_of(packages)
     by_name = {module.name: module for module in modules}
     paths = changed_since(root, request.since)
-    page_paths = [path for path in paths if is_page_path(path)
-                  and not path.startswith(SHARED_KIT)]
+    page_paths = [path for path in paths if (is_page_path(path)
+                                             and not path.startswith(SHARED_KIT))
+                  or is_render_test_path(root, path)]
     shared = any(path.startswith(SHARED_KIT) for path in paths)
     picked = {package.dir for package in check.pick(packages, page_paths,
                                                     with_dependents=False)}

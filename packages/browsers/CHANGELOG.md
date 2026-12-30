@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Doctor warnings and failures say what is wrong in one sentence, and separate the
+  instructions from commands that are safe to run alone. Audit repair is explained
+  in the instructions with its approval steps and effects. The module has a short summary.
 - An agent's `open` that finds an account the profile's pins don't name now also cleans the
   separate display of the open it ends, and writes a `close` line with the reason to the
   audit.

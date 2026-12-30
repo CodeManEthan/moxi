@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- `address` raises `Refused`, with `upgrade moxi-tunnel` as its fix, for an entry a newer
+  tunnel wrote and for a record of a newer format in which it finds no entry for the
+  target, where it gave None. None now means only that the record was read and holds no
+  entry. An entry it knows is given whatever the record's format.
+- Doctor remedies use the Tailscale executable tunnel found. If another user holds
+  the Tailscale operator role, the remedy explains who loses it and leaves the change
+  as instructions.
+- Every failing and warning doctor row opens with one plain sentence of what is wrong,
+  or of what could not be checked and why, and gives its remedy as words with, where one
+  command alone does it, that command apart. A row behind a Tailscale read that failed,
+  hung or was cut by the doctor's time names the row that owns it. The `cloudflare` row
+  gives each fault its own sentence and remedy, and several one sentence with the words
+  of each. Over a `cloudflared.yml` edited by hand, `moxi tunnel repair` stays in the
+  words with what it takes away.
+- The `cloudflare in step` row gives the render's own fix when tunnel's settings stop
+  `cloudflared.yml` being written, where it named `moxi tunnel repair`, which can't.
+- tunnel's line on the Modules page: an address off the machine for a local service.
+- The Cloudflare daemon has a title, a purpose and what stops without it, for the
+  services page. Its unit file is unchanged. tunnel announces schema 6.
+
 ## 0.2.2 (2026-12-24)
 
 - Tunnel's lock no longer gives up a few milliseconds before its timeout on Windows

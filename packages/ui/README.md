@@ -868,16 +868,58 @@ moxi ui gateway enable
 then open Settings, pick `ui`, press `Pair a phone` in its Phone group and scan the QR
 code. No domain, no key to type.
 
+The phone's pairing and sign-in pages load before it holds a session, so their look is
+built into their own script. Each has a top line with `Moxi` and the page's plain name
+(`Pair this phone`, `Sign in`), the title `<name> - Moxi`, one column at most 400 px wide,
+and the accent only on the button the page is for; a problem is said in heavy words, not
+in a colour. Each carries a `theme-color` per scheme, the default theme's background; the
+gateway's shell document carries the colour of the theme it is drawn in, one per scheme,
+or one when the mode is forced. The pages name the computer by the first label of a
+tailnet name (one ending in `.ts.net`) and by the whole host otherwise, show no text from
+the computer's answers, and point to `Settings › ui › Pair a phone` for a new pairing.
+
+The pairing page checks its link with `POST /api/pair/check` as it opens, which spends
+nothing, so a link that expired, was used or holds no code says so before a name is typed;
+so does a reload, since the page drops the code from its address. When the check gets no
+answer, begin decides. `Continue` spends the code, and the second step makes a passkey, or
+pairs without one on a browser that can't make one here; either signs in and opens Home.
+
+The sign-in page fetches its challenge as it opens. When begin's `ended` says `removed`, it
+shows `This phone was removed at the desk.` before any tap, with no button, and so it does
+when finish's `reason` says it; a reload of that page offers the sign-in again, for a phone
+paired anew that offered its old passkey. Any other refused passkey shows `Try again`,
+which runs the prompt with a new challenge. A browser with no passkeys says so, with the
+way to pair again at the desk.
+
 | `moxi ui gateway` | what it does |
 |---|---|
 | `pair` | prints a one-use pairing URL, good for 2 minutes, whether or not the shell runs |
 | `devices` | lists the paired devices |
-| `revoke <id>` | deletes a device; its sessions end within 2 s |
+| `revoke <id>` | deletes a device; its sessions end within 2 s, and its passkey's next sign-in is answered `removed` |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
 | `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
 | `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
 
 Each verb works on files: none calls the shell, so none needs a browser session.
+
+The device file remembers the last 20 revoked devices. A sign-in with the passkey of one
+of them is refused with `{"reason": "removed"}`, whether it was revoked in Settings or by
+`revoke`, before or after the shell restarted; any other refused sign-in gets a 403 with
+no body. An older ui that writes the file drops that list, and a revoked phone is then
+refused like an unknown one.
+
+While the shell runs it also remembers which sessions a revoke ended, and tells the
+sign-in page so before any tap: `POST /api/signin/begin` answers `"ended": "removed"` to
+a request whose cookie names one of them. A session that ended another way, by its age,
+a sign-out, a changed address or a new pairing under the same name, gets `"ended": null`.
+
+A signed-in phone reads the name it was paired under from `GET /gw/phone`, which answers
+`{"name"}` for the device of the session that asks, and a 403 once that device is revoked.
+
+When a request's session is not live (never signed in, signed out, ended, or sent without
+its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403
+on the gateway comes without it: the gateway takes the header out of every answer a
+module or the shell itself sends there.
 
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
@@ -931,6 +973,12 @@ shell proxied from a browser or phone session opened from the operator's own ter
 `PERSON_HEADER` is the shell's `X-Moxi-Person` header, and `PERSON_ENV` is Settings'
 `MOXI_UI_PERSON` child hand-off. A browser-supplied copy of the header is stripped before
 the shell adds its own.
+
+Interface 5 adds the job runner, `found.api.loopback.jobs`: one thread that runs a page's
+slow acts apart from their requests, in the order they came, and a record of each for the
+page's status route. The handler answers 202 at once, and a second press of the same job
+runs nothing. [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md), "Jobs", has
+its rules.
 
 ## Page servers
 

@@ -23,9 +23,9 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from moxi_loadout import patterns
+from moxi_loadout.grok_calls import matcher_names
 
-#: A matcher Claude reads as a list, and one a harness does.
-_CLAUDE_LIST = re.compile(r"[A-Za-z0-9_\-, |]+")
+#: A matcher a harness reads as a list.
 _LIST = re.compile(r"[A-Za-z0-9_|]+")
 #: An MCP tool's name in Claude.
 _MCP_NAME = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
@@ -42,9 +42,7 @@ class McpCalls(NamedTuple):
 
 def listed(matcher: str) -> list[str] | None:
     """The names `matcher` lists in Claude; None when it is a pattern or means every name."""
-    if matcher in ("", "*") or not _CLAUDE_LIST.fullmatch(matcher):
-        return None
-    return list(dict.fromkeys(filter(None, map(str.strip, re.split(r"[|,]", matcher)))))
+    return matcher_names(matcher)
 
 
 def has_commas(matcher: str) -> bool:
@@ -107,6 +105,15 @@ def mcp_calls(matcher: str, written: str) -> McpCalls:
         name for (means, *found), name in answers.items() if means and not all(found)][:1])
 
 
+def means_mcp(matcher: str) -> bool:
+    """Whether any MCP tool's Claude name matches, including names with hyphens."""
+    if matcher in ("", "*"):
+        return True
+    if (names := listed(matcher)) is not None:
+        return any(map(_MCP_NAME.fullmatch, names))
+    return (True,) in patterns.answers([(_pattern(matcher), False)])
+
+
 def _finds_an_mcp_tool(matcher: str) -> bool:
     """Whether `matcher`, a list of Claude's, finds any MCP tool in a harness."""
     if _LIST.fullmatch(matcher):
@@ -125,4 +132,4 @@ def for_both(matcher: str) -> str:
 
 
 __all__ = ["McpCalls", "listed", "has_commas", "meaning", "finder", "own_name", "mcp_calls",
-           "for_both"]
+           "for_both", "means_mcp"]

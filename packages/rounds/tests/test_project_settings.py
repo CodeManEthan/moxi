@@ -47,7 +47,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
         "stage_files": 0, "stage_packages": 0,
         "start_kind": "work",
         "start_when_ready": False,
-        "drive": False, "drive_fix_passes": 2, "land_command": [],
+        "drive": False, "drive_fix_passes": 2, "drive_load_line": "",
+        "drive_rounds": [], "land_command": [],
         "widening_words": ["standing", "always", "never", "every time", "each time",
                            "from now on", "without asking", "on its own", "permanently",
                            "for good"]}
@@ -85,9 +86,9 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
 
-def test_an_empty_config_passes_the_check_and_ranks_the_three_built_in_flows():
+def test_an_empty_config_passes_the_check_and_ranks_the_built_in_flows():
     assert settings.check_text("") is None
-    assert settings.load()["tiers"] == ["fix", "small", "full"]
+    assert settings.load()["tiers"] == ["track", "fix", "small", "full"]
 
 
 # -- a setting for a round or for a build ------------------------------------------------

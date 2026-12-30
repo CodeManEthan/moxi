@@ -53,7 +53,9 @@ is a record.
    (`FOREGROUND_LINE`) and the commit line (`COMMIT_LINE`); a `check` brief carries
    the foreground line alone, in a section of its own.
 7. The repo's lines for the role (`role_brief.<role>`, the `defaults` lines then the
-   project's), then the lead's note.
+   project's), then the load line of the machine the worker runs on where one is given
+   (the driver's briefs carry `drive_load_line`), in a section of its own that says it
+   holds over any other line above on tests and workers, then the lead's note.
 
 **The stage's base brief**, `base-<b>-<n>.md`, is what a builder reads before its first
 edit, and hands out no task: a line naming the round, the stage and the base commit; the
@@ -163,6 +165,11 @@ FIX_GOES_STOP_LINE = FIX_STOP_LINE.replace(
 
 #: The word `--goes` takes: the findings the checker sent to a fixer.
 GOES = (report_block.FIX,)
+
+#: What the machine's load line is, before its own words.
+LOAD_LINE_INTRO = ("This is the load line of the machine your job runs on, and it holds "
+                   "over any other line above on which tests you run and with how many "
+                   "workers:")
 
 #: The foreground line every brief carries: a worker's session ends when its turn
 #: ends, and every shell it still runs dies with it.
@@ -549,7 +556,8 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
                 changed: Sequence[str], slices: Sequence[str], k: int | None,
                 mine: Sequence[str], check: Sequence[str], earlier,
                 note: str | None, is_whole_fix: bool = False,
-                aside: Sequence[str] = (), goes: str | None = None) -> str:
+                aside: Sequence[str] = (), goes: str | None = None,
+                load_line: str | None = None) -> str:
     found, stage_id = it.found, it.build.stage
     lead = leads.of(found.state, found.project_lead)
     report = report_name(stage_id)
@@ -613,6 +621,9 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
     role_lines = own.build_setting(it.settings, it.build.repo, "role_brief")[role]
     if role_lines:
         lines += _section(f"The repo's lines for {role}", _paragraphs(role_lines))
+    if load_line:
+        lines += _section("The machine's load line", [
+            f"{LOAD_LINE_INTRO} {load_line}"])
     if note:
         lines += _section("Lead note", [note])
     return "\n".join(lines).rstrip("\n") + "\n"
@@ -641,11 +652,12 @@ def write(target: str, stage_id: str, *, role: str, by: str,
           slices: Path | str | None = None, report: Path | str | None = None,
           base_reads: Sequence[str] = (), note: str | None = None,
           out: Path | str | None = None, settings=None,
-          goes: str | None = None) -> Written:
+          goes: str | None = None, load_line: str | None = None) -> Written:
     """Write the briefs of `role` for the open build of `stage_id` in the round
     `target`, size each worker's brief, and give what was written. A `build` is one
     brief, and so is a `fix` with no slices file. A `fix` with `goes`, the one word
-    `fix`, holds only the findings the checker sent to a fixer. See the module's text
+    `fix`, holds only the findings the checker sent to a fixer. `load_line`, where
+    given, is the load line of the machine the worker runs on. See the module's text
     for what each holds and what is refused."""
     if role not in ROLES:
         raise BadArgument(f"{role!r} is not a role a brief is written for",
@@ -688,7 +700,8 @@ def write(target: str, stage_id: str, *, role: str, by: str,
                                     slice_lines=slice_lines, findings=findings,
                                     check=check, earlier=earlier, note=note, out=out,
                                     base_files=files_read, repo_paths=repo_paths,
-                                    is_whole_fix=is_whole_fix, aside=aside, goes=goes)
+                                    is_whole_fix=is_whole_fix, aside=aside, goes=goes,
+                                    load_line=load_line)
     sized = tuple(sizing.size(it.found.name, stage_id, path, by=by, settings=settings)
                   for path in briefs)
     return Written(name=it.found.name, base=base, briefs=tuple(briefs), sized=sized)
@@ -697,7 +710,8 @@ def write(target: str, stage_id: str, *, role: str, by: str,
 def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings, check,
                  earlier, note, out, base_files, repo_paths,
                  is_whole_fix: bool = False, aside=(),
-                 goes: str | None = None) -> tuple[Path | None, list[Path]]:
+                 goes: str | None = None,
+                 load_line: str | None = None) -> tuple[Path | None, list[Path]]:
     """Write the base brief, for a build, and the workers' briefs, under the next
     number free; give their paths. Every role is one file, `brief-<b>-<role>-<n>.md`, but
     a split fix, which is one file per group."""
@@ -715,7 +729,7 @@ def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings
             _new_file(path, _brief_text(
                 it, role=role, block=block, changed=changed, slices=slice_lines, k=k,
                 mine=findings[k - 1], check=(), earlier=earlier, note=note,
-                aside=aside, goes=goes))
+                aside=aside, goes=goes, load_line=load_line))
             briefs.append(path)
     else:
         path = (round_dir / f"brief-{low}-{role}-{number}.md" if out is None
@@ -724,7 +738,7 @@ def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings
             it, role=role, block=block, changed=changed, slices=slice_lines,
             k=1 if role == MERGE else None, mine=findings[0] if is_whole_fix else (),
             check=check, earlier=earlier, note=note, is_whole_fix=is_whole_fix,
-            aside=aside, goes=goes))
+            aside=aside, goes=goes, load_line=load_line))
         briefs.append(path)
     return base, briefs
 

@@ -34,7 +34,8 @@ the folder and is named in the account:
   change times (on Windows its modified and creation times; a program can set the
   modified time back, not the other), as `moxi.owned.changed_since` reads them.
 
-**The arm.** Every sweep is a dry run until `sweep.armed` is true, whatever it is asked:
+**The arm.** `sweep.armed` ships true, and a machine's config sets it to false to
+switch the sweep off. While it is false every sweep is a dry run, whatever it is asked:
 it reads, removes nothing and writes nothing, and gives the account. An armed run with
 `remove` removes each candidate every rule lets go. Just before each removal it reads C,
 D and E again, then A and B, so the last read before the removal call is of the work; a

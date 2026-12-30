@@ -118,12 +118,9 @@ def test_a_branch_approval_refuses_raises_with_its_text(repo):
     assert flag.piece_settings(str(repo), approval.PIECE_ID) is None
 
 
-def test_the_questions_fit_projects_contract():
+def test_the_questions_fit_projects_contract(repo):
     contributions = pytest.importorskip("moxi_projects.contributions")
-    import os
-
-    here = os.path.dirname(os.path.abspath(__file__))
-    put = contributions._read_questions("publishing", link.questions(fields(here)))
+    put = contributions._read_questions("publishing", link.questions(fields(repo)))
     assert [q.key for q in put] == ["clean_history", "push_approval", "approval_branches"]
 
 

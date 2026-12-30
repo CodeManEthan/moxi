@@ -88,7 +88,7 @@ doc = "backlog and design-only work; it never builds until released"
 [tiers]
 type = "list"
 items = "str"
-default = ["fix", "small", "full"]
+default = ["track", "fix", "small", "full"]
 doc = "The flows from lightest to heaviest."
 read = "use"
 label = "Flows, lightest to heaviest"
@@ -395,6 +395,23 @@ label = "Fix passes the driver queues for a build"
 line = "At least 0. Past it the lead is told and routes the next pass."
 unit = "passes"
 
+[defaults.drive_load_line]
+type = "string"
+default = ""
+doc = "The load line of the machine the driver's queue jobs run on, as one line of text: which tests a worker there runs and with how many workers, such as no browser tests and at most 2 test workers. Each fix and check brief the driver writes carries it in a section of its own, after the repo's lines for the role, saying it holds over any other line on tests and workers. Set it in this machine's own config, never in shipped code. Empty, the briefs carry no load line."
+read = "use"
+label = "The load line the driver's briefs carry"
+line = "One line: the tests and workers a job on this machine may run. Empty carries none."
+
+[defaults.drive_rounds]
+type = "list"
+items = "str"
+default = []
+doc = "The rounds drive is kept to, each by its slug or as <project>/<slug>: with any named, the driver runs the steps drive turns on only for these rounds of the project, and every other round is left to hand as with drive off. Empty, drive holds for every round of the project. It turns nothing on: drive must be on too."
+read = "use"
+label = "The rounds the driver is kept to"
+line = "Slugs or <project>/<slug>; with any named, drive runs only for them. [] is every round."
+
 [defaults.hurry_words]
 type = "list"
 items = "str"
@@ -474,19 +491,19 @@ line = "A list of lines per role (build, fix, merge, check), printed in the brie
 
 [sweep.armed]
 type = "bool"
-default = false
-doc = "Lets the sweep of leftover folders remove what it proves may go. Until then every sweep is a dry run: read what it would remove first, with moxi rounds drop --leftovers."
+default = true
+doc = "Lets the sweep of leftover folders remove what it proves may go. Set it to false to switch the sweep off: every sweep is then a dry run, and moxi rounds drop --leftovers still shows what it would remove."
 read = "use"
 label = "Let the sweep remove leftover folders"
-line = "Until it is on, every sweep is a dry run: moxi rounds drop --leftovers shows what it would remove."
+line = "Off, every sweep is a dry run: moxi rounds drop --leftovers shows what it would remove."
 
 [sweep.at_start]
 type = "bool"
-default = false
-doc = "With turns installed and the sweep armed, sweep leftover folders at each session's start."
+default = true
+doc = "With turns installed and the sweep armed, sweep leftover folders at each session's start. Set it to false to run the sweep only by hand."
 read = "use"
 label = "Sweep at each session's start"
-line = "With turns installed and the sweep armed."
+line = "With turns installed and the sweep armed. Off, the sweep runs only by hand."
 
 [sweep.grace_hours]
 type = "int"
@@ -496,6 +513,14 @@ read = "use"
 label = "A leftover must sit unchanged for"
 line = "At least 1."
 unit = "hours"
+
+[sweep.refs_armed]
+type = "bool"
+default = false
+doc = "Lets moxi rounds drop --leftovers --refs --remove delete CI's own stale refs on each project's remote. It needs sweep.armed too. While either is false that command removes nothing, folders included. No sweep that starts by itself reads it, and a finish or a drop removes its own build's refs whatever it says."
+read = "use"
+label = "Let the sweep remove CI's refs on remotes"
+line = "Only moxi rounds drop --leftovers --refs --remove reads it, and it needs the sweep armed too."
 
 [start_lines.max]
 type = "int"

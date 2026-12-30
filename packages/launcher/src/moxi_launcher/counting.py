@@ -42,6 +42,7 @@ from moxi import proc
 from moxi import times
 
 # keep-sorted start
+from . import catalog
 from . import queue_store
 from . import store
 from .queue_store import COUNT_APART
@@ -642,8 +643,11 @@ def _moment(stamp: str) -> str:
 
 def run_env(request_id: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
     """A command child's environment: `env` (else this process's) with the queue-run
-    stamp set to `request_id`, replacing any inherited value."""
-    out = dict(os.environ if env is None else env)
+    stamp set to `request_id`, replacing any inherited value, and no tracker stamp."""
+    source = os.environ if env is None else env
+    norm = str.upper if os.name == "nt" else str
+    out = {key: value for key, value in source.items()
+           if norm(key) != catalog.TRACKER_ACCESS_ENV}
     out[QUEUE_RUN_ENV] = request_id
     return out
 

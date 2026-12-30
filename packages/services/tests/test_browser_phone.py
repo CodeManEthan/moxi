@@ -6,7 +6,9 @@ Stop and a Run now followed to their ends, slots' server's Stop with the count i
 no `Turn on` or `Turn off` on a Moxi row, no Remove; a waiting row's block through the
 gateway whole with the person mark and nothing of it without, and its Approve through the
 sheet; and no route of services' reached but the gateway's reads and the confirmed acts; and a block
-just under the page's cap, past ASCII, through the gateway whole.
+just under the page's cap, past ASCII, through the gateway whole. The page a phone reads
+fits 360 and 400 px with the acts off and on, on this install and on a small one (ui and
+services alone), and violates none of the gateway's policy.
 
 The gateway mounts the phone's acts only on its socket endpoint, which no system takes
 yet, so for the acts-on tests the shell's document is served with its acts flag on, and
@@ -268,6 +270,96 @@ def foot(part):
 
 def sheet(page):
     return page.locator("moxi-ui-confirm dialog")
+
+
+def logged_errors(page) -> list[str]:
+    """The list every error `page` logs from here on is added to, as it is logged."""
+    seen: list[str] = []
+    page.on("console", lambda msg: seen.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: seen.append(str(err)))
+    return seen
+
+
+def policy_errors(seen: list[str]) -> list[str]:
+    """The logged errors that name a policy the gateway serves the page under."""
+    return [e for e in seen if "policy" in e.lower() or "trusted" in e.lower()]
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_the_phones_page_fits_the_width_with_the_acts_off_and_on_and_breaks_no_policy(
+        gw, phone, ui_width_check, width):
+    errors = logged_errors(phone)
+    phone.set_viewport_size({"width": width, "height": 800})
+    panel = services_on(phone)
+    expect(row(panel, WEB)).to_be_visible()
+    expect(panel.locator("button:visible")).to_have_count(0)
+    ui_width_check(phone, width=width)
+    acts_on(phone)
+    panel = services_on(phone)
+    acts_shown(phone)
+    part = opened(panel, WEB, "web")
+    expect(foot(part).first).to_be_visible()
+    ui_width_check(phone, width=width)
+    assert policy_errors(errors) == [], errors
+
+
+#: The modules the small install holds; the core is under every install.
+SMALL = ("services", "ui")
+SMALL_UNITS = {"written": {}, "modules": {"ui/shell": {"kind": "daemon", "enabled": True, "active": True}},
+               "health": {"ui/shell": ["ok", "the shell answers"]}, "installed": list(SMALL)}
+
+
+@pytest.fixture(scope="module")
+def small_gw(tmp_path_factory):
+    """A gateway-mode shell over ui and services alone, its supervisor holding ui's shell
+    and no service of the operator's, and the bridge to it. `gateway_shell` leaves out the
+    tunnel module alone, so the shell is made unstarted and told the rest; a shell that
+    lost its picked port to another program is made again on another."""
+    from moxi import modules
+
+    left = [found.name for found in modules.scan() if found.name not in SMALL]
+    for attempt in range(_phone.PORT_TRIES):
+        site = fake_site(tmp_path_factory.mktemp("small-units"), SMALL_UNITS)
+        shell = gateway_shell(tmp_path_factory.mktemp("small-gw"), [site], start=False)
+        shell.leave_out = tuple(dict.fromkeys([*shell.leave_out, *left]))
+        shell.start()
+        try:
+            _phone.wait_hold(shell, shell.gateway_port)
+            break
+        except AssertionError:
+            shell.stop()
+            if attempt == _phone.PORT_TRIES - 1:
+                raise
+    try:
+        bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    except BaseException:
+        shell.stop()
+        raise
+    try:
+        yield shell, bridge
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_the_small_installs_phone_page_fits_the_width_and_breaks_no_policy(
+        small_gw, ui_browser, ui_width_check, width):
+    shell, bridge = small_gw
+    browser = bridge.launch(ui_browser.browser_type)
+    try:
+        context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name))
+        context.set_default_timeout(WAIT_MS)
+        page = pair_page(context, shell)
+        errors = logged_errors(page)
+        page.set_viewport_size({"width": width, "height": 800})
+        panel = services_on(page)
+        expect(row(panel, "ui/shell")).to_be_visible()
+        expect(panel.locator("button:visible")).to_have_count(0)
+        ui_width_check(page, width=width)
+        assert policy_errors(errors) == [], errors
+    finally:
+        browser.close()
 
 
 def test_with_the_phones_acts_off_no_row_offers_an_act_open_or_command(gw, phone):

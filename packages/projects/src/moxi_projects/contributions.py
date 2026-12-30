@@ -51,6 +51,14 @@ Interface 3 is interface 2 plus, offered both or neither:
 A link can also declare `ASKS_ON_SET = True` to receive set questions. Projects checks
 it as a bool from interface 3 onward. Omit it or set it to False to ask only on add.
 
+A link can also offer `on_removed(project)`, read from interface 3 onward, as
+`ASKS_ON_SET` is: it gets the `moxi_projects.api.Project` a remove just took away, after
+the row is gone and outside the store's lock, so that the module lets go of what it keeps
+under the project's key. It may write. It returns None, or one sentence naming what it
+could not let go of and the command that does. A remove that has deleted the row stands
+whatever this does: a sentence it returns, and one that names the module when it raises
+or answers other than a sentence or None, goes into the remove's answer.
+
 Interface 4 is interface 3 and lets `prepare(fields)` also default `dirs`, a mapping of
 directory name (valid by `rules.check_dir_name`) to a path string (absolute, or relative
 with no `..` part) or None for no default.
@@ -173,13 +181,13 @@ class Contribution:
     """One entry of the group that loaded: its module, interface and offerings."""
 
     __slots__ = ("module", "name", "interface", "kinds", "bad_kinds", "refuse_remove",
-                 "prepare", "questions", "answer", "asks_on_set")
+                 "prepare", "questions", "answer", "asks_on_set", "on_removed")
 
     def __init__(self, module: str, name: str, interface: int,
                  kinds: dict[str, Declared], bad_kinds: dict[str, str],
                  refuse_remove: Callable | None, prepare: Callable | None,
                  questions: Callable | None = None, answer: Callable | None = None, *,
-                 asks_on_set: bool = False):
+                 asks_on_set: bool = False, on_removed: Callable | None = None):
         self.module = module
         self.name = name
         self.interface = interface
@@ -190,6 +198,7 @@ class Contribution:
         self.questions = questions
         self.answer = answer
         self.asks_on_set = asks_on_set
+        self.on_removed = on_removed
 
 
 def _kind_value(module: str, name: str, value: object, interface: int
@@ -242,7 +251,9 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
     asks_on_set = getattr(target, "ASKS_ON_SET", False) if interface >= 3 else False
     if not isinstance(asks_on_set, bool):
         raise ValueError("its ASKS_ON_SET is not a bool")
-    for name, offered in (("questions", questions), ("answer", answer)):
+    on_removed = getattr(target, "on_removed", None) if interface >= 3 else None
+    for name, offered in (("questions", questions), ("answer", answer),
+                          ("on_removed", on_removed)):
         if offered is not None and not callable(offered):
             raise ValueError(f"its {name} is not callable")
     if (questions is None) != (answer is None):
@@ -260,7 +271,8 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
         else:
             bad[name] = reason
     return Contribution(ext.module, ext.name, interface, kinds, bad, refuse_remove, prepare,
-                        questions, answer, asks_on_set=asks_on_set)
+                        questions, answer, asks_on_set=asks_on_set,
+                        on_removed=on_removed)
 
 
 class Contributions:
@@ -521,6 +533,36 @@ class Contributions:
             if said is not None:
                 out.append((c.module, said, None))
         return out
+
+    def tell_removed(self, project: Project) -> list[str]:
+        """Tell every loaded entry that offers `on_removed` that `project` was removed,
+        in load order, each whatever the one before it did. Returns the sentences for the
+        remove's answer: each one an entry returned, and, for an entry that raised or
+        answered other than a sentence or None, one naming the module, what it said and
+        the fix. Never raises: the row is gone already. Call it after the delete's write,
+        outside any write transaction, since an entry may write."""
+        said: list[str] = []
+        for c in self.loaded:
+            if c.on_removed is None:
+                continue
+            try:
+                answer = c.on_removed(project)
+            except Exception as exc:  # noqa: BLE001 - a raising link never undoes a remove
+                fix = getattr(exc, "fix", None)
+                said.append(f"{c.module} could not be told that project {project.key!r} "
+                            f"was removed ({_describe(exc)}), so what it keeps under "
+                            f"that name stays; fix: "
+                            f"{fix if isinstance(fix, str) and fix else _fix(c.module)}")
+                continue
+            if answer is None:
+                continue
+            if not isinstance(answer, str) or not answer.strip():
+                said.append(f"{c.module}'s on_removed answered {answer!r}, not a sentence "
+                            f"or None, so what it keeps under the name "
+                            f"{project.key!r} may stay; fix: {_fix(c.module)}")
+                continue
+            said.append(_one_line(answer))
+        return said
 
     def questions(self, fields: Mapping[str, object]
                   ) -> tuple[tuple[Question, ...], list[str]]:
