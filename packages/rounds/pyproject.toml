@@ -65,7 +65,7 @@ cloud = ["moxi-cloud>=0.1,<0.2"]
 # show` prints an open build's usual usage to a person, through
 # moxi.modules.load("usage", interface=24); without it, or with an older one, nothing
 # is saved or printed and every write goes through as it does without it.
-usage = ["moxi-usage>=0.2.3,<0.3"]
+usage = ["moxi-usage>=0.2.2,<0.3"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.10,<0.3"]
 # connector: with it, rounds serves `open_questions`, and the connector's startup tool
