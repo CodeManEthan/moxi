@@ -235,6 +235,7 @@ def _add(args: argparse.Namespace, caller: access.Caller) -> int:
         ids = store.add_reports(parsed, sender=access.sender(caller), arrived=arrived,
                                 keep_days=settings.current()["keep_days"])
         print("Added reports " + ", ".join(str(report_id) for report_id in ids))
+        notify.after_report("moxi tracker add")
     else:
         print("No reports added")
     return codes.OK
@@ -387,7 +388,7 @@ class _Asking:
 
 
 def _notify(args: argparse.Namespace, caller: access.Caller) -> int:
-    notify.comms()
+    teller = notify.comms()
     if args.notify_command == "add":
         return _add_ask(args, caller)
     if args.notify_command == "remove":
@@ -399,7 +400,8 @@ def _notify(args: argparse.Namespace, caller: access.Caller) -> int:
     now = time.time()
     with store.reading() as conn:
         asks = notify.read(conn, ended=args.ended, now=now)
-    rows = [views.ask_view(ask) for ask in asks]
+    rows = [views.ask_view(ask, told=notify.telling(teller, ask) if args.ended else None)
+            for ask in asks]
     lines = [views.ask_line(row) for row in rows] if not args.json else []
     empty = (f"No asks ended in the last {notify.ENDED_DAYS} days" if args.ended
              else "No asks waiting")

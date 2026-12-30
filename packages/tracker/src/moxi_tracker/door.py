@@ -42,7 +42,7 @@ from moxi import exit as codes
 from moxi.config import ConfigError
 from moxi.store import StoreError
 
-from . import keys, listen, reports, settings, store
+from . import keys, listen, notify, reports, settings, store
 
 BODY_MAX_BYTES = 256 * 1024
 CONNECTIONS_MAX = 32
@@ -186,6 +186,8 @@ class Door(ThreadingHTTPServer):
                   if (report := reports.parse_report(value)) is not None]
         added = store.add_reports(parsed, sender="", arrived=time.time(), key_hash=key_hash,
                                   keep_days=settings.current()["keep_days"])
+        if added:
+            notify.after_report("moxi-tracker-door")
         return added is not None
 
 

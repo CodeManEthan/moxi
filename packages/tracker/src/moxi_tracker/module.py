@@ -27,6 +27,8 @@ OPTIONAL = {
     "tunnel": "Gives the door an address your phone can reach away from home, on your "
               "private network or on the internet.",
 }
+#: The send-only name an ask's telling goes under, through comms' teller.
+RESERVED_NAMES = ["tracker"]
 SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
 }
