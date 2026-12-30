@@ -157,7 +157,6 @@ import random
 import re
 import secrets
 import shutil
-import string
 import subprocess
 import sys
 import threading
@@ -174,6 +173,8 @@ from .doctor import MODULE
 from .endpoint import EXPIRED, Endpoint
 from .harness import CommandRequest, Delivery, Harness, Live
 from .opencode_server import EventStream, Http, NoAnswer, Server, Unreachable
+from .opencode_wire import Wire1
+from .opencode_wire import context_of as _context_of
 from .results import Agent, Agents, Failed, Ran, Refused, StopFacts
 
 log = logging.getLogger("moxi.turns.opencode")
@@ -268,26 +269,6 @@ def backoff_delays(rng=random):
     while True:
         yield min(delay, BACKOFF_MAX) * (1 + rng.uniform(-BACKOFF_JITTER, BACKOFF_JITTER))
         delay = min(delay * BACKOFF_FACTOR, BACKOFF_MAX)
-
-
-def mint_message_id(n: int = 1) -> str:
-    """A message id in OpenCode's own `msg_` format: 12 hex digits of
-    `milliseconds * 4096 + n`, then 14 base62 characters. The server keeps it."""
-    ms = int(time.time() * 1000)
-    tail = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(14))
-    return f"msg_{(ms * 0x1000 + n) & 0xFFFFFFFFFFFF:012x}{tail}"
-
-
-def idle_from_status(status: int, body, session_id: str) -> bool:
-    """Whether a `GET /session/status` answer says the session is idle. Only a 200 whose
-    body is a JSON object with no entry for the session, or an entry of type idle, does;
-    an error, an empty or malformed body, or any other entry is not idle."""
-    if status != 200 or not isinstance(body, dict):
-        return False
-    entry = body.get(session_id)
-    if entry is None:
-        return True
-    return isinstance(entry, dict) and entry.get("type") == "idle"
 
 
 def _overlay_config(base: Mapping, additions: Mapping) -> dict:
@@ -505,16 +486,7 @@ class _Post:
 
 class OpenCodeHarness(Harness):
     name = "opencode"
-    can = frozenset({
-        "agents",
-        "clear",
-        "compact",
-        "deliver",
-        "environ",
-        "keep",
-        "only-if-idle",
-        "stop-handler",
-    })
+    can = Wire1.can
     mod_version = None
 
     def __init__(self, cwd, *, instructions: str | None = None,
@@ -553,6 +525,8 @@ class OpenCodeHarness(Harness):
         self.env = {k: v for k, v in os.environ.items() if k not in OWNED_ENV}
         self.env.update(caller_env)
         self.binary = binary
+        #: What this host says to OpenCode's server (`opencode_wire`).
+        self.wire = Wire1()
         self.password = secrets.token_urlsafe(24)
         self.instructions_path: Path | None = None
         self.pid = os.getpid()
@@ -728,8 +702,10 @@ class OpenCodeHarness(Harness):
         log.info("OpenCode tool points at server start: pre %s, after %s%s",
                  points["pre"], points["after"],
                  f" ({points['reason']})" if points.get("reason") else "")
+        # OpenCode 1's argv is the server's own default.
+        argv = {} if self.wire.major == 1 else {"argv": self.wire.serve_argv(binary)}
         server = self._server_factory(binary, env=self.server_env(), cwd=self.cwd,
-                                      on_line=_log_line)
+                                      on_line=_log_line, **argv)
         self.server = server.start()
         url = server.wait_listening()
         if not url:
@@ -763,16 +739,10 @@ class OpenCodeHarness(Harness):
     def _load_session(self) -> None:
         """The session this launch hosts: a new one, the one `resume` names, or a fork of
         the one `fork` names."""
-        if self.resume is not None:
-            doing, method, path = (f"loading session {self.resume}", "GET",
-                                   f"/session/{self.resume}")
-        elif self.fork is not None:
-            doing, method, path = (f"forking session {self.fork}", "POST",
-                                   f"/session/{self.fork}/fork")
-        else:
-            doing, method, path = "creating the session", "POST", "/session"
+        doing, method, path, request = self.wire.session_request(resume=self.resume,
+                                                                 fork=self.fork)
         try:
-            status, body = self.http.json(method, path, None if method == "GET" else {})
+            status, body = self.http.json(method, path, request)
         except (Unreachable, NoAnswer) as exc:
             raise OpenCodeOffline(f"{doing}: {exc}") from exc
         if status == 404 and (self.resume is not None or self.fork is not None):
@@ -797,9 +767,10 @@ class OpenCodeHarness(Harness):
         old, self.stream = self.stream, None
         if old is not None:
             old.close("replaced")
-        kw = {} if self._silence is None else {"silence": self._silence}
+        silence = self.wire.silence if self._silence is None else self._silence
         stream = EventStream(self.http, on_event=self.on_event,
-                             on_close=self._on_stream_close, **kw)
+                             on_close=self._on_stream_close, silence=silence,
+                             path=self.wire.events)
         try:
             stream.start()
         except (Unreachable, NoAnswer) as exc:
@@ -899,8 +870,8 @@ class OpenCodeHarness(Harness):
             # not settled by what they say.
             hold_mid, hold_uncertain = self._hold_mid, self._hold_uncertain
         try:
-            status, body = self.http.json("GET", "/session/status")
-            mstatus, messages = self.http.json("GET", f"/session/{sid}/message")
+            status, body = self.http.json("GET", self.wire.status)
+            mstatus, messages = self.http.json("GET", self.wire.messages(sid))
         except (Unreachable, NoAnswer) as exc:
             raise OpenCodeOffline(f"reconciling: {exc}") from exc
         if status != 200 or not isinstance(body, dict):
@@ -910,7 +881,7 @@ class OpenCodeHarness(Harness):
             return
         if mstatus != 200 or not isinstance(messages, list):
             raise OpenCodeOffline(f"reading the session's messages answered {mstatus}")
-        idle = idle_from_status(status, body, sid)
+        idle = self.wire.idle(status, body, sid)
         infos = [((m or {}).get("info") or {}) for m in messages]
         by_id = {i.get("id"): i for i in infos}
         last = next((i for i in reversed(infos) if i.get("role") == "assistant"), {})
@@ -1175,10 +1146,11 @@ class OpenCodeHarness(Harness):
         if http is None or self._stop.is_set():
             return
         if kind == PERMISSION_ASKED:
-            answer, path, body = self.asks, f"/permission/{request_id}/reply", {
-                "reply": self.asks}
+            answer = self.asks
+            path, body = self.wire.permission_reply(request_id, self.asks)
         else:
-            answer, path, body = "reject", f"/question/{request_id}/reject", None
+            answer = "reject"
+            path, body = self.wire.question_reject(request_id)
         try:
             code, text = http.request("POST", path, body)
         except (Unreachable, NoAnswer) as exc:
@@ -1212,7 +1184,7 @@ class OpenCodeHarness(Harness):
     def _answer_open_asks(self, sid: str | None) -> None:
         """Answer the open asks the server lists for this session and its children, which
         the stream may have missed. A list that can't be read is passed over."""
-        for kind, path in ((PERMISSION_ASKED, "/permission"), (QUESTION_ASKED, "/question")):
+        for kind, path in self.wire.ask_lists:
             try:
                 status, body = self.http.json("GET", path)
             except (Unreachable, NoAnswer) as exc:
@@ -1273,22 +1245,20 @@ class OpenCodeHarness(Harness):
         """One status read and a no-reply post into an idle `sid`; whether the server
         took it."""
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before the start "
                         "text: %s", exc)
             return False
-        mid = mint_message_id()
+        mid = self.wire.mint_id()
         with self._lock:
-            if (not idle_from_status(status, body, sid) or self._turn_id is not None
+            if (not self.wire.idle(status, body, sid) or self._turn_id is not None
                     or self._busy or self._post is not None or sid != self.session_id):
                 return False
             self._own_mids.add(mid)
         try:
-            code, _answer = http.request(
-                "POST", f"/session/{sid}/prompt_async",
-                {"messageID": mid, "noReply": True,
-                 "parts": [{"type": "text", "text": text, "synthetic": True}]})
+            code, _answer = http.request("POST", self.wire.prompt(sid),
+                                         self.wire.no_reply_body(mid, text))
         except (Unreachable, NoAnswer) as exc:
             log.warning("the start text's post had no answer: %s", exc)
             return False
@@ -1413,7 +1383,7 @@ class OpenCodeHarness(Harness):
         text = "\n\n".join(a for a in answers if a)
         if not text or sid is None:
             return False
-        mid = mint_message_id()
+        mid = self.wire.mint_id()
         with self._lock:
             if self._turn_id != turn_id or self._stop.is_set():
                 return False
@@ -1424,9 +1394,8 @@ class OpenCodeHarness(Harness):
             self._hold_mid = mid
             self._held_mids.add(mid)
         try:
-            code, _answer = http.request(
-                "POST", f"/session/{sid}/prompt_async",
-                {"messageID": mid, "parts": [{"type": "text", "text": text}]})
+            code, _answer = http.request("POST", self.wire.prompt(sid),
+                                         self.wire.prompt_body(mid, text))
         except Unreachable as exc:
             log.warning("the held post for turn %s found no server: %s; the turn "
                         "ends", turn_id, exc)
@@ -1521,8 +1490,8 @@ class OpenCodeHarness(Harness):
         if not sid or http is None:
             return Agents((), complete=False, at=time.time())
         try:
-            cstatus, children = http.json("GET", f"/session/{sid}/children", timeout=2.0)
-            sstatus, status = http.json("GET", "/session/status", timeout=2.0)
+            cstatus, children = http.json("GET", self.wire.children(sid), timeout=2.0)
+            sstatus, status = http.json("GET", self.wire.status, timeout=2.0)
         except (Unreachable, NoAnswer):
             return Agents((), complete=False, at=time.time())
         if cstatus != 200 or sstatus != 200 or not isinstance(children, list) \
@@ -1535,7 +1504,7 @@ class OpenCodeHarness(Harness):
             if not isinstance(child_id, str) or not child_id:
                 complete = False          # a child turns cannot name: not whole
                 continue
-            state = "idle" if idle_from_status(200, status, child_id) else "running"
+            state = "idle" if self.wire.idle(200, status, child_id) else "running"
             title = child.get("title")
             entries.append(Agent(child_id, "subagent", state, None,
                                  title if isinstance(title, str) and title else None))
@@ -1568,21 +1537,21 @@ class OpenCodeHarness(Harness):
         if self.endpoint.command_entering(request.id) is not None:
             return
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before /clear: %s", exc)
             self.endpoint.command_settled(request.id, Refused("loading"))
             return
         with self._lock:
             busy = self._turn_id is not None or self._busy or self._post is not None
-            if not busy and idle_from_status(status, body, sid):
+            if not busy and self.wire.idle(status, body, sid):
                 self._created_noted = []
-        if busy or not idle_from_status(status, body, sid):
+        if busy or not self.wire.idle(status, body, sid):
             self.endpoint.command_settled(request.id, Refused("busy-turn"))
             return
         new_id, failed = None, None
         try:
-            code, made = http.json("POST", "/session", {})
+            code, made = http.json("POST", self.wire.sessions, {})
         except (Unreachable, NoAnswer) as exc:
             failed = f"creating the new session: {exc}"
         else:
@@ -1615,8 +1584,8 @@ class OpenCodeHarness(Harness):
         if self.window is None:
             return None
         try:
-            code, answer = http.request("POST", "/tui/select-session",
-                                        {"sessionID": new_id})
+            code, answer = http.request("POST", self.wire.select_session,
+                                        self.wire.select_body(new_id))
         except (Unreachable, NoAnswer) as exc:
             return (f"the OpenCode window was not asked to show the new session {new_id} "
                     f"({exc}); it stays on the old one")
@@ -1658,20 +1627,20 @@ class OpenCodeHarness(Harness):
         if self.endpoint.command_entering(request.id) is not None:
             return
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before /compact: %s", exc)
             self.endpoint.command_settled(request.id, Refused("loading"))
             return
         with self._lock:
             busy = self._turn_id is not None or self._busy
-        if busy or not idle_from_status(status, body, sid):
+        if busy or not self.wire.idle(status, body, sid):
             self.endpoint.command_settled(request.id, Refused("busy-turn"))
             return
         provider, model_id = model
         try:
-            code, answer = http.request("POST", f"/session/{sid}/summarize",
-                                        {"providerID": provider, "modelID": model_id},
+            code, answer = http.request("POST", self.wire.summarize(sid),
+                                        self.wire.summarize_body(provider, model_id),
                                         timeout=SUMMARIZE_WAIT)
         except Unreachable as exc:
             log.warning("/compact found no server: %s", exc)
@@ -1709,7 +1678,7 @@ class OpenCodeHarness(Harness):
         """The model to compact with: the session's last assistant message's, else the
         launch's `model` option."""
         try:
-            status, messages = http.json("GET", f"/session/{sid}/message")
+            status, messages = http.json("GET", self.wire.messages(sid))
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's messages could not be read for /compact: %s", exc)
             messages = None
@@ -1815,22 +1784,21 @@ class OpenCodeHarness(Harness):
         "busy", "offline" or "retry" (nothing was admitted), or "refused" (settled)."""
         sid, http = self.session_id, self.http
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before a post: %s", exc)
             return "offline"
-        if not idle_from_status(status, body, sid):
+        if not self.wire.idle(status, body, sid):
             return "busy"
-        mid = mint_message_id()
+        mid = self.wire.mint_id()
         post = _Post(d, mid)
         with self._lock:
             if self._turn_id is not None or self._busy:
                 return "busy"
             self._post = post
         try:
-            code, answer = http.request("POST", f"/session/{sid}/prompt_async",
-                                        {"messageID": mid,
-                                         "parts": [{"type": "text", "text": text}]})
+            code, answer = http.request("POST", self.wire.prompt(sid),
+                                        self.wire.prompt_body(mid, text))
         except Unreachable as exc:
             self._unpost(post)
             log.warning("a post found no server: %s", exc)
@@ -1897,21 +1865,6 @@ def _not_found_error(raw) -> bool:
     except ValueError:
         return False
     return isinstance(body, dict) and body.get("name") == "NotFoundError"
-
-
-def _context_of(info: dict) -> int | None:
-    """An assistant message's context in tokens: `tokens.input + cache.read +
-    cache.write`, or None when it gives no positive count."""
-    tokens = info.get("tokens")
-    if not isinstance(tokens, dict):
-        return None
-    cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-    total = 0
-    for value in (tokens.get("input"), cache.get("read"), cache.get("write")):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            value = 0
-        total += int(value)
-    return total if total > 0 else None
 
 
 def _brief(info: dict) -> dict:

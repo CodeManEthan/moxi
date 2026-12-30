@@ -59,8 +59,10 @@ LISTENING = re.compile(r"listening on (http://[0-9A-Za-z.:\[\]-]+)")
 
 
 def serve_argv(binary: str) -> list:
-    return [binary, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs",
-            "--log-level", "INFO"]
+    """OpenCode 1's serve argv (`opencode_wire.Wire1.serve_argv`)."""
+    from .opencode_wire import Wire1
+
+    return Wire1.serve_argv(binary)
 
 
 class Unreachable(OSError):
@@ -72,10 +74,13 @@ class NoAnswer(OSError):
 
 
 class Server:
-    """One supervised `opencode serve` child. `start`, `alive`, `stop`, and the log."""
+    """One supervised `opencode serve` child. `start`, `alive`, `stop`, and the log.
+    `argv` is the wire's serve argv, OpenCode 1's (`serve_argv`) when not given."""
 
-    def __init__(self, binary: str, *, env: dict, cwd: str, log_path=None, on_line=None):
+    def __init__(self, binary: str, *, env: dict, cwd: str, log_path=None, on_line=None,
+                 argv: list | None = None):
         self.binary = binary
+        self.argv = list(argv) if argv is not None else serve_argv(binary)
         self.env = env
         self.cwd = cwd
         self.log_path = Path(log_path) if log_path else None
@@ -89,7 +94,7 @@ class Server:
         self.url = None
         self._listening.clear()
         self.process = subprocess.Popen(
-            serve_argv(self.binary), cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+            self.argv, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
             preexec_fn=die_with_parent(os.getpid()))
         self.starts += 1
@@ -216,10 +221,13 @@ class Http:
 class EventStream:
     """`GET /event`, read on its own thread. Every event goes to `on_event`; the end of
     the stream, for any reason, goes once to `on_close`. A stream that sends nothing,
-    not even a heartbeat, for `silence` seconds is closed as cut."""
+    not even a heartbeat, for `silence` seconds is closed as cut. `path` is the wire's
+    event route."""
 
-    def __init__(self, http_client: Http, *, on_event, on_close, silence: float = SILENCE):
+    def __init__(self, http_client: Http, *, on_event, on_close, silence: float = SILENCE,
+                 path: str = "/event"):
         self.http = http_client
+        self.path = path
         self.on_event = on_event
         self.on_close = on_close
         self.silence = silence
@@ -234,7 +242,7 @@ class EventStream:
         answer but 200."""
         conn = self.http.connect(timeout)
         try:
-            conn.request("GET", "/event", headers=dict(self.http.headers(),
+            conn.request("GET", self.path, headers=dict(self.http.headers(),
                                                        accept="text/event-stream"))
             # Set before the response is read: the response keeps this socket, and
             # every read on it then gives up after `silence` seconds with nothing.
@@ -244,10 +252,10 @@ class EventStream:
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:
             conn.close()
-            raise NoAnswer(f"GET /event: {exc}") from exc
+            raise NoAnswer(f"GET {self.path}: {exc}") from exc
         if resp.status != 200:
             conn.close()
-            raise NoAnswer(f"GET /event answered {resp.status}")
+            raise NoAnswer(f"GET {self.path} answered {resp.status}")
         self._conn = conn
         self._sock = sock
         self.connected.set()
