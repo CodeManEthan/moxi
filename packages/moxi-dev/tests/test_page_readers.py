@@ -33,7 +33,7 @@ BROWSER = "import pytest\n\npytestmark = pytest.mark.browser\n\n\n"
 
 SOURCES = {
     ANNOUNCEMENT: ANNOUNCED,
-    "packages/slots/src/moxi_slots/settings.toml": "[server]\n",
+    "packages/slots/src/moxi_slots/settings.toml": '[server]\ndoc = "the old words"\n',
     "packages/slots/src/moxi_slots/other.py": "WORDS = 'not declared'\n",
     # ui's page draws each daemon's title; it names no `doc` and no `SUMMARY`.
     "packages/ui/src/moxi_ui/__init__.py": "",
@@ -44,7 +44,8 @@ SOURCES = {
         BROWSER + "def test_it():\n    assert 'Slots server'\n",
     "packages/ui/tests/test_browser_kit_user.py":
         BROWSER + "from page_helper import shown\n\n\ndef test_it():\n    shown()\n",
-    "packages/ui/tests/page_helper.py": "def shown():\n    return 'moxi_slots'\n",
+    "packages/ui/tests/page_helper.py":
+        "def shown():\n    return {'moxi_slots': 'Slots server'}\n",
     "packages/ui/tests/test_browser_other.py": BROWSER + "def test_it():\n    pass\n",
     "packages/ui/tests/test_plain_names.py": "def test_it():\n    assert 'Slots server'\n",
 }
@@ -96,16 +97,32 @@ def test_words_no_page_draws_and_numbers_pick_nothing(words_repo, before, after)
 
 def test_the_declarations_name_the_key_or_none_and_the_texts(words_repo):
     text = ANNOUNCED.replace('"args": [],', '"args": [], "purpose": "Keeps the slots",')
-    commit_file(words_repo, ANNOUNCEMENT, text.replace("SUMMARY =", "SHORT_SUMMARY = 'a'\nSUMMARY ="))
-    commit_file(words_repo, "packages/slots/src/moxi_slots/settings.toml", "[client]\n")
+    commit_file(words_repo, ANNOUNCEMENT,
+                text.replace("SUMMARY =", "SHORT_SUMMARY = 'a few words'\nSUMMARY ="))
+    commit_file(words_repo, "packages/slots/src/moxi_slots/settings.toml",
+                '[client]\ndoc = "the new words"\n')
     commit_file(words_repo, "packages/slots/src/moxi_slots/other.py", "WORDS = 'changed'\n")
     packages = check.load_workspace(words_repo)
     changed = check.changed_paths(words_repo, "main")
     assert page_readers.changed_declarations(words_repo, packages, changed, base="main") == [
         page_readers.Declared("slots", "DAEMONS", "purpose", ("Keeps the slots",)),
-        page_readers.Declared("slots", "SETTINGS", None),
-        page_readers.Declared("slots", "SHORT_SUMMARY", None),
+        page_readers.Declared("slots", "SETTINGS", None, ("the new words", "the old words")),
+        page_readers.Declared("slots", "SHORT_SUMMARY", None, ("a few words",)),
     ]
+
+
+@pytest.mark.parametrize("before, after", [
+    ('"moxi-slots-server"', '"moxi-slots-serve"'),
+    ('[server]', '[client]'),
+])
+def test_a_name_a_path_or_a_command_is_no_change_of_words(words_repo, before, after):
+    for path in (ANNOUNCEMENT, "packages/slots/src/moxi_slots/settings.toml"):
+        text = SOURCES[path]
+        if before in text:
+            commit_file(words_repo, path, text.replace(before, after))
+    packages = check.load_workspace(words_repo)
+    changed = check.changed_paths(words_repo, "main")
+    assert page_readers.changed_declarations(words_repo, packages, changed, base="main") == []
 
 
 def test_a_value_the_announcement_imports_is_a_declaration_of_no_key(words_repo):
@@ -118,8 +135,8 @@ def test_a_value_the_announcement_imports_is_a_declaration_of_no_key(words_repo)
     changed = check.changed_paths(words_repo, "main")
     assert page_readers.changed_declarations(words_repo, packages, changed, base="main") == [
         page_readers.Declared("slots", "DAEMONS", None)]
-    # ui draws DAEMONS: a browser file that names slots is picked; the words it can't
-    # read leave out one that names neither slots nor a text.
+    # ui draws DAEMONS, and the words can't be read: a browser file that names slots is
+    # picked, one that holds the old words alone is not.
     assert [file for _, file, _ in _picked(words_repo)] == ["tests/test_browser_kit_user.py"]
 
 
@@ -193,9 +210,12 @@ PAGE_SOURCES = {
          'customElements.define(TAG, class extends HTMLElement {});\n'
          'new CustomEvent("moxi-projects-added", {});\nnew CustomEvent("moxi-ui-shell", {});\n',
     VIEWS: 'export const row = "Add project";\n',
-    "packages/projects/web/src/card.ts": 'const TAG = "moxi-projects-card";\n',
+    "packages/projects/web/src/card.ts":
+        'import "./add.js";\nconst TAG = "moxi-projects-card";\n',
+    "packages/projects/src/moxi_projects/web/client.js":
+        'const a = "moxi-projects-add", c = "moxi-projects-card";\n',
     "packages/projects/src/moxi_projects/__init__.py": "",
-    "packages/projects/src/moxi_projects/page.py": "ROUTES = ()\n",
+    "packages/projects/src/moxi_projects/page.py": 'ROUTES = ("/api/list",)\nOPEN = ()\n',
     "packages/launcher/tests/test_browser_unrelated.py":
         BROWSER + "def test_it():\n    assert 'moxi-projects-added-later moxi-ui-shell'\n",
     "packages/launcher/tests/test_browser_card.py":
@@ -239,10 +259,35 @@ def test_a_changed_component_picks_the_browser_files_that_name_what_it_defines(p
     ]
 
 
-def test_a_changed_page_server_picks_the_files_that_open_its_route(pages_repo):
-    commit_file(pages_repo, "packages/projects/src/moxi_projects/page.py", "ROUTES = (1,)\n")
-    assert _picked(pages_repo) == [
-        ("launcher", "tests/test_browser_route.py", ("projects via page /m/projects/",))]
+@pytest.mark.parametrize("text, why", [
+    # A changed line that names no route stands for the whole route.
+    ('ROUTES = ("/api/list",)\nOPEN = (1,)\n', "page /m/projects/"),
+    ('ROUTES = ("/api/list",)\nOPEN = ("/api/open",)\n', None),
+    # A route the change takes out counts as one it puts in.
+    ('ROUTES = ("/api/lists",)\nOPEN = ()\n', "page /m/projects/api/list"),
+])
+def test_a_changed_page_server_picks_the_files_that_open_a_changed_route(pages_repo, text, why):
+    commit_file(pages_repo, "packages/projects/src/moxi_projects/page.py", text)
+    found = [(file, reads) for _, file, reads in _picked(pages_repo)]
+    if why is None:
+        assert found == []
+    else:
+        assert ("tests/test_browser_route.py", (f"projects via {why}",)) in found
+
+
+def test_a_page_source_with_names_of_its_own_stands_for_itself(pages_repo):
+    # card.ts imports add.ts; add.ts defines names of its own, so card's are not taken.
+    commit_file(pages_repo, ADD, PAGE_SOURCES[ADD] + "// changed\n")
+    assert [file for _, file, _ in _picked(pages_repo)] == []
+    commit_file(pages_repo, "packages/projects/web/src/card.ts",
+                PAGE_SOURCES["packages/projects/web/src/card.ts"] + "// changed\n")
+    assert [file for _, file, _ in _picked(pages_repo)] == ["tests/test_browser_card.py"]
+
+
+def test_a_built_bundle_is_not_read_for_names(pages_repo):
+    commit_file(pages_repo, "packages/projects/src/moxi_projects/web/client.js",
+                'const c = "moxi-projects-card";\n')
+    assert _picked(pages_repo) == []
 
 
 def test_a_reader_test_main_holds_alone_ends_the_check_red_by_name(pages_repo, capsys):

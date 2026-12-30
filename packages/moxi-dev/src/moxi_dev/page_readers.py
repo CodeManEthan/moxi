@@ -6,22 +6,25 @@ dependency ties such a page to the member, so `moxi_dev.readers` can't see them.
 change to a member's announcement, or to a file the announcement takes a value from (a
 module it imports, a file it names beside it), is read as the declarations it changes:
 each a top-level name and the key whose value changed in it (`DAEMONS` `title`), or no
-key when the change can't be put on one. A package draws a declaration when one of its
-shipped source files reads the core's declarations (it names `moxi.modules` or
-`moxi.units`), names the declaration (`DAEMONS` or `daemons`) and names the key, quoted
-or as an attribute. In such a package the test files that name the changed member, or
-hold a text the change took out or put in (`TEXT_CHARS` or longer), themselves or
-through a helper of their tests folder they import, are picked if they hold a browser
-test: a plain test file is the dependents' pick's (`moxi_dev.readers`). A test that
-shows another module's words names that module or the words.
+key when the change can't be put on one. Only text with a space in it is words for a
+person: a change of a name, a path, a command, a kind or a number is none. A package
+draws a declaration when one of its shipped source files reads the core's declarations
+(it names `moxi.modules` or `moxi.units`), names the declaration (`DAEMONS` or
+`daemons`) and names the key, quoted or as an attribute. In such a package the test
+files that hold a text the change took out or put in (`TEXT_CHARS` or longer), or, for
+a change whose words can't be read, that name the changed member, themselves or through
+a helper of their tests folder they import, are picked if they hold a browser test: a
+plain test file is the dependents' pick's (`moxi_dev.readers`). A test that shows
+another module's words holds those words.
 
-A changed page, component or form is read as the names its files define for others to
-find (`page_names`): the custom elements' tags and the events of a changed file of a
-member's page (`web/src`, or the built files under `src/<name>/web`) and of every file
-of that page that imports it, spelled `moxi-<member>-...`, as the tree and the fork
-commit hold them; and the member's route, `/m/<member>/`, for a change to its page
-server (`PAGE_SERVERS`). Every other package's browser test file that names one of them,
-itself or through a helper of its tests folder it imports, is picked.
+A changed page, component or form is read as the names its sources define for others
+to find (`page_names`): the custom elements' tags and the events a changed file of a
+member's page sources (`web/src`) defines, spelled `moxi-<member>-...`, or, for a file
+that defines none (a model, a view), those of the files of the page that import it, as
+the tree and the fork commit hold them; and, for a change to the member's page server
+(`PAGE_SERVERS`), the routes under `/m/<member>` its changed lines name, or its whole
+route, `/m/<member>/`, when they name none. Every other package's browser test file that
+names one of them, itself or through a helper of its tests folder it imports, is picked.
 
 The tip of the base can hold such a reader test that this tree lacks, or holds as the
 fork commit had it while the tip holds it changed: it came there after the branch left.
@@ -33,6 +36,7 @@ can't be read here, it says why and names no file.
 from __future__ import annotations
 
 import ast
+import difflib
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -139,9 +143,14 @@ def changed_declarations(root: Path, packages: Sequence[check.Package],
             continue
         if path == announcement:
             found.update(_changes(package.dir, old.text(path), new))
-        else:
-            found.update(Declared(package.dir, one, None)
-                         for one in _fed(new, parts[3], parts[4:]))
+        elif fed := _fed(new, parts[3], parts[4:]):
+            before = old.text(path)
+            texts = (() if before is None else
+                     _texts(_quoted(before), _quoted(_read(root / path) or "")))
+            # A file whose words can't be read is taken to change them; one that holds
+            # words changes them only when a text with a space in it changed.
+            if before is None or texts or path.endswith(".py"):
+                found.update(Declared(package.dir, one, None, texts) for one in fed)
     return sorted(found, key=lambda one: (one.member, one.name, one.key or "", one.texts))
 
 
@@ -161,13 +170,16 @@ def draws(package: check.Package, declared: Declared) -> bool:
 
 def reading_files(package: check.Package, members: Sequence[check.Package],
                   declared: Sequence[Declared]) -> list[str]:
-    """The browser test files of `package`, as paths under it, that name one of `members`
-    or hold a text a `declared` change took out or put in, themselves or through a
-    helper of their tests folder they import."""
+    """The browser test files of `package`, as paths under it, that hold a text a
+    `declared` change took out or put in, or, for a change that holds no text it could
+    read, name its member (one of `members`), themselves or through a helper of their
+    tests folder they import."""
     tests_dir = package.path / "tests"
     files = listing._python_files(tests_dir)
     texts = {path: _read_bytes(path) for path in files}
-    words = [_word(word) for member in members for word in _member_words(member)]
+    unread = {one.member for one in declared if not one.texts}
+    words = [_word(word) for member in members if member.dir in unread
+             for word in _member_words(member)]
     said = {text.encode() for one in declared for text in one.texts}
     sources = {path for path, data in texts.items()
                if any(word.search(data) for word in words) or any(text in data for text in said)}
@@ -241,7 +253,8 @@ def _texts(old: object, new: object) -> tuple[str, ...]:
     """The texts in one of `old` and `new` but not the other, of `TEXT_CHARS` or more."""
     olds, news = set(_strings(old)), set(_strings(new))
     return tuple(sorted(text for text in olds ^ news
-                        if len(text) >= TEXT_CHARS and not isinstance(text, _Syntax)))
+                        if len(text) >= TEXT_CHARS and _is_prose(text)
+                        and not isinstance(text, _Syntax)))
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -256,15 +269,26 @@ def _strings(value: object) -> Iterator[str]:
 
 
 def _has_words(value: object) -> bool:
-    """Whether a declared value holds text: a string, in it or as it. A value that isn't
-    a literal (held as its syntax) is taken to."""
+    """Whether a declared value holds words for a person: a string with a space in it,
+    in it or as it (a name, a path, a command or a kind has none). A value that isn't a
+    literal, held as its syntax, holds them when a string of it does."""
+    if isinstance(value, _Syntax):
+        return _SYNTAX_WORDS.search(value) is not None
     if isinstance(value, str):
-        return True
+        return _is_prose(value)
     if isinstance(value, dict):
         return any(_has_words(one) for one in (*value.keys(), *value.values()))
     if isinstance(value, (list, tuple, set, frozenset)):
         return any(_has_words(one) for one in value)
-    return isinstance(value, _Syntax)
+    return False
+
+
+def _is_prose(text: str) -> bool:
+    return len(text.split()) > 1
+
+
+#: A string constant with a space in it, in an `ast.dump`.
+_SYNTAX_WORDS = re.compile(r"""Constant\(value=(['"])[^'"]*\S\s+\S[^'"]*\1""")
 
 
 class _Syntax(str):
@@ -324,6 +348,15 @@ def _fed(text: str, package_name: str, rest: Sequence[str]) -> list[str]:
     return found
 
 
+#: A quoted string on one line.
+_QUOTED = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
+
+
+def _quoted(text: str) -> list[str]:
+    """The quoted strings of a file the announcement takes a value from."""
+    return [match[2] for match in _QUOTED.finditer(text)]
+
+
 def _read(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
@@ -367,9 +400,9 @@ PAGE_SERVERS = ("page.py", "pagehandlers.py")
 def page_names(root: Path, packages: Sequence[check.Package], changed: Sequence[str], *,
                base: str | None) -> dict[str, set[str]]:
     """The names each member's changed page files define, by member: the `moxi-<module>-`
-    tags and events of a changed web file and of every file of its page that imports it,
-    before and after the change, and the module's route (`/m/<module>/`) for a change to
-    its page server."""
+    tags and events of a changed page source, or of the page files that import one that
+    defines none, before and after the change, and the routes a change to its page
+    server names (`_routes`)."""
     by_dir = {package.dir: package for package in packages}
     old = _OldTexts(root, base)
     found: dict[str, set[str]] = {}
@@ -383,7 +416,7 @@ def page_names(root: Path, packages: Sequence[check.Package], changed: Sequence[
         prefix = f"moxi-{package.dir}-".encode()
         names = found.setdefault(package.dir, set())
         if len(parts) == 5 and parts[2] == "src" and parts[4] in PAGE_SERVERS:
-            names.add(f"/m/{package.dir}/")
+            names.update(_routes(package.dir, old.text(path), _read(root / path) or ""))
             continue
         top = _web_top(parts)
         if top is None:
@@ -392,12 +425,40 @@ def page_names(root: Path, packages: Sequence[check.Package], changed: Sequence[
         if (package.dir, top) not in webs:
             webs[(package.dir, top)] = _importers(web_dir)
         file = root / path
-        texts = [_read_bytes(file), (old.text(path) or "").encode()]
-        texts.extend(_read_bytes(one) for one in webs[(package.dir, top)].get(file, ()))
-        for data in texts:
-            names.update(match.decode() for match in _OWN_NAME.findall(data)
-                         if match.startswith(prefix))
+        own = _own_names([_read_bytes(file), (old.text(path) or "").encode()], prefix)
+        if not own:
+            # A file that defines no name of its own (a model, a view) is shown by the
+            # page files that import it.
+            own = _own_names([_read_bytes(one)
+                              for one in webs[(package.dir, top)].get(file, ())], prefix)
+        names.update(own)
     return {member: names for member, names in found.items() if names}
+
+
+#: A route a page server serves, quoted: `"/api/launch"`.
+_ROUTE = re.compile(r"""["'](/[A-Za-z0-9_{}<>:.-]+(?:/[A-Za-z0-9_{}<>:.-]*)*)["']""")
+
+
+def _routes(member: str, old: str | None, new: str) -> set[str]:
+    """The routes under `/m/<member>` that the changed lines of a page server name; the
+    module's whole route, `/m/<member>/`, when they name none or the old text can't be
+    read."""
+    if old is not None:
+        changed = [line for line in difflib.unified_diff(old.splitlines(), new.splitlines(),
+                                                          lineterm="", n=0)
+                   if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+        found = {f"/m/{member}{match}" for line in changed for match in _ROUTE.findall(line)
+                 if not match.startswith(f"/m/{member}/")}
+        found.update(match for line in changed for match in _ROUTE.findall(line)
+                     if match.startswith(f"/m/{member}/"))
+        if found:
+            return found
+    return {f"/m/{member}/"}
+
+
+def _own_names(texts: Iterable[bytes], prefix: bytes) -> set[str]:
+    return {match.decode() for data in texts for match in _OWN_NAME.findall(data)
+            if match.startswith(prefix)}
 
 
 def _page_name(name: str) -> re.Pattern[bytes]:
@@ -408,19 +469,16 @@ def _page_name(name: str) -> re.Pattern[bytes]:
 
 
 def _web_top(parts: Sequence[str]) -> str | None:
-    """The folder under the member that holds a page's sources (`web/src`) or its built
-    files (`src/<name>/web`), for a path's parts; None for any other path."""
+    """The folder under the member that holds a page's sources, `web/src`, for a path's
+    parts; None for any other path. The built files under `src/<name>/web` are made from
+    them, and a built bundle holds every name of the page."""
     if len(parts) >= 5 and parts[2] == "web" and parts[3] == "src":
         return "web/src"
-    if len(parts) >= 6 and parts[2] == "src" and parts[4] == "web" and parts[-1].endswith(
-            (".js", ".mjs")):
-        return f"src/{parts[3]}/web"
     return None
 
 
 def _importers(web_dir: Path) -> dict[Path, set[Path]]:
-    """Each file of a page's folder, and the files of the folder that import it, directly
-    or through another."""
+    """Each file of a page's folder, and the files of the folder that import it."""
     files = sorted(path for path in web_dir.rglob("*")
                    if path.suffix in {".ts", ".js", ".mjs"} and path.is_file())
     imports: dict[Path, set[Path]] = {}
@@ -432,16 +490,10 @@ def _importers(web_dir: Path) -> dict[Path, set[Path]]:
                 if one in imports or one.is_file():
                     targets.add(one)
         imports[path.resolve()] = targets
-    importers: dict[Path, set[Path]] = {}
-    for path in imports:
-        pending, seen = [path], set()
-        while pending:
-            one = pending.pop()
-            for other, targets in imports.items():
-                if one in targets and other not in seen:
-                    seen.add(other)
-                    pending.append(other)
-        importers[path] = seen
+    importers: dict[Path, set[Path]] = {path: set() for path in imports}
+    for path, targets in imports.items():
+        for target in targets:
+            importers.setdefault(target, set()).add(path)
     return {path: importers.get(path.resolve(), set()) for path in files}
 
 

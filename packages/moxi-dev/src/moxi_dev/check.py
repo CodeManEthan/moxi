@@ -100,13 +100,15 @@ package name stops it there, before any step runs. Then, in order:
    other packages' browser test files that draw a member's declared words the change
    changes, whatever the packages depend on (`moxi_dev.page_readers`): a change to a
    member's `module.py`, or to a file it takes a value from, is read against the fork
-   commit as the declarations it changes (`DAEMONS` `title`); a package draws one when
-   a shipped source of its reads the core's declarations and names the declaration
-   and its key, and there its browser test files that name the member, or hold a text
-   the change took out or put in, are picked. A changed page, component or form is
-   read as the `moxi-<member>-` tags and events its changed web files, and the files of
-   its page that import them, define, and its route `/m/<member>/` for a changed page
-   server: every other package's browser test file that names one is picked. Such a
+   commit as the declarations it changes (`DAEMONS` `title`), text with a space in it
+   alone counting as words; a package draws one when a shipped source of its reads the
+   core's declarations and names the declaration and its key, and there its browser
+   test files that hold a text the change took out or put in (or, for words it can't
+   read, that name the member) are picked. A changed page, component or form is read
+   as the `moxi-<member>-` tags and events a changed page source (`web/src`) defines,
+   or, for one that defines none, the page files that import it, and as the routes
+   under `/m/<member>` the changed lines of its page server name (its whole route when
+   they name none): every other package's browser test file that names one is picked. Such a
    package's files run with their browser tests, as its suite would. After the suites,
    a browser test file that reads the change and that the tip of the base (`main`,
    `--base`, or `--target`) holds while this tree lacks it, or holds an older form of
