@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A verb run by a user with no name to give is refused as a bad argument on Windows too,
+  where `getpass.getuser` fails to import `pwd` when no variable names the user; it was
+  a traceback, or a 500 from the page.
 - The sweep of leftover folders gets a timer of its own, `sweep`, every hour, which runs
   the new command `moxi-rounds-sweep`, so the sweep also runs where turns is not
   installed. It does nothing while `sweep.armed` or `sweep.at_start` is false, or within
