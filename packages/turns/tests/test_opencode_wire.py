@@ -13,7 +13,7 @@ from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import opencode, opencode_host, opencode_server
 from moxi_turns.opencode_wire import (Wire1, Wire2, context_of, idle_from_status,
                                       mint_message_id, wire_for)
-from test_opencode_host import World, host  # noqa: F401 - the fixture
+from test_opencode_host import World, host  # noqa: F401 -- the fixture
 
 
 def test_wire1_is_opencode_1s_serve_and_attach():

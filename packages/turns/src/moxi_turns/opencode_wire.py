@@ -14,6 +14,7 @@ major version `opencode --version` gave.
 from __future__ import annotations
 
 import random
+import re
 import string
 import time
 
@@ -167,6 +168,8 @@ class Wire2(Wire1):
     silence = 45.0
     health = HEALTH_2
     sessions = "/api/session"
+    #: The route of the server's own description, read once each start.
+    description = "/openapi.json"
 
     @staticmethod
     def serve_argv(binary: str) -> list:
@@ -188,6 +191,109 @@ class Wire2(Wire1):
         return "creating the session", "POST", "/api/session", {}
 
 
+#: What a start, a session, a delivery and a turn need of an OpenCode 2 server, each
+#: `(name, method, path)`; `/openapi.json` must list every one, or the host refuses it.
+NEEDED_ROUTES = (
+    ("create", "POST", "/api/session"),
+    ("load", "GET", "/api/session/{sessionID}"),
+    ("prompt", "POST", "/api/session/{sessionID}/prompt"),
+    ("inbox", "GET", "/api/session/{sessionID}/inbox"),
+    ("inbox item", "DELETE", "/api/session/{sessionID}/inbox/{itemID}"),
+    ("active", "GET", "/api/session/active"),
+    ("messages", "GET", "/api/session/{sessionID}/message"),
+)
+#: The events of a delivery, a step and an execution.
+NEEDED_EVENTS = (
+    "session.execution.failed",
+    "session.execution.interrupted",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.inbox.delivered",
+    "session.step.ended",
+    "session.step.started",
+)
+#: The prompt body's fields the host sends.
+NEEDED_FIELDS = ("id", "text", "delivery")
+#: The features one missing route turns off, each `(feature, method, path)`.
+FEATURE_ROUTES = (
+    ("compact", "POST", "/api/session/{sessionID}/compact"),
+    ("fork", "POST", "/api/session/{sessionID}/fork"),
+    ("forms", "DELETE", "/api/session/{sessionID}/form/{formID}"),
+    ("permissions", "POST", "/api/session/{sessionID}/permission/{requestID}/reply"),
+    ("shells", "GET", "/api/shell"),
+)
+
+
+def blank_params(path: str) -> str:
+    """A route's path with the names of its parameters blanked: `/a/{x}` is `/a/{}`."""
+    return re.sub(r"\{[^}]*\}", "{}", path)
+
+
+def _resolve(doc: dict, node, depth: int = 0):
+    """`node` with a `$ref` into `doc` followed, a few deep."""
+    while isinstance(node, dict) and isinstance(node.get("$ref"), str) and depth < 16:
+        target = doc
+        for part in node["$ref"].lstrip("#/").split("/"):
+            target = target.get(part) if isinstance(target, dict) else None
+        node, depth = target, depth + 1
+    return node
+
+
+def _constants(doc: dict, node, seen: set, depth: int = 0) -> set:
+    """Every string a `const` or an `enum` under `node` names, `$ref`s followed."""
+    found: set = set()
+    if depth > 64:
+        return found
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            if ref in seen:
+                return found
+            seen.add(ref)
+            return _constants(doc, _resolve(doc, node), seen, depth + 1)
+        if isinstance(node.get("const"), str):
+            found.add(node["const"])
+        if isinstance(node.get("enum"), list):
+            found.update(v for v in node["enum"] if isinstance(v, str))
+        for value in node.values():
+            found |= _constants(doc, value, seen, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            found |= _constants(doc, value, seen, depth + 1)
+    return found
+
+
+def check_openapi(doc) -> tuple[list[str], list[str]]:
+    """What an OpenCode 2 server's `/openapi.json` lacks: `(missing, off)`. `missing`
+    names each piece a start, a session, a delivery or a turn needs, as the refusal says
+    it; `off` names each feature whose route is missing. Paths compare with their
+    parameters' names blanked. A document that isn't an object misses everything."""
+    doc = doc if isinstance(doc, dict) else {}
+    paths = doc.get("paths") if isinstance(doc.get("paths"), dict) else {}
+    have = {(method.upper(), blank_params(path))
+            for path, ops in paths.items() if isinstance(ops, dict)
+            for method in ops}
+    missing = [f"{method} {path}" for _, method, path in NEEDED_ROUTES
+               if (method, blank_params(path)) not in have]
+    named = _constants(doc, doc.get("components") or {}, set())
+    missing += [f"the event {name}" for name in NEEDED_EVENTS if name not in named]
+    prompt = next((ops for path, ops in paths.items()
+                   if blank_params(path) == "/api/session/{}/prompt"
+                   and isinstance(ops, dict)), {})
+    body = (((prompt.get("post") or {}).get("requestBody") or {}).get("content") or {})
+    schema = _resolve(doc, ((body.get("application/json") or {}).get("schema")))
+    fields = (schema or {}).get("properties") if isinstance(schema, dict) else None
+    fields = fields if isinstance(fields, dict) else {}
+    if prompt:
+        # With no prompt route, the route is what is missing, not its fields.
+        missing += [f"the prompt's {name}" for name in NEEDED_FIELDS if name not in fields]
+    if "delivery" in fields and "queue" not in _constants(doc, fields["delivery"], set()):
+        missing.append("the prompt's delivery queue")
+    off = [feature for feature, method, path in FEATURE_ROUTES
+           if (method, blank_params(path)) not in have]
+    return missing, off
+
+
 #: The wires by the major version each speaks.
 WIRES = {1: Wire1, 2: Wire2}
 
@@ -201,9 +307,14 @@ def wire_for(major: int | None) -> Wire1 | None:
 __all__ = [
     "HEALTH_1",
     "HEALTH_2",
+    "NEEDED_EVENTS",
+    "NEEDED_FIELDS",
+    "NEEDED_ROUTES",
     "WIRES",
     "Wire1",
     "Wire2",
+    "blank_params",
+    "check_openapi",
     "context_of",
     "idle_from_status",
     "mint_message_id",
