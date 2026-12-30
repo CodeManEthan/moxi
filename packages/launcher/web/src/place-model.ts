@@ -277,6 +277,9 @@ export const OLDER_AGENTS = "Older ones are in All agents";
 
 /** The words of a row that can't be picked, and of one whose preset has an error. */
 export const FOLDER_MISSING = "folder missing";
+
+/** What the row of an agent's own folder says beside a name a preset starts. */
+export const OWN_FOLDER = "own folder";
 export const NEEDS_FIX = "needs a fix";
 
 /** What a group's `more` row says: `10 more agents`, `6 more projects`. */
@@ -394,7 +397,7 @@ function agentRows(agent: Agent, facts: OneFacts, own: Listed | null, times: Tim
   const heldSeat = holder === null ? agent.seats.find((seat) => facts.outside.has(seat)) ?? null : null;
   const openAt = heldSeat === null ? null : facts.outside.get(heldSeat) ?? null;
   const running = agent.running > 0 || holder !== null || heldSeat !== null;
-  const detail = own !== null ? "own folder" : placeWords(agent);
+  const detail = own !== null ? OWN_FOLDER : placeWords(agent);
   const time = running ? "" : placeTime(agent.last_started ?? "", times, now);
   const base = {
     group: "agent" as const, who: agent.name, dim: "", name: agent.name, detail, time, running, holder, open: agent.open,
@@ -434,7 +437,8 @@ function placeRow(row: MenuRow, group: Group): OneRow {
 
 /** Every row of the one menu, before a search, each group's in its order: Agents in
  * `ordered`'s order, each agent folder reached through the agent whose `project_key` it is
- * and one no agent holds after them; then Projects, Topics and Inbox as the tabs had them;
+ * (a row of its own under the name, after its presets' rows, where a preset starts the
+ * name) and one no agent holds after them; then Projects, Topics and Inbox as the tabs had them;
  * then Neither: Scratch and the folders launched in that are no project's. */
 export function oneRows(facts: OneFacts, pick: Pick, times: Times, now: TimeAt): OneRow[] {
   const rows = menuRows(facts, pick, times, now);
@@ -444,7 +448,12 @@ export function oneRows(facts: OneFacts, pick: Pick, times: Times, now: TimeAt):
   for (const agent of ordered(facts.agents?.agents ?? [])) {
     const own = agent.project_key === null ? null : folders.get(agent.project_key) ?? null;
     if (own !== null) held.add(own.key);
-    out.push(...agentRows(agent, facts, own, times, now));
+    const mine = agentRows(agent, facts, own, times, now);
+    out.push(...mine);
+    // A name a preset starts picks the preset, so its own folder is a row of its own too.
+    const folder = own === null || mine.some((row) => row.agent?.kind === "own") ? undefined
+      : rows.find((row) => row.id === `key:${own.key}`);
+    if (folder !== undefined) out.push({ ...placeRow(folder, "agent"), who: agent.name, which: OWN_FOLDER });
   }
   for (const row of rows) {
     if (row.tab === "agent" && !held.has(row.pick.kind === "project" ? row.pick.key : "")) {

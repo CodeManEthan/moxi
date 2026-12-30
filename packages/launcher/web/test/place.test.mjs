@@ -317,3 +317,17 @@ test("a failed read of the places says so in each group it costs, and the rest s
   const inbox = Object.fromEntries(groups(one({ unread: notes })).map((view) => [view.group, view.unread]));
   assert.deepEqual([inbox.project, inbox.topic, inbox.inbox], ["", "", notes]);
 });
+
+test("an agent folder whose name a preset starts is a row of its own under that name, so it is still picked", () => {
+  const owner = agent("desk-agent", { project_key: "desk-agent", works: "own", seat: "desk-agent", seats: ["desk-agent"],
+                                      sources: ["seat", "agent"] });
+  const view = groups(one({ agents: answer([owner]) }), "", new Set(GROUPS))[0];
+  assert.deepEqual(ids(view.rows), ["agent:desk-agent", "key:desk-agent", "key:career-strategist"]);
+  assert.deepEqual(view.rows[0].agent, { kind: "seat", seat: "desk-agent", name: "desk-agent" });
+  assert.deepEqual([view.rows[1].who, view.rows[1].which, view.rows[1].pick], ["desk-agent", "own folder", { kind: "project", key: "desk-agent" }]);
+  // One name: the cut never parts the two rows.
+  const cut = groups(one({ agents: answer([owner, agent("a"), agent("b"), agent("c")]) }))[0];
+  const at = ids(cut.rows).indexOf("agent:desk-agent");
+  assert.deepEqual(ids(cut.rows).slice(at, at + 2), ["agent:desk-agent", "key:desk-agent"]);
+  assert.equal(cut.more, 1);
+});
