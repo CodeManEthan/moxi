@@ -73,8 +73,9 @@ Interface 23 is interface 19 plus the labels of runs and their groups, marked be
 and `GroupRun`. A caller that labels a run or reads a group's usage loads usage with
 `interface=23`.
 Interface 24 is interface 23 plus the guess and the result saved for each opening of a
-group, marked below: `save_guess`, `save_result`, `group_records`, `repo_records`,
-`GroupRecord`, `GroupGuess`, `GroupResult` and `UsualRange`. A caller that saves or
+group and the usual ranges of a repo, marked below: `save_guess`, `save_result`,
+`group_records`, `repo_records`, `usual_ranges`, `guess_group`, `GroupRecord`,
+`GroupGuess`, `GroupResult`, `UsualRange` and `UsualRanges`. A caller that saves or
 reads them loads usage with `interface=24`.
 
 Model facts (`moxi_usage.models`):
@@ -220,6 +221,14 @@ Guesses and results (under interface 24; `moxi_usage.usual`):
   left no run record, whether it is complete and the accounts its counted runs ran on.
   Saved once: a result on record is returned as it is. An open opening raises
   ValueError.
+* `usual_ranges(repo, *, part)`: the repo's usual ranges as they stand, the whole and
+  `part`'s, as `UsualRanges`: each the 10th to the 90th percentile of the newest 40
+  openings of the repo that closed as finished with a complete saved result, and
+  unknown (no rough guess) while fewer than 20 are; with how many landed openings were
+  looked at, how many of them were left out, how many used had a cloud check and the
+  accounts they ran on.
+* `guess_group(group, repo, *, opened_at, part, now=None)`: open the group at
+  `opened_at` and save the repo's ranges as they stand as its guess.
 * `group_records(group)` and `repo_records(repo)`: each opening with its repo, guess
   and result (`GroupRecord`), oldest first. The guess and the result are kept in the
   internal size and never shown: their `as_dict` holds no figure of it.
@@ -532,10 +541,13 @@ _HOMES: dict[str, str] = {
         "GroupRecord",
         "GroupResult",
         "UsualRange",
+        "UsualRanges",
         "group_records",
+        "guess_group",
         "repo_records",
         "save_guess",
         "save_result",
+        "usual_ranges",
     ), "usual"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),

@@ -6,6 +6,7 @@ Every account, group, repo, part, model and figure here is made up; the model ta
 from __future__ import annotations
 
 import json
+import statistics
 
 import pytest
 
@@ -173,6 +174,90 @@ def test_a_record_outlives_its_runs_and_its_json_holds_no_size(clock):
     assert data["result"]["parts"] == ["builder"]
 
 
+# --- the ranges -----------------------------------------------------------------------
+
+def landed(count, *, repo=REPO, start=0, total=lambda n: float(n + 1), part=None,
+           is_complete=True, outcome="finished", cloud_checks=0, accounts=("work",)):
+    """`count` closed openings of `repo` with saved results, one an hour from `start`;
+    the n-th has `total(n)`, and its builder part half of it unless `part` says."""
+    conn = readings.open_store()
+    try:
+        with moxi.store.transaction(conn):
+            for n in range(start, start + count):
+                size = total(n)
+                parts = {"builder": size / 2 if part is None else part(n)}
+                conn.execute(
+                    "INSERT INTO usage_group_openings (label_group, opened_at, closed_at, "
+                    "outcome, repo, result_at, result_total, result_parts, result_counted, "
+                    "result_uncounted, result_cloud_checks, result_complete, "
+                    "result_accounts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2, 0, ?, ?, ?)",
+                    (f"{repo}/round:B{n}", T + n * 3600, T + n * 3600 + 60, outcome, repo,
+                     T + n * 3600 + 60, size, json.dumps(parts), cloud_checks,
+                     int(is_complete), json.dumps(list(accounts))))
+    finally:
+        conn.close()
+
+
+def cuts(values):
+    found = statistics.quantiles(values, n=10)
+    return pytest.approx(found[0]), pytest.approx(found[-1])
+
+
+def test_a_repo_with_under_20_complete_openings_has_no_range():
+    config(account_row("work", "codex"))
+    landed(19)
+    landed(3, start=19, is_complete=False)
+    found = usual.usual_ranges(REPO, part="builder")
+    assert not found.whole.is_known and not found.part_range.is_known
+    assert (found.whole.builds, found.whole.needed) == (19, 20)
+    assert (found.landed, found.incomplete) == (22, 3)
+    assert found.as_dict()["whole"] == {"builds": 19, "needed": 20, "is_known": False}
+
+
+def test_a_repos_ranges_run_from_the_10th_to_the_90th_percentile():
+    config(account_row("work", "codex"))
+    landed(20, cloud_checks=1, accounts=("work", "spare"))
+    landed(2, start=20, is_complete=False)
+    landed(5, start=22, part=lambda n: None, accounts=("work",))
+    found = usual.usual_ranges(REPO, part="builder")
+    totals = [float(n + 1) for n in range(20)] + [float(n + 1) for n in range(22, 27)]
+    builder = [total / 2 for total in totals[:20]] + [0.0] * 5
+    assert (found.whole.low, found.whole.high) == cuts(totals)
+    assert (found.part_range.low, found.part_range.high) == cuts(builder)
+    assert found.whole.builds == found.part_range.builds == 25
+    assert (found.landed, found.incomplete, found.cloud_checked) == (27, 2, 20)
+    assert found.accounts == ("spare", "work")
+    assert not [path for path, key in walk_keys(found.as_dict()) if forbidden(key)]
+
+
+def test_the_ranges_take_the_newest_40_and_count_the_landed_from_the_oldest_used():
+    config(account_row("work", "codex"))
+    landed(3, is_complete=False)
+    landed(10, start=3, total=lambda n: 1000.0)
+    landed(40, start=13)
+    landed(1, start=53, is_complete=False)
+    landed(1, start=54, outcome="dropped")
+    landed(30, repo="other", total=lambda n: 1000.0)
+    found = usual.usual_ranges(REPO, part="builder")
+    assert (found.whole.low, found.whole.high) == cuts([float(n + 1) for n in range(13, 53)])
+    assert (found.whole.builds, found.landed, found.incomplete) == (40, 41, 1)
+    assert usual.usual_ranges("nowhere", part="builder").whole.builds == 0
+
+
+def test_a_group_opened_with_its_guess_keeps_the_ranges_as_they_stood():
+    config(account_row("work", "codex"))
+    landed(20)
+    saved = usual.guess_group(GROUP, REPO, opened_at=T + 100 * 3600, part="builder",
+                              now=T + 100 * 3600)
+    assert saved.opening.is_open and saved.repo == REPO
+    ranges = usual.usual_ranges(REPO, part="builder")
+    assert saved.guess == ranges.as_guess(T + 100 * 3600)
+    assert saved.guess.whole.is_known and saved.guess.landed == 20
+    landed(20, start=20, total=lambda n: 500.0)
+    again = usual.guess_group(GROUP, REPO, opened_at=T + 100 * 3600, part="builder")
+    assert again == saved
+
+
 # --- the interface --------------------------------------------------------------------
 
 def test_interface_24_exports_the_guesses_and_results():
@@ -185,3 +270,6 @@ def test_interface_24_exports_the_guesses_and_results():
     assert found.api.repo_records is usual.repo_records
     assert {"GroupGuess", "GroupRecord", "GroupResult", "UsualRange"} <= set(api.__all__)
     assert found.api.GroupRecord is usual.GroupRecord
+    assert found.api.usual_ranges is usual.usual_ranges
+    assert found.api.guess_group is usual.guess_group
+    assert "UsualRanges" in api.__all__
