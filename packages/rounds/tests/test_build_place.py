@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
+
+from moxi.store import connect_read_only
 
 from moxi_rounds import build_place, cloud_send, settings
 
@@ -484,7 +487,8 @@ def test_place_with_real_usage_reads_no_account_and_writes_nothing_to_the_round(
         finally:
             conn.close()
     else:
-        assert not real_usage.store.exists()
+        with closing(connect_read_only(real_usage.store)) as conn:
+            assert conn.execute("SELECT 1 FROM readings LIMIT 1").fetchone() is None
     before = _log_bytes(round_dir)
     assert main(["place", ROUND, "B1"]) == 0
     said = capsys.readouterr().out.splitlines()
