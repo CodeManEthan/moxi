@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `is_tracked_lead(env)` in `tracked_leads.py` says whether a session's agent is the
+  lead of a project in `tracked_projects`, by its comms name alone with any `@scope`
+  left off on both sides; no without comms, a name, projects or a lead.
 - rounds' link with projects is at interface 3. A project's add asks "Keep track of
   this project's work with rounds?", yes suggested: yes puts its key in
   `tracked_projects`, no takes it out, and an add with nobody to ask turns nothing on
