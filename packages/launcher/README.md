@@ -3904,7 +3904,12 @@ verdict that comes to count with no job ending (a finding marked fixed by hand) 
 the stage's next job end. Either job runs in the stage's worktree, with the round step
 `{round, stage, step: "check"}`, `--one-per folder`, `--notify` the round's lead with
 `--notify-on failed`, in a chain of its own; after an urgent job's end it is urgent too
-and runs with `--first`. The ended job's chain ends and is told as it would be without it.
+and runs with `--first`. The check job, which runs with `--if-due`, is a check Moxi started
+by itself: where its place would be this machine it takes none while another whole check,
+of any build, holds a place of rounds' check lock, and says so in its waiting line; it
+keeps its ticket and its turn, and checks you or an agent ask for start as they would
+without it (see rounds' README, The machine's check lock). The ended job's chain ends and
+is told as it would be without it.
 The ended job gets one event: `check-queued`, naming the job added (with `early` true for
 the early job), or `check-not-queued` with its reason, which `queue show` lists; a job
 added also leaves a `check-key` event that keeps the tip's key while the ended job is

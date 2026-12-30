@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The check job the tick queues after a build waits on this machine while another whole
+  check holds a place of rounds' check lock, so two checks the queue started never run
+  side by side here; checks you queue or run yourself start as before.
 - The tick no longer drops the check that follows a build while another whole check of
   that stage runs or waits: in the machine's check line, on a lane, in a cloud session,
   driving the build, or as a job of the queue that carries the check step or runs

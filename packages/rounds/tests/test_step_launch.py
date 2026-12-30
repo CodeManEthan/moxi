@@ -721,6 +721,23 @@ def test_check_due_reads_driven_while_another_check_holds_the_builds_lock(checke
     assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
 
 
+@pytest.mark.parametrize("if_due", [True, False], ids=["if-due", "asked"])
+def test_only_a_check_run_with_if_due_takes_its_place_as_one_moxi_started(
+        checked_build, monkeypatch, if_due):
+    seen: list[dict] = []
+    real = check_line.slot
+
+    def slot(path, fields, **figures):
+        seen.append(dict(fields))
+        return real(path, fields, **figures)
+
+    monkeypatch.setattr(check_line, "slot", slot)
+    checking.check(ROUND, "B1", by="coder", if_due=if_due)
+
+    assert [one.get(check_line.SELF_STARTED) for one in seen] == [
+        True if if_due else None]
+
+
 def test_check_due_gives_the_first_reason_that_applies(checked_build, tmp_path):
     path, worktree, tip = checked_build
     step_workers.mark(ROUND, "check", stage="B1", worker="checker-1", by="planner")
