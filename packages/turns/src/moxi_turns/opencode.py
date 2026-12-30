@@ -591,6 +591,8 @@ class OpenCodeHarness(Harness):
         #: The kind of store the session is kept in, named for a reader of its cache:
         #: "opencode-2" on OpenCode 2, None on 1.
         self.cache_store: str | None = None
+        #: The features the server's description lacks a route for, turned off.
+        self.off: frozenset = frozenset()
         #: OpenCode's database path, as the last server start's read found it; None
         #: when that read failed.
         self.cache_source: str | None = None
@@ -765,10 +767,41 @@ class OpenCodeHarness(Harness):
             raise OpenCodeOffline(f"the OpenCode {self.version} server never said where "
                                   f"it listens (exit {server.returncode}){said}")
         self.http = Http(url, self.password)
+        if self.wire.major == 2:
+            self._check_server()
         if self.wire.major == 1:
             # OpenCode 2's `db path` is gone and its `debug config` starts a background
             # service that stays: on 2.x the host asks neither.
             self._read_report(binary)
+
+    def _check_server(self) -> None:
+        """Read an OpenCode 2 server's `/openapi.json` once: refuse it when it lacks what
+        a start, a session, a delivery or a turn needs, or can't be read, and turn off
+        each feature whose route is missing, logged."""
+        from .opencode_wire import check_openapi
+
+        tried = " ".join([*_OPENCODE_INSTALL_2[:-1], f"@opencode/cli@{NEWEST_TRIED}"])
+        way_on = f"The newest version turns was tried on is {NEWEST_TRIED}: {tried}"
+        try:
+            status, doc = self.http.json("GET", self.wire.description)
+        except (Unreachable, NoAnswer) as exc:
+            raise OpenCodeRefused(f"OpenCode {self.version}'s /openapi.json could not be "
+                                  f"read ({exc}). {way_on}") from exc
+        if status != 200 or not isinstance(doc, dict):
+            raise OpenCodeRefused(f"OpenCode {self.version}'s /openapi.json could not be "
+                                  f"read (it answered {status}). {way_on}")
+        missing, off = check_openapi(doc)
+        if missing:
+            raise OpenCodeRefused(f"OpenCode {self.version} no longer has "
+                                  f"{', '.join(missing)}, which turns needs. {way_on}")
+        with self._lock:
+            self.off = frozenset(off)
+        if off:
+            log.warning("OpenCode %s has no route for %s: turned off", self.version,
+                        ", ".join(off))
+        if self.fork is not None and "fork" in self.off:
+            raise OpenCodeOffline(f"forking session {self.fork}: OpenCode {self.version} "
+                                  "has no fork route")
 
     def _pick_wire(self, binary: str) -> None:
         """Read the binary's version and pick the wire by its major. Raises
