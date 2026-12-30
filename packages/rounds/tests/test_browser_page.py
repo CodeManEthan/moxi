@@ -2237,31 +2237,32 @@ def test_the_page_opens_under_its_title_with_each_lists_number_for_the_picked_pr
 
 
 def test_the_title_stands_while_the_board_reads_and_the_counts_still_read_are_left_out(
-        ui_shells, ui_shell_options, ui_contexts):
-    own = own_shell(ui_shells, ui_shell_options)
-    page = ui_contexts(own).pages[0]
-    held = {"on": True}
-
-    def answer(route):
-        if not held["on"]:
-            route.continue_()
-            return
-        whole = route.fetch().json()
-        so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted", "closed", "notices")}
-        so_far["rounds"] = []
-        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False, "now": time.time(),
-                            "reading": {"done": 0, "of": 1}, "so_far": so_far})
-
-    page.route(BOARD_ROUTE, answer)
-    page.goto("/m/rounds/")
-    panel = page.locator("#moxi-panel > moxi-rounds-page")
-    expect(panel.locator('[data-line="reading"]')).to_be_visible()
+        shell, ui_page, hold_first_rows):
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 2 of 3 rounds")
     expect_title(panel)
     # The asks are read; where each build stands and the open rounds are not yet.
-    expect(summary_of(panel)).to_have_text(re.compile(r"^\d+ waiting on you$"))
-    held["on"] = False
+    expect(summary_of(panel)).to_have_text("4 waiting on you")
+    hold_first_rows()
     expect(summary_of(panel)).to_have_text(re.compile(r"^\d+ open · \d+ waiting on you · \d+ stuck · \d+ running$"))
     expect_title(panel)
+
+
+def test_the_title_stands_above_the_slow_line_while_the_first_feed_waits(shell, ui_page):
+    told = {"mark": "0f0f0f0f.0", "read_at": None}
+    ui_page.add_init_script(
+        f"window.heldTopics = {json.dumps({'rounds.rounds': json.dumps(told)})}")
+    ui_page.add_init_script(HELD_TOPICS)
+    waiting = []
+    ui_page.route(BOARD_ROUTE, waiting.append)
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.get_by_text("Reading…", exact=True)).to_be_visible()
+    assert len(waiting) == 1
+    expect_title(panel)
+    expect(summary_of(panel)).to_have_count(0)
+    waiting[0].continue_()
 
 
 def test_a_board_that_cant_be_read_is_the_kits_failure_notice_under_the_title(ui_shells, ui_shell_options,
@@ -2277,6 +2278,24 @@ def test_a_board_that_cant_be_read_is_the_kits_failure_notice_under_the_title(ui
     expect(notice).to_have_attribute("cause", "rounds' page server answered 500")
     expect(notice.get_by_text("Moxi can't read rounds")).to_be_visible()
     expect(notice.locator("moxi-ui-icon[name=problem]")).to_have_count(1)
+    expect_title(panel)
+    expect(summary_of(panel)).to_have_count(0)
+
+
+def test_an_error_board_shows_the_title_failure_notice_and_read_time(shell, ui_page):
+    read_at = log.stamp()
+    ui_page.route(BOARD_ROUTE, lambda route: route.fulfill(json={
+        "state": "error", "detail": "The round index could not be read.",
+        "today": read_at[:10], "read_at": read_at, "now": time.time(),
+        "columns": [], "waiting": {}, "rounds": [],
+    }))
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    notice = panel.locator('moxi-ui-notice[data-line="cant-read"]')
+    expect(notice).to_have_attribute("kind", "failure")
+    expect(notice.get_by_text("Moxi can't read rounds", exact=True)).to_be_visible()
+    expect(notice.get_by_text("The round index could not be read.", exact=True)).to_be_visible()
+    expect(panel.locator(".foot").get_by_text(re.compile(r"^Read \S"))).to_be_visible()
     expect_title(panel)
     expect(summary_of(panel)).to_have_count(0)
 

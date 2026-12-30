@@ -1,8 +1,8 @@
-// Right now, drawn: the three lists at the top of the Rounds page, under its header. Each
-// card waiting on the operator has the amber diamond before its words, and `Go through in
-// order` beside that list's heading is the page's primary button (what waits on the
-// operator, what is stuck, what is running), then the sentence on the builds waiting
-// their turn. The page hands in what a click does; the words come from now-model.ts.
+// Right now, drawn: the three lists at the top of the Rounds page, under its header
+// (what waits on the operator, what is stuck, what is running), then the sentence on the
+// builds waiting their turn. Each card waiting on the operator has an amber diamond
+// before its words. `Go through in order` beside that list's heading is the page's
+// primary button. The page hands in what a click does; the words come from now-model.ts.
 
 import { css, html, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
