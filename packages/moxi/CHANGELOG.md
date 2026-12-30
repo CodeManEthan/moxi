@@ -43,7 +43,7 @@
   macOS and Windows that there is no such log. `moxi.proc.suggested_cap()` gives the
   memory limit to suggest for one agent session on this machine (a sixth of its memory,
   at least 4096 MiB, in steps of 512 MiB, and half of that for swap), or says that none
-  can be made here. Nothing calls either yet but `moxi-dev`, and no setting changes.
+  can be made here. No setting changes.
 - Doctor explains memory cap, memory gate and registered Python environment problems
   in plain language, with commands shown separately where they can run on their own.
   New records of failed service or socket restarts carry their own explanation.
@@ -63,8 +63,9 @@
   for that question.
 - `moxi install` no longer asks about a module's switches, its timers, its skills or its
   optional extras, and it comes out the same whoever runs it, you or an agent. A new
-  install takes what Enter gave at each question: turns' removal guard goes on, every
-  other switch and every new timer stays off, and no extra is added. Skills are placed
+  install takes what Enter gave at each question: a switch its package marks to start on,
+  such as turns' removal guard, goes on, every other switch and every new timer stays off,
+  and no extra is added. Skills are placed
   only with `--skills`, extras with `--with` or `--all`. What you set or answered before
   stays, and an update changes no choice: a switch nobody ever answered keeps the value it
   has. A timer whose command or schedule changed still goes off, and the install says so.

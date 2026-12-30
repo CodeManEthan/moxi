@@ -13,14 +13,15 @@
   and turns off a feature whose route is missing. Each delivery keeps one id, marked as
   turns', for its whole life and is queued behind the person's own prompt; the host reads
   OpenCode's inbox at a load, at each execution's end, after a lost server and when it
-  gives a delivery up, so mail reported lost never runs later and none runs twice. With
-  no window a refused permission carries a message, so the model goes on; a window
+  gives a delivery up, so a delivery it reported lost never runs later and it runs none
+  twice. After a turn that was cut off or lost, comms may still send the message again, as
+  a new delivery. With no window a refused permission carries a message, so the model goes on; a window
   follows `/new` and a fork made in it. Clear and compact are not offered on 2.x yet.
   A server that exits before it listens is reported with its last lines, the password
   masked. The doctor's binary row reads `ok` for 1.x and 2.x.
-- The OpenCode server never outlives its host, on Linux, macOS or Windows, however the
-  host ends: the server and what it started end with it. Before, only Linux ended the
-  server when its host was killed. A server that can't be tied to its host is not started.
+- The OpenCode server no longer stays behind when its host ends, on Linux, macOS or
+  Windows, however the host ends: the server and what it started are ended right after it.
+  Before, only Linux ended the server when its host was killed. A server that can't be tied to its host is not started.
 - A first OpenCode launch waits while OpenCode installs its plugins' packages, up to 15
   minutes, and says so in its terminal after 5 s. Before, the launch gave up after 10 s
   and the next one began the install again.

@@ -650,8 +650,8 @@ the detail.
   PATH and then in OpenCode's installer directory; put the wanted version first on PATH
   to pin it. A roster row that names `binary` is refused. On OpenCode 2 the host follows
   /new and a fork made in the window, and offers no clear or compact yet.
-  Not settled yet: with the `cache` extra, after the very first start of OpenCode 1 on a
-  slow machine, mail may be refused until the session is restarted.
+  Not settled yet: where moxi-cache is installed, after the very first start of OpenCode 1
+  on a slow machine, mail may be refused until the session is restarted.
 
 ```toml
 [opencode.agents."coder"]
