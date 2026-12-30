@@ -16,12 +16,15 @@ from moxi import files
 from test_queue_read import Launcher, stand_in
 from test_queue_read import job as queue_job
 from test_self_start import GOES_IN as SELF_GOES_IN
+from test_self_start import LEAD as SELF_LEAD
 from test_self_start import ON as SELF_START
+from test_self_start import PTR as SELF_PTR
 from test_self_start import ROUND as SELF_ROUND
 from test_self_start import FakeComms, finished, planned, repo  # noqa: F401
 
-from moxi_rounds import (builds, checking, claiming, driving, hand_in, log, opening,
-                         next_step, places, step_launch, step_workers, verdicts)
+from moxi_rounds import (builds, checking, claiming, driving, hand_in, log, marking,
+                         opening, next_step, places, starting, step_launch, step_workers,
+                         verdicts)
 from moxi_rounds import state as states
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -446,6 +449,37 @@ def test_a_fold_first_verdict_queues_a_fix_then_a_re_check_reads_its_report(
     assert "report.md" in Path(recheck.brief).read_text(encoding="utf-8")
 
 
+LOAD = "no browser tests; at most 2 test workers"
+
+
+def test_the_drivers_fix_and_check_briefs_carry_the_machines_load_line(
+        built, comms, git_repo, monkeypatch, write_config):
+    write_config(ON + f'drive_load_line = "{LOAD}"\n')
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    check = decision(driving.drive(ROUND, comms=comms))
+    verdict(built)
+    fix = decision(driving.drive(ROUND, comms=comms), "fix")
+
+    for one in (check, fix):
+        text = Path(one.brief).read_text(encoding="utf-8")
+        section = text.split("## The machine's load line\n\n", 1)[1]
+        assert section.startswith(f"This is the load line of the machine your job runs "
+                                  f"on, and it holds over any other line above on which "
+                                  f"tests you run and with how many workers: {LOAD}\n")
+
+
+def test_with_no_load_line_set_the_drivers_briefs_carry_none(built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    check = decision(driving.drive(ROUND, comms=comms))
+    verdict(built)
+    fix = decision(driving.drive(ROUND, comms=comms), "fix")
+
+    for one in (check, fix):
+        assert "load line" not in Path(one.brief).read_text(encoding="utf-8")
+
+
 def test_past_the_fix_passes_the_lead_is_told_and_nothing_queued(built, comms,
                                                                 write_config, monkeypatch):
     write_config(ON + "drive_fix_passes = 0\n")
@@ -525,6 +559,30 @@ def test_with_drive_off_a_verb_drives_nothing(built, write_config, monkeypatch):
     assert driving.any_on(own.load(), "proj-a") is False
 
 
+def test_drive_kept_to_other_rounds_leaves_this_one_to_hand(built, write_config, comms,
+                                                            monkeypatch):
+    write_config(ON + 'drive_rounds = ["another-round", "proj-a/b-fix"]\n')
+    stand_in(monkeypatch, Launcher())
+
+    handed_in(built, verb=True)
+
+    assert not events(built, driving.DID) and not marks(built)
+    assert driving.drive(ROUND, comms=comms).decisions == ()
+    assert comms.told == {}
+
+
+@pytest.mark.parametrize("named", ["a-fix", ROUND])
+def test_drive_kept_to_named_rounds_drives_each_of_them(built, write_config, monkeypatch,
+                                                        named):
+    write_config(ON + f'drive_rounds = ["another-round", "{named}"]\n')
+    stand_in(monkeypatch, Launcher())
+
+    handed_in(built, verb=True)
+
+    [did] = events(built, driving.DID)
+    assert (did["row"], did["stage"], did["step"]) == (3, "B1", "verify-build")
+
+
 def test_with_only_start_when_ready_on_a_verb_commissions_nothing(planned, write_config):
     own_dir = planned()
     finished(own_dir)
@@ -535,6 +593,28 @@ def test_with_only_start_when_ready_on_a_verb_commissions_nothing(planned, write
 
     assert not [e for e in log.read(log.round_log(own_dir))
                 if e["type"] == "build.commissioned" and e["stage"] == "B2"]
+
+
+def test_a_dry_run_says_a_parked_stage_is_passed_over_with_its_hold(planned, write_config):
+    own_dir = planned()
+    finished(own_dir)
+
+    [ready] = driving.drive(SELF_ROUND, dry_run=True).decisions
+
+    assert (ready.stage, ready.row, ready.act) == ("B2", 1, driving.WOULD_QUEUE)
+
+    marking.set_hold(SELF_ROUND, "B2", held=True, record=SELF_PTR, by=SELF_LEAD)
+    before = log.round_log(own_dir).read_bytes()
+
+    [held] = driving.drive(SELF_ROUND, dry_run=True).decisions
+
+    assert (held.stage, held.step, held.row, held.act) == ("B2", "commission", 1,
+                                                           driving.DECLINED)
+    assert held.why == (f"B2 is parked: own mark, record {SELF_PTR}; the self-start "
+                        "passes it over")
+    assert log.round_log(own_dir).read_bytes() == before
+    [real] = starting.start_round(SELF_ROUND, by="timer", comms=FakeComms())
+    assert real.outcome == starting.PASSED_OVER
 
 
 def test_the_sweep_reads_the_rounds_only_when_it_is_due(built, comms, monkeypatch):

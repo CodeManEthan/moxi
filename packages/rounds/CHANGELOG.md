@@ -29,6 +29,24 @@
 - The lander cancels only CI started by a batch's own push. Target runs finish before
   the lander reruns them. Red notices link to the full text, and failed short retries
   appear in the queue and doctor.
+- A new round setting, `drive_load_line`, is the load line of the machine the driver's
+  queue jobs run on: each fix and check brief the driver writes carries it in a section
+  of its own, which holds over any other line on tests and workers. Empty as shipped,
+  which carries none.
+- A new round setting, `drive_rounds`, keeps the driver's `drive` switch to the rounds it
+  names, by slug or as `<project>/<slug>`, so it can be tried on one round; the
+  project's other rounds are driven as with `drive` off. Empty as shipped, which is
+  every round.
+- `drive --dry-run` reads row 1 as the self-start's pass reads it: a parked stage says
+  it is parked, with its hold, and is passed over, where the dry run said the self-start
+  would commission it.
+- `verdict` refuses a report named `round-note.md` or `retro.md` in the round's folder,
+  and names another name to give it: rounds writes those files itself, and a
+  retrospective kept as `retro.md` was written over by the round's numbers at its
+  close.
+- A merge of the target into a build's branch owes the render step only for the render
+  paths where the merged tree differs from the target's side as well, so a clean merge
+  of main no longer owes a whole picture set.
 - The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
   `first-red/<batch>.json` in the repo's queue folder names each failed job with its
   link, the tests its log names as failed and their error lines, and the batch's `rerun`
