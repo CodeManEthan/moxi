@@ -201,10 +201,12 @@ test("the pages' colours are tokens.json's, the default theme's light set's and 
   assert.ok(pairs.length >= 7);
   // Every colour in the sheet is a pair; none is written another way.
   assert.equal(CSS.match(/#[0-9a-f]{3,8}\b/g).length, pairs.length * 2);
-  for (const name of ["bg", "bg-raised", "border-strong", "text", "text-dim", "accent", "on-accent", "error"]) {
+  for (const name of ["bg", "bg-raised", "border-strong", "text", "text-dim", "accent", "on-accent"]) {
     const values = tokens[name].$extensions.moxi.sets;
     assert.ok(CSS.includes(`light-dark(${values["plain-day"]}, ${values["plain-night"]})`), name);
   }
+  // A problem is said in heavy words: no rule of the sheet takes the error colour.
+  assert.doesNotMatch(CSS, /\.problem/);
   assert.match(CSS, /:root \{ color-scheme: light dark; \}/);
   const [first] = Object.values(tokens.$themes);
   assert.deepEqual(first, { light: "plain-day", dark: "plain-night" });
