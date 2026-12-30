@@ -106,6 +106,12 @@ and its sleeps.
 - `moxi-dev check --only names packages/cloud`: clean. ruff on the changed files: clean.
 - `moxi-dev check --static`: exit 0. `moxi-dev check --only lint packages/cloud`: exit 0.
 - No timed test was added or changed, so no fivefold repeat is owed.
+- Found after the runs: test_setup.py leaves a detached `moxi cloud watch --run --starter
+  setup` running after the suite ends. There was one each from test_a_whole_session_then_a_second_run,
+  test_an_unattached_loadout_repo…, test_no_project_without_one_clear_clone and
+  test_the_mode_off_places_no_gl…, from the base run and from the tip run alike. Their
+  HOME is the test's tmp. I stopped all eight by pid. This is not in any fix's scope:
+  it is a note for a later fix.
 
 ## Decisions the design left open
 
