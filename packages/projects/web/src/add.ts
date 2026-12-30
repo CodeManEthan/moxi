@@ -25,8 +25,11 @@
 // When no answer comes back it can't know whether the add was made, so it says so, and
 // that the directory may exist after a create. After every add that was made or may have
 // been, it sends `CHANGED` on the document, so every projects component on the page reads
-// its route again. On a done add it also sends `ADDED_EVENT`; when `cancelable` is set, a
-// Cancel button sends `CANCEL_EVENT`.
+// its route again. On a done add it also sends `ADDED_EVENT`, and once everything the
+// press started has ended, `ENDED_EVENT`; when `cancelable` is set, a Cancel button sends
+// `CANCEL_EVENT`. With the GitHub box ticked, the repo is asked for after the add
+// (`github-model.ts`): meanwhile the form says so, its fields are off, `sending` stays
+// true, and Cancel reads Close and still sends `CANCEL_EVENT`.
 //
 // It reads `/api/kinds`, `/api/new-folder` and `/api/projects` when it connects, and the
 // kinds again when its tab is shown again.
@@ -59,7 +62,7 @@ import type { AtPath } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
 import {
   actedOf, addBody, kindOf, addSaid, brokenLines, createLine, createOf, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
-  emptyForm, failureLine, filledLine, folderHint, folderNameLine, folderNameRefused, keyOf, kindLabel, makesLine,
+  emptyForm, failureLine, MAY_HAVE_ACTED, filledLine, folderHint, folderNameLine, folderNameRefused, keyOf, kindLabel, makesLine,
   folderFilled, LEAD_SAYS, leadTyped, missingLine, NAME_RULE, NAME_SAYS, nameTyped, newNameLine, OTHER_NAME_SAYS,
   otherNameLine, otherNameTyped, parentLine, parseNewDir, rootOf, shownForm, startKind, withLead,
 } from "./views.ts";
@@ -68,8 +71,15 @@ import { homeForm } from "./words.ts";
 
 const TAG = "moxi-projects-add";
 
-/** Sent (bubbling, composed) once an add succeeds. */
+/** Sent (bubbling, composed) once an add succeeds: the hand-over alone, which closes
+ * nothing. Its `detail.project` is the project added. */
 export const ADDED_EVENT = "moxi-projects-added";
+/** Sent (bubbling, composed) once per add sent, when all the press started has ended:
+ * after a refusal or an answer that never came, right after `ADDED_EVENT` with the GitHub
+ * box unticked, else after GitHub's answer. Its `detail`: `hasNotices`, whether there are
+ * lines to read, `lines`, those lines, `key`, the project's key (null when none was
+ * added), and `github`, whether its GitHub repo was asked for. */
+export const ENDED_EVENT = "moxi-projects-add-ended";
 /** Sent (bubbling, composed) when the form's Cancel button is pressed. */
 export const CANCEL_EVENT = "moxi-projects-add-cancel";
 
@@ -134,6 +144,7 @@ const STYLES = [BASE, css`
   button.link { padding: 0; border: 0; background: none; color: var(--moxi-accent); font-size: var(--moxi-font-size-sm); }
   button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
   p.dim, p.problem { overflow-wrap: anywhere; }
+  .flds { display: contents; }
   .gh { display: grid; gap: 6px; min-width: 0; padding-left: 24px; }
   .gh p { margin: 0; }
   .more-line { display: block; font-size: var(--moxi-font-size-sm); }
@@ -297,19 +308,27 @@ export class ProjectsAdd extends LitElement {
   /** Reads where a new folder goes and the projects' keys; fills the parent box from the
    * setting while nothing is typed there. */
   async #readStart(mine: number): Promise<void> {
-    const [dirs, listed, account] = await Promise.all([
+    void this.#readAccount(mine);
+    const [dirs, listed] = await Promise.all([
       api("projects", "api/new-folder").catch(() => ({ status: 0, data: null })),
       api("projects", "api/projects").catch(() => ({ status: 0, data: null })),
-      api("projects", "api/github-account").catch(() => ({ status: 0, data: null })),
     ]);
     if (mine !== this.#connected) return;
-    this.#account = account.status === 200 ? parseGithubAccount(account.data) : null;
     const newDir = dirs.status === 200 ? parseNewDir(dirs.data) : null;
     this.#newDir = newDir ?? { parent: null, home: null, separator: "/" };
     this.#keys = (listed.status === 200 ? parseProjects(listed.data)?.projects ?? [] : []).map((one) => one.key);
     if (this.form.parent === "" && this.#newDir.parent !== null) {
       this.form = { ...this.form, parent: this.#tilde(this.#newDir.parent) };
     }
+    this.requestUpdate();
+  }
+
+  /** Reads the GitHub account on its own, since `gh` may take its 5 seconds: the box
+   * shows once it is in. */
+  async #readAccount(mine: number): Promise<void> {
+    const account = await api("projects", "api/github-account").catch(() => ({ status: 0, data: null }));
+    if (mine !== this.#connected) return;
+    this.#account = account.status === 200 ? parseGithubAccount(account.data) : null;
     this.requestUpdate();
   }
 
@@ -459,6 +478,7 @@ export class ProjectsAdd extends LitElement {
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
       ${feed.failure !== null ? html`<p class="problem" data-line="failed">${failureLine(feed.failure)}</p>` : nothing}
       ${broken.map((line) => html`<p class="broken" data-line="broken">${line}</p>`)}
+      <div class="flds" ?inert=${this.asking} aria-disabled=${this.asking ? "true" : "false"}>
       ${offered ? html`<div class="two" role="radiogroup" aria-label="Folder choice" data-part="create">
         <label class=${form.create ? "rad" : "rad on"}>
           <input type="radio" name="mode" value="existing" .checked=${live(!form.create)}
@@ -507,9 +527,10 @@ export class ProjectsAdd extends LitElement {
             .value=${live(form.notesRoot)} @input=${this.#field("notesRoot")}></label>` : nothing}
       </div>` : nothing}
       ${this.#preview.fields.map((question) => this.#questionField(question))}
+      </div>
       <div class="bar">
-        ${this.cancelable ? html`<button type="button" data-action="cancel" ?disabled=${this.sending}
-          @click=${this.#cancel}>Cancel</button>` : nothing}
+        ${this.cancelable ? html`<button type="button" data-action="cancel" ?disabled=${this.sending && !this.asking}
+          @click=${this.#cancel}>${this.asking ? "Close" : "Cancel"}</button>` : nothing}
         <button type="submit" class="go" ?disabled=${this.sending || !this.#ready()}>Add project</button>
       </div>
       ${this.said ? html`<div class="said ${this.said.tone}" data-line="said" data-tone=${this.said.tone}
@@ -839,24 +860,37 @@ export class ProjectsAdd extends LitElement {
         this.dispatchEvent(new CustomEvent(ADDED_EVENT, {
           bubbles: true,
           composed: true,
-          detail: {
-            project: acted.value.project,
-            hasNotices: acted.value.warnings.length > 0 || acted.value.asked.length > 0,
-          },
+          detail: { project: acted.value.project },
         }));
       }
       if (acted.outcome !== "refused") document.dispatchEvent(new Event(CHANGED));
-      if (acted.outcome === "done") await this.#makeRepo(acted.value.project, github, this.said);
+      const asked = acted.outcome === "done" && createBody(acted.value.project.key, github, this.#account) !== null;
+      let notices = acted.outcome !== "done" || acted.value.warnings.length > 0 || acted.value.asked.length > 0;
+      if (asked) notices = await this.#makeRepo(acted.value.project, github, this.said) || notices;
+      this.#ended(notices, acted.outcome === "done" ? acted.value.project.key : null, asked);
+    } catch {
+      this.said = { tone: "warn", lines: [MAY_HAVE_ACTED] };
+      document.dispatchEvent(new Event(CHANGED));
+      this.#ended(true, null, false);
     } finally {
       this.sending = false;
     }
   }
 
+  /** Sends `ENDED_EVENT` with the lines the form shows now. */
+  #ended(hasNotices: boolean, key: string | null, github: boolean): void {
+    const lines = [...(this.said?.lines ?? []), ...(this.said?.warnings ?? [])];
+    this.dispatchEvent(new CustomEvent(ENDED_EVENT, {
+      bubbles: true, composed: true, detail: { hasNotices, lines, key, github },
+    }));
+  }
+
   /** Asks for the GitHub repo of `project` after its add, when `pick` is ticked, and puts
-   * what came of it before the add's own lines (`addSaid`, whose first line it replaces). */
-  async #makeRepo(project: { key: string; root: string }, pick: GithubPick, said: AddSaid): Promise<void> {
+   * what came of it before the add's own lines (`addSaid`, whose first line it replaces).
+   * Gives back whether that left lines to read. */
+  async #makeRepo(project: { key: string; root: string }, pick: GithubPick, said: AddSaid): Promise<boolean> {
     const body = createBody(project.key, pick, this.#account);
-    if (body === null) return;
+    if (body === null) return false;
     this.asking = true;
     this.said = { tone: "ok", lines: [askingLine(project.key)] };
     let answer;
@@ -871,6 +905,7 @@ export class ProjectsAdd extends LitElement {
     });
     this.asking = false;
     this.said = { ...said, tone: ended.tone === "ok" ? said.tone : ended.tone, lines: [...ended.lines, ...said.lines.slice(1)] };
+    return ended.notices;
   }
 }
 

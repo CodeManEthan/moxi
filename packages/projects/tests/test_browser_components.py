@@ -20,6 +20,7 @@ shell's site contributes the kind `shelf`, whose mint is `refuse`.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+import projects_page_kit as kit
 from projects_page_kit import turns_asked
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -62,7 +64,8 @@ _LISTEN = """(name) => {
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    """A site holding a fake module that contributes the `refuse` kind `shelf`."""
+    """A site holding a fake module that contributes the `refuse` kind `shelf`, and a
+    `gh` signed in nowhere first on the shell's PATH, for the add form's account read."""
     site = tmp_path_factory.mktemp("site")
     (site / "fake_shelves").mkdir()
     (site / "fake_shelves" / "__init__.py").write_text("", encoding="utf-8")
@@ -73,7 +76,9 @@ def ui_shell_options(tmp_path_factory) -> dict:
                                    encoding="utf-8")
     (info / "entry_points.txt").write_text(
         "[moxi.projects]\nshelves = fake_shelves.projects_link\n", encoding="utf-8")
-    return {"site": [str(site)]}
+    return {"site": [str(site)],
+            "env": {"PATH": os.pathsep.join([str(kit.signed_out_gh(site / "gh-bin")),
+                                             os.environ.get("PATH", "")])}}
 
 
 def fake_site(base: Path, package: str, entry: str, source: str) -> Path:

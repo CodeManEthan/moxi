@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -126,7 +127,28 @@ def options(site: Path, *, with_fixture: bool, extra: tuple[str, ...] = ()) -> d
     (site / "sitecustomize.py").write_text(_HIDE.format(names=set(hidden)), encoding="utf-8")
     if with_fixture:
         install_fixture(site)
-    return {"site": [str(site)], "leave_out": gone}
+    return {"site": [str(site)], "leave_out": gone,
+            "env": {"PATH": os.pathsep.join([str(signed_out_gh(site / "gh-bin")),
+                                             os.environ.get("PATH", "")])}}
+
+
+#: A `gh` that is signed in nowhere, so a page server that asks for the account never
+#: reaches the machine's own `gh` or GitHub.
+_SIGNED_OUT = "import sys\nsys.stderr.write('To get started with GitHub CLI, please run:  gh auth login\\n')\nraise SystemExit(4)\n"
+
+
+def signed_out_gh(bin_dir: Path) -> Path:
+    """A folder holding a stand-in `gh` that says it is signed in nowhere; returns it."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    script = bin_dir / "gh_signed_out.py"
+    script.write_text(_SIGNED_OUT, encoding="utf-8")
+    if sys.platform == "win32":
+        (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        gh = bin_dir / "gh"
+        gh.write_text(f"#!{sys.executable}\n" + _SIGNED_OUT, encoding="utf-8")
+        gh.chmod(0o755)
+    return bin_dir
 
 
 def record_terminal(shell: Any) -> None:
