@@ -473,10 +473,14 @@ TYPES = _types(
     # `tip`, or `base` for the pages as they were before the build), the argv run, the
     # tip read before it ran, the exit code, the set's folder, how many pages its index
     # lists (`pages`), the pages it names as missing (`missing`) and the index's
-    # problems when it has any (`problems`).
+    # problems when it has any (`problems`); of a run of both halves, the merge base the
+    # base half was shot at (`merge_base`), what that half did (`base_half`, None where
+    # it was not run) and how many pictures read each word of the compare (`compare`,
+    # None with no compare). A reader that knows none of these three reads the run as
+    # a set at the tip.
     EventType("render.ran",
               ("stage", "shot_at", "argv", "tip", "exit_code", "folder", "pages",
-               "missing", "problems"),
+               "missing", "problems", "merge_base", "base_half", "compare"),
               required=("stage", "shot_at", "tip")),
     # A part of a build's pre-check ran and rounds recorded its result: the stage, the
     # build (its commission's line), the tip and its merge-base with the target, the

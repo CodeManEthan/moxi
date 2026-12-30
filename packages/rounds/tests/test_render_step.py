@@ -33,7 +33,7 @@ import json, pathlib, sys
 (shots, round_, stage, tip, since, pages, widths, dark, at, mode_file) = sys.argv[1:11]
 mode = pathlib.Path(mode_file).read_text(encoding="utf-8").strip()
 folder = pathlib.Path(shots)
-if mode == "fail":
+if mode == "fail" or (mode == "fail-base" and at == "base"):
     print("the shot run broke")
     sys.exit(3)
 if mode == "nothing":
@@ -51,7 +51,8 @@ if mode != "empty":
     for page in asked or ["rounds"]:
         stem = page.replace(":", "_").replace("/", "_")
         name = f"{stem}-390-shown.png"
-        (folder / name).write_bytes(b"\x89PNG\r\n\x1a\n" + page.encode())
+        (folder / name).write_bytes(b"\x89PNG\r\n\x1a\n" + page.encode()
+                                    + (tip.encode() if mode == "by-head" else b""))
         index["pages"].append({
             "page": page, "stem": stem, "module": page.split(":")[0], "route": "",
             "data": "fixture", "why": "changed",
@@ -366,11 +367,184 @@ def test_the_verb_refuses_with_no_command(opened, work, command, write_config):
     assert ran(opened) == []
 
 
-def test_the_verb_refuses_a_worktree_with_changes(opened, work):
-    (work.root / "loose.txt").write_text("not committed")
+def kept_worktree(path: Path) -> Path:
+    """The build's kept worktree, in its scratch folder."""
+    scratch = Path(checking.commission_of(folded(path), _build(path))["scratch"])
+    return scratch.expanduser() / render_step.WORKTREE
 
-    with pytest.raises(Refused, match="holds changes not committed"):
+
+def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, repo):
+    base, tip = repo.rev("main"), work.rev()
+    (work.root / "loose.txt").write_text("not committed")
+    (work.root / "page.html").write_text("<p>changed, not committed</p>")
+
+    rendered = shoot()
+
+    assert rendered.has_set and (rendered.tip, rendered.merge_base) == (tip, base)
+    tip_dir = render_step.set_dir("proj-a", "a-round", "B1", tip)
+    assert rendered.shots_dir == tip_dir
+    halves = [json.loads((one / render_step.HALF_FILE).read_text())
+              for one in (tip_dir, tip_dir / "base")]
+    assert halves == [{"at": "tip", "tip": tip, "merge_base": base},
+                      {"at": "base", "tip": tip, "merge_base": base}]
+    base_index = json.loads((tip_dir / "base" / "index.json").read_text())
+    assert (base_index["head"], base_index["at"], base_index["since"]) == (base, "base", base)
+    compared = json.loads((tip_dir / render_step.COMPARE_FILE).read_text())
+    assert (compared["tip"], compared["merge_base"]) == (tip, base)
+    assert compared["counts"] == {"same": 2, "differs": 0, "new": 0, "gone": 0}
+    assert compared["pictures"][0] == {
+        "page": "rounds", "data": "fixture", "width": 390, "band": "shown",
+        "theme": "light", "compare": "same", "files": ["rounds-390-shown.png"],
+        "base_files": ["base/rounds-390-shown.png"]}
+    assert rendered.compare == compared["counts"]
+    assert rendered.compare_copy == opened.parent / f"shots-B1-{tip[:12]}-compare.json"
+    assert json.loads(rendered.compare_copy.read_text())["counts"] == compared["counts"]
+    assert (opened.parent / f"shots-B1-{tip[:12]}-base.json").is_file()
+    event = ran(opened)[-1]
+    assert (event["shot_at"], event["merge_base"], event["compare"]) == (
+        "tip", base, compared["counts"])
+    assert (event["base_half"]["head"], event["base_half"]["exit_code"],
+            event["base_half"]["pages"]) == (base, 0, 1)
+    assert len(ran(opened)) == 1
+    # The build's own worktree is left as it was, and nothing of it is shot.
+    assert (work.root / "loose.txt").read_text() == "not committed"
+    assert work.git("rev-parse", "--abbrev-ref", "HEAD").strip() == "work"
+    kept = kept_worktree(opened)
+    assert kept.is_dir() and not (kept / "loose.txt").exists()
+    assert str(kept) in repo.git("worktree", "list")
+
+
+def test_a_command_whose_pictures_differ_reads_differs(opened, work, command):
+    command["now"] = "by-head"
+
+    rendered = shoot()
+
+    assert rendered.compare == {"same": 0, "differs": 2, "new": 0, "gone": 0}
+
+
+def test_the_kept_worktree_is_moved_to_the_next_tip_or_made_again(opened, work, repo):
+    shoot()
+    kept = kept_worktree(opened)
+    (kept / "left.txt").write_text("left by the last run")
+    work.commit("page.html", "<p>the page again</p>")
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.compare is not None
+    assert not (kept / "left.txt").exists()
+    shutil.rmtree(kept)
+    work.commit("page.html", "<p>and again</p>")
+
+    again = shoot()
+
+    assert again.has_set and again.compare is not None and kept.is_dir()
+    assert repo.git("worktree", "list").count(str(kept)) == 1
+
+
+def test_a_failed_base_half_leaves_the_tip_set_standing(opened, work, command):
+    command["now"] = "fail-base"
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.pages == 1
+    assert rendered.compare is None and rendered.compare_copy is None
+    assert rendered.base_half["exit_code"] == 3 and rendered.base_half["pages"] is None
+    assert not (rendered.shots_dir / render_step.COMPARE_FILE).exists()
+    event = ran(opened)[-1]
+    assert event["compare"] is None and event["base_half"]["exit_code"] == 3
+    assert "the shot run broke" in Path(
+        places.expand_home(event["base_half"]["output"])).read_text()
+
+
+def test_a_failed_tip_half_shoots_no_base(opened, work, command):
+    command["now"] = "fail"
+
+    rendered = shoot()
+
+    assert not rendered.has_set and rendered.base_half is None
+    assert ran(opened)[-1]["base_half"] is None
+
+
+def test_a_set_is_recorded_while_its_tip_is_on_the_branch_line(opened, work, monkeypatch):
+    tip = work.rev()
+    real = checking.run_held
+    calls = []
+
+    def run_held(*args, **kwargs):
+        if not calls:
+            work.commit("more.html", "<p>committed meanwhile</p>")
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.tip == tip
+    assert ran(opened)[-1]["tip"] == tip
+
+
+def test_a_rewritten_branch_records_nothing_and_says_so(opened, work, monkeypatch):
+    real = checking.run_held
+    calls = []
+
+    def run_held(*args, **kwargs):
+        if not calls:
+            work.git("commit", "--amend", "--quiet", "-m", "rewritten")
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+
+    with pytest.raises(Refused, match="was rewritten while the render command ran"):
         shoot()
+    assert ran(opened) == []
+
+
+def test_a_half_counts_only_with_the_runs_two_commits(tmp_path):
+    render_step.write_half(tmp_path, at="base", tip="a" * 40, merge_base="b" * 40)
+
+    assert render_step.half_problem(tmp_path, at="base", tip="a" * 40,
+                                    merge_base="b" * 40) is None
+    assert "not at base with cccccccccccc" in render_step.half_problem(
+        tmp_path, at="base", tip="c" * 40, merge_base="b" * 40)
+    assert "not at base with aaaaaaaaaaaa and dddddddddddd" in render_step.half_problem(
+        tmp_path, at="base", tip="a" * 40, merge_base="d" * 40)
+    assert render_step.half_problem(tmp_path / "none", at="base", tip="a" * 40,
+                                    merge_base="b" * 40) is not None
+
+
+def index_of(*shots: dict, page: str = "rounds") -> dict:
+    return {"pages": [{"page": page, "data": "fixture", "shots": list(shots)}]}
+
+
+def test_the_compare_reads_bytes_alone_and_names_new_and_gone(tmp_path):
+    tip_dir, base_dir = tmp_path / "set", tmp_path / "set" / "base"
+    base_dir.mkdir(parents=True)
+    for where, name, data in ((tip_dir, "a.png", b"one"), (base_dir, "a.png", b"one"),
+                              (tip_dir, "b.png", b"two"), (base_dir, "b.png", b"2"),
+                              (tip_dir, "c.png", b"new"), (base_dir, "d.png", b"old")):
+        (where / name).write_bytes(data)
+    shot = {"band": "shown", "theme": "light"}
+    tips = index_of({**shot, "width": 390, "files": ["a.png"]},
+                    {**shot, "width": 1280, "files": ["b.png"]},
+                    {**shot, "width": 1440, "same_as": "a.png"},
+                    {**shot, "width": 1920, "files": ["c.png"]})
+    bases = index_of({**shot, "width": 390, "files": ["a.png"]},
+                     {**shot, "width": 1280, "files": ["b.png"]},
+                     {**shot, "width": 1440, "files": ["a.png"]},
+                     {**shot, "width": 390, "theme": "dark", "files": ["d.png"]})
+
+    compared = render_step.compare(tip_dir, tips, base_dir, bases, name=ROUND,
+                                   stage="B1", tip="a" * 40, merge_base="b" * 40)
+
+    said = [(one["width"], one["theme"], one["compare"]) for one in compared["pictures"]]
+    assert said == [(390, "light", "same"), (1280, "light", "differs"),
+                    (1440, "light", "same"), (1920, "light", "new"),
+                    (390, "dark", "gone")]
+    assert compared["counts"] == {"same": 2, "differs": 1, "new": 1, "gone": 1}
+    assert compared["pictures"][-1]["base_files"] == ["base/d.png"]
+    assert "files" not in compared["pictures"][-1]
 
 
 def test_a_run_at_base_shoots_the_before_pages_at_the_merge_base(opened, work, repo):
@@ -387,9 +561,6 @@ def test_a_run_at_base_shoots_the_before_pages_at_the_merge_base(opened, work, r
     assert rendered.copy == opened.parent / f"shots-B1-{tip[:12]}-base.json"
     event = ran(opened)[-1]
     assert event["shot_at"] == "base" and render_step.is_base_set(event, "answers")
-    scratch = Path(checking.commission_of(folded(opened), _build(opened))["scratch"])
-    assert not (scratch.expanduser() / render_step.BASE_WORKTREE).exists()
-    assert "render-base" not in repo.git("worktree", "list")
 
 
 def test_a_run_at_base_is_refused_with_no_before_finding(opened, work):
@@ -430,7 +601,6 @@ def test_a_base_run_refused_for_a_busy_lock_leaves_the_base_set(opened, work, re
         shoot(at_base=True, wait=False)
 
     assert sorted(one.name for one in base_dir.iterdir()) == before
-    assert "render-base" not in repo.git("worktree", "list")
 
 
 # -- its place beside a running check ---------------------------------------------------
@@ -463,7 +633,9 @@ def test_a_run_that_declares_its_memory_starts_beside_a_check(
 
     assert shoot(at_base=at_base, wait=False).has_set
 
-    [(taken, record)] = held_runs
+    (taken, record), *others = held_runs
+    # Both halves run under the one place the run took; a run at the base alone is one.
+    assert [one for one, _record in others] == ([] if at_base else [taken])
     assert (taken.k, taken.decision.reason, taken.decision.need_mib) == (2, "beside", 7268)
     assert (record["step"], record["memory_mib"], record["workers"]) == ("render", 100, 1)
 
@@ -501,7 +673,8 @@ def test_a_run_that_declares_no_memory_waits_for_the_check_to_end(
     assert shoot(say=say).has_set
 
     assert "this check declares no memory_mib, so it runs only alone" in said[0]
-    [(taken, record)] = held_runs
+    (taken, record), (also, _record) = held_runs
+    assert also is taken
     assert (taken.k, taken.decision.reason) == (1, "alone")
     assert "memory_mib" not in record and "workers" not in record
 
@@ -524,7 +697,7 @@ def test_a_runs_need_by_package_is_never_the_checks_estimate(
 
     assert shoot(wait=False).has_set
 
-    [(taken, record)] = held_runs
+    (taken, record), _base = held_runs
     assert (taken.k, taken.decision.need_mib) == (2, figure + 30)
     assert taken.decision.own_need.by_declared is (own_peaks == 0)
     assert record["expect_mib"] == figure

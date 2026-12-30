@@ -760,11 +760,29 @@ def remove_build_dirs(name: str, commissioned: Mapping,
             used = removal.Kept(found.place, "D", why, found.users,
                                 kind=removal.SCRATCH)
             kinds = tuple(kind for kind in kinds if kind != removal.SCRATCH)
+    if removal.SCRATCH in kinds:
+        _drop_render_worktree(commissioned)
     done = removal.removes(name, commissioned, kinds, settings=settings, env=env,
                            deletes=deletes, **trash_log(name, commissioned, env=env))
     if used is None:
         return done, unread
     return removal.Removed(done.removed, (*done.kept, used)), unread
+
+
+def _drop_render_worktree(commissioned: Mapping) -> None:
+    """Remove the render step's kept worktree from the scratch folder of the build
+    `commissioned` before the folder goes, so its repo holds no registration of it
+    (`render_step.remove_worktree`). A repo that can't be found is left as it is."""
+    from . import render_step
+
+    scratch, repo = commissioned.get("scratch"), commissioned.get("repo")
+    if not scratch or not isinstance(repo, str):
+        return
+    try:
+        _key, root = folders.root(repo)
+    except RoundsError:
+        return
+    render_step.remove_worktree(Path(root), Path(places.expand_home(scratch)))
 
 
 def _unread_line(stage: str, found: ScratchUsers) -> str:

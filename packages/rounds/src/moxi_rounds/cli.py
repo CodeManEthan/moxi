@@ -3197,9 +3197,11 @@ def _declare_render(verbs) -> None:
             "worktree, to take a set of screenshots of the pages it changes for the "
             "render judge, then check the set's index.json and record the run. Refused, "
             "with nothing run, unless the build owes the render step at its tip, the "
-            "project sets render.command, and the worktree is on the build's branch with "
-            "nothing uncommitted. Its output goes to render-<n>.log in the build's "
-            "scratch folder. It keeps the build's two newest sets; the build's finish or "
+            "project sets render.command, and the build's worktree is on this machine. "
+            "It shoots the tip and then the merge base in a worktree of its own in the "
+            "build's scratch folder, leaving the build's worktree as it is, and "
+            "compares the two by the bytes of each picture. Each half's output goes to "
+            "a render-<n>.log of its own in the build's scratch folder. It keeps the build's two newest sets; the build's finish or "
             "drop removes them all, and the round's folder keeps each set's index copy. "
             "It holds a place of the machine's check lock, beside running checks where "
             "the project's render.memory_mib lets it, else alone. "
@@ -3264,6 +3266,16 @@ def _render(args, out) -> int:
         print(f"set: {ran.shots_dir}", file=out)
         print(f"index: {ran.shots_dir / render_step.INDEX_FILE}", file=out)
         print(f"copy: {ran.copy}", file=out)
+        if ran.compare is not None:
+            print("compare: " + ", ".join(f"{count} {word}" for word, count in
+                                          ran.compare.items()) + f" ({ran.compare_copy})",
+                  file=out)
+        elif ran.base_half is not None:
+            from . import places
+
+            print(f"base: no set at {str(ran.merge_base)[:12]} (exit "
+                  f"{ran.base_half.get('exit_code')}), so no compare: see "
+                  f"{places.expand_home(str(ran.base_half.get('output')))}", file=out)
         for one in ran.missing:
             print(f"missing: {one.get('page')} ({one.get('why')})", file=out)
     elif ran.problems:
