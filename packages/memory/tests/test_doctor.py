@@ -3,8 +3,9 @@
 import os
 
 import pytest
-from moxi import modules
+from moxi import modules, units
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
@@ -29,6 +30,11 @@ def by_name():
     rows = list(doctor.rows())
     assert all(isinstance(r, Row) and r.module == "memory" for r in rows)
     return {r.name: r for r in rows}
+
+
+def parts(row):
+    """A row's sentence, its words and its command, as a person reads them."""
+    return row.problem, row.fix_words, row.fix_command
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +65,14 @@ def test_a_fresh_home_gives_every_row_and_writes_nothing():
     assert rows["index"].state == "warn" and "no index yet" in rows["index"].detail
     assert rows["ingest"].state == "warn"
     # the same command search and status name for a missing index
-    assert rows["index"].fix == rows["ingest"].fix == "moxi install memory --setup-only"
+    from moxi_memory.setup import SETUP_LINE
+
+    assert pasted_line(list(doctor.SETUP_COMMAND)) == SETUP_LINE
+    assert parts(rows["index"]) == ("Memory is not set up yet, so there is nothing to search",
+                                    "Set memory up", "moxi install memory --setup-only")
+    assert parts(rows["ingest"]) == ("No session is read into memory yet, as there is no "
+                                     "index", "Set memory up",
+                                     "moxi install memory --setup-only")
     assert rows["sets"].state == "ok" and "credentials, broad" in rows["sets"].detail
     assert rows["sessions"].state == "ok" and "no session table yet" in rows["sessions"].detail
     assert rows["retention"].state == "ok"
@@ -151,7 +164,9 @@ def test_a_killed_rebuild_is_a_warn_on_the_index_row_until_a_rebuild_finishes():
         conn.close()
     row = by_name()["index"]
     assert row.state == "warn" and "did not finish" in row.detail
-    assert row.fix == "moxi memory reindex"
+    assert parts(row) == ("A rebuild of the index stopped before it finished, and none has "
+                          "finished since", "Build the index again from the session files",
+                          "moxi memory reindex")
     ingest.run("rebuild", launcher=links.Link(links.NONE), then=lambda args: None)
     row = by_name()["index"]
     assert row.state == "ok" and "did not finish" not in row.detail
@@ -192,7 +207,10 @@ def test_the_index_row_shows_the_redact_version_and_warns_while_it_is_below_secr
     row = by_name()["index"]
     assert row.state == "warn" and "redact version 1" in row.detail
     assert f"secrets' redact version {REDACT_VERSION} catches" in row.detail
-    assert row.fix == "moxi memory reindex"
+    assert parts(row) == ("Rows stored under an older redaction may hold secrets that the "
+                          "installed one hides",
+                          "Build the index again, which redacts every stored row anew",
+                          "moxi memory reindex")
     ingest.run("rebuild", launcher=links.Link(links.NONE), then=lambda args: None)
     row = by_name()["index"]
     assert row.state == "ok" and f"redact version {REDACT_VERSION}" in row.detail
@@ -228,7 +246,9 @@ def test_a_waiting_request_is_said_and_a_warn_only_when_no_child_started_it():
         assert by_name()["ingest"].state == "ok"   # behind a rebuild: nothing to do
     row = by_name()["ingest"]
     assert row.state == "warn" and "a relabel request waiting since" in row.detail
-    assert row.fix == "moxi memory ingest"
+    assert parts(row) == ("A request to read sessions has waited too long, as no ingest has "
+                          "taken it up", "Start an ingest, which takes up the waiting request",
+                          "moxi memory ingest")
 
 
 def test_a_harness_with_no_root_is_not_a_walk_missing():
@@ -258,10 +278,36 @@ def test_a_set_secrets_does_not_have_fails_the_sets_row():
     write_config("memory", '[redact]\nsets = ["credentials", "no-such-set"]\n')
     row = by_name()["sets"]
     assert row.state == "fail" and "no-such-set" in row.detail
-    assert row.fix == "moxi config set memory redact.sets --remove no-such-set"
+    assert parts(row) == ("Memory names a redaction set secrets does not have, so every "
+                          "ingest stops", "Take the unknown set out of memory's redaction sets",
+                          "moxi config set memory redact.sets --remove no-such-set")
     assert "credentials" in row.detail.split("Secrets' sets:")[1]
+    write_config("memory", '[redact]\nsets = ["credentials", "no-such", "nor-this"]\n')
+    assert parts(by_name()["sets"]) == (
+        "Memory names redaction sets secrets does not have, so every ingest stops",
+        "Take the first unknown set out of memory's redaction sets, then each other the "
+        "detail names the same way", "moxi config set memory redact.sets --remove no-such")
     write_config("memory", '[redact]\nsets = ["no-such-set"]\n')
-    assert by_name()["sets"].fix == "moxi config unset memory redact.sets"
+    assert parts(by_name()["sets"]) == (
+        "Memory names a redaction set secrets does not have, so every ingest stops",
+        "Go back to memory's default redaction sets", "moxi config unset memory redact.sets")
+
+
+def test_a_set_that_cannot_run_fails_the_sets_row_with_secrets_own_checks(monkeypatch):
+    import moxi_secrets
+
+    def redact(text, sets):
+        raise moxi_secrets.SetUnavailable("its library is missing")
+
+    monkeypatch.setattr(moxi_secrets, "redact", redact)
+    write_config("memory", '[export]\ndirs = {"/a/project" = "/an/export"}\n')
+    rows = by_name()
+    assert rows["sets"].state == rows["export"].state == "fail"
+    assert parts(rows["sets"]) == ("A redaction set cannot run, so every ingest stops",
+                                   "See what secrets' own checks find", "moxi doctor secrets")
+    assert parts(rows["export"]) == ("A redaction set of the export cannot run, so every "
+                                     "export stops", "See what secrets' own checks find",
+                                     "moxi doctor secrets")
 
 
 ASKED = "turns asks memory at each start for its start line and lists"
@@ -330,7 +376,9 @@ def test_the_start_row_warns_for_unlisted_memory_on_older_turns(monkeypatch, ski
     row = by_name()["start"]
     assert row.state == "warn" and "claude (" in row.detail
     assert "not on start.order" in row.detail
-    assert row.fix == "moxi config set turns start.order --add memory"
+    assert parts(row) == ("Turns skips memory when a harness's session starts, so memory adds "
+                          "nothing there", "Add memory to turns' start order",
+                          "moxi config set turns start.order --add memory")
 
 
 def test_the_start_row_is_quiet_where_the_plan_holds_unlisted_memory_as_an_entry(
@@ -350,6 +398,8 @@ def test_the_start_row_warns_with_the_plans_reason_for_each_harness_it_skips(mon
     assert row.state == "warn"
     assert row.detail == ("turns skips memory, so it adds no start line or lists for "
                           "claude (named in a setting that silences it)")
+    assert parts(row) == ("Turns skips memory when a harness's session starts, so memory adds "
+                          "nothing there", None, None)
     assert row.fix is None
 
 
@@ -370,7 +420,18 @@ def test_the_start_row_names_the_install_for_a_registration_turns_cannot_use(
     row = by_name()["start"]
     assert row.state == "warn"
     assert f"claude ({why}), codex ({why})" in row.detail
-    assert row.fix == "moxi install memory"
+    assert parts(row) == ("Turns skips memory when some harnesses' sessions start, so memory "
+                          "adds nothing there", "Install memory again", "moxi install memory")
+
+
+def test_a_listener_row_that_does_not_import_fails_the_start_row(monkeypatch):
+    from moxi_memory import listeners
+
+    monkeypatch.setattr(listeners, "LISTENERS", (("start", "moxi_memory.no_such:row"),))
+    row = by_name()["start"]
+    assert row.state == "fail" and "moxi_memory.no_such:row" in row.detail
+    assert parts(row) == ("Memory's start hooks cannot be loaded, so it adds nothing when a "
+                          "session starts", "Install memory again", "moxi install memory")
 
 
 def test_the_start_row_reads_past_a_not_listed_word_to_the_skip(monkeypatch):
@@ -446,6 +507,13 @@ def test_a_link_that_fails_to_load_warns_in_the_links_row(monkeypatch):
     assert row.detail == ("comms loads; launcher fails to load (it broke): no launch "
                           "kinds: every session is searched by default and may be "
                           "listed; notes loads")
+    assert parts(row) == ("Launcher is installed but does not load, so memory works without "
+                          "it", "See why launcher does not load", "moxi doctor launcher")
+    monkeypatch.setattr(links, "notes", lambda: links.Link(links.FAILING, reason="gone"))
+    row = link_rows()["links"]
+    assert parts(row) == ("Some modules memory links to do not load, so memory works without "
+                          "them", "See why launcher does not load. See why notes does not "
+                          "load (moxi doctor notes)", "moxi doctor launcher")
 
 
 def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
@@ -455,6 +523,9 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
+    assert parts(row) == ("A harness may delete its transcripts, and a rebuild of the index "
+                          "then drops those sessions", "See what sessions' own checks find",
+                          "moxi doctor sessions")
     os.makedirs(api.root("muse"))           # the other three have no store here
     row = by_name()["retention"]
     harnesses = set(settings.read()["harnesses"]) - {"grok", "antigravity", "copilot"}
@@ -507,10 +578,14 @@ def test_a_store_a_too_old_sessions_cant_read_right_is_a_warn_to_update_it(monke
     os.makedirs(api.root("grok"))
     row = by_name()["ingest"]
     assert "no index yet" in row.detail and "update sessions" in row.detail
-    assert row.fix == "moxi install sessions; moxi install memory --setup-only"
+    assert parts(row) == ("Some sessions are not read into memory, for the reasons the detail "
+                          "gives", "Update sessions. Set memory up (moxi install memory "
+                          "--setup-only)", "moxi install sessions")
     ingest_one()
     row = by_name()["ingest"]
-    assert row.state == "warn" and row.fix == "moxi install sessions"
+    assert row.state == "warn"
+    assert parts(row) == ("Memory leaves out a harness's sessions, as the installed sessions "
+                          "is too old to read them", "Update sessions", "moxi install sessions")
     assert row.detail.startswith("grok: not read, since the sessions installed doesn't offer "
                                  "interface 13; update sessions; ")
     assert "muse" not in row.detail and "antigravity" not in row.detail
@@ -529,12 +604,22 @@ def test_the_announcement_names_every_part():
     assert module.DOCTOR == "moxi_memory.doctor:rows"
     assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes",
                                      "projects", "repo"}
-    assert module.TIMERS["ingest"] == {
+    timer = module.TIMERS["ingest"]
+    assert timer == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
-        "switch": "ingest.timer.enabled",
+        "switch": "ingest.timer.enabled", "title": "Memory catch-up read",
+        "purpose": "Reads the session transcripts that changed since the last walk into "
+                   "memory's index, so they can be searched.",
         "doc": "read the transcripts that changed since the last walk (sessions that "
                "run no hooks, such as Claude Desktop's Cowork sessions, are searched "
                "only after a walk)"}
+    assert module.SHORT_SUMMARY == "searches your past sessions"
+    assert module.ANNOUNCES == 6
+    assert modules.words_schema_problem("TIMERS['ingest']", "timer", timer,
+                                        module.ANNOUNCES) is None
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in timer.items() if k not in ("title", "purpose")}
+    assert units.digest(timer) == units.digest(bare)
     from moxi_memory import settings
 
     assert "ingest.timer.enabled" in settings.schema().keys
@@ -585,6 +670,10 @@ def test_a_state_store_that_cant_be_read_is_a_warn_on_the_sessions_row():
     path.write_bytes(b"not a database " * 200)
     rows = by_name()
     assert rows["sessions"].state == "warn"
+    assert rows["sessions"].problem in (
+        "Memory's session table cannot be opened, so which sessions it knows is unknown",
+        "Memory's session table cannot be read, so which sessions it knows is unknown")
+    assert rows["sessions"].fix is None
     assert "the check failed" not in rows["sessions"].detail
     assert rows["index"].state == "ok"
 
@@ -607,6 +696,8 @@ def test_the_recall_row_warns_with_the_reason_none_can_start(monkeypatch):
     assert row.state == "warn"
     assert row.detail == ("the chat recall is on, but none can start: no-launcher "
                           "(launcher is not installed)")
+    assert parts(row) == ("The chat recall is on, but none can start, as the detail says",
+                          None, None)
     monkeypatch.setattr(recall_chat, "why_not", lambda config: None)
     row = by_name()["recall"]
     assert row.state == "ok" and recall_chat.PRESET in row.detail
@@ -616,3 +707,228 @@ def test_the_recall_row_is_left_out_while_the_config_cant_be_read():
     write_config("memory", "this is = = not toml\n")
     rows = by_name()
     assert "recall" not in rows and rows["config"].state == "fail"
+    assert parts(rows["config"]) == ("Memory's settings cannot be read, so memory cannot run "
+                                     "as set", "Show memory's settings to find what is wrong, "
+                                     "then correct it", "moxi config memory")
+
+
+def test_a_check_that_raises_is_a_failing_row_that_says_so(monkeypatch):
+    def broken():
+        raise RuntimeError("it broke")
+
+    monkeypatch.setattr(doctor, "_sessions", broken)
+    row = by_name()["sessions"]
+    assert row.state == "fail" and row.detail == "the check failed: it broke"
+    assert parts(row) == ("This check stopped on an error, so what it looks at is unknown",
+                          None, None)
+
+
+# -- each fault's words --------------------------------------------------------------------
+
+@pytest.mark.parametrize("source", ["/srv/my exports/memory", r"C:\Users\me\my exports"])
+def test_a_gone_imported_index_names_the_import_with_its_source_quoted_once(monkeypatch,
+                                                                           source):
+    from types import SimpleNamespace
+
+    from moxi_memory import search
+
+    scope = SimpleNamespace(imported_from=source, before=None)
+    monkeypatch.setattr(search, "missing_index", lambda scope, env=None: (
+        "The imported index is gone.", "moxi memory import (by hand)"))
+    fault = doctor._missing(scope)
+    row = doctor._faults_row("index", "warn", "no index yet", [fault], "")
+    assert parts(row) == ("The index imported from an export is gone, so there is nothing to "
+                          "search", "Import the export again",
+                          pasted_line(["moxi", "memory", "import", source]))
+    assert row.fix == f"Import the export again. Run: {row.fix_command}"
+
+
+@pytest.mark.parametrize(("fix", "wanted"), [
+    ("moxi memory ingest", ("No session has been read into the index yet, so there is nothing "
+                            "to search", "Start an ingest, which reads what changed into the "
+                            "index", "moxi memory ingest")),
+    ("moxi doctor memory", ("There is no index yet, and memory cannot read its setup record "
+                            "to say why", None, None)),
+])
+def test_each_case_of_a_missing_index_has_its_own_words(monkeypatch, fix, wanted):
+    from types import SimpleNamespace
+
+    from moxi_memory import search, setup
+
+    assert setup.INGEST_LINE == pasted_line(list(doctor.INGEST_COMMAND))
+    monkeypatch.setattr(search, "missing_index", lambda scope, env=None: ("said", fix))
+    fault = doctor._missing(SimpleNamespace(imported_from=None, before=1.0))
+    assert parts(doctor._faults_row("index", "warn", "no index yet", [fault], "")) == wanted
+
+
+def root_record(path, **kw):
+    from moxi_memory import roots
+
+    return roots.Root(path, run_at=1_700_000_000.0, **kw)
+
+
+#: Each kind of folder the folders row tells apart, with its sentence and words.
+ROOT_FAULTS = {
+    "archive": (dict(held_in="archive", why="offline", reason="no answer"),
+                "An archive folder was not read whole on the last run, so its sessions may be "
+                "out of date", doctor.ANSWER_FIX),
+    "live": (dict(why="offline", reason="no answer"),
+             "A live sessions folder did not answer the last run, so its newest sessions may "
+             "be missing", doctor.LIVE_FIX),
+    "emptied": (dict(held_in="archive", why="empty", reason="lists nothing"),
+                "An archive folder lists nothing, though it held sessions before",
+                doctor.EMPTIED_FIX),
+    "removed": (dict(in_config=False, answered=True),
+                "A folder read before is no longer named in sessions' config, so its sessions "
+                "may leave", doctor.REMOVED_FIX),
+    "unlisted": (dict(run_at=None),
+                 "No walk has listed a sessions folder yet, so its sessions are not in the "
+                 "index yet", "Start an ingest, which reads what changed into the index"),
+}
+
+
+def roots_row(monkeypatch, records):
+    from moxi_memory import roots, status
+
+    ingest_one()
+    monkeypatch.setattr(roots, "read_all", lambda conn: {"claude": records})
+    monkeypatch.setattr(status, "against_config", lambda found: found)
+    return by_name()["folders"]
+
+
+@pytest.mark.parametrize("kind", list(ROOT_FAULTS))
+def test_each_kind_of_root_fault_has_its_own_sentence_and_words(monkeypatch, kind):
+    from moxi_memory import roots
+
+    fields, problem, words = ROOT_FAULTS[kind]
+    if fields.get("run_at", 1) is None:
+        record = roots.Root("/srv/sessions folder", **fields)
+    else:
+        record = root_record("/srv/sessions folder", **fields)
+    row = roots_row(monkeypatch, [record])
+    assert row.state == "warn" and "/srv/sessions folder" in row.detail
+    command = "moxi memory ingest" if kind == "unlisted" else None
+    assert parts(row) == (problem, words, command)
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("archive", "live"), ("emptied", "removed"), ("live", "unlisted"), ("archive", "emptied")])
+def test_two_kinds_of_root_fault_give_one_sentence_and_the_words_of_both(monkeypatch, first,
+                                                                          second):
+    from moxi_memory import roots
+
+    made = []
+    for n, kind in enumerate((first, second)):
+        fields = ROOT_FAULTS[kind][0]
+        make = roots.Root if fields.get("run_at", 1) is None else root_record
+        made.append(make(f"/srv/folder {n}", **fields))
+    row = roots_row(monkeypatch, made)
+    order = [kind for kind in ROOT_FAULTS if kind in (first, second)]
+    if order[0] == "unlisted" or order[1] == "unlisted":
+        order = ["unlisted"] + [kind for kind in order if kind != "unlisted"]
+    words = [ROOT_FAULTS[kind][2] for kind in order]
+    if order[0] == "unlisted":
+        command = "moxi memory ingest"
+    else:
+        command = None
+        words = [w if w != ROOT_FAULTS["unlisted"][2] else f"{w} (moxi memory ingest)"
+                 for w in words]
+    assert parts(row) == ("Some sessions folders were not read as set, for the reasons the "
+                          "detail gives", ". ".join(words), command)
+
+
+def test_two_roots_of_one_kind_are_said_together(monkeypatch):
+    row = roots_row(monkeypatch, [root_record("/a", held_in="archive", why="offline"),
+                                    root_record("/b", held_in="archive", why="offline")])
+    assert parts(row) == ("Some archive folders were not read whole on the last run, so their "
+                          "sessions may be out of date", doctor.ANSWER_FIX, None)
+
+
+def test_compressed_rollouts_and_an_unwalked_harness_warn_the_ingest_row(monkeypatch):
+    write_config("memory", 'harnesses = ["claude"]\n')
+    ingest_one()
+    monkeypatch.setattr(ingest, "not_read", lambda conn: 2)
+    row = by_name()["ingest"]
+    # No ingest reads a compressed rollout: there is nothing to run.
+    assert parts(row) == ("Some Codex sessions are not searchable, as Codex compressed them in "
+                          "a form sessions cannot read", None, None)
+    write_config("memory", 'harnesses = ["claude", "codex"]\n')
+    os.makedirs(api.root("codex"), exist_ok=True)
+    row = by_name()["ingest"]
+    assert row.state == "warn" and "codex: no walk yet" in row.detail
+    assert parts(row) == ("Some sessions may be missing from memory, for the reasons the "
+                          "detail gives", "Start an ingest, which reads what changed into the "
+                          "index", "moxi memory ingest")
+    monkeypatch.setattr(ingest, "not_read", lambda conn: 0)
+    assert parts(by_name()["ingest"]) == (
+        "No walk has read a harness's sessions yet, so its newest may be missing",
+        "Start an ingest, which reads what changed into the index", "moxi memory ingest")
+
+
+def test_the_export_row_tells_its_kinds_apart_and_names_repo_s_install(monkeypatch, tmp_path):
+    from moxi_memory import export
+
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    project = tmp_path / "a project"
+    project.mkdir()
+    out = tmp_path / "an export"
+    out.mkdir()
+    write_config("memory", f'[export.dirs]\n"{project.as_posix()}" = "{out.as_posix()}"\n')
+    monkeypatch.setattr(export, "project_root", lambda root: str(project))
+    monkeypatch.setattr(export, "_own_checkout", lambda place, root: (False, None))
+    monkeypatch.setattr(export, "_push_place", lambda *a, **kw: export._PushPlace())
+    row = by_name()["export"]
+    assert pasted_line(list(doctor.REPO_INSTALL_COMMAND)) == export.REPO_INSTALL
+    assert parts(row) == ("Repo is not linked, so an export writes its files and you commit "
+                          "and push them", "Install repo beside memory",
+                          "moxi install memory --with repo")
+    monkeypatch.setattr(export, "_own_checkout", lambda place, root: (True, None))
+    assert parts(by_name()["export"]) == (
+        "Some exports cannot go as set, for the reasons the detail gives",
+        "Clone the project's private export repo into a folder of its own, and name that "
+        "folder in memory's export.dirs. Install repo beside memory (moxi install memory "
+        "--with repo)", None)
+
+    def refused(root):
+        raise export.Refused("not a project")
+
+    monkeypatch.setattr(export, "project_root", refused)
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.READY, object()))
+    assert parts(by_name()["export"]) == (
+        "A project of the export settings cannot be exported, as the detail says", None, None)
+
+
+@pytest.mark.parametrize("kind", ["damaged", "newer", "other"])
+def test_a_stopped_ingest_leaves_a_record_with_its_sentence_and_words(monkeypatch, kind):
+    import json
+
+    from moxi import doctor as core_doctor
+
+    from moxi_memory import old_sessions
+
+    def run(*args, **kw):
+        if kind == "damaged":
+            raise old_sessions.PartialDamage(RuntimeError("a page is torn"), None)
+        if kind == "newer":
+            raise old_sessions.IndexStays("written by memory 9", is_newer=True)
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr(ingest, "run", run)
+    assert ingest.main(["--walk"]) == 1
+    records = json.loads((settings.state_dir() / core_doctor.RECORDS_FILE).read_text())
+    entry = records[ingest.RECORD]
+    if kind == "damaged":
+        assert entry["problem"] == "An ingest stopped, as the index in use is damaged in part"
+        assert entry["fix"].startswith("To build it anew from your session files")
+        assert "fix_words" not in entry and "fix_command" not in entry
+    elif kind == "newer":
+        assert entry["problem"] == "An ingest stopped, as a newer memory wrote the index"
+        assert (entry["fix_words"], entry["fix_command"]) == ("Update memory",
+                                                              ["moxi", "install", "memory"])
+    else:
+        assert entry["problem"] == ("An ingest stopped before it finished, so recent "
+                                    "sessions may not be searchable")
+        assert (entry["fix_words"], entry["fix_command"]) == ("Start an ingest again",
+                                                              ["moxi", "memory", "ingest"])
+        assert entry["text"] == "an ingest (walk) stopped: the disk is full"
