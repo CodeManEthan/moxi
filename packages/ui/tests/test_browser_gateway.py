@@ -448,7 +448,7 @@ def test_a_passkey_pairs_and_signs_in_again_after_a_restart(
         shell.start()
         wait_hold(shell, shell.gateway_port)
         page.goto("/m/ui/")
-        expect(page).to_have_title("Moxi: sign in")
+        expect(page).to_have_title("Sign in - Moxi")
         page.get_by_role("button", name="Sign in with a passkey").click()
         page.wait_for_url(ORIGIN + "/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
@@ -827,9 +827,9 @@ def test_a_planted_worker_is_replaced_at_the_next_update_check(
         # The update check installs the gateway's worker, with no session on the phone; it
         # takes the registration and loads this tab again, which the planted worker would
         # have answered as `squatter`.
-        expect(page).to_have_title("Moxi: sign in", timeout=30_000)
+        expect(page).to_have_title("Sign in - Moxi", timeout=30_000)
         page.goto("/m/ui/")
-        expect(page).to_have_title("Moxi: sign in")
+        expect(page).to_have_title("Sign in - Moxi")
     finally:
         bridge.stop()
         shell.stop()

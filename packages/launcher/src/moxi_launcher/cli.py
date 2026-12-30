@@ -33,10 +33,12 @@ launched.
     moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
+    moxi launcher relaunch --self --dry-run [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
+    moxi launcher previous [--json]
     moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
@@ -64,6 +66,7 @@ launched.
                       [--max-budget-usd N] [--hand-in-root DIR] [--stop-at-commit]
                       [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
+                      [--counts-for BUILD]
                       [--again JOB] [--handoff-of JOB] [--declaration ID]
                       [--no-reuse | --base FILE]
                       [--urgent] [--level LEVEL [--rank N]] [--json]
@@ -126,6 +129,9 @@ relaunches another as one of its directors with a handoff for its new session, s
 run (`--status`), stops one
 (`--stop`), or launches again the session of a run that exited it and did not bring it
 back (`--from-record`).
+`previous` prints the session id this session replaced, as recorded in the launch log.
+It exits 0 when there is no previous session or the log cannot identify it
+(`moxi_launcher.previous`).
 `exit-session` exits a launched session, and `exits` lists every exit tried. `sessions`
 lists past launches and whether each can be resumed; `resume` launches one again, resumed,
 with `--brief` or `--brief-file` sent as its first turn (a `go` launch's resume needs
@@ -445,9 +451,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
-    text_off = start_text.line(composition)
-    if text_off is not None:
-        print(text_off)
+    for said in (start_text.line(composition), start_text.passed_line(composition)):
+        if said is not None:
+            print(said)
     for line in start_count.lines(asked, env=launch_env):
         print(line)
     if composition.first:
@@ -1262,6 +1268,12 @@ def _relaunch(args: argparse.Namespace, prog: str) -> int:
                                         dry_run=args.dry_run), args)
 
 
+def _previous(args: argparse.Namespace, prog: str) -> int:
+    from . import previous
+
+    return _said(previous.of_caller(), args)
+
+
 def _exit_session(args: argparse.Namespace, prog: str) -> int:
     from . import exits
 
@@ -1668,6 +1680,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "park": _park,
     "presets": _presets,
     "preview": _preview,
+    "previous": _previous,
     "queue": _queue,
     "relaunch": _relaunch,
     "restore": _restore,
@@ -1993,7 +2006,9 @@ def _act_parsers(verbs) -> None:
                                "carries the seat's newest handoff written since its session "
                                "began")
     relaunch.add_argument("--dry-run", action="store_true",
-                          help="take the checks and write nothing")
+                          help="take the checks and write nothing; with --self and no "
+                               "--handoff, say only whether this session can relaunch "
+                               "itself and whether a run is open")
     relaunch.add_argument("--json", action="store_true", help="print one JSON object")
 
     exit_session = verbs.add_parser(
@@ -2050,6 +2065,13 @@ def _act_parsers(verbs) -> None:
                        help="print each session's verdict and what a run would do; writes "
                             "nothing")
     clear.add_argument("--json", action="store_true", help="print one JSON object")
+
+    previous = verbs.add_parser(
+        "previous", help="print the session this session replaced", allow_abbrev=False,
+        description="Print the session id this session replaced, as recorded in the "
+                    "launch log. Exit 0 if there is no previous session or the log cannot "
+                    "identify it. Run it from the session's own tool shell.")
+    previous.add_argument("--json", action="store_true", help="print one JSON object")
 
     park = verbs.add_parser(
         "park", help="exit the sessions in slots and reserve their slots",
@@ -2314,6 +2336,11 @@ def setting_flags() -> tuple[SettingFlag, ...]:
                     "state, a CI run) and then ends, with any further work in a job "
                     "queued --after it; it counts against queue.watchers_max while that "
                     "is above 0, and holds no folder place without --one-per"}, bool),
+        SettingFlag("--counts-for", "counts_for", {
+            "metavar": "BUILD",
+            "help": "the build, as ROUND:STAGE, that usage counts its runs to, for a job "
+                    "no round step or rounds brief line ties; it sets their label and "
+                    "nothing else"}),
         SettingFlag("--base", "base_brief_file", {
             "metavar": "FILE",
             "help": "fork the base built from this base brief, shared with every job of "
@@ -2473,8 +2500,9 @@ def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     if sum(forms) != 1:
         parser.error("relaunch takes one of --self --handoff FILE, a SESSION_ID or "
                      "IDENTITY, --status RUN, --stop RUN or --from-record RUN")
-    if args.self and not args.handoff:
-        parser.error("relaunch --self needs --handoff FILE")
+    if args.self and not args.handoff and not args.dry_run:
+        parser.error("relaunch --self needs --handoff FILE, or --dry-run to ask only whether "
+                     "this session can relaunch itself")
     if args.handoff and not (args.self or args.target is not None):
         parser.error("--handoff goes with --self or a SESSION_ID or IDENTITY")
     if args.dry_run and (args.status is not None or args.stop is not None

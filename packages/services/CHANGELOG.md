@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Services page opened at a row's address no longer scrolls to that row once the
+  person has pressed, typed or scrolled, a press still under way included, so a late
+  rows read no longer moves the page under a press. With no act of theirs it scrolls to
+  the row as before; a new address starts over.
+- A daemon's stop reads the daemon again for up to 5 seconds while it still reads
+  running, so a stop on macOS, which launchd answers while the process is closing, no
+  longer exits 1 with `not stopped` though it worked.
+- The background-shell reminder's mark has a shorter name, so on Windows a deep state
+  folder no longer puts its path past 260 characters, where the mark could not be
+  written and the reminder came at every background shell.
 - The doctor's project sentence now matches how many rows name the missing project:
   one row is one, and more are some.
 - The doctor now says what is wrong with each failing or warning Services row in one

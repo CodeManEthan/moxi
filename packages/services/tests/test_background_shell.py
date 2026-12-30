@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi import cli, modules
+from moxi.paths import Layout
 
 from moxi_services import background_shell
 
@@ -171,6 +172,28 @@ def test_a_subagent_shares_its_sessions_mark(background_call, after_tool):
     after_tool.ask(completion(child_call))
     assert background_shell.judge(background_call) is None
     assert background_shell.judge(replace(background_call, session_id="another")).line
+
+
+def test_a_deep_state_dir_keeps_the_marks_path_under_windows_limit(
+    background_call, after_tool, tmp_path,
+):
+    # A state folder 200 characters deep, as under a long work folder on Windows,
+    # where a path of 260 characters or more can't be written.
+    layout = Layout("services")
+    state_home = tmp_path / "deep"
+    env = {**background_call.env, f"{layout.prefix}STATE_HOME": str(state_home)}
+    # One more folder, its separator included, brings the state folder to 200.
+    state_home = state_home / ("d" * (199 - len(str(layout.state_dir(env)))))
+    env[f"{layout.prefix}STATE_HOME"] = str(state_home)
+    state_dir = layout.state_dir(env)
+    assert len(str(state_dir)) == 200
+    call = replace(background_call, env=env)
+
+    assert background_shell.judge(call).line == LINE.format(project="")
+    after_tool.ask(completion(call))
+    [mark] = (state_dir / background_shell.MARKS).iterdir()
+    assert len(str(mark)) < 260
+    assert background_shell.judge(call) is None
 
 
 def test_the_listener_resets_the_mark_on_compaction_clear_and_end(background_call, after_tool):

@@ -246,7 +246,8 @@ def _module_of(raw: str) -> str | None:
 def document(mount: Mount, mode: str | None = None, name: str | None = None) -> Static:
     """The gateway's shell document: the desktop's, with its zone, clock and panel keys, its root also
     carrying `data-gateway`, `data-gateway-acts` and, while acts aren't mounted,
-    `data-gateway-reason`, as they stand now, and its head linking the manifest."""
+    `data-gateway-reason`, as they stand now, and its head linking the manifest and holding
+    the `theme-color` metas of the theme it is rendered in (`document.theme_metas`)."""
     mode = config.theme_mode() if mode is None else mode
     name = config.theme_palette() if name is None else name
     attributes = {**_document.time_attributes(), **_document.panel_attributes(), "data-gateway": "on",
@@ -254,7 +255,8 @@ def document(mount: Mount, mode: str | None = None, name: str | None = None) -> 
     if not mount.mounted and mount.reason:
         attributes["data-gateway-reason"] = mount.reason
     data = _document.body(mode, name, attributes)
-    data = data.replace(b"</head>", b'<link rel="manifest" href="/manifest.webmanifest">\n</head>', 1)
+    head = _document.theme_metas(mode, name) + b'<link rel="manifest" href="/manifest.webmanifest">\n'
+    data = data.replace(b"</head>", head + b"</head>", 1)
     return 200, _headers([("Content-Type", "text/html; charset=utf-8"),
                           ("Content-Length", str(len(data)))]), data
 

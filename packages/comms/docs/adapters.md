@@ -520,7 +520,7 @@ moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
                  [--no-policy-directors] [--steered-by WHO] [--lead NAME]
                  [--model M] [--sandbox MODE | --permissions PROFILE]
                  [--option KEY=VALUE]... [--options-file F]
-                 [--no-window] [--dry-run]
+                 [--instructions-file F] [--no-window] [--dry-run]
 
 moxi-comms-codex IDENTITY [--config PATH] [--window] [--dry-run]
 ```
@@ -534,7 +534,10 @@ directory, with the host's window unless it passes `--no-window`.
 The wrapper checks the whole host line with turns' own parser before anything starts,
 binds the name, forks the session's adapter, writes the comms instructions to a 0600
 file in the session's runtime directory, and execs the host with them, so the host is
-the session's process in the terminal. To every launch comms adds multi-agent off
+the session's process in the terminal. With `--instructions-file F` (the first form
+only) that file holds the comms instructions, a blank line, then F's text, read when the
+launch is planned; a launch that goes without comms' start text hands the host F as it
+is. To every launch comms adds multi-agent off
 (`--option agents.enabled=false`); with no sandbox or permission profile named,
 `--sandbox workspace-write`; and on a sandbox, network access unless the launch sets it
 (the agent's shell needs it to reach the daemon socket) and comms' state directory in
@@ -975,9 +978,16 @@ on the hosted body, `adapters/acp.py`.
   (`claude-shim`, `codex`, `opencode`), and every other harness as a kind of its own name.
   cache has no clock for `copilot`, `muse`, `antigravity` and `grok`, so they read
   `no-cache` and their mail goes at once. turns' ACP host reports no cache evidence for
-  OpenCode, so the adapter asks OpenCode itself (`opencode db path` and `opencode debug
-  config`) before it first reports the session. When either read fails, the cache reads
-  `unknown` and a send to the session is refused, as for any OpenCode session.
+  OpenCode, so before it first reports the session the adapter takes OpenCode's version
+  from the agent itself (the `agent_version` of the host's `session` answer), or, only
+  when the agent reported none and the configured command is OpenCode itself, from the
+  line of `opencode --version` that is a version and nothing else. On 1.x it asks
+  OpenCode `opencode db path` and `opencode debug config`; when either read fails, the
+  cache reads `unknown` and a send to the session is refused, as for any OpenCode
+  session. On 2.x it asks nothing more and names the session's store (`opencode-2`).
+  When the version is unknown (a wrapper command, no version, two that disagree, or
+  another major) it asks nothing more, and a send to the session is refused with the
+  words that comms couldn't tell which OpenCode this is.
 - **Interaction notices.** When a permission prompt or a question in a session with a
   comms name and a director still waits once turns' policy has judged it, comms' turns
   listener (`moxi_comms.listener:on_interaction`) sends each director one `[no reply]`

@@ -13,7 +13,7 @@ whether the stage's check is due, and writes, in one transaction
 (`queue_store.check_decision`), one of:
 
 - the check job, `moxi rounds check ROUND B<n> --if-due`, when the check is due, no job
-  not ended carries the stage's check step (`job-checks-stage`), and none was queued at
+  not ended arranges it (below), and none was queued at
   the tip before (`check-queued-at-tip`, kept by the once key
   `check-queued:ROUND:STAGE:TIP`);
 - the early job, the same with `--early`, when the ended job is a `build`-step job and
@@ -21,8 +21,16 @@ whether the stage's check is due, and writes, in one transaction
   `precheck_before_verdict` names parts to run before the verdict): no job not ended
   carries the stage's check step, and none was queued at the tip before (once key
   `early-queued:ROUND:STAGE:TIP`). It runs only those parts, never the check;
-- nothing, with one reason on the `check-not-queued` event: rounds' own, the two above,
-  or `no-worktree`;
+- nothing yet, held, while another whole check of the stage at its tip runs or waits
+  (`HOLDS`): rounds says one is in the machine's check line, placed on a lane, in a cloud
+  session or driving the build (its `ELSEWHERE_REASONS`), or a job not ended carries the
+  stage's check step (`job-checks-stage`) or runs `moxi rounds check ROUND B<n>` without
+  `--early` (`job-runs-check`). The mark and its tries stay, a `check-held` event says why
+  once for each reason, and the job is read again no sooner than `READ_EVERY_S` later.
+  So once that check ends with no result (cut, given up, unfinished, its job ended or
+  removed), the next reading finds the check due and queues it; once it ends with a
+  result, rounds' answer says so and nothing is queued;
+- nothing, with one reason on the `check-not-queued` event: rounds' own or `no-worktree`;
 - nothing yet: a reading that failed to read (`no-rounds`, `rounds-refused`, or `no-tip`
   where the tip's key is needed) keeps the mark and counts a try on the job; the job is
   read again no sooner than `READ_EVERY_S` later, and at the `READ_TRIES`th failed read
@@ -49,13 +57,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import queue, queue_store, round_step, store
+from . import jobcap, queue, queue_store, round_step, store
 
 #: rounds' read API interface that offers `check_due` with `check-waits-verdict`.
 ROUNDS_INTERFACE = 12
 #: The event kinds a reading writes.
 QUEUED = "check-queued"
 NOT_QUEUED = "check-not-queued"
+HELD = queue_store.CHECK_HELD
 FAILED_AT_TIP = "check-failed-at-tip"
 CHECK_KEY = queue_store.CHECK_KEY
 #: The round steps read here.
@@ -74,7 +83,14 @@ ROUNDS_REFUSED = "rounds-refused"
 NO_TIP = "no-tip"
 NO_WORKTREE = "no-worktree"
 JOB_CHECKS = "job-checks-stage"
+JOB_RUNS = "job-runs-check"
 QUEUED_AT_TIP = "check-queued-at-tip"
+#: rounds' reasons that say a whole check of the stage at its tip runs or waits somewhere
+#: (its `ELSEWHERE_REASONS`): in the machine's check line, on a lane, in a cloud session,
+#: or driving the build.
+ELSEWHERE = ("check-in-line", "check-on-lane", "check-in-cloud", "check-driven")
+#: The reasons that hold a reading until that check ends.
+HOLDS = (*ELSEWHERE, JOB_CHECKS, JOB_RUNS)
 #: The reasons of a reading that failed to read.
 UNREAD = (NO_ROUNDS, ROUNDS_REFUSED, NO_TIP)
 #: The seconds between two tries of a reading that failed, and the tries before it gives
@@ -133,8 +149,10 @@ def follow(conn, job: queue_store.Job, api: Any, *, at: datetime,
         if _read_lately(ended, at):
             return None
         decided = _decide(conn, ended, open_jobs, due, round_name, stage)
-        said["reason"] = (decided[1].detail.get("reason")
-                          if decided[1] is not None else None)
+        event = decided[1]
+        said["reason"] = event.detail.get("reason") if event is not None else None
+        said["held"] = event is not None and event.kind == HELD
+        said["detail"] = event.detail.get("detail") if event is not None else None
         return decided
 
     try:
@@ -149,6 +167,10 @@ def follow(conn, job: queue_store.Job, api: Any, *, at: datetime,
     if added is not None:
         what = "the early job" if EARLY in added.command else "the check"
         return f"{job.job_id}: queued {added.job_id}, {what} of {round_name} {stage}"
+    if said.get("held"):
+        return (f"{job.job_id}: the check of {round_name} {stage} waits: "
+                f"{said.get('reason')}: {said.get('detail')}; read again in "
+                f"{READ_EVERY_S} s")
     if ended.settings.get(queue_store.CHECK_OWED) is True:
         tries = ended.settings.get(queue_store.CHECK_OWED_TRIES)
         why = due_reason(due) if due_reason(due) in UNREAD else NO_TIP
@@ -226,9 +248,16 @@ def _decide(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
         return not_queued(why, words, [_unread_notice(ended, due, round_name, stage,
                                                       why, words)])
 
+    def held(why: str, words: Any):
+        return None, queue_store.NewEvent(
+            HELD, {**base, "reason": why, "detail": words},
+            once_key=f"{HELD}:{ended.seq}:{why}"), []
+
     if reason in (NO_ROUNDS, ROUNDS_REFUSED):
         return unread(reason, due.get("detail"))
-    checking = _checking(open_jobs, round_name, stage)
+    checking, how = _checking(open_jobs, round_name, stage)
+    if not due.get("due") and reason in ELSEWHERE:
+        return held(reason, due.get("detail"))
     if not due.get("due"):
         rounds_words = {**base, "reason": reason, "detail": due.get("detail"),
                         "run": due.get("run")}
@@ -250,8 +279,9 @@ def _decide(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
             return None, decision, [_moved_notice(ended, due, round_name, stage)]
         return None, decision, []
     if checking is not None:
-        return not_queued(JOB_CHECKS,
-                          f"{checking.job_id} carries the check step of {stage}")
+        return held(how, (f"{checking.job_id} carries the check step of {stage}"
+                          if how == JOB_CHECKS else
+                          f"{checking.job_id} runs the check of {round_name} {stage}"))
     if not tip:
         return unread(NO_TIP, "rounds read no tip of the stage's branch")
     key = f"check-queued:{round_name}:{stage}:{tip}"
@@ -261,16 +291,31 @@ def _decide(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
     return _queue(conn, ended, due, round_name, stage, key, early=False)
 
 
-def _checking(open_jobs: Sequence[queue_store.Job], round_name: str,
-              stage: str) -> queue_store.Job | None:
-    """The first job not ended that carries the stage's check step: it arranges the
-    check already."""
+def _checking(open_jobs: Sequence[queue_store.Job], round_name: str, stage: str
+              ) -> tuple[queue_store.Job | None, str | None]:
+    """The first job not ended that arranges the stage's check already, with how: it
+    carries the stage's check step (`JOB_CHECKS`), or it runs the whole check of the
+    stage, `moxi rounds check ROUND B<n>` without `--early` (`JOB_RUNS`); `(None, None)`
+    when none does."""
     for other in open_jobs:
         mark = other.settings.get(round_step.ROUND_STEP)
         if isinstance(mark, Mapping) and mark.get("round") == round_name \
                 and mark.get("stage") == stage and mark.get("step") == CHECK:
-            return other
-    return None
+            return other, JOB_CHECKS
+    for other in open_jobs:
+        if runs_check(other.command, round_name, stage):
+            return other, JOB_RUNS
+    return None, None
+
+
+def runs_check(command: Sequence[str], round_name: str, stage: str) -> bool:
+    """Whether the argv `command` runs the whole check of `stage` in the round
+    `round_name`: `moxi rounds check ROUND B<n>` (`jobcap.short_verb`), whatever options
+    follow, but `--early`, which runs only the parts before the verdict."""
+    if jobcap.short_verb(command) != "check" or len(command) < 5:
+        return False
+    return (command[3] == round_name and command[4] == stage
+            and EARLY not in command[5:])
 
 
 def _queue(conn, ended: queue_store.Job, due: Mapping[str, Any], round_name: str,
@@ -368,8 +413,12 @@ __all__ = [
     "CHECK",
     "CHECK_KEY",
     "EARLY",
+    "ELSEWHERE",
     "FAILED_AT_TIP",
+    "HELD",
+    "HOLDS",
     "JOB_CHECKS",
+    "JOB_RUNS",
     "NOT_QUEUED",
     "NOT_READY",
     "NO_ROUNDS",
@@ -391,4 +440,5 @@ __all__ = [
     "owing",
     "read_step",
     "rounds_api",
+    "runs_check",
 ]

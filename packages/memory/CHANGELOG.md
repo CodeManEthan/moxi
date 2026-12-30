@@ -6,6 +6,13 @@
   `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
   gives app-qualified ids that `read_session` can open.
 
+- The doctor now explains every Memory problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. Where `moxi memory
+  reindex` would lose what the index held from before memory was set up, as with old
+  sessions off and an index that can't be read, the command stays in the words with what
+  goes, and there is none to copy. Compressed Codex rollouts no longer name `moxi memory
+  ingest`, which can't read them. The Modules page shows Memory's short line, and the
+  catch-up timer has a name and says what it is for.
 - Keep the `start.order` warning and repair in `moxi doctor memory` when an older
   turns requires memory to be listed for its start text to appear.
 - `moxi doctor memory`'s `start` row no longer warns when `memory` is not on turns'

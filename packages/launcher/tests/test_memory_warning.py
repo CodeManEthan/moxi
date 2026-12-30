@@ -113,8 +113,23 @@ def test_doctor_warns_that_an_enabled_warning_without_comms_stays_local(monkeypa
     row = doctor.memory_warning_row()
     assert (row.name, row.state) == ("memory.warning", "warn")
     assert "Nobody will hear memory warnings" in row.problem
+    assert row.problem == "Nobody will hear memory warnings because comms is unavailable"
     assert "moxi launcher memory" in row.detail
+    assert row.fix_words == "Install or update comms"
     assert row.fix_command == "moxi install comms"
+
+
+def test_doctor_says_when_the_memory_warning_settings_cannot_be_read(monkeypatch):
+    def unread():
+        raise OSError("settings.toml: denied")
+
+    monkeypatch.setattr(settings, "unchecked", unread)
+    row = doctor.memory_warning_row()
+    assert (row.name, row.state) == ("memory.warning", "warn")
+    assert row.detail == "can't read memory warning settings: settings.toml: denied"
+    assert row.problem == "The launcher can't read the memory warning settings"
+    assert row.fix_words == "Check the launcher configuration"
+    assert row.fix_command == "moxi config launcher check"
 
 
 def test_pass_with_lock_held_does_not_read_anything(record_path, monkeypatch):

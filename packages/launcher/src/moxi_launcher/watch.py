@@ -259,7 +259,11 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
         TIMER: {"command": COMMAND, "every": EVERY,
                 "doc": "tell when the queue stops, a round's lead goes cold with work "
                        "out, keep-warm can't read a session's cache, or a launch runs on "
-                       "a model usage can't price"},
+                       "a model usage can't price",
+                "title": "Launcher watch",
+                "purpose": "Tells someone when the run queue stops, a round's lead goes cold with "
+                           "work out, keep-warm can't read a session, or a launch's model "
+                           "can't be priced."},
         **scratch.declared()["timers"],
     }}
 

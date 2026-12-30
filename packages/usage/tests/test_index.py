@@ -24,6 +24,7 @@ from conftest import stored, write_config
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
 GrokSession = sessions.testing.GrokSession
+OpenCode2Db = sessions.testing.OpenCode2Db
 OpenCodeDb = sessions.testing.OpenCodeDb
 grok_usage = sessions.testing.grok_usage
 usage = sessions.testing.usage
@@ -1696,6 +1697,77 @@ def test_an_opencode_gone_message_takes_its_mark_with_its_requests(readings, roo
     db.write()
     run(readings)
     assert marks() == [] and [r["output"] for r in won()] == [40]
+
+
+def opencode_sums():
+    return rows("SELECT count(*) AS requests, sum(input) AS input, sum(output) AS output,"
+                " sum(cache_read) AS cache_read, sum(harness_cost) AS cost"
+                " FROM requests WHERE won = 1")[0]
+
+
+def test_an_opencode_1x_history_opencode_2_copied_is_counted_once(readings, roots):
+    db = opencode(roots)
+    session = db.session(title="from one")
+    session.user("go")
+    reply = session.assistant()
+    reply.step(input_tokens=900, output=40, cache_read=100, cost=0.5)
+    reply.tool("bash", {"command": "ls"}, output="a b")
+    reply.step(input_tokens=950, output=12, cache_read=200, cost=0.25)
+    reply.complete()
+    db.write()
+    run(readings)
+    before = (won(), opencode_sums())
+    assert before[1]["requests"] == 2
+    written_before = rows("SELECT key, value FROM meta WHERE key LIKE 'cursor:opencode:%'")
+
+    second = OpenCode2Db(roots["opencode"].parent, name=roots["opencode"].name,
+                         start=sessions.testing.opencode.START + 600)
+    copy = second.copy_of(db, session.id)
+    second.write()
+    run(readings)                                   # from the cursor written before
+    assert (won(), opencode_sums()) == before
+    run(readings, rebuild=True)                     # and from no cursor
+    assert (won(), opencode_sums()) == before
+    conn = store.connect()
+    try:
+        with conn:
+            for row in written_before:
+                conn.execute("UPDATE meta SET value = ? WHERE key = ?",
+                             (row["value"], row["key"]))
+    finally:
+        conn.close()
+    run(readings)                                   # the old cursor again, after the copy
+    assert (won(), opencode_sums()) == before
+
+    copy.user("and now in two")
+    turn = copy.assistant()
+    turn.text("two's own")
+    turn.complete(input_tokens=30, output=7, cache_read=5, cost=0.125)
+    second.write()
+    run(readings)
+    after = opencode_sums()
+    assert after["requests"] == before[1]["requests"] + 1
+    assert after["input"] == before[1]["input"] + 35
+    assert after["output"] == before[1]["output"] + 7
+    assert after["cost"] == before[1]["cost"] + 0.125
+
+
+def test_an_opencode_2_compaction_is_dated_by_its_row(readings, roots):
+    db = OpenCode2Db(roots["opencode"].parent, name=roots["opencode"].name)
+    session = db.session()
+    session.user("go")
+    done = session.compaction(status="completed", used={"input": 100, "output": 5,
+                                                        "reasoning": 2,
+                                                        "cache": {"read": 20,
+                                                                  "write": 0}})
+    row = dict(done.row)
+    row["time_updated"] = row["time_created"] + 49
+    db.put("session_message", row)
+    db.write()
+    run(readings)
+    [request] = requests()
+    assert request["ts"] == row["time_updated"] / 1000
+    assert request["input"] == 120 and request["output"] == 7
 
 
 def test_a_reset_drops_a_files_marks_and_a_reset_batch_drops_those_read_before_it(

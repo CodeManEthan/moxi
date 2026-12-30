@@ -3,7 +3,7 @@ command, and the records it keeps. `moxi_cloud.triggers` judges; this reads and 
 
 **The facts** (`facts(env)`) come from cloud's settings at each judged call: the two
 switches, the data repos (the module key `loadout_repo`, and each `repos` row's
-`loadout_repo` and `memory_repo`), the loadout repos the setup half accepts (the module
+`loadout_repo`, `memory_repo` and `sessions_repo`), the loadout repos the setup half accepts (the module
 key's first), and the environments it accepts: `environment` and each row's, those that
 are `env_` ids, and none (the check off) while `environment` is not one. The stage reader
 is rounds' `stage_build`, through `moxi.modules.load("rounds", interface=5)`; without
@@ -120,8 +120,9 @@ def _repo_sets(cloud, rows) -> tuple[list[str], frozenset[str]]:
     settings and its readable repos rows."""
     loadouts = [cloud.loadout_repo] if cloud.loadout_repo else []
     loadouts += [row.loadout_repo for row in rows if row.loadout_repo]
-    return loadouts, frozenset(set(loadouts) | {row.memory_repo for row in rows
-                                                if row.memory_repo})
+    return loadouts, frozenset(set(loadouts) | {repo for row in rows
+                                                for repo in (row.memory_repo,
+                                                             row.sessions_repo) if repo})
 
 
 def stage_reader() -> tuple[triggers.StageReader | None, str]:

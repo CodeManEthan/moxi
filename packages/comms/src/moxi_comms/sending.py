@@ -1541,7 +1541,8 @@ class SendPlan:
     #: `prepare` handed back; None when nothing is recorded.
     asks_provider: object = None
     asks_plan: object = None
-    #: The person's reply is handed to this provider after the post (`replied`).
+    #: A reply from a person, or one that carries a words line, is handed to this
+    #: provider after the post (`replied`).
     replied_to: object = None
     #: The NOTE a send that carries the operator's words gets when they won't count as
     #: theirs (`WORDS_NOTE`), set once the body is composed; None when there is none.
@@ -2054,6 +2055,13 @@ def _sender_is_person(ctx, sender, *, exempt: bool) -> bool:
     return bool(r.get("person"))
 
 
+def _carries_words(args) -> bool:
+    """Does the send carry a words line: the operator's quotes (`args.words`), from a
+    message tool's `words`, a message file's or the page's send box? `_bodies` refuses
+    any it can't compose, so nothing is posted with words that aren't on its line."""
+    return bool(getattr(args, "words", None))
+
+
 def _work_dir_of(args) -> str | None:
     """The sender's own working folder: what the caller handed in (comms' tools: the
     folder the session registered from), else this process's."""
@@ -2085,7 +2093,10 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         sentence goes as a `Question:` line, then one `See:` line of the references,
         and the send carries the no-target note. A prepare failure refuses the send,
         whether it names questions or the gate asked for the check, and nothing is posted.
-    A person's reply is marked for the provider's `replied` after the post.
+    A reply is marked for the provider's `replied` after the post when its sender is a
+    person or it carries a words line (`_carries_words`), whoever sent it: whether the
+    words count is the provider's to say. `person` stays the sender's own, so an agent
+    whose reply carries words is still an agent at the gate.
     """
     tool = _tool(ctx)
     ask, refs, see = _listed(args, "ask"), _refs(args), _listed(args, "see")
@@ -2112,7 +2123,7 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     person = None
     if reply_to is not None:
         person = _sender_is_person(ctx, sender, exempt=exempt)
-        if person:
+        if person or _carries_words(args):
             plan.replied_to = provider
     chat = _chat_names(ctx)
     asked = [q for q in dict.fromkeys(plan.resolved)
@@ -2125,7 +2136,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     if not (naming or gate):
         return None
     request = {"sender": sender.qualified, "ask": [a.strip() for a in ask], "asks": refs,
-               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args)}
+               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args),
+               "to": list(dict.fromkeys(plan.resolved))}
     if see:
         request["see"] = [one.strip() for one in see]
     try:
@@ -2165,12 +2177,13 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
 
 def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
     """What runs once the message is posted: its questions recorded, the message marked as
-    kept by the provider once it recorded any of them (`kept_asks`), and a person's reply
-    handed to the provider with the send's `cures`. A failure is said, never raised; one
-    that leaves a question unrecorded makes the send exit 1. A mark that can't be written
-    is logged and changes nothing else: comms then counts the ask as well. What the
-    provider answers about a reply is said as notes (`_reply_lines`), so every caller
-    that shows a send's notes shows it, and kept as the result's `reply_notes`."""
+    kept by the provider once it recorded any of them (`kept_asks`), and a reply from a
+    person or that carries a words line handed to the provider with the send's `cures`.
+    A failure is said, never raised; one that leaves a question unrecorded makes the send
+    exit 1. A mark that can't be written is logged and changes nothing else: comms then
+    counts the ask as well. What the provider answers about a reply is said as notes
+    (`_reply_lines`), so every caller that shows a send's notes shows it, and kept as
+    the result's `reply_notes`."""
     if plan.asks_provider is not None:
         try:
             answer = plan.asks_provider.record(plan.asks_plan, str(message_id))

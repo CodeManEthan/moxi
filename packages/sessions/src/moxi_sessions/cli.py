@@ -6,7 +6,7 @@ the newest sessions, and one session's turns.
     moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
-                       [--results] [--json]
+                       [--before-position POSITION] [--results] [--json]
     moxi sessions cloud add|list|pull|remove ...
     moxi sessions upload PATH... [--format NAME] [--json]
     moxi sessions uploads list|remove ...
@@ -47,7 +47,13 @@ not a failure: nothing is printed for it.
 
 `read` prints part of one session the way sessions' page shows it (`moxi_sessions.view`):
 the last `--turns` turns (5 unless asked, at most 50), or with `--around TIME` the turns
-around that time, or with `--all` the whole session. Each row starts with its time in the
+around that time, or with `--all` the whole session. A read of the last turns that
+leaves earlier ones out prints where its turns start, a line `position: POSITION` after
+the `showing:` line (`position` in `--json`, null when no turn is earlier), and
+`--before-position POSITION` reads the `--turns` turns before that position, so a
+session is paged back by handing each read the position the one before it printed. A
+position is the reader's own and is passed as printed: a byte offset in a session
+file, a message id in OpenCode's database. Each row starts with its time in the
 time settings' zone and clock, a form `--around` and `list --since` take back. A tool call prints as its one-line
 summary and a tool result as its size and whether it failed: no flag prints a tool's input
 past its summary. With the secrets module each message, tool call line and title is
@@ -98,7 +104,7 @@ from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
-from .shape import CHAT, CLAUDE, CODEX, GROK, HARNESSES, document
+from .shape import CHAT, CLAUDE, CODEX, GROK, HARNESSES, OPENCODE, document
 from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, _default_root, configured_cut,
                      root, root_origin, roots as harness_roots)
 
@@ -178,6 +184,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
     which.add_argument("--around", metavar="TIME",
                        help=f"the turns around TIME: {TIME_FORMS}")
     which.add_argument("--all", action="store_true", help="the whole session")
+    which.add_argument("--before-position", metavar="POSITION",
+                       help="the turns before POSITION, a position an earlier read of "
+                            "this session printed")
     reader.add_argument("--turns", type=int, metavar="N",
                         help=f"how many turns (default {TURNS_DEFAULT}, at most {TURNS_MAX})")
     reader.add_argument("--results", action="store_true",
@@ -503,6 +512,8 @@ def _shown_line(shown: view.Shown, count: int) -> str:
     turns = f"{shown.turns} turn{'s' if shown.turns != 1 else ''}"
     if shown.mode == "around":
         where = f"up to {turns} around {times.moment(shown.around, show_seconds=True)}"
+    elif shown.before is not None:
+        where = f"up to {turns} before position {shown.before}"
     else:
         where = f"the last {turns}"
     more = " and ".join(word for word, flag in (("earlier", shown.earlier),
@@ -561,12 +572,22 @@ def _read(args, prog: str) -> int:
         print(f"{prog} read: not redacted: {redactor.reason}; install the secrets module "
               "to redact what this prints", file=sys.stderr)
     try:
+        before = _position(harness, args.before_position)
+    except ValueError as exc:
+        print(f"{prog} read: --before-position {exc}", file=sys.stderr)
+        return 2
+    try:
         if args.all:
             shown = view.whole(item, redactor.redact, outputs=outputs)
         elif at is not None:
             shown = view.around(item, at, turns, redactor.redact, outputs=outputs)
         else:
-            shown = view.last(item, turns, redactor.redact, outputs=outputs)
+            try:
+                shown = view.last(item, turns, redactor.redact, outputs=outputs,
+                                  before=before)
+            except ValueError as exc:
+                print(f"{prog} read: --before-position: {exc}", file=sys.stderr)
+                return 2
         if args.json:
             _read_json(args, session, source, shown, redactor, held_in=held_in)
         else:
@@ -575,6 +596,22 @@ def _read(args, prog: str) -> int:
         print(f"{prog} read: {exc.reason}", file=sys.stderr)
         return 1
     return 0
+
+
+def _position(harness: str, given: str | None) -> int | str | None:
+    """The reader's position `--before-position` gave for a session of `harness`: a
+    message id for OpenCode, a byte offset for a session file; None when none was
+    given. Raises ValueError, worded to follow the flag's name, for one that is neither."""
+    if given is None:
+        return None
+    if harness == OPENCODE:
+        if not given:
+            raise ValueError("is an OpenCode message id, and it is empty")
+        return given
+    if not (given.isascii() and given.isdigit()):
+        raise ValueError(f"is a byte offset in a {harness} session file, a whole number "
+                         f"0 or more, as an earlier read printed it, not {given!r}")
+    return int(given)
 
 
 def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
@@ -587,6 +624,7 @@ def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
         harness=args.harness, session=session, path=str(source.path), header=header,
         redacted=redactor.redact is not None, mode=shown.mode, turns=shown.turns,
         around=shown.around, earlier=shown.earlier, later=shown.later, ended=shown.ended,
+        before_position=shown.before, position=shown.position,
         lacks=_lacks(args.harness, session), records=rows), indent=2))
 
 
@@ -612,6 +650,8 @@ def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
     header = view.header_row(shown.header_of(), rows, redact=redactor.redact)
     _header_lines(out, args.harness, session, source, header)
     out.write(f"showing: {_shown_line(shown, len(rows))}\n")
+    if shown.position is not None:
+        out.write(f"position: {shown.position}\n")
     if shown.ended == "limit":
         out.write("The read stopped at its size limit, so the oldest turn shown may be "
                   "cut short.\n")

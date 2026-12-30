@@ -47,11 +47,33 @@ starts detached outlives the run.
 
 Every supervisor call goes through the fence's launchd verbs: `bootstrap gui/<uid> <plist>`,
 `bootout`, `enable`, `disable`, `kickstart -k` and `kill SIGTERM` of `gui/<uid>/<label>`,
-`print gui/<uid>`, the one read of the domain, and `sysctl -n kern.bootsessionuuid`, the
+`print gui/<uid>`, the one read of the domain, `print gui/<uid>/<label>`, the read of one
+label's state after a refused bootstrap, and `sysctl -n kern.bootsessionuuid`, the
 boot's id. "Not loaded" for a bootout and "already
 loaded" for a bootstrap are not failures; each is told apart from a real refusal by the
 domain's own `services` block, read only when the call failed, so no message text of
 launchctl's is relied on.
+
+`launchctl bootout` returns before launchd has ended the job, and until it has, a
+`bootstrap` of the same label fails (exit 5) while the label is still listed. So every
+bootout waits until the domain no longer lists the label, at most
+`moxi.units._load_again.UNLOADED_WAIT_S`, read every `POLL_S` (`_left`, by the one wait
+`moxi.units._load_again.gone`): a changed unit's bootout before its bootstrap, a removed
+unit's, and the acts' `stop` and `disable`, so a `start`, an `enable` or an install that
+comes next, from this process or another, finds the label gone. At the bound the step
+fails with words that say so, and never reads as done. A bootstrap refused while the label
+is listed reads "already loaded" only for a job that stays, which `_load` tells by the
+label's own state in `print gui/<uid>/<label>`: `running`, `not running`, `waiting` or
+`spawn scheduled` is done at once. A state that names a signal (`SIGTERMed`, a job a
+bootout by hand or by another process left ending), a word it does not know, or none
+readable, is waited for by the same wait; once the label has gone the plist is
+bootstrapped again, and still listed at the bound the load fails with words that say
+which it was.
+
+A unit whose plist is current (`keep`) is loaded again when launchd has not loaded it
+(`loads_kept`): an install, `--units-only` and `--setup-only` bootstrap it, with a line
+that says so, from the one read of the domain that serves every unit. One the domain lists
+disabled stays down, and so does one declared `enabled = false`.
 
 launchd keeps the job it loaded, so a plist rewritten under a loaded job changes nothing
 until the job is loaded again. `put_back` leaves a mark for that in the unit's row of the
@@ -109,6 +131,12 @@ _TIMER_KEY = re.compile(r"<key>Start(Interval|CalendarInterval)</key>")
 _WEEKDAY = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
 # XML 1.0 has no form for these characters, escaped or not.
 _UNWRITABLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿\ud800-\udfff]")
+#: A label's own states in `launchctl print gui/<uid>/<label>` that mean it is loaded
+#: and stays: a bootstrap refused in one of them is "already loaded". A state that names
+#: a signal (`SIGTERMed`) is a job launchd is ending.
+LOADED_STATES = frozenset({"not running", "running", "spawn scheduled", "waiting"})
+# The job's own line in the print of one label: one tab in front, never more.
+_STATE = re.compile(r"^\tstate = ([^\n]*)$", re.MULTILINE)
 # The bootout of a label that is not loaded: ESRCH, and "could not find service".
 _NOT_LOADED = (3, 113)
 # The login's audit session in `launchctl print gui/<uid>`'s security context.
@@ -131,6 +159,7 @@ class LaunchdBackend:
     supervisor = "launchd"
     encoding = "utf-8"
     sockets = "job"
+    loads_kept = True
 
     def __init__(self, *, agents: Path | None = None, uid: int | None = None,
                  gate: str | None = None, runner=None,
@@ -330,8 +359,12 @@ class LaunchdBackend:
 
     def apply(self, changes: Sequence[UnitChange], *, restart: bool, io: ApplyIO) -> None:
         """Each `remove`: `bootout`, then the plist deleted. Each `add` or `change`: a
-        change is booted out first; the plist is written; then `enable` and `bootstrap`,
-        or, for a unit declared `enabled = false`, `disable` only. A `bootstrap` that
+        change is booted out first, and waits until launchd has ended its job (`_left`);
+        the plist is written; then `enable` and `bootstrap`, or, for a unit declared
+        `enabled = false`, `disable` only. A job still ending at the bound fails the
+        change, its plist written and not loaded, or the remove, its plist deleted. Each
+        `keep` of a unit declared enabled that launchd has not loaded and does not list
+        disabled is bootstrapped from its current plist (`_load_kept`). A `bootstrap` that
         loads the plist takes the unit's mark (`_restart`) off its row; a plist written
         and not loaded keeps it. A changed daemon with `upgrade = "keep"` whose job is
         loaded is only rewritten. With `restart=True`, an unchanged daemon that has a pid
@@ -366,16 +399,17 @@ class LaunchdBackend:
                     and (c.action == "keep" or id(c) in login_only)
                     and c.kind == "daemon" and c.enabled
                     and c.entry.get("upgrade", "restart") == "restart"]
+        loads = [c for c in changes if c.action == "keep" and c.enabled]
         # One read of the domain serves every unit that needs one.
-        read = self._services(fence) if kept or restarts else None
+        read, disabled = (self._domain(fence) if kept or restarts or loads
+                          else (None, {}))
         for change in removes:
-            if self._bootout(self._label_of(change), fence, io, change,
-                             "the unit is left in place; fix the cause and run "
-                             f"`{write_fix(change.module)}`"):
-                io.delete(change)
+            self._remove(change, io)
         for change in writes:
             self._write(change, io, read, reload=id(change) in reloads,
                         login_only=id(change) in login_only)
+        for change in loads:
+            self._load_kept(change, io, read, disabled)
         for change in restarts:
             label = self._label_of(change)
             if isinstance(read, Ran):
@@ -393,6 +427,50 @@ class LaunchdBackend:
                 io.fail(change, ran, "the plist is written; `moxi restart "
                                      f"{change.module} {change.name}` loads it again")
 
+    def _remove(self, change: UnitChange, io: ApplyIO) -> None:
+        """A `remove`: `bootout`, then the plist deleted. A failed bootout leaves the plist
+        in place; a job still ending at the bound (`_left`) has its plist deleted all the
+        same, as the plan says, and the remove fails."""
+        from . import write_fix
+
+        label = self._label_of(change)
+        out = self._boot_out(label, io.fence)
+        if not out.ok:
+            io.fail(change, out, "the unit is left in place; fix the cause and run "
+                                 f"`{write_fix(change.module)}`")
+            return
+        left = self._left(label, io.fence, out)
+        io.delete(change)
+        if not left.ok:
+            io.fail(change, left, f"the plist is deleted; `launchctl print "
+                                  f"{self.target(label)}` shows whether the job has ended")
+
+    def _load_kept(self, change: UnitChange, io: ApplyIO, read, disabled) -> None:
+        """A `keep` of a unit declared enabled: its plist is current, so nothing is
+        written, but launchd loads a plist only when told to, so one it has not loaded
+        (booted out by hand, or by a load that failed) is bootstrapped again from it, with
+        a line that says so. A label `read` lists is left as it is (a daemon with
+        `upgrade = "keep"` included); so is one the domain lists disabled (a person's
+        `moxi disable`, or a hold), which stays down. `read` is the domain's one read for
+        every unit; when it failed, nothing is loaded and the keep stays ok (a restart it
+        also served says the failure)."""
+        from . import write_fix
+
+        label = self._label_of(change)
+        if isinstance(read, Ran) or label in read or disabled.get(label) is False \
+                or not change.paths:
+            return
+        problem = self._logs(change.module, change.name)
+        if problem is not None:
+            io.fail(change, problem)
+            return
+        ran = self._load(label, io.fence, change.paths[0])
+        if ran.ok:
+            io.say(change, f"{label} was not loaded; loaded it from its current plist")
+        else:
+            io.fail(change, ran, f"its plist is current and not loaded; fix the cause and "
+                                 f"run `{write_fix(change.module)}`")
+
     def _write(self, change: UnitChange, io: ApplyIO, read, *, reload: bool,
                login_only: bool = False) -> None:
         from . import write_fix
@@ -409,11 +487,19 @@ class LaunchdBackend:
             else:
                 io.say(change, f"{label} rewritten; the new code runs from its next start")
             return
-        if change.action == "change" and not self._bootout(
-                label, fence, io, change, "the unit is left as it was; fix the cause and "
-                                          f"run `{write_fix(change.module)}`"):
-            return
+        left = None
+        if change.action == "change":
+            out = self._boot_out(label, fence)
+            if not out.ok:
+                io.fail(change, out, "the unit is left as it was; fix the cause and run "
+                                     f"`{write_fix(change.module)}`")
+                return
+            left = self._left(label, fence, out)
         io.write(change)
+        if left is not None and not left.ok:
+            io.fail(change, left, f"the plist is written and not loaded; once the job has "
+                                  f"ended, `{write_fix(change.module)}` loads it")
+            return
         if not change.enabled:
             self._run(io, change, "disable", self.target(label))
             return
@@ -447,13 +533,6 @@ class LaunchdBackend:
         ran = io.fence.run(verb, *args)
         if not ran.ok:
             io.fail(change, ran)
-        return ran.ok
-
-    def _bootout(self, label: str, fence: Fence, io: ApplyIO, change: UnitChange,
-                 remedy: str) -> bool:
-        ran = self._unload(label, fence)
-        if not ran.ok:
-            io.fail(change, ran, remedy)
         return ran.ok
 
     # -- acting and reading ----------------------------------------------------------------
@@ -502,8 +581,10 @@ class LaunchdBackend:
             ok = done(fence.run("enable", self.target(label))) and done(
                 self._load(label, fence, path))
         elif act == "disable":
-            ok = done(self._unload(label, fence)) and done(
-                fence.run("disable", self.target(label)))
+            out = self._unload(label, fence)
+            ok = done(out)
+            if ok or out.returncode == 0:  # booted out, and maybe still ending: disable it
+                ok = done(fence.run("disable", self.target(label))) and ok
         elif unit.kind == "daemon":
             if act == "start":
                 ok = done(self._load(label, fence, path))
@@ -875,8 +956,41 @@ class LaunchdBackend:
         ran = fence.run("print", self.domain)
         return _domain(ran.stdout)[0] if ran.ok else ran
 
+    def _domain(self, fence: Fence):
+        """The domain's one read: its loaded labels (as `_services`) and its `disabled
+        services` block, or the failed `Ran` of the read and an empty block."""
+        ran = fence.run("print", self.domain)
+        return _domain(ran.stdout) if ran.ok else (ran, {})
+
     def _unload(self, label: str, fence: Fence) -> Ran:
-        """`bootout`; a label that was not loaded is done."""
+        """`bootout`, done once launchd no longer lists the label (`_left`); a label
+        that was not loaded is done."""
+        ran = self._boot_out(label, fence)
+        return self._left(label, fence, ran) if ran.ok else ran
+
+    def _left(self, label: str, fence: Fence, ran: Ran) -> Ran:
+        """After the `bootout` `ran`, which launchctl answers before launchd has ended
+        the job: `ran` once the domain no longer lists `label`
+        (`moxi.units._load_again.gone`), at most `UNLOADED_WAIT_S`; at the bound, `ran`
+        failed with words that say so. A bootout of a label that was not loaded has
+        nothing to wait for, and neither has one whose read failed."""
+        from . import _load_again
+
+        if ran.returncode != 0 or ran.reason is not None:
+            return ran
+
+        def listed() -> bool | None:
+            read = self._services(fence)
+            return None if isinstance(read, Ran) else label in read
+
+        if _load_again.gone(listed) is not False:
+            return ran
+        return _replaced(ran, ok=False, reason=(
+            f"{label} was still loaded {_load_again.UNLOADED_WAIT_S:g} s after its "
+            "bootout; launchd may still be ending it"))
+
+    def _boot_out(self, label: str, fence: Fence) -> Ran:
+        """`bootout` alone; a label that was not loaded is done."""
         ran = fence.run("bootout", self.target(label))
         if ran.ok:
             return ran
@@ -888,7 +1002,18 @@ class LaunchdBackend:
         return ran
 
     def _load(self, label: str, fence: Fence, path: Path) -> Ran:
-        """`bootstrap` of the plist at `path`; a label already loaded is done."""
+        """`bootstrap` of the plist at `path`; a label that stays loaded is done.
+
+        A bootstrap launchctl refuses while the domain lists the label is the same exit 5
+        for a job that stays loaded and for one a `bootout` (by hand, or by another
+        process) is still ending. The label's own state tells them apart (`_state`): one
+        of `LOADED_STATES` is "already loaded", done at once. Any other, a signal's
+        (`SIGTERMed`), a word this does not know, or none readable, is waited for until
+        the label goes (`moxi.units._load_again.gone`, at most `UNLOADED_WAIT_S`): gone,
+        the plist is bootstrapped again, and that answer counts; still listed at the
+        bound, the load fails with words that say which it was."""
+        from . import _load_again
+
         if not path.is_file():
             return Ran(ok=False, returncode=None, stdout="", stderr="",
                        argv=tuple(_argv("launchd", "bootstrap", self.domain, str(path))),
@@ -899,9 +1024,44 @@ class LaunchdBackend:
         if ran.ok or ran.reason is not None:
             return ran
         read = self._services(fence)
-        if not isinstance(read, Ran) and label in read:
+        if isinstance(read, Ran) or label not in read:
+            return ran
+        state = self._state(label, fence)
+        if state in LOADED_STATES:
             return _replaced(ran, ok=True)
-        return ran
+
+        def listed() -> bool | None:
+            now = self._services(fence)
+            return None if isinstance(now, Ran) else label in now
+
+        went = _load_again.gone(listed)
+        if went is None:
+            return ran
+        if went is False:
+            look = f"`launchctl print {self.target(label)}`"
+            start = f"`launchctl bootstrap {self.domain} {path}`"
+            if state is not None and state.startswith("SIG"):
+                why = (f"{label} was still ending (state = {state}) "
+                       f"{_load_again.UNLOADED_WAIT_S:g} s after launchd refused its "
+                       "bootstrap")
+            else:
+                said = "no state" if state is None else f"the state {state!r}"
+                why = (f"launchd refused the bootstrap of {label}, which it still lists "
+                       f"{_load_again.UNLOADED_WAIT_S:g} s later, with {said}, which "
+                       "Moxi can't read as loaded or ending")
+            return _replaced(ran, ok=False, reason=(
+                f"{why}; {look} looks again, and once the label has gone, {start} "
+                "starts it"))
+        again = fence.run("bootstrap", self.domain, str(path))
+        if again.ok:
+            self._loaded(label)
+        return again
+
+    def _state(self, label: str, fence: Fence) -> str | None:
+        """The label's own state in `launchctl print gui/<uid>/<label>`, or None when the
+        print fails or has none (`_label_state`)."""
+        ran = fence.run("print", self.target(label))
+        return _label_state(ran.stdout) if ran.ok else None
 
     def _loaded(self, label: str) -> None:
         """After a `bootstrap` that itself loaded the plist at `label`'s path: take the
@@ -1108,6 +1268,16 @@ def _take_mark(module: str, name: str) -> None:
         _written.take_load_again(module, name)
     except (_written.WriteRecordError, OSError):
         pass
+
+
+def _label_state(text: str) -> str | None:
+    """The job's own `state = ...` in the print of one label: the line with a single
+    tab in front. The nested blocks' lines (a coalition's `state = active`) have more,
+    and say `active` also while the job is ending. Of two such lines, one that names a
+    signal wins: a job that turns from loaded to ending reads as ending. None when there
+    is no such line."""
+    found = [state.strip() for state in _STATE.findall(text)]
+    return next((s for s in found if s.startswith("SIG")), found[0] if found else None)
 
 
 def _load(path: Path) -> dict | None:

@@ -28,6 +28,11 @@ treats that release as absent.
   whose cache settings a launcher may offer only where it refuses them on a launch with a
   window. A launcher that knows only `TIMED_HARNESSES` offers neither setting on them.
   No interface number marks it: a caller looks for the name.
+* `STORES`: the kinds of session store, beyond each harness's own, whose clock `read`
+  reads: `opencode-2`, OpenCode 2's store in `opencode.db`. A host that names the store
+  its session is in compares the name with this list; a store it doesn't list has no
+  clock here. No interface number marks it either: a caller looks for the name, and a
+  cache without it lists none.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
 * `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
@@ -66,6 +71,8 @@ TIMED_HARNESSES = (claude.HARNESS, opencode.HARNESS)
 #: can't see a half-typed prompt. Kept apart from `TIMED_HARNESSES`, so a launcher that
 #: knows only that name offers neither setting on them.
 TIMED_HEADLESS_HARNESSES = (codex.HARNESS,)
+#: The kinds of session store, beyond each harness's own, whose clock `read` reads.
+STORES = (opencode.STORE_2,)
 
 
 def read(harness, session_id, *, now=None, projects_root=None, turned=True,
@@ -290,6 +297,7 @@ __all__ = [
     "MISSING",
     "REQUESTS_KINDS",
     "Requests",
+    "STORES",
     "Segment",
     "SubagentRequest",
     "TIMED_HARNESSES",

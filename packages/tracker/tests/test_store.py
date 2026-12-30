@@ -35,9 +35,9 @@ def test_status_and_doctor_leave_a_missing_store_absent(capsys):
 def test_the_empty_store_is_versioned_and_private(capsys):
     path = store.store_path()
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (5,)
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (5,)
     assert files.is_private(path.parent)
     assert files.is_private(path)
 
@@ -69,7 +69,7 @@ def test_a_store_at_an_older_schema_reaches_the_newest(steps):
         tables = {row[0] for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"door_keys", "door_refusals", "lookup_key", "lookup_answers",
-            "lookup_calls"} <= tables
+            "lookup_calls", "asks"} <= tables
 
 
 @pytest.mark.parametrize("target", ["file", "directory"])

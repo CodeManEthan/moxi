@@ -186,6 +186,9 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
         "every": EVERY,
         "doc": "remove ended launches' and queue jobs' scratch folders once their keep "
                "and quiet time pass",
+        "title": "Scratch folder sweep",
+        "purpose": "Removes the scratch folders of ended launches and queue jobs once "
+                   "their keep and quiet time have passed.",
     }}}
 
 

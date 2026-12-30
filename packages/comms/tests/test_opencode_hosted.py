@@ -309,6 +309,54 @@ def test_a_report_with_no_session_or_no_host_read_carries_neither_fact(rig, tmp_
     assert "cache_source" not in report and report["agent_model"] is None
 
 
+def test_register_carries_the_store_the_host_names(rig, tmp_path):
+    from opencode_host_kit import OpenCodeSession, hosted_adapter
+
+    session = OpenCodeSession("ses-1", cache_source=None, cache_store="opencode-2")
+    adapter, _ = hosted_adapter(rig, tmp_path, session=session)
+    assert "cache_store" not in adapter.session_report(register=True), \
+        "before the session is found nothing is named"
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert report["cache_store"] == "opencode-2" and "cache_source" not in report
+
+
+def test_a_host_that_names_no_store_reports_none(rig, tmp_path):
+    # OpenCode 1's host, and a host from before the store's name: no such key.
+    from opencode_host_kit import hosted_adapter
+
+    adapter, session = hosted_adapter(rig, tmp_path, db_path="host.db")
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert report["cache_source"] == "host.db" and report["cache_store"] is None
+
+
+def test_a_failed_call_keeps_the_hosts_last_answer_and_the_next_replaces_it(rig, tmp_path):
+    from opencode_host_kit import OpenCodeSession, hosted_adapter
+
+    session = OpenCodeSession("ses-1", cache_source="a.db", cache_store="opencode-2")
+    adapter, _ = hosted_adapter(rig, tmp_path, session=session)
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert (report["cache_source"], report["cache_store"]) == ("a.db", "opencode-2")
+    session._staged.pop("cache_source")
+    asked = session.refresh
+
+    def fails():
+        raise OSError("the endpoint went away")
+
+    session.refresh = fails
+    report = adapter.session_report(register=True)
+    assert (report["cache_source"], report["cache_store"]) == ("a.db", "opencode-2"), \
+        "the call failed: the same host's last answer stands"
+    session.refresh = asked
+    report = adapter.session_report(register=True)
+    assert "cache_source" not in report and report["cache_store"] == "opencode-2"
+
+
 def test_default_agent_model_is_turns_function():
     import moxi_turns
 

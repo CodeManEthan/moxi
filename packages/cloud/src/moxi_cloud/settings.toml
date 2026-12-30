@@ -74,7 +74,7 @@ line = "Name to Fire URL of a scheduled task's API trigger; its token stays in c
 [triggers_guard.round]
 type = "bool"
 default = false
-doc = "The trigger gate's round half, which turns enforces through the guard cloud.triggers: a cloud task that attaches a repository other than a data repo (the loadout repo, a project's memory_repo) starts only when its brief's commission line names an open build of a round whose repo it attaches, or its brief says 'Not a build:'. It judges Claude Code's RemoteTrigger calls, a shell command that runs claude --cloud, and moxi cloud start --task run by an agent. It needs rounds: with rounds missing, every build is refused."
+doc = "The trigger gate's round half, which turns enforces through the guard cloud.triggers: a cloud task that attaches a repository other than a data repo (the loadout repo, a project's memory_repo or sessions_repo) starts only when its brief's commission line names an open build of a round whose repo it attaches, or its brief says 'Not a build:'. It judges Claude Code's RemoteTrigger calls, a shell command that runs claude --cloud, and moxi cloud start --task run by an agent. It needs rounds: with rounds missing, every build is refused."
 read = "use"
 label = "Trigger gate: round half"
 line = "A cloud build starts only from a commissioned build of a round, or a brief that says Not a build:."

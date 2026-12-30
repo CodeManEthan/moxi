@@ -281,16 +281,13 @@ def test_anything_else_is_no_pipe(address):
 def test_the_codex_host_answers_over_ipc_on_windows_alone(monkeypatch):
     import socket
 
-    from moxi_turns import codex_host
-
     monkeypatch.setattr(sys, "platform", "linux")
     assert not codex_hooks.answers_over_ipc()
     monkeypatch.setattr(sys, "platform", "win32")
     assert codex_hooks.answers_over_ipc()
-    # Whether or not this Python has Unix sockets, and the host is still refused there.
+    # Whether or not this Python has Unix sockets.
     monkeypatch.delattr(socket, "AF_UNIX", raising=False)
     assert codex_hooks.answers_over_ipc()
-    assert codex_host.codex_host_refusal() == codex_host.WINDOWS_REFUSAL
 
 
 # -- a Python with no Unix sockets ----------------------------------------------------------

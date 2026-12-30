@@ -233,8 +233,7 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
  * names it (`slots-model.ts`); a slot it doesn't hold reads as `/api/ends` gives it. The
  * count and what the press sends come from `ends` alone. */
 export function slotsConfirm(a: Act, ends: Ends, phone: boolean,
-                             names: ReadonlyMap<number, string> | null = null,
-                             title: string | null = null): Confirm | null {
+                             names: ReadonlyMap<number, string> | null = null): Confirm | null {
   const n = inUse(ends);
   const verb = a.body.act === "restart" ? "Restart" : "Stop";
   if (n === null) {
@@ -256,7 +255,7 @@ export function slotsConfirm(a: Act, ends: Ends, phone: boolean,
   if (ends.jobs) ended.push(plural(ends.jobs, "job", "jobs"));
   const what = count ? `end ${plural(count, "session", "sessions")}` : "end what runs in it";
   return {
-    ask: `${verb} ${title || "the slots server"} and ${what}?`,
+    ask: `${verb} the slots server and ${what}?`,
     lines: [
       { label: "Ends now", text: ended.join(", ") },
       { label: "Stops", text: "launching into a slot, until it is started again" },

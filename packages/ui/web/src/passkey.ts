@@ -1,7 +1,7 @@
 // The parts of the pairing and sign-in pages that need no document: base64url, the
 // passkey options the gateway sends as JSON turned into what `navigator.credentials`
 // takes, a new credential or an assertion turned back into JSON for the gateway, the
-// name a phone suggests for itself, and what each refusal says.
+// name a phone suggests for itself, and what a passkey prompt that threw says.
 
 /** The `localStorage` item that holds the session key, as the shell's script reads it. */
 export const KEY_STORAGE = "moxi-ui-key";
@@ -89,38 +89,6 @@ export function defaultName(userAgent: string, model: string | null = null): str
   if (/iPhone/.test(userAgent)) return "iPhone";
   if (/Android/.test(userAgent)) return "Android phone";
   return "Phone";
-}
-
-/** The text an answer's `error` field holds, or null. */
-export function errorText(data: unknown): string | null {
-  if (typeof data !== "object" || data === null) return null;
-  const error = (data as Json).error;
-  return typeof error === "string" && error ? error : null;
-}
-
-export const PAIR_AGAIN = "Pair again from Moxi on the computer: Settings › ui, or the command moxi ui gateway pair.";
-
-/** What the pairing page says for an answer from begin or finish that isn't a 200. */
-export function pairRefusal(step: "begin" | "finish", status: number, data: unknown): string {
-  if (status === 0) return "No answer from the computer. Check that it's awake and try again.";
-  if (status === 403) {
-    return step === "begin"
-      ? `This pairing code was used or has expired; a code works once, for two minutes. ${PAIR_AGAIN}`
-      : `This pairing wasn't accepted: it expired, or the passkey didn't check out. ${PAIR_AGAIN}`;
-  }
-  if (status === 503) return "Moxi on the computer has no gateway address right now. Run moxi doctor ui there.";
-  return errorText(data) ?? `The computer answered ${status}.`;
-}
-
-/** What the sign-in page says for an answer from begin or finish that isn't a 200. */
-export function signinRefusal(status: number, data: unknown): string {
-  if (status === 0) return "No answer from the computer. Check that it's awake and try again.";
-  if (status === 403) {
-    return "Moxi didn't accept this passkey. The phone may have been removed, or the gateway's "
-      + `address may have changed since it paired. ${PAIR_AGAIN}`;
-  }
-  if (status === 503) return "Moxi on the computer has no gateway address right now. Run moxi doctor ui there.";
-  return errorText(data) ?? `The computer answered ${status}.`;
 }
 
 /** What a page says when `navigator.credentials` threw. */

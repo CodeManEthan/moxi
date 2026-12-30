@@ -485,7 +485,7 @@ def records(source: Any, *, kinds: Iterable[str] | None = None,
         # for, so a caller that reads only the header needs only the session table.
         def stream() -> Iterator[Record]:
             try:
-                snap.require("message", "part")
+                snap.require_messages(session_id)
                 yield from snap.records(session_id, kinds=wanted, keep_raw=keep_raw)
             finally:
                 snap.close()
@@ -1071,14 +1071,10 @@ def _opencode_back(src: Source, wanted: frozenset[str] | None, *, read_head: boo
     session_id = _require_session(src)
     with oc.Snapshot(src.path) as snap:
         row = snap.session(session_id)
-        snap.require("message", "part")
-        agent_id = snap._agent_id(session_id)
         skill_loads = wanted is not None and "skill_load" in wanted
-        messages = [list(_filtered(oc.message_records(message, snap._parts(message[0]),
-                                                      agent_id=agent_id,
-                                                      keep_raw=keep_raw,
-                                                      skill_loads=skill_loads), wanted))
-                    for message in snap._messages(session_id)]
+        messages = [list(_filtered(recs, wanted))
+                    for _mid, recs in snap.groups(session_id, keep_raw=keep_raw,
+                                                  skill_loads=skill_loads)]
     first = None
     if read_head:
         first = tuple(messages.pop(0)) if messages else ()
@@ -1820,18 +1816,14 @@ def _opencode_window(src: Source, turns: int, before: Any) -> Window:
     oldest = None
     with oc.Snapshot(src.path) as snap:
         row = snap.session(session_id)
-        snap.require("message", "part")
-        agent_id = snap._agent_id(session_id)
         skipping = before is not None
-        for message in snap._messages(session_id, newest_first=True):
+        for mid, recs in snap.groups(session_id, newest_first=True):
             if skipping:
-                skipping = message[0] != before
+                skipping = mid != before
                 continue
-            recs = oc.message_records(message, snap._parts(message[0]),
-                                      agent_id=agent_id)
             if not all(taken.take(record) for record in reversed(recs)):
                 break
-            oldest = message[0]
+            oldest = mid
         if skipping:
             raise ValueError(f"before names no message of session {session_id}: "
                              f"{before!r}")

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Every failing or warning row of `moxi doctor slots`, and the server's health row, starts
+  with one plain sentence saying what is wrong, and gives its remedy as words, with a
+  command to copy where one command runs on its own. A remedy that removes a slot or
+  stops the server says that it ends what runs there, and has no command of its own.
+- The tmux and WezTerm rows tell a program that did not answer when asked its version
+  from one that is too old (`Version.ran`).
+- The announcement gives the short line `numbered terminals to launch sessions into`,
+  and the server's title, purpose and what stops without it, at schema 6. Its unit file
+  and digest are as before.
+
 - On Windows, `moxi doctor slots` recommends only the slot memory limit. A slot
   with only swap configured warns and can start uncapped. Process creation
   errors are reported once as launch failures.
