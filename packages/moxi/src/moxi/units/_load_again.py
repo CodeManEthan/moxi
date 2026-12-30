@@ -9,7 +9,9 @@ starts `python -P -m moxi.units._load_again ...` detached, in a session of its o
 `bootout` run from there ends the caller before its `bootstrap` runs. The process
 
 1. runs `bootout gui/<uid>/<label>` (a label that is not loaded is done);
-2. waits until `print gui/<uid>` no longer lists the label, at most `UNLOADED_WAIT_S`;
+2. waits until `print gui/<uid>` no longer lists the label, at most `UNLOADED_WAIT_S`
+   (`gone`, the one wait every path of the backend that boots a job out uses); a label
+   still listed at the bound is a failure, and nothing is bootstrapped;
 3. runs `bootstrap gui/<uid> <plist>`; right after a `bootout`, "already loaded" is a
    failure, so only a call that itself succeeded counts;
 4. writes how it went to the write record under the record's own file lock (never the
@@ -36,6 +38,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from ._fence import LAUNCHCTL, Fence, Ran
@@ -49,6 +52,28 @@ POLL_S = 0.1
 #: calls with their time limit, the wait between them and the read a failed `bootout`
 #: makes, and the start of the process itself.
 WAIT_S = 3 * 30.0 + UNLOADED_WAIT_S + 10.0
+
+
+def gone(listed: Callable[[], bool | None]) -> bool | None:
+    """Wait for a label launchd is ending: call `listed` (one read of the domain: whether
+    the label is listed, None when the read failed) every `POLL_S` until it says False,
+    at most `UNLOADED_WAIT_S`. True once it is gone, False while it is still listed at the
+    bound, None when a read failed.
+
+    `launchctl bootout` returns before launchd has ended the job, and a `bootstrap` of
+    the same label until then fails (exit 5) or finds it "already loaded". Every path of
+    the launchd backend that boots a job out, and every load that finds the label still
+    there, waits here."""
+    deadline = time.monotonic() + UNLOADED_WAIT_S
+    while True:
+        now = listed()
+        if now is None:
+            return None
+        if not now:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_S)
 
 
 def start(backend, *, module: str, name: str, label: str, path: Path, mark: str,
@@ -135,7 +160,7 @@ def wait(pid: int, tried: str, *, module: str, name: str, label: str, mark: str,
 
 def main(argv: list[str] | None = None) -> int:
     """The detached process: see the module docstring. 0 once the plist is loaded."""
-    from . import _written
+    from . import _written, write_fix
     from ._launchd import _NOT_LOADED, _domain
 
     parser = argparse.ArgumentParser(prog="moxi.units._load_again")
@@ -157,10 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     if not out.ok and not (out.reason is None and out.returncode in _NOT_LOADED) and (
             listed() is not False):
         answer = f"{out.failure()}; the job is loaded as it was"
+    elif gone(listed) is False:
+        answer = (f"{args.label} was still loaded {UNLOADED_WAIT_S:g} s after its bootout, "
+                  f"so it was not bootstrapped; once it has ended, `{write_fix(module)}` "
+                  "loads it")
     else:
-        deadline = time.monotonic() + UNLOADED_WAIT_S
-        while listed() and time.monotonic() < deadline:
-            time.sleep(POLL_S)
         ran = fence.run("bootstrap", args.domain, args.plist)
         ok = ran.ok
         answer = "loaded" if ok else f"{ran.failure()}; {args.label} is not loaded"

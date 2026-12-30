@@ -164,7 +164,13 @@ commands:
   a module's setup last ran at another version. `moxi install <module> --units-only`
   writes an installed module's daemons and timers alone, installing nothing and reaching
   no index, with no setup, skills or questions: the fix `moxi doctor` names for a unit
-  that is missing, changed or no longer declared.
+  that is missing, changed or no longer declared, and, on macOS, for one whose plist is
+  current but which launchd has not loaded (`inactive (not loaded)`, after a bootout by
+  hand, or a load that failed). That one, and `moxi install <module>` and `--setup-only`
+  too, load such a unit from its plist and say so, writing nothing; a unit declared
+  `enabled = false`, switched off, or disabled (`moxi services disable`, or a hold) stays
+  down. On macOS a unit stopped with `moxi services stop` is not loaded either, so the next
+  install loads it again.
   It restarts a daemon only when its own unit changed, so a second run with nothing to
   change writes nothing and says the units are current; it takes `--replace` and no
   other option. Writing a timer that will run turns it on, which is for the person at
@@ -535,6 +541,9 @@ behalf, and `moxi uninstall` removes what it wrote:
   item copied on every system, with `form="copy"` on its `moxi.place.Item`.
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
+  On macOS each step that boots a job out (a changed unit, a removed one, a stop or a
+  disable) waits until launchd has ended it, at most 5 s, before anything loads it again;
+  at that bound the step fails and says so.
   On Windows a task runs with your user and system PATH, read at each start. On Linux and
   macOS a unit runs with the PATH your terminal last recorded, written into each unit and
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets

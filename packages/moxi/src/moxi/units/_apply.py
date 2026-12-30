@@ -68,7 +68,9 @@ def apply(changes: Iterable[UnitChange], *, replace: bool = False, restart: bool
     their text is unchanged. `runner` replaces the supervisor runner (tests); `say`
     prints each line.
 
-    A `keep` is ok with no line; a `skip` is ok with its reason; a `refuse` prints its
+    A `keep` is ok with no line, and goes to the backend only with `restart=True`, or when
+    the backend loads a current unit its supervisor has not loaded (`loads_kept`:
+    launchd), which says so in a line; a `skip` is ok with its reason; a `refuse` prints its
     reason and is `ok=False`, except for cause `editable`, which is how a development
     install reads and is ok. A failed step prints the command and the supervisor's text
     and one remedy line, makes that change `ok=False`, and the rest go on.
@@ -92,6 +94,7 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
     done: dict[int, Applied] = {}
     order: list[UnitChange] = []
     act: list[UnitChange] = []
+    kept: list[UnitChange] = []
     recorded = _state.read()
     for change in changes:
         displaced = False
@@ -108,7 +111,7 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
             say(change.reason)
             done[id(change)] = Applied(change, ok=True, lines=(change.reason,))
         elif change.action == "keep" and not restart:
-            done[id(change)] = Applied(change, ok=True)
+            kept.append(change)
         elif timer and cleared is not None:
             if change.unit in cleared:
                 act.append(change)
@@ -122,6 +125,12 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
             act.append(change)
         else:
             raise ValueError(f"{change.unit}: no such action {change.action!r}")
+    if kept:
+        impl = _loader()
+        if impl is not None:
+            act.extend(kept)
+        for change in kept if impl is None else ():
+            done[id(change)] = Applied(change, ok=True)
     if act:
         impl = _backend.implementation()
         if impl is None:
@@ -135,6 +144,16 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
             for change in act:
                 done[id(change)] = io.result(change)
     return [done[id(change)] for change in order]
+
+
+def _loader():
+    """The backend when it loads a current unit its supervisor has not loaded
+    (`loads_kept`), else None; None too where there is no writer."""
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return None
+    return impl if getattr(impl, "loads_kept", False) else None
 
 
 def remove(module: str, *, runner=None, say: Callable[[str], object] = print
