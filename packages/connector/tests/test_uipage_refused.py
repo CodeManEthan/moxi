@@ -10,8 +10,11 @@ from moxi import times
 from moxi_connector import calllog, grants, uipage, uipagedigest, uipagehandlers
 
 URL = "https://door.example.com"
-T = noon(2)
-DAY = times.day(T)
+
+
+@pytest.fixture
+def at():
+    return noon(2)
 
 
 @pytest.fixture(autouse=True)
@@ -33,8 +36,8 @@ def summary(t: float, name: str, count: int, per: str = "minute") -> dict:
             "since": calllog.stamp(t)}
 
 
-def refused(day: str = DAY) -> dict:
-    got = get("/api/refused", day=day)
+def refused(day: str | None = None) -> dict:
+    got = get("/api/refused", day=times.day(noon(2)) if day is None else day)
     assert got["state"] == "up", got
     return got
 
@@ -43,65 +46,65 @@ def test_an_empty_day_counts_nothing():
     got = refused()
     assert set(got) == set(uipage.REFUSED)
     assert got["kinds"] == {"no-sign-in": 0, "bad-sign-in": 0, "turned-away": 0, "slowed": 0}
-    assert (got["ended_calls"], got["busiest"], got["codes"], got["callbacks"],
-            got["earlier"]) == (0, None, [], [], [])
+    assert (got["ended_calls"], got["busiest"], got["codes"], got["burns"], got["callbacks"],
+            got["earlier"]) == (0, None, [], [], [], [])
 
 
-def test_each_kind_counts_its_classes():
-    log_rows(stranger(T), stranger(T + 1),
-             stranger(T + 2, "authorize", 400), stranger(T + 3, "token", 401),
-             stranger(T + 4, "token", 421), stranger(T + 5, "authorize", 429),
-             stranger(T + 6, "register", 400), stranger(T + 7, "register", 421),
-             stranger(T + 8, "register", 429), stranger(T + 9, "mcp", 429))
+def test_each_kind_counts_its_classes(at):
+    log_rows(stranger(at), stranger(at + 1),
+             stranger(at + 2, "authorize", 400), stranger(at + 3, "token", 401),
+             stranger(at + 4, "token", 421), stranger(at + 5, "authorize", 429),
+             stranger(at + 6, "register", 400), stranger(at + 7, "register", 421),
+             stranger(at + 8, "register", 429), stranger(at + 9, "mcp", 429))
     assert refused()["kinds"] == {"no-sign-in": 2, "bad-sign-in": 2, "turned-away": 1,
                                   "slowed": 3}
 
 
-@pytest.mark.parametrize("row", [
-    stranger(T, "other", 404), stranger(T, "mcp", 421), stranger(T, "mcp", 405),
-    stranger(T, "revoke", 400), stranger(T, "prm", 200), stranger(T, "asm", 200),
-    stranger(T, "token", 500), stranger(T, "mcp", 503),
-    stranger(T, "mcp", 401, refused_why="expired"),
+@pytest.mark.parametrize(("route", "status", "extra"), [
+    ("other", 404, {}), ("mcp", 421, {}), ("mcp", 405, {}),
+    ("revoke", 400, {}), ("prm", 200, {}), ("asm", 200, {}),
+    ("token", 500, {}), ("mcp", 503, {}),
+    ("mcp", 401, {"refused_why": "expired"}),
 ], ids=["other-404", "mcp-421", "mcp-405", "revoke-400", "prm", "asm", "token-500",
         "mcp-503", "expired"])
-def test_what_is_no_try_at_a_sign_in_or_a_call_is_left_out(row):
-    log_rows(row)
+def test_what_is_no_try_at_a_sign_in_or_a_call_is_left_out(at, route, status, extra):
+    log_rows(stranger(at, route, status, **extra))
     got = refused()
     assert not any(got["kinds"].values()) and got["ended_calls"] == 0
 
 
-def test_calls_from_sign_ins_that_are_over_are_their_own_count():
-    log_rows(stranger(T, refused_why="ended"), stranger(T + 1, refused_why="revoked"),
-             stranger(T + 2, refused_why="stale"), stranger(T + 3, refused_why="expired"),
-             summary(T, "mcp-401-revoked", 5))
+def test_calls_from_sign_ins_that_are_over_are_their_own_count(at):
+    log_rows(stranger(at, refused_why="ended"), stranger(at + 1, refused_why="revoked"),
+             stranger(at + 2, refused_why="stale"), stranger(at + 3, refused_why="expired"),
+             summary(at, "mcp-401-revoked", 5))
     got = refused()
     assert got["ended_calls"] == 8
     assert got["kinds"]["no-sign-in"] == 0
 
 
-def test_summaries_add_their_count_once_by_their_since():
-    log_rows(*(stranger(T + i) for i in range(10)), summary(T, "mcp-401", 25),
-             summary(T, "mcp-401", 100, per="hour"),
-             summary(T - 86_400, "mcp-401", 7))           # another day's
+def test_summaries_add_their_count_once_by_their_since(at):
+    log_rows(*(stranger(at + i) for i in range(10)), summary(at, "mcp-401", 25),
+             summary(at, "mcp-401", 100, per="hour"),
+             summary(at - 86_400, "mcp-401", 7))           # another day's
     assert refused()["kinds"]["no-sign-in"] == 135
 
 
-def test_the_doors_own_check_is_not_counted():
-    log_rows(stranger(T), stranger(T + 1),
-             {"at": T + 2, "kind": "check", "url": URL + "/mcp", "passed": True,
+def test_the_doors_own_check_is_not_counted(at):
+    log_rows(stranger(at), stranger(at + 1),
+             {"at": at + 2, "kind": "check", "url": URL + "/mcp", "passed": True,
               "unsigned_status": 401},
-             {"at": T + 3, "kind": "check", "url": URL + "/mcp", "passed": False,
+             {"at": at + 3, "kind": "check", "url": URL + "/mcp", "passed": False,
               "unsigned_status": 200})
     assert refused()["kinds"]["no-sign-in"] == 1
 
 
-def test_wrong_codes_are_by_client_and_not_bad_sign_ins():
+def test_wrong_codes_are_by_client_and_not_bad_sign_ins(at):
     client = SECRETS["client"]
-    log_rows(stranger(T, "authorize", 400), stranger(T + 1, "authorize", 400),
-             stranger(T + 2, "token", 400),
-             {"at": T, "kind": "code-miss", "client": client, "tries": 4},
-             {"at": T + 1, "kind": "code-miss", "client": client, "tries": 3},
-             {"at": T + 5, "kind": "code-miss", "client": "unknown-client", "tries": 4})
+    log_rows(stranger(at, "authorize", 400), stranger(at + 1, "authorize", 400),
+             stranger(at + 2, "token", 400),
+             {"at": at, "kind": "code-miss", "client": client, "tries": 4},
+             {"at": at + 1, "kind": "code-miss", "client": client, "tries": 3},
+             {"at": at + 5, "kind": "code-miss", "client": "unknown-client", "tries": 4})
     got = refused()
     assert got["kinds"]["bad-sign-in"] == 0
     first, second = got["codes"]
@@ -110,39 +113,51 @@ def test_wrong_codes_are_by_client_and_not_bad_sign_ins():
     assert (second["client_name"], second["signed_in"], second["misses"]) == (
         "Claude", True, 2)
     assert second["registered"] is not None
-    assert (second["first"], second["last"]) == pytest.approx((T, T + 1))
+    assert (second["first"], second["last"]) == pytest.approx((at, at + 1))
 
 
-def test_the_busiest_minute_is_from_ten_up():
-    log_rows(*(stranger(T + i) for i in range(9)))
+def test_the_busiest_minute_is_from_ten_up(at):
+    log_rows(*(stranger(at + i) for i in range(9)))
     assert refused()["busiest"] is None
-    log_rows(stranger(T + 9), stranger(T + 3600))
+    log_rows(stranger(at + 9), stranger(at + 3600))
     uipagedigest._shared = None
     busiest = refused()["busiest"]
-    assert busiest == {"at": pytest.approx((T // 60) * 60), "count": 10}
-    log_rows(summary(T + 7200, "mcp-401", 30))
+    assert busiest == {"at": pytest.approx((at // 60) * 60), "count": 10}
+    log_rows(summary(at + 7200, "mcp-401", 30))
     assert refused()["busiest"]["count"] == 30
 
 
-def test_callbacks_are_one_per_pair_newest_first_five_at_most():
+def test_burns_that_dropped_codes_are_listed_newest_first_for_the_requested_day(at):
+    log_rows({"at": at + 2, "kind": "code-burned", "dropped": [None]},
+             {"at": at, "kind": "code-burned", "dropped": ["desk"]},
+             {"at": at + 3, "kind": "code-burned", "dropped": []},
+             {"at": at + 4, "kind": "code-burned"},
+             {"at": noon(1), "kind": "code-burned", "dropped": ["phone"]})
+    assert refused(times.day(at))["burns"] == [
+        {"at": at + 2, "dropped": [None]},
+        {"at": at, "dropped": ["desk"]},
+    ]
+
+
+def test_callbacks_are_one_per_pair_newest_first_five_at_most(at):
     def register(t, name, *dropped, kept=0):
         return {"at": t, "kind": "register", "client": None, "client_name": name,
                 "auth_method": "none", "kept": kept, "dropped": list(dropped)}
 
-    log_rows(register(T, "Alpha", "https://a.example/cb"),
-             register(T + 1, "Alpha", "https://a.example/cb"),
-             register(T + 2, "Beta", "https://b.example/cb", "https://b2.example/cb"),
-             register(T + 3, "Gamma", "https://g.example/cb", kept=1),
-             register(T + 4, "Delta"),
-             register(T + 5, "Eps", "https://e.example/cb"),
-             register(T + 6, None, "https://n.example/cb"),
-             register(T + 7, "Zeta", "https://z.example/cb"))
+    log_rows(register(at, "Alpha", "https://a.example/cb"),
+             register(at + 1, "Alpha", "https://a.example/cb"),
+             register(at + 2, "Beta", "https://b.example/cb", "https://b2.example/cb"),
+             register(at + 3, "Gamma", "https://g.example/cb", kept=1),
+             register(at + 4, "Delta"),
+             register(at + 5, "Eps", "https://e.example/cb"),
+             register(at + 6, None, "https://n.example/cb"),
+             register(at + 7, "Zeta", "https://z.example/cb"))
     got = refused()["callbacks"]
     assert [(c["client_name"], c["app_address"]) for c in got] == [
         ("Zeta", "https://z.example/cb"), (None, "https://n.example/cb"),
         ("Eps", "https://e.example/cb"), ("Beta", "https://b.example/cb"),
         ("Beta", "https://b2.example/cb")]
-    assert got[0]["at"] == pytest.approx(T + 7)
+    assert got[0]["at"] == pytest.approx(at + 7)
 
 
 def test_earlier_lists_the_days_before_that_hold_a_refusal():
@@ -159,9 +174,9 @@ def test_a_day_that_isnt_a_date_is_refused():
 
 def test_an_unreadable_grants_file_is_an_error():
     grants.grants_path().write_bytes(b"[]")
-    got = get("/api/refused", day=DAY)
+    got = get("/api/refused", day=times.day(noon(2)))
     assert (got["state"], got["detail"]) == ("error", uipagehandlers.GRANTS_UNREADABLE)
-    assert got["kinds"] is None and got["codes"] == []
+    assert got["kinds"] is None and got["codes"] == [] and got["burns"] == []
 
 
 def test_a_failure_names_only_its_class(monkeypatch):
@@ -171,6 +186,7 @@ def test_a_failure_names_only_its_class(monkeypatch):
     monkeypatch.setattr(uipagehandlers, "read_refused", boom)
     got = get("/api/refused")
     assert got["state"] == "error" and "OSError" in got["detail"]
+    assert got["burns"] == []
     assert "someone" not in got["detail"]
 
 

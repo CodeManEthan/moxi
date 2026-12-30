@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from moxi_connector import calllog
 from moxi_connector import uipagedigest as dg
@@ -100,6 +101,39 @@ def test_a_second_read_takes_only_what_was_appended(tmp_path, monkeypatch):
     day = digest.refresh()[DAY]
     assert [json.loads(raw)["request"] for raw in taken] == ["c"]
     assert len(day.calls) == 3 and day.offset == path.stat().st_size
+
+
+def test_a_warm_refresh_opens_only_today_and_yesterday(tmp_path, monkeypatch):
+    monkeypatch.setattr(dg, "time", SimpleNamespace(time=lambda: START))
+    names = [calllog.day(START - back * 86_400) for back in range(4)]
+    for name in names:
+        write(tmp_path, name, call(START, "a"))
+    digest = dg.Digest(tmp_path)
+    digest.refresh()
+    opened = []
+    real = Path.open
+
+    def tracked(self, *args, **kwargs):
+        opened.append(self.stem)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracked)
+    assert set(digest.refresh()) == set(names)
+    assert opened == [names[1], names[0]]
+
+
+def test_an_older_file_with_a_new_mtime_is_read_again_even_at_the_same_size(tmp_path):
+    path = write(tmp_path, DAY, call(START, "a"))
+    digest = dg.Digest(tmp_path)
+    before = digest.refresh()[DAY]
+    stat = path.stat()
+    other = tmp_path / "other"
+    other.write_bytes(call(START, "b"))
+    os.utime(other, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    other.replace(path)
+    after = digest.refresh()[DAY]
+    assert after is not before and after.offset == before.offset
+    assert digest.lines(after, [0])[0]["request"] == "b"
 
 
 def test_a_half_written_line_is_read_whole_next_time(tmp_path):

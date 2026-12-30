@@ -363,7 +363,7 @@ def _day_calls(digest: digests.Digest, days: dict[str, digests.Day], start: floa
         rows = digest.lines(day, [at for _, at in picked])
         if rows is None or len(rows) != len(picked):
             # Replaced or cut since the digest read it: read it again, once.
-            day = digest.refresh().get(name)
+            day = digest.refresh(reread=name).get(name)
             if day is None:
                 continue
             picked = [(t, at) for t, at in day.calls if start <= t < end]
@@ -499,6 +499,20 @@ def _codes(misses: list[tuple[float, dict[str, Any]]], data: dict[str, Any],
     return out
 
 
+def _dropped(row: dict[str, Any]) -> list[str | None]:
+    dropped = row.get("dropped")
+    if isinstance(dropped, list) and all(label is None or isinstance(label, str)
+                                         for label in dropped):
+        return dropped
+    return []
+
+
+def _burns(events: list[tuple[float, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Burns that dropped a code, newest first."""
+    return [{"at": t, "dropped": dropped} for t, row in reversed(events)
+            if (dropped := _dropped(row))]
+
+
 def _callbacks(registers: list[tuple[float, dict[str, Any]]]) -> list[dict[str, Any]]:
     """The return addresses registrations were refused for, one per client name and
     address, newest first, `CALLBACKS_SHOWN` at most."""
@@ -547,20 +561,21 @@ def read_refused(day: str) -> dict[str, Any]:
         ended_calls=sum(counts[name] for name in ENDED_CLASSES),
         busiest=_busiest(found, start, end),
         codes=_codes(misses, data, rows),
+        burns=_burns(_events(found, start, end, "code-burned")),
         callbacks=_callbacks(_events(found, start, end, "register")),
         earlier=earlier(days, day, zone, _holds_a_refusal))
 
 
 def _no_refused(detail: str, day: str) -> dict[str, Any]:
     return _answer(detail, day=day, kinds=None, ended_calls=None, busiest=None, codes=[],
-                   callbacks=[], earlier=[])
+                   burns=[], callbacks=[], earlier=[])
 
 
 def refused(call: Any) -> dict[str, Any]:
     """`GET /api/refused?day=`: what the door turned away on `day`, by kind, each request
     once and none of the door's own check; the calls from sign-ins that are over; the
-    busiest minute; wrong codes by client; the return addresses registrations were refused
-    for; and the kept days before it that hold a refusal."""
+    busiest minute; wrong codes by client; burns that dropped codes; the return addresses
+    registrations were refused for; and the kept days before it that hold a refusal."""
     day = asked_day(call)
     try:
         return read_refused(day)
@@ -953,14 +968,37 @@ def _client_name(data: dict[str, Any] | None, client: Any) -> str:
     return name or "an app"
 
 
-def _code_line(label: str) -> str:
-    """The command that makes a new code with `label`, as one line this system's shell
-    runs as it is."""
+def _burn_fix(t: float, label: str, events: list[tuple[float, dict[str, Any]]]) -> str | None:
+    """Make a command for the dropped code using its mint record within the code's life."""
     from moxi.terminal import pasted_line
+
+    from .codes import LIFE
+
+    mint = next((row for at, row in reversed(events)
+                 if t - LIFE < at <= t and row.get("kind") == "code-minted"
+                 and row.get("label") == label), None)
+    if mint is None:
+        return None
 
     words = ["moxi", "connector", "code"]
     words += [f"--label={label}"] if label.startswith("-") else ["--label", label]
+    identity = mint.get("identity")
+    if isinstance(identity, str) and identity:
+        words.extend(["--identity", identity])
     return pasted_line(words)
+
+
+def _dropped_words(labels: list[str], unlabelled: int) -> str:
+    parts = []
+    if len(labels) == 1:
+        parts.append(f"{labels[0]}'s code")
+    elif labels:
+        parts.append(f"the codes of {', '.join(labels[:-1])} and {labels[-1]}")
+    if unlabelled == 1:
+        parts.append("a code without a label")
+    elif unlabelled:
+        parts.append(f"{unlabelled} codes without a label")
+    return " and ".join(parts)
 
 
 def _burned(door: Door) -> list[dict]:
@@ -968,14 +1006,15 @@ def _burned(door: Door) -> list[dict]:
         return []
     from .codes import BURN_WINDOW
 
-    t, row = door.burns[-1]
-    dropped = row.get("dropped") if isinstance(row.get("dropped"), list) else []
-    labels = [label for label in dropped if isinstance(label, str) and label]
+    t, row = next((event for event in reversed(door.burns) if _dropped(event[1])),
+                  door.burns[-1])
+    dropped = _dropped(row)
+    labels = [label for label in dropped if label]
     one = "Many wrong sign-in codes were typed"
-    if len(labels) == 1:
-        one += f", so {labels[0]}'s code was dropped"
-    elif labels:
-        one += ", so the codes of " + ", ".join(labels) + " were dropped"
+    if dropped:
+        whose = _dropped_words(labels, len(dropped) - len(labels))
+        verb = "was" if len(dropped) == 1 else "were"
+        one += f", so {whose} {verb} dropped"
     misses = [(m, r) for m, r in door.events
               if r.get("kind") == "code-miss" and t - BURN_WINDOW < m <= t]
     by: dict[str, int] = {}
@@ -986,11 +1025,14 @@ def _burned(door: Door) -> list[dict]:
         who = ", ".join(f"{name} typed {n}" for name, n in by.items())
         two = f"{who}, over {times.duration(t - misses[0][0])}, until {times.moment(t)}."
     else:
-        two = f"The codes were dropped at {times.moment(t)}."
+        two = f"The burn was recorded at {times.moment(t)}."
     if not any(r.get("kind") == "code-redeemed" and t - BURN_WINDOW < m <= t
                for m, r in door.events):
         two += " Nobody got in."
-    return [_fault("burned", one, two, _code_line(labels[0]) if labels else None)]
+    fix = _burn_fix(t, labels[0], door.events) if len(dropped) == len(labels) == 1 else None
+    if dropped and fix is None:
+        two += " Make a new code for each app you still want to sign in."
+    return [_fault("burned", one, two, fix)]
 
 
 #: The Door's faults, in its order.
@@ -1007,9 +1049,9 @@ def faults(door: Door) -> list[dict[str, Any]]:
 def _log_facts(address: str | None) -> tuple[tuple[float, dict[str, Any]] | None,
                                              list[tuple[float, dict[str, Any]]],
                                              list[tuple[float, dict[str, Any]]]]:
-    """From the call log's digest: the newest check of `address`, today's burns, and
-    today's sign-in events with those of the window before its first burn."""
-    from .codes import BURN_WINDOW
+    """From the digest: the newest check of `address`, today's burns, and sign-in events
+    from today and the window before it that can explain a burn."""
+    from .codes import BURN_WINDOW, LIFE
 
     days = digests.shared().refresh()
     last = None
@@ -1019,10 +1061,11 @@ def _log_facts(address: str | None) -> tuple[tuple[float, dict[str, Any]] | None
             if found is not None and (last is None or found[0] >= last[0]):
                 last = found
     start, end = digests.bounds(_today())
-    found_days = [days[name] for name in digests.files_of(start - BURN_WINDOW, end)
+    since = start - max(BURN_WINDOW, LIFE)
+    found_days = [days[name] for name in digests.files_of(since, end)
                   if name in days]
     burns = _events(found_days, start, end, "code-burned")
-    events = _events(found_days, start - BURN_WINDOW, end, "code-miss", "code-redeemed")
+    events = _events(found_days, since, end, "code-minted", "code-miss", "code-redeemed")
     return last, burns, events
 
 

@@ -16,11 +16,12 @@ reads need of the rows before that offset:
   the checks whose call without a sign-in was refused (401).
 
 **Each file is read once, then only what was appended, and no file is held open between
-reads.** Every read opens the file, seeks, reads and closes it, because on Windows an open
-file can't be deleted and the log's own pruning would fail. A line counts once it ends in
-LF, so a row being written is read whole next time; a line that isn't a JSON object is
-skipped. A file that shrank or was replaced (another identity) is read again from the
-start; one that is gone is dropped.
+reads.** Today's and yesterday's UTC files open on every refresh. An older file opens
+when it is new to the digest or its listed size or modification time changes. Each
+open file closes before the refresh returns, so Windows can prune it. A line counts
+once it ends in LF, so a row being written is read whole next time; a line that isn't
+a JSON object is skipped. An opened file that shrank or was replaced (another identity)
+is read again from the start. A gone file is dropped.
 
 The class of a row without a grant is the one the log collapses it under
 (`<route>-<status>`, or `<route>-<status>-<why>` for a token of a grant the file holds,
@@ -95,6 +96,8 @@ class Day:
     events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
     checks: dict[str, tuple[float, dict[str, Any]]] = field(default_factory=dict)
     unsigned_refused: list[float] = field(default_factory=list)
+    #: The file's size and modification time at its last open.
+    file_stamp: tuple[int, int] | None = None
 
     def take(self, line: bytes, at: int) -> None:
         """Add the row of `line`, whose first byte is at offset `at`."""
@@ -162,20 +165,34 @@ class Digest:
         self.days: dict[str, Day] = {}
         self._lock = threading.Lock()
 
-    def refresh(self) -> dict[str, Day]:
+    def refresh(self, *, reread: str | None = None) -> dict[str, Day]:
         """Read what each day file gained since the last read; drop the files that are
-        gone. Gives the days by name, oldest first."""
+        gone. Reopen `reread` even if its listing is unchanged. Gives the days by name,
+        oldest first."""
         with self._lock:
             try:
-                names = sorted(name[:-6] for name in os.listdir(self.dir)
-                               if name.endswith(".jsonl") and calllog.is_day(name[:-6]))
+                with os.scandir(self.dir) as entries:
+                    files = sorted((entry for entry in entries if entry.name.endswith(".jsonl")
+                                    and calllog.is_day(entry.name[:-6])), key=lambda e: e.name)
             except OSError:
-                names = []
+                files = []
+            yesterday = calllog.day(time.time() - 86_400)
             kept = {}
-            for name in names:
-                found = self._read(self.days.get(name) or Day(name))
-                if found is not None:
-                    kept[name] = found
+            for entry in files:
+                name = entry.name[:-6]
+                day = self.days.get(name)
+                if day is not None and name < yesterday and name != reread:
+                    try:
+                        stat = entry.stat()
+                    except OSError:
+                        pass
+                    else:
+                        if day.file_stamp == (stat.st_size, stat.st_mtime_ns):
+                            kept[name] = day
+                            continue
+                day = self._read(day or Day(name))
+                if day is not None:
+                    kept[name] = day
             self.days = kept
             return dict(kept)
 
@@ -191,6 +208,7 @@ class Digest:
             stat = os.fstat(handle.fileno())
             if day.identity != _identity(stat) or stat.st_size < day.offset:
                 day = Day(day.name, identity=_identity(stat))
+            day.file_stamp = (stat.st_size, stat.st_mtime_ns)
             if stat.st_size == day.offset:
                 return day
             handle.seek(day.offset)

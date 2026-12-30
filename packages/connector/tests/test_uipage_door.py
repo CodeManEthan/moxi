@@ -5,13 +5,15 @@ three answers, and every fault that needs no call log, with its absence."""
 from __future__ import annotations
 
 import shlex
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
-from uipage_kit import SECRETS, get, log_rows, seed_grants
+from uipage_kit import SECRETS, get, log_rows, noon, seed_grants
 
 from moxi import ipc
+from moxi.terminal import pasted_line
 from moxi_connector import calllog, doctor, uipage, uipagedigest, uipagehandlers as h
 
 HOST = "box.tail1234.ts.net"
@@ -391,16 +393,11 @@ def test_stale_shows_only_while_the_server_serves_the_address_set(world):
 @pytest.mark.parametrize("label", ["my phone", "it's", 'say "hi"', "$HOME", "back\\slash",
                                    "-dash"])
 def test_a_stale_keys_command_runs_as_its_words(world, label):
-    import shlex
-    import sys
-
     on_well(world)
     seed(grant("k1", kind="key", label=label, identity="muse", resource=OLD))
     line = fault(door(), "stale")["fix"]
     flag = [f"--label={label}"] if label.startswith("-") else ["--label", label]
     words = ["moxi", "connector", "key", *flag, "--identity", "muse"]
-    from moxi.terminal import pasted_line
-
     assert line == pasted_line(words)
     if sys.platform != "win32":
         assert shlex.split(line) == words
@@ -620,7 +617,7 @@ def test_with_the_switch_off_no_day_file_is_opened(world, config_file, monkeypat
 
 
 def burn(dropped, *, at: float | None = None, misses=(), redeemed: float | None = None):
-    t = time.time() - 2 if at is None else at
+    t = noon(0) if at is None else at
     rows = [{"at": m, "kind": "code-miss", "client": client, "tries": 3}
             for m, client in misses]
     if redeemed is not None:
@@ -632,47 +629,94 @@ def burn(dropped, *, at: float | None = None, misses=(), redeemed: float | None 
 
 def test_a_burn_today_says_who_typed_and_what_was_dropped(served):
     seed_grants()
-    now = time.time()
-    burn(["desk", None], misses=[(now - 30, SECRETS["client"])] * 3
-         + [(now - 20, "stranger")] * 2)
+    at = noon(0)
+    burn(["desk", None], at=at, misses=[(at - 30, SECRETS["client"])] * 3
+         + [(at - 20, "stranger")] * 2)
     got = door()
     assert kinds(got) == ["stale", "burned"]     # the seed was made under another address
     found = fault(got, "burned")
-    assert found["one"] == "Many wrong sign-in codes were typed, so desk's code was dropped"
+    assert found["fix"] is None
+    assert found["one"].endswith("so desk's code and a code without a label were dropped")
     assert found["two"].startswith("Claude typed 3, an app typed 2, over ")
-    assert found["two"].endswith(" Nobody got in.")
-    assert found["fix"] == "moxi connector code --label desk"
+    assert found["two"].endswith("Nobody got in. "
+                                 "Make a new code for each app you still want to sign in.")
 
 
 def test_a_burn_with_a_code_redeemed_before_it_doesnt_say_nobody_got_in(served):
-    burn([], redeemed=time.time() - 60)
+    at = noon(0)
+    burn([], at=at, redeemed=at - 60)
     found = fault(door(), "burned")
     assert found["one"] == "Many wrong sign-in codes were typed"
     assert "Nobody got in" not in found["two"] and found["fix"] is None
+    assert "Make a new code" not in found["two"]
 
 
-def test_a_burn_that_dropped_no_labelled_code_gives_no_command(served):
-    burn([None])
+@pytest.mark.parametrize(("dropped", "words"), [
+    ([None], "so a code without a label was dropped"),
+    (["desk", None, None], "so desk's code and 2 codes without a label were dropped"),
+], ids=["unlabelled", "labelled-and-unlabelled"])
+def test_a_burn_names_codes_without_labels(served, dropped, words):
+    burn(dropped)
     found = fault(door(), "burned")
-    assert found["one"] == "Many wrong sign-in codes were typed" and found["fix"] is None
+    assert found["one"].endswith(words)
+    assert found["fix"] is None
+    assert found["two"].endswith("Make a new code for each app you still want to sign in.")
 
 
 @pytest.mark.parametrize("label", ["two words", "it's", 'say "hi"', "$HOME", "back\\slash",
                                    "-dash"])
 def test_a_burned_codes_command_runs_as_it_is(served, label):
-    burn([label])
-    fix = fault(door(), "burned")["fix"]
-    words = shlex.split(fix)
-    assert words[:3] == ["moxi", "connector", "code"]
-    assert words[3:] == ([f"--label={label}"] if label.startswith("-") else
-                         ["--label", label])
+    at = noon(0)
+    log_rows({"at": at - 1, "kind": "code-minted", "label": label, "identity": None})
+    burn([label], at=at)
+    found = fault(door(), "burned")
+    flag = [f"--label={label}"] if label.startswith("-") else ["--label", label]
+    words = ["moxi", "connector", "code", *flag]
+    assert found["fix"] == pasted_line(words)
+    if sys.platform != "win32":
+        assert shlex.split(found["fix"]) == words
+    assert found["one"].endswith(f"so {label}'s code was dropped")
+    assert "Make a new code" not in found["two"]
 
 
 def test_a_burn_of_several_labelled_codes_names_them_all(served):
     burn(["desk", "phone"])
     found = fault(door(), "burned")
-    assert found["one"].endswith("so the codes of desk, phone were dropped")
-    assert found["fix"] == "moxi connector code --label desk"
+    assert found["fix"] is None
+    assert found["one"].endswith("so the codes of desk and phone were dropped")
+    assert found["two"].endswith("Make a new code for each app you still want to sign in.")
+
+
+def test_a_later_burn_that_dropped_nothing_leaves_the_burn_that_dropped_a_code(served):
+    at = noon(0)
+    burn(["desk"], at=at)
+    burn(["phone"], at=at + 1)
+    burn([], at=at + 2)
+    assert fault(door(), "burned")["one"].endswith("so phone's code was dropped")
+
+
+def test_a_burned_codes_command_keeps_the_newest_identity_from_before_the_burn(served):
+    at = uipagedigest.bounds(h._today())[0] + 1
+    log_rows({"at": at - 3, "kind": "code-minted", "label": "desk", "identity": "old"},
+             {"at": at - 2, "kind": "code-minted", "label": "desk", "identity": "muse"},
+             {"at": at - 1, "kind": "code-minted", "label": "phone", "identity": "other"},
+             {"at": at + 1, "kind": "code-minted", "label": "desk", "identity": "later"})
+    burn(["desk"], at=at)
+    assert fault(door(), "burned")["fix"] == pasted_line([
+        "moxi", "connector", "code", "--label", "desk", "--identity", "muse"])
+
+
+@pytest.mark.parametrize("expired_mint", [False, True], ids=["missing-mint", "expired-mint"])
+def test_a_burned_code_without_a_live_mint_record_gives_no_command(served, expired_mint):
+    from moxi_connector.codes import LIFE
+
+    at = noon(0)
+    if expired_mint:
+        log_rows({"at": at - LIFE, "kind": "code-minted", "label": "desk", "identity": "old"})
+    burn(["desk"], at=at)
+    found = fault(door(), "burned")
+    assert found["fix"] is None
+    assert found["two"].endswith("Make a new code for each app you still want to sign in.")
 
 
 def test_a_burn_of_another_day_is_no_fault(served):

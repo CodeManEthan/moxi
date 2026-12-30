@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Refused read lists the day's burns that dropped codes. The Door names what was
+  dropped and offers a replacement command for one labelled code with a matching mint
+  record, keeping its identity. The call log digest reopens older day files when their
+  listed size or modification time changes.
 - The page server's `GET /api/door` gives `last_check`, the newest `moxi connector check`
   of the address set, and the faults that come from it and from the call log: a call
   without a sign-in that the check found let in (`unsigned`), a check that failed

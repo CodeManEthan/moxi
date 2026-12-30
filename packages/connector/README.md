@@ -31,8 +31,9 @@ one-time code minted at your own terminal, and each key is minted there too.
   one command here that uses the network, and runs only when you type it.
 - `moxi connector log [--days N] [--json]` prints the call log. It is a file per UTC
   day under the connector's state folder, 30 days kept; the oldest are deleted at start
-  and at each UTC midnight. Whatever reads it, the `ui` extra's page server included,
-  opens a file only for the time of one read, so the deletion never waits on a reader.
+  and at each UTC midnight. Readers close files after each read so pruning can delete
+  them. The `ui` extra's page server opens today's and yesterday's UTC files on each
+  refresh and reopens older files when their listed size or modification time changes.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
 `callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
@@ -113,7 +114,12 @@ Type the code it prints into the page. A wrong code costs a try; after five, sta
 sign-in again from the app. Use a code only for a sign-in you started yourself.
 Twenty wrong codes in ten minutes, across every sign-in, drop every live code; the
 `code-burned` row in `moxi connector log` lists the labels of the codes it dropped
-(`dropped`, an empty list when none was live), so you know which to make again.
+(`dropped`, with `null` for an unlabelled code and an empty list when none was live).
+The Connector page's Refused read lists burns that dropped codes on the day you
+request. The Door shows today's latest burn that dropped a code, or today's latest
+burn if none did. When it can match a single labelled code to its mint record, the
+Door gives you a command that keeps its label and identity. Otherwise, if the burn
+dropped any codes, make a fresh one for each app you still want to sign in.
 
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live

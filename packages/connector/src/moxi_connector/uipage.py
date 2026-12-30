@@ -223,6 +223,12 @@ CODES = lb.Out("table", items={
     "last": lb.Out("float"),
 })
 
+#: A burn's time and the labels of the codes it dropped, null for a code without a label.
+_BURN = lb.Out("table", items={
+    "at": lb.Out("float"),
+    "dropped": lb.Out("list", items=_NAME),
+})
+
 #: A return address a registration was refused for, with the name the client gave.
 CALLBACK = lb.Out("table", items={
     "client_name": _NAME,
@@ -237,6 +243,7 @@ REFUSED = {
     "ended_calls": lb.Out("int", nullable=True),
     "busiest": BUSIEST,
     "codes": lb.Out("list", items=CODES),
+    "burns": lb.Out("list", items=_BURN),
     "callbacks": lb.Out("list", items=CALLBACK),
     "earlier": lb.Out("list", items=lb.Out("string")),
 }
