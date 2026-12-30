@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
+  now default to true, so an update turns the sweep on wherever the config file sets
+  neither key: with turns installed, each session's start removes the worktrees and
+  scratch folders ended builds left, once each may go. The first runs take everything
+  already due, which may be months of folders. To keep it off, run
+  `moxi config set rounds sweep.armed false` before you update;
+  `moxi rounds drop --leftovers` still lists what it would take. A config file that
+  sets either key keeps its value. If you set `sweep.armed = true` to run the sweep by
+  hand only, set `sweep.at_start = false` to keep it by hand.
+- `moxi rounds drop --leftovers --refs --remove` deletes CI's own stale refs on a
+  remote only once the new `sweep.refs_armed` is true; it ships false. While it or
+  `sweep.armed` is false the command removes nothing, no folder either, prints both
+  lists and is refused, naming the key. If you armed the sweep and use
+  `--refs --remove`, run `moxi config set rounds sweep.refs_armed true` once. A finish
+  and a drop still remove the refs of the build they end.
+- A reply to a message that put a question marks it answered or replied to only when
+  comms marks the reply as sent by the person at their own terminal or page, or when it
+  carries the operator's words from a name that may carry them. Any other reply marks
+  nothing and messages nobody: its sender gets one line with the open questions' ids,
+  newest first, at most five and how many more, why the reply didn't count and what to
+  do, worded for the door it came through. When comms can't be asked, nothing is marked
+  and the send gives the `rule` command for each question, at most five.
+- The lander uses shorter notice filenames to leave room for the temporary file suffix
+  within Windows path limits.
+- The lander cancels only CI started by a batch's own push. Target runs finish before
+  the lander reruns them. Red notices link to the full text, and failed short retries
+  appear in the queue and doctor.
 - The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
   `first-red/<batch>.json` in the repo's queue folder names each failed job with its
   link, the tests its log names as failed and their error lines, and the batch's `rerun`
@@ -16,6 +43,25 @@
   in the cloud.
 - Set `ci.cancel_landed_runs = true` to free runners from landed batches while another
   batch runs or a build waits.
+- A new built-in flow, `track`, keeps a record of work nobody checks: `build`, then
+  `finish`. A round opened with `--flow track` closes by itself once its build is
+  finished. No page judge looks at the build and its decisions are not put to the
+  operator; the project's check still runs where it has one. `track` is the first of
+  `tiers`, so a round on it can be moved up to `fix`, `small` or `full`.
+- A flow's `build` entry takes `without = ["render", "ratify"]`, either name or both, to
+  leave out a step that otherwise comes with `build`. `moxi config rounds check` refuses
+  another name, and a step the same flow lists.
+- `moxi rounds next` for a round at no step prints each thing its close waits for on a
+  line of its own, with the command that ends it under it; `--json` has the commands as
+  `ends` in `close`.
+- `moxi rounds commission` in a repo with no commit says so and gives the command that
+  makes the first one, in place of the advice to set `into`.
+- An open round on the Rounds page shows how long it has taken as one bar under its
+  path, with the longest single thing marked and named. `Show each build's time` opens
+  a bar for the design and each started build, each with its longest stretch named.
+  `How long does a build usually take?` opens a box above the rows with the usual time
+  of a build and of each of its five parts, for the projects the picker shows. The
+  addresses `usual`, `usual/<project>` and `times/<project>/<slug>` open them.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in

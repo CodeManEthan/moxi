@@ -71,6 +71,7 @@ CONNECT_WAIT = 0.5
 POLL = 0.1
 
 _SIZE_UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
+_INSTALL = ["moxi", "install", "ui"]
 
 
 @dataclass(frozen=True)
@@ -282,11 +283,17 @@ def _running_row(found: Probe) -> Row:
         parts.append(_sample_text(sample))
     detail = ", ".join(parts)
     warns = over_budget(sample, own.get("budget") or SHELL_BUDGET)
-    if own.get("localhost") is False:
+    problem = "The browser shell is using more resources than its limit"
+    localhost_refused = own.get("localhost") is False
+    if localhost_refused:
+        problem = ("The browser shell is over its resource limit and refuses localhost"
+                   if warns else "The browser shell refuses localhost")
         warns.append("localhost is refused, since the shell does not hold [::1] on its "
                      "port; use 127.0.0.1")
     if warns:
-        return Row(MODULE, "shell", "warn", f"{detail}; " + "; ".join(warns))
+        return Row(MODULE, "shell", "warn", f"{detail}; " + "; ".join(warns),
+                   problem=problem, fix_words="Open the pages at 127.0.0.1" if localhost_refused
+                   else None)
     return Row(MODULE, "shell", "ok", detail)
 
 
@@ -297,22 +304,29 @@ def _down_row(found: Probe) -> Row:
     if task is None or task.state in ("missing", "nobackend"):
         return Row(MODULE, "shell", "warn",
                    "not running, and no logon task: the port is free whenever no shell runs",
-                   "moxi install ui")
+                   problem="No Windows logon task is available to start the browser shell",
+                   fix_words="Install UI again to set up the logon task", fix_command=_INSTALL)
     if task.state == "unknown":
         detail = getattr(task, "detail", "") or "no detail"
         return Row(MODULE, "shell", "warn",
-                   f"not running, and the logon task's state could not be read: {detail}")
+                   f"not running, and the logon task's state could not be read: {detail}",
+                   problem="Moxi could not read the browser shell's Windows logon task")
     if task.enabled is False:
         return Row(MODULE, "shell", "warn",
                    "not running, and the logon task is disabled: the port is free whenever "
-                   "no shell runs", "moxi install ui")
+                   "no shell runs",
+                   problem="The Windows logon task that starts the browser shell is disabled",
+                   fix_words="Install UI again to set up the logon task", fix_command=_INSTALL)
     if task.state == "failed":
         last = task.last if isinstance(task.last, Mapping) else {}
         code = last.get("exit")
         return Row(MODULE, "shell", "warn",
                    f"the shell last exited with {code if code is not None else 'an error'}; "
                    "the logon task restarts it within a minute while it runs, or "
-                   "`moxi ui open` starts it", "moxi ui open")
+                   "`moxi ui open` starts it",
+                   problem="The browser shell's last run ended with an error",
+                   fix_words="Start the shell and open Moxi in your browser",
+                   fix_command=["moxi", "ui", "open"])
     return Row(MODULE, "shell", "off", "not running; starts at the next logon or `moxi ui open`")
 
 
@@ -322,19 +336,33 @@ def shell_row(found: Probe) -> Row:
     if state == "running":
         return _running_row(found)
     if state == "starting":
-        return Row(MODULE, "shell", "warn", found.detail)
+        return Row(MODULE, "shell", "warn", found.detail,
+                   problem="The browser shell did not answer and may still be starting or stopping")
     if state == "held":
-        return Row(MODULE, "shell", "fail", found.detail, "moxi config set ui port N")
+        problem = ("Moxi could not verify that its browser shell answered on the port"
+                   if found.info is not None else "Another program is using the browser shell's port")
+        return Row(MODULE, "shell", "fail", found.detail, problem=problem,
+                   fix_words="If another program holds the port, set a free port with "
+                             "moxi config set ui port N, replacing N with the port number")
     if state == "idle":
         return Row(MODULE, "shell", "off", found.detail)
     if state == "partial":
-        return Row(MODULE, "shell", "warn", found.detail, "moxi install ui")
+        return Row(MODULE, "shell", "warn", found.detail,
+                   problem="The browser socket listens only on IPv4, so the shell refuses localhost",
+                   fix_words="Install UI again to repair the socket, or use 127.0.0.1",
+                   fix_command=_INSTALL)
     if state == "socket":
-        return Row(MODULE, "shell", "fail", found.detail, "moxi install ui")
+        return Row(MODULE, "shell", "fail", found.detail,
+                   problem="The browser socket is not listening as expected",
+                   fix_words="Install UI again to repair the socket", fix_command=_INSTALL)
     if state == "unknown":
-        return Row(MODULE, "shell", "warn", found.detail)
+        return Row(MODULE, "shell", "warn", found.detail,
+                   problem="Moxi could not read the service status for the browser shell")
     if state == "error":
-        return Row(MODULE, "shell", "fail", found.detail, "moxi config set ui port N")
+        return Row(MODULE, "shell", "fail", found.detail,
+                   problem="Moxi could not get a valid port from the browser shell's settings",
+                   fix_words="Fix the UI settings file if it cannot be read, then set a valid "
+                             "port with moxi config set ui port N")
     return _down_row(found)
 
 

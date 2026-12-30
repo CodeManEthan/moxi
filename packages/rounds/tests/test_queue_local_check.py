@@ -334,7 +334,7 @@ def _below(ready, fake, lander_pass):
 def _halve(ready, fake, lander_pass):
     batch = queue().running()
     members = [queue().member(name, "B1") for name, _stage, _tip in batch.members]
-    pass_obj(fake).halve(batch, members, {"rank": "none"})
+    pass_obj(fake).halve(batch, members, {"rank": "none"}, [])
     lander_pass()
 
 

@@ -652,10 +652,10 @@ the run of `check-job` that the push of `main` starts.
   and blocks nothing.
 - `release.yml` runs on a pushed release tag, or on `gh workflow run release.yml --ref
   <tag>`. Its jobs run in order, each needing the one before: the gate; the public scan of
-  the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
-  published-siblings test of that build, at the newest siblings admitted and at the
+  the tagged tree; one build of the sdist and wheel, tested from a fresh install within
+  120 minutes; the published-siblings test of that build, at the newest siblings admitted and at the
   lowest set that resolves in two jobs side by side (`ci siblings --resolution`), neither
-  stopping the other, each within its own 60 minutes; the gate again, judging the files
+  stopping the other, each within its own 120 minutes; the gate again, judging the files
   the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
   and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.

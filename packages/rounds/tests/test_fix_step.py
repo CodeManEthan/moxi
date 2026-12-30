@@ -421,7 +421,8 @@ def test_verify_build_waits_while_the_fix_is_owed_and_is_ready_once_the_tip_move
     assert (moved.state, moved.waits) == (steps.READY, ())
 
 
-@pytest.mark.parametrize("flow", sorted(flows.BUILT_IN))
+@pytest.mark.parametrize("flow", sorted(
+    name for name, entries in flows.BUILT_IN.items() if flows.has(entries, "fix")))
 def test_after_a_publishable_verdict_finish_is_the_stage_s_step_in_each_built_in_flow(
         flow):
     state = folded(event(2, "stage.declared", id="B1", repo="proj-a", branch="work",

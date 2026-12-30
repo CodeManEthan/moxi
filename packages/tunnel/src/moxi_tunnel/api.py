@@ -2,7 +2,10 @@
 
 `address(module, name)` reads the record, one small file, with no lock and no subprocess.
 Every record write is atomic, so a reader never sees half an entry. It returns the entry in
-any record state; a caller uses the URL only while `state` is `on`.
+any record state; a caller uses the URL only while `state` is `on`. It gives None only when
+the record was read and holds no entry for the target, and raises `Refused` for a record
+it can't read and for what a newer tunnel wrote: an entry of a form or state this version
+doesn't know, and a record of another format in which it finds no entry it knows.
 
 `Address.change` is `"<record id>.<generation>"`, a value never given to two different
 entry contents: a reader that keeps the last value it read for a target and compares it
@@ -77,10 +80,26 @@ def from_entry(rec: record.Record, key: str) -> Address | None:
                    retired=rec.is_retired(entry.host, entry.port))
 
 
+#: The fix of a record or an entry a newer tunnel wrote.
+UPGRADE = "upgrade moxi-tunnel"
+
+
 def address(module: str, name: str) -> Address | None:
-    """Target `<module>/<name>`'s address, or None when the record holds none. Raises
-    `moxi_tunnel.errors.Refused` for a record file that can't be read."""
-    return from_entry(record.read(), f"{module}/{name}")
+    """Target `<module>/<name>`'s address, or None only when the record was read and holds
+    no entry for it. Raises `moxi_tunnel.errors.Refused` for a record file that can't be
+    read, for an entry a newer tunnel wrote, and for a record of a format this version
+    doesn't read that holds no entry for the target it knows; the last two name
+    `UPGRADE` as their fix. An entry this version knows is given whatever the record's
+    format."""
+    rec = record.read()
+    key = f"{module}/{name}"
+    entry = rec.entries.get(key)
+    if entry is not None and not entry.known:
+        raise Refused(f"the entry for {key} was {record.NEWER}", UPGRADE)
+    if entry is None and not rec.writable:
+        raise Refused(f"tunnel's record {record.record_path()} has format {rec.format!r}, "
+                      "which this version doesn't read", UPGRADE)
+    return from_entry(rec, key)
 
 
 @dataclass(frozen=True)

@@ -406,10 +406,9 @@ def test_a_refused_comparison_head_whose_run_reads_pending_after_the_target_move
     compared_with(fake, lander_pass, confirmation, 3 * batching.ABSENT_S + 2)
 
 
-def test_a_refused_comparison_head_whose_run_a_queued_job_move_reads_first_is_waited_for(
+def test_a_refused_comparison_head_waits_for_a_run_that_starts_afterward(
         repo, ready, fake, lander_pass, configure):
-    """The pass that starts moving a job of `M`'s run records no read of it, so its
-    newest recorded reading is still absent: the batch is not rebuilt all the same."""
+    """A pending run of the comparison head keeps the confirmation waiting."""
     confirmation = a_confirmation_on(
         repo, ready, fake, lander_pass, partial(configure_with_move, configure), [
             {IN_SCOPED["test"]: retesting.PASSED}] * 3)
@@ -423,10 +422,10 @@ def test_a_refused_comparison_head_whose_run_a_queued_job_move_reads_first_is_wa
     fake.move_checks[head] = queue_ci.MoveCheck(
         (queue_ci.MoveJob("303", "mac tests", 1260.0),), 5, to_free=True)
     lander_pass(3 * batching.ABSENT_S + 1)
-    assert fake.cancels == [("303",)]
+    assert fake.cancels == [] and fake.routes == []
     newest = [one for one in queue().head_runs
               if one.get("head") == head and one.get("kind") == batching.READ][-1]
-    assert newest["reading"] == ci.ABSENT
+    assert newest["reading"] == ci.PENDING
     assert queue().batch(confirmation.id).why is None
     assert queue().running().id == confirmation.id
     assert not any(one.get("kind") == batching.GAVE_UP for one in queue().head_runs)

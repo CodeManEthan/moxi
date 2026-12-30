@@ -536,3 +536,198 @@ def test_borrowed_server_requires_the_matching_entry_on_disk(loadout, monkeypatc
     config.unlink()
     card.write_text(json.dumps({"mcpServers": {"docs": {"command": "other"}}}), encoding="utf-8")
     assert _row(install.status(), "mcp", "docs").reason == "disabled"
+
+
+def _ok(out, kind, name, scope="user"):
+    return next(row for row in out.rows if (row.scope, row.kind, row.name, row.harness, row.state)
+                == (scope, kind, name, "grok", "ok"))
+
+
+@pytest.mark.parametrize(("kind", "setting", "line"), [
+    ("agent", '[subagents.toggle]\n"review" = false\n',
+     '"review" = false under [subagents.toggle] in Grok\'s config.toml'),
+    ("skill", '[skills]\ndisabled = ["other", "review"]\n',
+     '"review" is in disabled under [skills] in Grok\'s config.toml'),
+], ids=["agent", "skill"])
+@pytest.mark.parametrize("project", [False, True], ids=["user", "project"])
+def test_grok_ok_row_names_the_line_of_groks_that_hides_it(loadout, tmp_path, kind, setting,
+                                                          line, project):
+    root = tmp_path / "app"
+    root.mkdir()
+    section = f"project.{toml_string(root)}" if project else "user"
+    if kind == "agent":
+        kit.agent(loadout / "agents" / "review.md", "review")
+        kit.agent(loadout / "agents" / "other.md", "other")
+    else:
+        kit.skill(loadout / "skills", "review")
+        kit.skill(loadout / "skills", "other")
+    kit.manifest(loadout, f'[{section}]\n{kind}s = ["review", "other"]\n'
+                          f'[{kind}.review]\nharnesses = ["grok"]\n'
+                          f'[{kind}.other]\nharnesses = ["claude"]\n')
+    out = install.install()
+    assert out.code == 0, out.text()
+    scope = next(r.scope for r in out.rows if r.name == "review")
+    assert _ok(out, kind, "review", scope).reason == ""
+
+    config = harness.home("grok") / "config.toml"
+    config.write_text(setting, encoding="utf-8")
+    status = install.status()
+    reason = _ok(status, kind, "review", scope).reason
+    assert reason.startswith(f"Grok's own switch hides this {kind}: {line}.")
+    assert status.code == 0
+    assert all(r.reason == "" for r in status.rows if r.name == "other")
+    assert _ok(install.install(), kind, "review", scope).reason == reason
+    assert reason in {r["reason"] for r in status.as_json()["rows"]}
+    assert config.read_text(encoding="utf-8") == setting
+
+    config.write_text(setting.replace("review", "another"), encoding="utf-8")
+    assert _ok(install.status(), kind, "review", scope).reason == ""
+    config.write_text("[bad", encoding="utf-8")
+    assert _ok(install.status(), kind, "review", scope).reason == ""
+
+
+@pytest.mark.parametrize(("harness_name", "places", "hint"), [
+    ("codex", (".agents",), "[[skills.config]]"),
+    ("opencode", (".agents", ".claude"), "OPENCODE_DISABLE_EXTERNAL_SKILLS=1"),
+    ("pi", (".agents",), "--no-skills"),
+])
+def test_project_off_row_names_the_users_shared_copy(loadout, tmp_path, harness_name, places, hint):
+    root = tmp_path / "app"
+    root.mkdir()
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                          f'disabled = ["skill:review@{harness_name}"]\n'
+                          f'[skill.review]\nharnesses = ["{harness_name}"]\n')
+    assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
+    files = [kit.skill(paths.home() / part / "skills", "review") / "SKILL.md" for part in places]
+    kit.skill(paths.home() / places[0] / "skills", "other")
+    kit.skill(harness.home(harness_name) / "skills", "review")
+    out = install.status()
+    reason = _row(out, "skill", "review", harness_name).reason
+    assert out.code == 0
+    assert reason.startswith(f"disabled. {harness_name} still reads a copy at {files[0]}. ")
+    assert all(reason.count(str(file)) == 1 for file in files)
+    assert reason.count("still reads a copy") == len(files)
+    assert hint in reason
+    assert "trusted" not in reason
+
+    project = kit.skill(root / ".agents" / "skills", "review") / "SKILL.md"
+    reason = _row(install.status(), "skill", "review", harness_name).reason
+    when = " in a trusted project" if harness_name == "pi" else ""
+    assert reason.startswith(f"disabled. {harness_name} still reads a copy at {project}{when}. ")
+    assert all(reason.count(str(file)) == 1 for file in files)
+    project.unlink()
+
+    if harness_name == "codex":
+        config = root / ".codex" / "config.toml"
+        config.parent.mkdir()
+        config.write_text(f"[[skills.config]]\npath = {toml_string(files[0])}\nenabled = false\n",
+                          encoding="utf-8")
+        assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
+        config.unlink()
+        assert str(files[0]) in _row(install.status(), "skill", "review", harness_name).reason
+    for file in files:
+        assert str(file) in _row(install.status(), "skill", "review", harness_name).reason
+        file.unlink()
+    assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
+
+
+def test_users_ok_agent_row_names_the_projects_raw_file_grok_runs(loadout, tmp_path):
+    root = tmp_path / "app"
+    other = tmp_path / "other"
+    other.mkdir()
+    kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash, Write\n")
+    kit.agent(loadout / "agents" / "plain.md", "plain")
+    sections = (f'[project.{toml_string(root)}]\nagents = ["plain"]\n'
+                f'[project.{toml_string(other)}]\nagents = ["plain"]\n'
+                '[agent.denier]\nharnesses = ["claude", "grok"]\n'
+                '[agent.plain]\nharnesses = ["claude", "grok"]\n')
+    kit.manifest(loadout, '[user]\nagents = ["denier"]\n' + sections)
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert _ok(out, "agent", "denier").reason == ""
+    project = next(r.scope for r in out.rows if r.name == "plain" and str(root) in str(r.target))
+
+    raw = kit.agent(root / ".claude" / "agents" / "local.md", "denier",
+                    "disallowedTools: Bash, Write\n")
+    status = install.status()
+    reason = _ok(status, "agent", "denier").reason
+    assert reason == (f"In project {project}, Grok runs the raw Claude agent at {raw} instead of "
+                      "this one. Grok can give this agent every tool because the raw file's "
+                      "tool limits do not carry over.")
+    assert status.code == 0
+    assert all(r.reason == "" for r in status.rows if r.name == "plain")
+    assert _ok(install.install(), "agent", "denier").reason == reason
+    raw.write_text(raw.read_text(encoding="utf-8").replace(
+        "disallowedTools: Bash, Write", "tools: Read, Grep"), encoding="utf-8")
+    assert _ok(install.status(), "agent", "denier").reason == (
+        f"In project {project}, Grok runs the raw Claude agent at {raw} instead of this one.")
+
+    second = kit.agent(other / ".claude" / "agents" / "denier.md", "denier")
+    reason = _ok(install.status(), "agent", "denier").reason
+    assert str(raw) in reason and str(second) in reason
+    second.unlink()
+
+    config = harness.home("grok") / "config.toml"
+    for setting in ("[subagents]\nenabled = false\n", "[bad"):
+        config.write_text(setting, encoding="utf-8")
+        assert _ok(install.status(), "agent", "denier").reason == ""
+    config.write_text("[subagents.toggle]\ndenier = false\n", encoding="utf-8")
+    reason = _ok(install.status(), "agent", "denier").reason
+    assert "[subagents.toggle]" in reason and str(raw) not in reason
+    config.unlink()
+
+    native = kit.agent(root / ".grok" / "agents" / "mine.md", "denier", "tools: [read_file]\n")
+    assert _ok(install.status(), "agent", "denier").reason == ""
+    native.unlink()
+    assert str(raw) in _ok(install.status(), "agent", "denier").reason
+    raw.unlink()
+    assert _ok(install.status(), "agent", "denier").reason == ""
+
+
+@pytest.mark.parametrize("base", [".agents", ".claude"])
+def test_users_ok_skill_row_names_the_projects_copy_grok_reads(loadout, tmp_path, base):
+    root = tmp_path / "app"
+    kit.skill(loadout / "skills", "review")
+    kit.skill(loadout / "skills", "plain")
+    sections = (f'[project.{toml_string(root)}]\nskills = ["plain"]\n'
+                '[skill.review]\nharnesses = ["claude", "grok"]\n'
+                '[skill.plain]\nharnesses = ["grok"]\n')
+    kit.manifest(loadout, '[user]\nskills = ["review"]\n' + sections)
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert _ok(out, "skill", "review").reason == ""
+    project = next(r.scope for r in out.rows if r.name == "plain")
+
+    file = kit.skill(root / base / "skills", "review", body="Another text.\n") / "SKILL.md"
+    reason = _ok(install.status(), "skill", "review").reason
+    assert reason == (f"In project {project}, Grok reads the skill of this name at {file} "
+                      "instead of this one when the project is trusted.")
+    assert all(r.reason == "" for r in install.status().rows if r.name == "plain")
+
+    config = harness.home("grok") / "config.toml"
+    config.write_text(f"[skills]\nignore = [{toml_string(file.parent)}]\n", encoding="utf-8")
+    assert _ok(install.status(), "skill", "review").reason == ""
+    config.unlink()
+    native = kit.skill(root / ".grok" / "skills", "review") / "SKILL.md"
+    assert _ok(install.status(), "skill", "review").reason == ""
+    native.unlink()
+    assert str(file) in _ok(install.status(), "skill", "review").reason
+    file.unlink()
+    assert _ok(install.status(), "skill", "review").reason == ""
+
+
+def test_users_ok_skill_row_is_silent_when_the_project_holds_the_same_skill(loadout, tmp_path):
+    root = tmp_path / "app"
+    kit.skill(loadout / "skills", "review")
+    item = '[skill.review]\nharnesses = ["claude", "grok"]\n'
+    kit.manifest(loadout, f'[user]\nskills = ["review"]\n'
+                          f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                          'disabled = ["skill:review@grok"]\n' + item)
+    out = install.install()
+    assert out.code == 0, out.text()
+    placed = root / ".claude" / "skills" / "review"
+    assert (placed / "SKILL.md").is_file()
+    user = _ok(out, "skill", "review")
+    same = (placed / "SKILL.md").resolve() == (Path(user.target) / "SKILL.md").resolve()
+    assert (user.reason == "") is same
+    assert str(placed / "SKILL.md") in _row(out, "skill", "review").reason

@@ -638,9 +638,10 @@ def _drop_expired(data: dict[str, Any], now: float, days: int) -> list[str]:
 
 def listing(data: Mapping[str, Any], *, resource: str | None, now: float,
             days: int) -> list[dict[str, Any]]:
-    """One row per grant the file keeps, for `moxi connector grants` and `status`: its id,
-    label, client name, kind (`sign-in` or `key`), app, identity, when made and last
-    used, its state (`live`, `revoked`, `expired`), and whether it is stale. Newest
+    """One row per grant the file keeps, for `moxi connector grants`, `status` and the
+    page: its id, label, client name, kind (`sign-in` or `key`), app, identity, when made
+    and last used, its state (`live`, `revoked`, `expired`), whether it is stale, and when
+    it was revoked and by what (`revoked`, `revoked_by`, null while not revoked). Newest
     first."""
     rows = []
     for gid, grant in data["grants"].items():
@@ -657,7 +658,9 @@ def listing(data: Mapping[str, Any], *, resource: str | None, now: float,
                      "kind": kind_of(grant), "app": _shown(grant.get("app")),
                      "identity": identity_of(grant),
                      "made": grant.get("made"), "used": grant.get("used"), "state": state,
-                     "stale": state == "live" and is_stale(grant, resource)})
+                     "stale": state == "live" and is_stale(grant, resource),
+                     "revoked": grant.get("revoked") or None,
+                     "revoked_by": grant.get("revoked_by") if grant.get("revoked") else None})
     rows.sort(key=lambda r: r["made"] or 0, reverse=True)
     return rows
 

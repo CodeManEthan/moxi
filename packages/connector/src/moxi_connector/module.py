@@ -60,6 +60,7 @@ SUMMARY = ("The public MCP door for chat apps: the listener, the sign-in, the ad
 OPTIONAL = {
     "tunnel": "The public address, from Tailscale Funnel or a Cloudflare named tunnel",
     "secrets": "Layered startup instructions, scanned for credentials and personal data",
+    "ui": "The page server that answers the connector's local reads",
 }
 GATED = {}
 #: The connector reads no variable of its prefix: no setting declares one.

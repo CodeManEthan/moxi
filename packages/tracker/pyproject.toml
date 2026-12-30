@@ -23,15 +23,27 @@ dependencies = ["moxi>=0.1.16,<0.2"]
 
 [project.optional-dependencies]
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
+# The door's address away from home comes from tunnel. Without it the door is reachable
+# on this computer only.
+tunnel = ["moxi-tunnel>=0.2.2,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
+# The daemon: the door, run by the core's writer behind the `door.enabled` switch.
+[project.scripts]
+moxi-tracker-door = "moxi_tracker.door:main"
+
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 tracker = "moxi_tracker.module"
+
+# The door's two reaches: tunnel gives the one a person adds its address.
+[project.entry-points."moxi.tunnel"]
+"tracker.door" = "moxi_tracker.tunnel:DOOR"
+"tracker.door-public" = "moxi_tracker.tunnel:DOOR_PUBLIC"
 
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]

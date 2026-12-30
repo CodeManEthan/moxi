@@ -95,6 +95,14 @@ def test_the_rows_with_the_shell_up_come_from_its_servers_data(clock, crashed):
     assert "/logs/shell.log" in by["page:broken"].detail and "exited 3" in by["page:broken"].detail
     assert "RSS 200 MB over its 120M" in by["page:heavy"].detail
     assert f"crashed at {crashed}" in by["page:crashy"].detail
+    for name, problem in (
+        ("broken", "The page server has failed to start several times in a row"),
+        ("crashy", "The page server crashed recently"),
+        ("heavy", "The page server is using more resources than its limit"),
+    ):
+        row = by[f"page:{name}"]
+        assert (row.problem, row.fix_command) == (problem, None)
+        assert row.fix_words == "Read the page server's log at /logs/shell.log"
     assert_no_raw_times(by["page:crashy"].detail, clock)
     assert "1 streams" in by["page:fine"].detail
 
@@ -119,8 +127,39 @@ def test_a_posix_sample_shows_fds_and_warns_over_the_budget():
     page = doctor.page_row(found.servers["servers"][0], now=NOW)
     assert shell.state == "warn" and "RSS 30 MB, 232 fds, CPU 1.0 s" in shell.detail
     assert "232 open fds over its 64" in shell.detail
+    assert (shell.problem, shell.fix_command) == (
+        "The browser shell is using more resources than its limit", None)
     assert page.state == "warn" and "RSS 40 MB, 65 fds, CPU 0.2 s" in page.detail
     assert "65 open fds over its 64" in page.detail
+    assert (page.problem, page.fix_command) == (
+        "The page server is using more resources than its limit", None)
+
+
+@pytest.mark.parametrize(("fds", "problem"), [
+    (20, "The browser shell refuses localhost"),
+    (65, "The browser shell is over its resource limit and refuses localhost"),
+])
+def test_the_health_check_and_doctor_share_the_running_shell_warning(monkeypatch, fds, problem):
+    found = _running([])
+    found.servers["shell"]["sample"]["fds"] = fds
+    found.servers["shell"]["localhost"] = False
+    monkeypatch.setattr(health, "probe", lambda *, wait: found)
+    monkeypatch.setattr(doctor, "_setting_port", lambda: 8460)
+    row = health.check()
+    assert doctor.shell_rows(found) == [row]
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "warn", problem, "Open the pages at 127.0.0.1", None)
+
+
+def test_a_page_can_crash_and_exceed_its_budget_without_a_log_path():
+    data = _server("busy", log=None, last_crash_at=_stamp(10))
+    data["sample"]["fds"] = 65
+    row = doctor.page_row(data, now=NOW)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The page server crashed recently and now exceeds its resource limits", None, None)
+    row = doctor.page_row({**data, "failed_in_row": 3}, now=NOW)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The page server has failed to start several times in a row", None, None)
 
 
 @pytest.mark.parametrize("in_row", [1, 2])
@@ -137,6 +176,9 @@ def test_a_shell_listening_off_its_port_setting_is_a_warn(runtime):
     _set_port(8471)
     row = doctor.shell_rows(_running([], port=8460))[0]
     assert row.state == "warn" and "8471" in row.detail and row.fix
+    assert (row.problem, row.fix_command) == (
+        "The browser shell is listening on a different port than configured", None)
+    assert "moxi ui stop" in row.fix_words and "moxi ui open" in row.fix_words
     _set_port(8460)
     assert doctor.shell_rows(_running([], port=8460))[0].state == "ok"
 
@@ -161,6 +203,10 @@ def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime, clock
     assert _states(rows) == {"page:broken": "fail", "page:calm": "off", "page:crashy": "warn"}
     by = {row.name: row for row in rows}
     assert "shell.log" in by["page:broken"].detail
+    assert (by["page:broken"].problem, by["page:broken"].fix_command) == (
+        "The page server has failed to start several times in a row", None)
+    assert (by["page:crashy"].problem, by["page:crashy"].fix_command) == (
+        "The page server crashed recently", None)
     assert f"last exit 0 at {last_exit}" in by["page:calm"].detail
     assert_no_raw_times("\n".join(row.detail or "" for row in rows), clock)
     # A missing file is no rows.
@@ -168,20 +214,27 @@ def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime, clock
     assert doctor.page_rows(health.Probe("down"), now=NOW) == []
 
 
-@pytest.mark.parametrize("task, state", [
-    (None, "warn"),
-    (SimpleNamespace(state="missing", enabled=None, last=None), "warn"),
-    (SimpleNamespace(state="inactive", enabled=False, last=None), "warn"),
-    (SimpleNamespace(state="failed", enabled=True, last={"exit": 1}), "warn"),
+@pytest.mark.parametrize("task, state, problem, command", [
+    (None, "warn", "No Windows logon task is available to start the browser shell", "moxi install ui"),
+    (SimpleNamespace(state="missing", enabled=None, last=None), "warn",
+     "No Windows logon task is available to start the browser shell", "moxi install ui"),
+    (SimpleNamespace(state="inactive", enabled=False, last=None), "warn",
+     "The Windows logon task that starts the browser shell is disabled", "moxi install ui"),
+    (SimpleNamespace(state="failed", enabled=True, last={"exit": 1}), "warn",
+     "The browser shell's last run ended with an error", "moxi ui open"),
     (SimpleNamespace(state="unknown", enabled=None, last=None, detail="schtasks timed out"),
-     "warn"),
-    (SimpleNamespace(state="inactive", enabled=True, last=None), "off"),
+     "warn", "Moxi could not read the browser shell's Windows logon task", None),
+    (SimpleNamespace(state="inactive", enabled=True, last=None), "off", None, None),
 ])
-def test_on_windows_the_task_row_stands_beside_a_held_port(monkeypatch, task, state):
+def test_on_windows_the_task_row_stands_beside_a_held_port(monkeypatch, task, state,
+                                                        problem, command):
     monkeypatch.setattr(health, "_platform", lambda: "win32")
     held = doctor.shell_rows(health.Probe("held", task=task, port=8460,
                                           detail="port 8460 is held by another program"))
     assert [(row.name, row.state) for row in held] == [("shell", "fail"), ("logon task", state)]
+    assert (held[0].problem, held[0].fix_command) == (
+        "Another program is using the browser shell's port", None)
+    assert (held[1].problem, held[1].fix_command) == (problem, command)
     if task is not None and task.state == "failed":
         assert "exited with 1" in held[1].detail and "within a minute" in held[1].detail
     if task is not None and task.state == "unknown":
@@ -189,6 +242,42 @@ def test_on_windows_the_task_row_stands_beside_a_held_port(monkeypatch, task, st
     # With the port free, the task's state is the shell row itself.
     down = doctor.shell_rows(health.Probe("down", task=task, port=8460))
     assert [(row.name, row.state) for row in down] == [("shell", state)]
+    assert down[0] == held[1]._replace(name="shell")
+
+
+def test_an_unreadable_port_setting_leaves_the_logon_task_visible(monkeypatch):
+    monkeypatch.setattr(health, "_platform", lambda: "win32")
+    rows = doctor.shell_rows(health.Probe("error", detail="the port can't be read: bad setting"))
+    assert [(row.name, row.state, row.problem, row.fix_command) for row in rows] == [
+        ("shell", "fail", "Moxi could not get a valid port from the browser shell's settings", None),
+        ("logon task", "warn", "No Windows logon task is available to start the browser shell",
+         "moxi install ui"),
+    ]
+
+
+def test_an_out_of_range_port_leaves_the_value_in_the_shell_detail(monkeypatch):
+    monkeypatch.setattr(health.cli, "lock_held", lambda: False)
+    monkeypatch.setattr(health, "_units_status", lambda: [])
+    _set_port(70000)
+
+    found = health.probe()
+    row = health.shell_row(found)
+    assert found.state == "error" and row.state == "fail"
+    assert "70000" in row.detail
+    assert (row.problem, row.fix_command) == (
+        "Moxi could not get a valid port from the browser shell's settings", None)
+
+
+def test_a_held_port_from_a_failed_shell_proof_has_no_logon_task_read(monkeypatch):
+    monkeypatch.setattr(health, "_platform", lambda: "win32")
+    found = health.Probe("held", info=SimpleNamespace(port=8460), port=8460)
+    shell, task = doctor.shell_rows(found)
+    assert (shell.problem, shell.fix_command) == (
+        "Moxi could not verify that its browser shell answered on the port", None)
+    assert (task.name, task.state, task.problem, task.fix_command) == (
+        "logon task", "warn",
+        "Moxi could not verify the browser shell and did not check its Windows logon task", None)
+    assert task.fix == "Check the browser shell's logon task in Windows Task Scheduler"
 
 
 # --- the probe the rows rest on -----------------------------------------------------------
@@ -265,12 +354,16 @@ def test_a_socket_not_all_listening_makes_no_connect(monkeypatch, listener, stat
     monkeypatch.setattr(health, "_units_status", lambda: [_socket_unit(state, detail)])
     found = health.probe(wait=0)
     assert found.state == ("partial" if row == "warn" else "socket")
-    assert health.shell_row(found).state == row
+    health_row = health.shell_row(found)
     found = next(doctor.rows())
     assert found.name == "shell" and found.state == row
-    assert detail in found.detail and found.fix == "moxi install ui"
+    assert found == health_row
+    assert detail in found.detail and found.fix_command == "moxi install ui"
     if row == "warn":
         assert "localhost is refused" in found.detail
+        assert found.problem == "The browser socket listens only on IPv4, so the shell refuses localhost"
+    else:
+        assert found.problem == "The browser socket is not listening as expected"
     assert listener.connects() == 0
 
 
@@ -279,13 +372,17 @@ def test_with_no_socket_the_doctor_connects_once_and_a_listener_is_another_progr
     monkeypatch.setattr(health, "_units_status", lambda: [])
     row = next(doctor.rows())
     assert row.state == "fail" and "another program" in row.detail
+    assert (row.problem, row.fix_command) == ("Another program is using the browser shell's port", None)
     assert listener.connects() == 1
     # systemd's row: on Windows an unknown task read goes on to the connect (no socket).
     monkeypatch.setattr(health, "_platform", lambda: "linux")
     monkeypatch.setattr(health, "_units_status", lambda: [
         SimpleNamespace(module="ui", name="shell", kind="daemon", state="unknown",
                         detail="read failed", backend="systemd")])
-    assert next(doctor.rows()).state == "warn" and listener.connects() == 0
+    row = next(doctor.rows())
+    assert row.state == "warn" and listener.connects() == 0
+    assert (row.problem, row.fix_command) == (
+        "Moxi could not read the service status for the browser shell", None)
 
 
 @pytest.mark.parametrize("state", ["failed", "unknown"])
@@ -299,6 +396,11 @@ def test_on_windows_every_task_state_goes_on_to_the_connect(monkeypatch, listene
     monkeypatch.setattr(health, "_units_status", lambda: [task, off])
     rows = list(doctor.rows())
     assert [(r.name, r.state) for r in rows[:2]] == [("shell", "fail"), ("logon task", "warn")]
+    assert (rows[0].problem, rows[0].fix_command) == (
+        "Another program is using the browser shell's port", None)
+    assert (rows[1].problem, rows[1].fix_command) == (
+        ("The browser shell's last run ended with an error", "moxi ui open") if state == "failed"
+        else ("Moxi could not read the browser shell's Windows logon task", None))
     assert listener.connects() == 1
 
 
@@ -311,6 +413,8 @@ def test_a_held_lock_with_no_file_is_starting_never_idle_or_another_program(
     with files.lock(Layout("ui").runtime_dir() / "page.lock", timeout_s=0):
         row = next(doctor.rows())
     assert row.state == "warn" and "starting or stopping" in row.detail
+    assert (row.problem, row.fix_command) == (
+        "The browser shell did not answer and may still be starting or stopping", None)
     assert listener.connects() == 0
 
 
@@ -332,9 +436,15 @@ def test_a_failed_proof_then_no_file_is_this_users_shell_stopping(monkeypatch):
     monkeypatch.setattr(health, "POLL", 0.01)
     found = health._held(0.1)
     assert found.state == "starting"
+    assert (health.shell_row(found).problem, health.shell_row(found).fix_command) == (
+        "The browser shell did not answer and may still be starting or stopping", None)
     # A proof that fails to the end is another program.
     monkeypatch.setattr(health, "read_runtime", lambda module: info)
-    assert health._held(0.1).state == "held"
+    found = health._held(0.1)
+    assert found.state == "held"
+    row = health.shell_row(found)
+    assert (row.problem, row.fix_command) == (
+        "Moxi could not verify that its browser shell answered on the port", None)
 
 
 def test_a_runtime_file_that_appears_within_the_wait_gives_the_running_row(monkeypatch, site):

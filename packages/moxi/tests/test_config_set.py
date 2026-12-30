@@ -569,7 +569,7 @@ def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
                                  "memory_cap.tests", "memory_cap.tests_max_mib",
                                  "memory_gate.job_need_mib",
                                  "memory_gate.psi_some_avg60_max", "memory_gate.reserve_mib",
-                                 "time.zone", "time.clock"]
+                                 "disk.min_free_gib", "time.zone", "time.clock"]
     s = config.load("moxi", schema)
     assert s["skills.form"] == "auto"
     assert s["skills.harnesses"] == ["claude", "codex"]

@@ -342,9 +342,13 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
     assert (got.state, got.pid, got.target) == ("started", run["pid"], "terminal")
     assert got.pid_started is not None and got.session_id == SID
     assert got.argv == seen["preview"]
-    assert got.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CLI": "off",
-                       "MOXI_LAUNCHER_REQUEST": "r1", claude.DISABLE_AUTO_COMPACT_ENV: "1",
-                       "MOXI_LAUNCHER_SCRATCH": str(scratch.place_of("r1"))}
+    expected = {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CLI": "off",
+                "MOXI_LAUNCHER_REQUEST": "r1", claude.DISABLE_AUTO_COMPACT_ENV: "1",
+                "MOXI_LAUNCHER_SCRATCH": str(scratch.place_of("r1"))}
+    if "MOXI_TRACKER_ACCESS" in modules.load("tracker").session_env:
+        expected["MOXI_TRACKER_ACCESS"] = "off"
+        assert run["env"]["MOXI_TRACKER_ACCESS"] == "off"
+    assert got.env == expected
     prompt = common.prompt_path(targets.runs_dir(), "r1")
     assert Path(prompt).exists() and "--append-system-prompt-file" in run["argv"]
     if os.name == "posix":

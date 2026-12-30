@@ -2,10 +2,13 @@
 
 `LEAD_ENV` is the variable that makes a session the fleet lead: the launcher's
 `lead_fleet` row stamps it, or a person sets it by hand on a launch. `is_lead(env)` says
-whether an environment carries it. `parts(env)` and `text(env)` are what a fleet lead
-started here reads at its start: the role and the task paths for the modules installed,
-then the tool list. They are the same on every harness. `instructions(env)` gives
+whether an environment carries it. `parts(env)` and `text(env)` give the fleet lead's
+role and task paths, then the whole tool list. `instructions(env)` gives
 the launcher that text with a heading that dates the tool list to the launch.
+
+At a session's start, turns can remove a summary from fleet's start row when it
+places that package's own line. Embedded instructions and `moxi fleet show` give
+the whole list.
 
 Nothing of fleet beyond this file is imported until the text or its parts are read.
 """
@@ -32,7 +35,7 @@ class Parts:
     tools: str
 
     def text(self) -> str:
-        """The parts as the start row gives them: the role, a blank line, the tools."""
+        """The role, a blank line and the whole tool list."""
         return "\n\n".join(part for part in (self.role, self.tools) if part)
 
 
@@ -43,24 +46,29 @@ def is_lead(env: Mapping[str, str] | None) -> bool:
 
 
 def parts(env: Mapping[str, str] | None = None) -> Parts:
-    """The fleet lead's start text, read now from the modules installed here and from
-    the `launcher_owner` setting; `env` is the environment the config and the
-    catalogue are found from (this process's when None)."""
+    """The fleet lead's role, paths and whole tool list. `env` locates the config
+    and catalogue and defaults to this process's environment."""
+    return _parts(env)[0]
+
+
+def _parts(env: Mapping[str, str] | None) -> tuple[Parts, dict[str, str]]:
+    """The complete lead text and the exact tool list rows turns can remove."""
     from . import belt, role, settings
 
     tools = belt.read(env)
     present = {tool.name for tool in tools.present}
-    return Parts(role.render(present, launcher_owner=settings.owner(env)),
-                 belt.lines(tools))
+    tool_list, rows = belt.render(tools)
+    return Parts(role.render(present, launcher_owner=settings.owner(env)), tool_list), rows
 
 
 def text(env: Mapping[str, str] | None = None) -> str:
-    """The fleet lead's start text as one string (`parts(env).text()`)."""
+    """The fleet lead's complete text as one string (`parts(env).text()`)."""
     return parts(env).text()
 
 
 def instructions(env: Mapping[str, str] | None = None) -> str:
-    """The fleet lead's text for the launch's instructions, read at composition."""
+    """The fleet lead's full text for the launch's instructions, with a heading that
+    dates the tool list to the launch."""
     from . import belt
 
     lead = parts(env)

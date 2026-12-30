@@ -237,6 +237,22 @@ class Snapshot:
             return "typed"
         return getattr(self.address, "provider", None)
 
+    def port_row(self) -> Row | None:
+        """The public port's reach while the switch is on and an origin is set."""
+        if not self.switch or self.origin is None:
+            return None
+        warning = self.origin.port_warning()
+        if warning is None:
+            return Row(MODULE, "port", "ok",
+                       f"{self.origin.port}, a port chat apps are known to reach")
+        return _row("port", "warn", f"{self.origin.port}: {warning}", PORT)
+
+    def provider_status(self) -> ProviderStatus | None:
+        """Provider status from an answering socket while the switch is on."""
+        if not self.switch or self.answer is None:
+            return None
+        return ProviderStatus(self.answer)
+
 
 def take(*, ask: Callable[..., object] | None = None,
          tunnel: Callable[[], object] | None = None) -> Snapshot:
@@ -334,12 +350,8 @@ def build(snap: Snapshot) -> list[Row]:
     else:
         where = "public_url" if snap.source == "public_url" else "tunnel"
         rows.append(Row(MODULE, "address", "ok", f"{snap.origin.url}, from {where}"))
-        warning = snap.origin.port_warning()
-        if warning is None:
-            rows.append(Row(MODULE, "port", "ok",
-                            f"{snap.origin.port}, a port chat apps are known to reach"))
-        else:
-            rows.append(_row("port", "warn", f"{snap.origin.port}: {warning}", PORT))
+        if (port := snap.port_row()) is not None:
+            rows.append(port)
         if snap.edge == "tailscale":
             rows.append(Row(MODULE, "edge", "ok", "Tailscale Funnel"))
         else:
@@ -348,8 +360,9 @@ def build(snap: Snapshot) -> list[Row]:
                              f"{name}. {EDGE_WARN} {check_line(snap.last_check)}",
                              _edge_fault(snap.last_check)))
 
-    if snap.answer is not None:
-        rows.extend(_provider_rows(snap.answer))
+    if (providers := snap.provider_status()) is not None:
+        rows.extend([providers.summary_row(), providers.gate_row(),
+                     *providers.reported_rows()])
 
     if snap.grants is not None:
         if snap.grants.stale:
@@ -419,53 +432,66 @@ def _with_withheld(parts: list[str], withheld: list[str], entries: list[dict],
     return "; ".join(parts)
 
 
-def _provider_rows(answer: dict[str, Any]) -> list[Row]:
-    rows: list[Row] = []
-    entries = [e for e in answer.get("providers") or () if isinstance(e, dict)]
-    clashes = answer.get("clashes") or {}
-    withheld = [str(name) for name in answer.get("withheld") or ()]
-    with_withheld = functools.partial(_with_withheld,
-                                      has_sections=bool(answer.get("sections")))
-    bad = [e for e in entries if e.get("state") in ("failed", "refused")]
-    started = [e for e in entries if e.get("state") == "started"]
-    if bad or clashes:
-        parts = [f"{e.get('module')}: {e.get('why') or e.get('state')}" for e in bad]
-        parts += [f"the tool {name} is declared by {' and '.join(mods)}, so neither serves it"
-                  for name, mods in sorted(clashes.items())]
-        faults = [_entry_fault(e) for e in bad]
-        faults += [_clash_fault(str(name), mods) for name, mods in sorted(clashes.items())]
-        rows.append(_row("providers", "fail", with_withheld(parts, withheld, entries),
-                         faults[0] if len(faults) == 1 else SEVERAL_PROVIDERS))
-    elif not started:
-        rows.append(_row("providers", "warn",
-                         with_withheld([NO_PROVIDER], withheld, entries),
-                         NONE_STARTED if entries else NO_PROVIDER_AT_ALL))
-    else:
-        rows.append(Row(MODULE, "providers", "ok", with_withheld([
+class ProviderStatus:
+    """The provider facts and doctor rows from one control status answer."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        self.answer = answer
+        self.entries = [e for e in answer.get("providers") or () if isinstance(e, dict)]
+        self.failed = [e for e in self.entries if e.get("state") in ("failed", "refused")]
+        clashes = answer.get("clashes")
+        self.clashes = sorted(clashes.items()) if isinstance(clashes, dict) else []
+
+    def summary_row(self) -> Row:
+        """The providers row, including withheld tools."""
+        withheld = [str(name) for name in self.answer.get("withheld") or ()]
+        with_withheld = functools.partial(
+            _with_withheld, withheld=withheld, entries=self.entries,
+            has_sections=bool(self.answer.get("sections")))
+        if self.failed or self.clashes:
+            parts = [f"{e.get('module')}: {e.get('why') or e.get('state')}" for e in self.failed]
+            parts += [f"the tool {name} is declared by {' and '.join(mods)}, so neither serves it"
+                      for name, mods in self.clashes]
+            faults = [_entry_fault(e) for e in self.failed]
+            faults += [_clash_fault(str(name), mods) for name, mods in self.clashes]
+            return _row("providers", "fail", with_withheld(parts),
+                        faults[0] if len(faults) == 1 else SEVERAL_PROVIDERS)
+        started = [e for e in self.entries if e.get("state") == "started"]
+        if not started:
+            return _row("providers", "warn", with_withheld([NO_PROVIDER]),
+                        NONE_STARTED if self.entries else NO_PROVIDER_AT_ALL)
+        parts = [
             f"{e.get('module')}, "
             f"{_count(len([t for t in e.get('tools') or () if t not in withheld]), 'tool')}"
-            for e in started], withheld, entries)))
+            for e in started]
+        return Row(MODULE, "providers", "ok", with_withheld(parts))
 
-    gates = answer.get("gates") or []
-    if gates:
-        rows.append(Row(MODULE, "mint gate", "ok", f"from {', '.join(gates)}"))
-    else:
-        rows.append(_row("mint gate", "fail", NO_GATE, GATE))
+    def gate_row(self) -> Row:
+        """The mint gate row."""
+        gates = [str(name) for name in self.answer.get("gates") or ()]
+        if gates:
+            return Row(MODULE, "mint gate", "ok", f"from {', '.join(gates)}")
+        return _row("mint gate", "fail", NO_GATE, GATE)
 
-    skip = {e.get("module") for e in bad}
-    modules = sorted({str(e.get("module")) for e in entries}, key=len, reverse=True)
-    for row in answer.get("rows") or ():
-        if not (isinstance(row, (list, tuple)) and len(row) == 3):
-            continue
-        name, level, text = (str(x) for x in row)
-        if name in skip or name.startswith("tool "):
-            continue                    # already in the providers row
-        state = level if level in ("ok", "warn", "fail") else "fail"
-        if state == "ok":
-            rows.append(Row(MODULE, name, "ok", text))
-        else:
-            rows.append(_row(name, state, text, status_fault(name, state, text, modules)))
-    return rows
+    def reported_rows(self) -> list[Row]:
+        """Status rows that are not already covered by the providers row."""
+        skip = {e.get("module") for e in self.failed}
+        modules = sorted({str(e.get("module")) for e in self.entries},
+                         key=len, reverse=True)
+        rows = []
+        for row in self.answer.get("rows") or ():
+            if not (isinstance(row, (list, tuple)) and len(row) == 3):
+                continue
+            name, level, text = (str(x) for x in row)
+            if name in skip or name.startswith("tool "):
+                continue
+            state = level if level in ("ok", "warn", "fail") else "fail"
+            if state == "ok":
+                rows.append(Row(MODULE, name, "ok", text))
+            else:
+                rows.append(_row(name, state, text,
+                                 status_fault(name, state, text, modules)))
+        return rows
 
 
 def _entry_fault(entry: dict[str, Any]) -> Fault:

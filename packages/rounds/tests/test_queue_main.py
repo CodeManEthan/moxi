@@ -578,29 +578,28 @@ def with_attempts(runs, monkeypatch, attempt: int | None) -> dict:
     return held
 
 
-def cancels_of(head: str) -> list[dict]:
+def cancels_of(batch: str) -> list[dict]:
     return [one for one in queue().events
-            if one.get("event") == queue_file.CANCEL and one.get("head") == head]
+            if one.get("event") == queue_file.CANCEL and one.get("batch") == batch]
 
 
-def past_the_bound(head: str) -> float:
-    """A time past the bound of the last cancel asked for at `head`."""
-    asked = cancels_of(head)[-1]
+def past_the_bound(batch: str) -> float:
+    """A time past the bound of the last cancel asked for for `batch`."""
+    asked = cancels_of(batch)[-1]
     return float(asked["asked_s"]) + float(asked["bound_s"]) + 1.0
 
 
-def a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, attempt: int | None):
-    """A landed head whose full run is red with a job still going, so the lander asks
-    to cancel it; the run's rows print `attempt`."""
+def a_cancelled_batch(ready, fake, lander_pass, monkeypatch, attempt: int | None):
+    """A red candidate with a job still going and the run attempt visible to CI."""
     ready()
-    landed(lander_pass)
-    head = hand_commit(repo, "one.txt")
-    runs = read_through_queue_ci(fake, monkeypatch, main=True)
+    lander_pass()
+    batch = queue().running().id
+    runs = read_through_queue_ci(fake, monkeypatch)
     held = with_attempts(runs, monkeypatch, attempt)
     runs.red_going()
     lander_pass(0.0)
     assert fake.cancels == [("101",)]
-    return head, runs, held
+    return batch, runs, held
 
 
 def all_green(runs) -> None:
@@ -609,55 +608,69 @@ def all_green(runs) -> None:
                  for name in ("linux", "web")]
 
 
+def test_a_missing_full_workflow_does_not_push_over_one_that_is_still_running(
+        repo, fake, with_ref):
+    head = repo.rev("main")
+    fake.full_word = ci.ABSENT
+    fake.going = lambda: True
+    work = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=None,
+        say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
+
+    assert work.head_state(head, push=True) == (None, True)
+    assert main_pushes(fake) == []
+    assert queue().head_runs[-1]["reading"] == ci.PENDING
+
+
 def test_a_cancelled_run_rerun_by_hand_is_not_cancelled_again_and_its_result_counts(
         repo, ready, fake, lander_pass, with_ref, monkeypatch):
-    head, runs, held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, 1)
-    assert cancels_of(head)[-1]["attempts"] == {"101": 1}
+    batch, runs, held = a_cancelled_batch(ready, fake, lander_pass, monkeypatch, 1)
+    assert cancels_of(batch)[-1]["attempts"] == {"101": 1}
     held["attempt"] = 2
     runs.restart()
 
-    lander_pass(past_the_bound(head))
+    lander_pass(past_the_bound(batch))
 
     assert fake.cancels == [("101",)]
-    read = [one for one in queue().head_runs if one.get("head") == head][-1]
+    read = queue().batch(batch).run
     assert (read["reading"], read.get("cancelling")) == (ci.PENDING, None)
     all_green(runs)
-    lander_pass(past_the_bound(head) + 1.0)
-    assert queue().main_at(head)["event"] == queue_file.GREEN
+    lander_pass(past_the_bound(batch) + 1.0)
+    assert queue().batch(batch).why == batching.LANDED_WHY
     assert fake.cancels == [("101",)] and fake.reruns == []
 
 
 def test_a_cancelled_run_still_going_at_its_attempt_is_asked_again_past_the_bound(
         repo, ready, fake, lander_pass, with_ref, monkeypatch):
-    head, _runs, _held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, 1)
+    batch, _runs, _held = a_cancelled_batch(ready, fake, lander_pass, monkeypatch, 1)
 
-    lander_pass(past_the_bound(head))
+    lander_pass(past_the_bound(batch))
 
     assert fake.cancels == [("101",), ("101",)]
-    assert [one["attempts"] for one in cancels_of(head)] == [{"101": 1}, {"101": 1}]
+    assert [one["attempts"] for one in cancels_of(batch)] == [{"101": 1}, {"101": 1}]
 
 
 @pytest.mark.parametrize("cancelled, rerun", [(None, None), (None, 2), (1, None)],
                          ids=["no-attempt", "none-recorded", "none-read"])
 def test_with_no_attempt_on_either_side_a_rerun_is_asked_again_as_any(
         repo, ready, fake, lander_pass, with_ref, monkeypatch, cancelled, rerun):
-    head, runs, held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch,
+    batch, runs, held = a_cancelled_batch(ready, fake, lander_pass, monkeypatch,
                                         cancelled)
-    assert ("attempts" in cancels_of(head)[-1]) is (cancelled is not None)
+    assert ("attempts" in cancels_of(batch)[-1]) is (cancelled is not None)
     held["attempt"] = rerun
     runs.red_going()
 
-    lander_pass(past_the_bound(head))
+    lander_pass(past_the_bound(batch))
 
     assert fake.cancels == [("101",), ("101",)]
 
 
 def test_the_landers_own_rerun_of_a_cancelled_run_is_cancelled_once_in_its_turn(
         repo, ready, fake, lander_pass, with_ref, monkeypatch):
-    head, runs, held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, 1)
+    batch, runs, held = a_cancelled_batch(ready, fake, lander_pass, monkeypatch, 1)
     runs.finish()
     lander_pass(1.0)
-    assert cancels_of(head)[-1]["state"] == "done"
+    assert cancels_of(batch)[-1]["state"] == "done"
     lander_pass(2.0)
     assert fake.reruns == [(("101",), True)]
 
@@ -665,7 +678,7 @@ def test_the_landers_own_rerun_of_a_cancelled_run_is_cancelled_once_in_its_turn(
     runs.red_going()
     lander_pass(3.0)
     assert fake.cancels == [("101",), ("101",)]
-    assert cancels_of(head)[-1]["attempts"] == {"101": 2}
+    assert cancels_of(batch)[-1]["attempts"] == {"101": 2}
     lander_pass(4.0)
     assert fake.cancels == [("101",), ("101",)]
 

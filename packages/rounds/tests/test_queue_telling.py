@@ -5,18 +5,22 @@ recorded when comms is offline, refuses or raises, or when there is nobody to te
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import modules
 from moxi_dev.testing import time_settings
 from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
     repo)
 from test_queue_levels import level_event
 
-from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
-                         switches, telling)
+from moxi_rounds import (batching, ci, doctor, joining, lander, leads, module, queue_file,
+                         queue_view, settings, switches, telling)
 from moxi_rounds.cli import main
 
 AT = "2026-11-08T19:12:30Z"
@@ -730,7 +734,8 @@ def urgent(ready, *names: str, **made) -> None:
 
 def says_it_stays_urgent(about: str) -> None:
     notices = told(about)
-    assert notices and all(one["text"].endswith(STAYS) for one in notices)
+    assert notices and all(one["text"].split("\nFull notice: ", 1)[0].endswith(STAYS)
+                           for one in notices)
 
 
 def test_an_urgent_members_held_notice_says_it_stays_urgent(
@@ -1117,6 +1122,116 @@ def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
     assert any(line.startswith("  landed: lead-a: error (the socket broke); coder: "
                                "refused (never-bound: ") for line in said)
     assert not any(line.startswith("director:") for line in said)
+
+
+def test_red_notice_temp_name_fits(comms, monkeypatch):
+    notices_dir = queue_file.queue_dir("proj-a") / "notices"
+    opened = []
+    open_fd = os.open
+
+    def open_notice(path, flags, *args, **kwargs):
+        if isinstance(path, Path) and path.parent == notices_dir and flags & os.O_EXCL:
+            assert len(path.name) <= 34
+            opened.append(path)
+        return open_fd(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_notice)
+    text = "Full description of a failed batch"
+    teller = telling.Teller("proj-a", comms=comms)
+    row, = teller.tell_many(["lead-a"], "red", "red:batch", text, summary="Batch failed")
+
+    assert len(opened) == 1
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    path = notices_dir / f"{digest}.txt"
+    message, = comms.to("lead-a")
+    assert Path(message.rpartition("Full notice: ")[2]) == Path(row["notice_file"]) == path
+    assert path.read_text(encoding="utf-8") == text + "\n"
+
+
+def test_a_large_red_batch_notice_names_its_builds_failures_and_full_text(
+        repo, ready, fake, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    lander_pass()
+    member = queue().member(ROUND, "B1")
+    current = queue().running()
+    builds = tuple((f"proj-a/build-{i}", "B1", member.tip) for i in range(1000))
+    batch = queue_file.Batch(current.id, current.n, current.main, current.branch,
+                             ((ROUND, "B1", member.tip), *builds), current.candidate)
+    failures = [{"job": f"job-{i}", "test": f"tests/test_example.py::test_{i}"}
+                for i in range(1000)]
+    api = modules.load("comms", interface=6).api
+    comms.MAX_CONTENT_LENGTH = api.MAX_CONTENT_LENGTH
+    work = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=comms,
+        say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
+
+    work.tell_member(member, "confirmation", "red-batch", "The candidate failed twice.",
+                     red_batch=batch, failures=failures)
+
+    text, = comms.to("lead-a")
+    assert len(f"[to: lead-a] [no reply]\n{text}") < api.MAX_CONTENT_LENGTH
+    assert f"Red batch {batch.id} at {batch.candidate}" in text
+    assert f"{ROUND} B1" in text and "996 more" in text
+    assert "job-0: tests/test_example.py::test_0" in text and "995 more" in text
+    path = Path(text.rpartition("Full notice: ")[2])
+    assert path.is_relative_to(queue_file.queue_dir("proj-a"))
+    full = path.read_text(encoding="utf-8")
+    assert "job-999: tests/test_example.py::test_999" in full
+    assert "proj-a/build-999 B1" in full
+
+
+def test_a_long_target_red_spell_keeps_all_landings_in_the_file(repo, fake, comms, monkeypatch):
+    work = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=comms,
+        say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
+    monkeypatch.setattr(work, "people", lambda _name, _stage: (None, "lead-a"))
+    covers = [{"round": f"proj-a/landing-{i}", "stage": "B1", "landing": f"{i:040x}"}
+              for i in range(600)]
+    head = repo.rev("main")
+    work.tell_main({"event": queue_file.RED, "head": head, "run": ["303"], "starts": True,
+                    "owner": "lead-a", "owning": [covers[0]["round"], "B1"],
+                    "covers": covers, "failures": [IN_LINUX]}, None)
+
+    text, = comms.to("lead-a")
+    assert "run 303, after its one rerun" in text and "595 more" in text
+    assert "proj-a/landing-0 B1" in text
+    path = Path(text.rpartition("Full notice: ")[2])
+    assert "proj-a/landing-599 B1" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("short_works", [False, True], ids=["refused-twice", "short-sent"])
+def test_a_refused_red_notice_tries_only_the_short_form_and_records_its_result(
+        repo, configure, comms, monkeypatch, short_works):
+    comms.queue_owner_name = "queue-owner"
+    send = comms.send_as
+
+    def refuse_one(module_name, name, to, text):
+        if to == ["lead-a"]:
+            comms.outcome["lead-a"] = (
+                "sent" if short_works and text.startswith("Full notice: ") else "never-bound")
+        return send(module_name, name, to, text)
+
+    monkeypatch.setattr(comms, "send_as", refuse_one)
+    teller = telling.Teller("proj-a", comms=comms)
+    teller.tell_many(["lead-a"], "red", "red:batch", "Full description of a failed batch",
+                     summary="The batch failed")
+    teller.retry()
+
+    first, second = comms.to("lead-a")
+    assert first.startswith("The batch failed\n")
+    assert second == first.splitlines()[-1]
+    assert len(comms.to("queue-owner")) == 1
+    unresolved = telling.unresolved(queue())
+    failed = [row for row in doctor._queues() if row.state == "fail"]
+    if short_works:
+        assert unresolved == failed == []
+    else:
+        row, = unresolved
+        assert row["to"] == "lead-a" and row["delivery"] == telling.REFUSED
+        assert row["notice_file"] in "\n".join(queue_view.told_lines(queue()))
+        assert len(failed) == 1
+        assert row["notice_file"] in failed[0].detail
 
 
 # -- what the queue says of undelivered messages -----------------------------------------

@@ -216,7 +216,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from moxi import paths
+from moxi import modules, paths
 
 from . import claude_leg as leg
 from . import claude_stale
@@ -427,13 +427,17 @@ class ClaudeHarness(Harness):
     def first_line(self) -> bool:
         ep = self.endpoint
         table, health = load_table(self.guards)
+        try:
+            moxi_command = str(paths.script("moxi")) if modules.present("launcher") else None
+        except FileNotFoundError:
+            moxi_command = None
         written = self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "first_ready_wait_ms": int(ep.first_ready_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
-            "endpoint_version": ep.version, "pid": os.getpid(),
+            "endpoint_version": ep.version, "pid": os.getpid(), "moxi_command": moxi_command,
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
             "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
@@ -771,7 +775,7 @@ class ClaudeHarness(Harness):
 
     def report(self, body: dict[str, Any]) -> dict[str, Any]:
         kind = body.get("kind")
-        if kind not in leg.REPORTS:
+        if kind not in leg.REPORTS and kind != leg.R_RELAUNCH_ASKED:
             raise leg.BadRequest(f"unknown report kind {kind!r}")
         seq = body.get("seq")
         with self._lock:
@@ -882,6 +886,20 @@ class ClaudeHarness(Harness):
             if not isinstance(asks, list):
                 raise leg.BadRequest("an asks report needs its list of asks")
             self._take_asks(asks)
+        elif kind == leg.R_RELAUNCH_ASKED:
+            session_id = _opt_str(body, "session_id")
+            asked_at = _epoch_seconds(body.get("asked_at"))
+            expires_at = _epoch_seconds(body.get("expires_at"))
+            prompt_agent = body.get("prompt_agent")
+            if (not session_id or asked_at is None or expires_at is None
+                    or not isinstance(prompt_agent, bool) or body.get("origin") != "composer"):
+                raise leg.BadRequest("a relaunch request needs a terminal origin, session id, "
+                                     "times and prompt choice")
+            if not asked_at <= time.time() < expires_at:
+                return {"taken": False, "reason": "the command's wait ran out"}
+            reason = ep.request_relaunch(session_id, asked_at=asked_at,
+                                         prompt_agent=prompt_agent)
+            return {"taken": reason is None, "reason": reason}
 
     def _take_asks(self, asks: list[Any]) -> None:
         """Under the lock: the runner's whole set of open asks. Each new id opens an
@@ -1039,7 +1057,9 @@ class ClaudeHarness(Harness):
             return self.endpoint.prompt(text if isinstance(text, str) else None, origin,
                                         delivery_id=self._prompt_delivery(origin),
                                         opens=opens if isinstance(opens, bool) else None,
-                                        answer_loan=True)
+                                        answer_loan=True,
+                                        submitted_at=_epoch_seconds(body.get("submitted_at")),
+                                        submitted_session_id=session_id)
         raise leg.BadRequest(f"unknown context event {event!r}")
 
     def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1519,6 +1539,12 @@ def _opt_bool(body: dict[str, Any], key: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _epoch_seconds(value: object) -> float | None:
+    if type(value) in (int, float) and 0 < value < float("inf"):
+        return float(value)
+    return None
+
+
 def _outcome(body: dict[str, Any]) -> str:
     if body.get("is_aborted") is True:
         return "aborted"
@@ -1931,7 +1957,6 @@ def main(argv: list[str] | None = None) -> int:
 
     from moxi.config import ConfigError
 
-    from . import protocol
     from .endpoint import Endpoint
 
     try:

@@ -47,6 +47,102 @@ const permission = ($: E) => $.classic.PermissionRequest({
   tool_name: 'Bash', tool_input: { command: 'rm -rf build' },
 })
 
+const MOXI = ON_WINDOWS ? 'C:\\env\\Scripts\\moxi.exe' : '/opt/env/bin/moxi'
+const relaunch = ($: E, kind: string, args = '') => $.command.run({
+  command: 'relaunch', args, origin: { kind, ...(kind === 'plugin' ? { name: 'other' } : {}) },
+  presentation: { isFullscreen: false, columns: 80 },
+})
+
+describe('/relaunch', () => {
+  test('only a terminal composer can ask, and it uses the absolute launcher command', async ($: E, on) => {
+    const w = world(on)
+    let command: unknown
+    const calls: string[][] = []
+    let runOpen = true
+    on('command.register', ($, e) => { command = e; return { value: { command: e.name } } })
+    on('process.run', ($, e) => {
+      calls.push([...e.argv])
+      return { value: { exitCode: 0, stdout: JSON.stringify({ outcome: 'dry-run', run_open: runOpen }),
+        stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    w.answers['/report'] = { taken: true }
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect(command).toMatchObject({ name: 'relaunch', immediate: true })
+    for (const kind of ['bridge', 'sdk', 'task-notification', 'scheduled-trigger', 'peer',
+      'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer',
+      'observer-activity', 'auto-continuation', 'unclassified', 'slack-ping', 'plugin']) {
+      expect((await relaunch($, kind)).text).toContain('terminal')
+    }
+    expect((await relaunch($, 'composer', 'now')).text).toContain('without arguments')
+    expect(calls).toEqual([])
+    expect(w.kinds()).toEqual(['session'])
+    await turnStart($, 'T1')
+    expect((await relaunch($, 'composer')).text).toContain('Sending a line of your own takes back the request')
+    expect(calls).toEqual([[MOXI, 'launcher', 'relaunch', '--self', '--dry-run', '--json']])
+    expect(w.kinds()).toEqual(['session', 'turn.start', 'relaunch.asked'])
+    expect(w.reports()[2]).toMatchObject({
+      origin: 'composer', session_id: 'S-1', prompt_agent: false,
+    })
+    runOpen = false
+    expect((await relaunch($, 'composer')).text).toContain('The agent will prepare the handoff')
+    expect(w.reports()[3]).toMatchObject({ prompt_agent: true })
+    expect(w.submits).toEqual([])
+  })
+
+  test("an older launcher and the launcher's refusals post no request", async ($: E, on) => {
+    const w = world(on)
+    let exitCode = 2
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => ({ value: { exitCode, stdout: '', stderr: 'This launch opted out.',
+      isStdoutTruncated: false, isStderrTruncated: false } }))
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect((await relaunch($, 'composer')).text).toContain('needs a version')
+    exitCode = 3
+    expect((await relaunch($, 'composer')).text).toBe('This launch opted out.')
+    expect(w.kinds()).toEqual(['session'])
+  })
+
+  test('a probe timeout or an unreadable answer posts no request', async ($: E, on) => {
+    const w = world(on)
+    let timesOut = true
+    let stdout = 'not JSON'
+    let exitCode = 0
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => {
+      if (timesOut) throw new Error('process.run timed out')
+      return { value: { exitCode, stdout, stderr: '',
+        isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher did not answer in time.")
+    timesOut = false
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    stdout = '{"outcome":"dry-run"}'
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    exitCode = 3
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    expect(w.kinds()).toEqual(['session'])
+  })
+
+  test('turns passes its command through both prompt hooks without reporting a submission', async ($: E, on) => {
+    const w = world(on)
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ prompt: text })
+    const text = '/relaunch'
+    await $.prompt.submit({ text, origin: { kind: 'composer' }, command: { name: 'relaunch', args: '' } })
+    expect(w.submits).toEqual([text])
+    expect(w.got.filter(g => g.path === '/ask/context')).toEqual([])
+    expect(w.kinds()).toEqual(['session'])
+    await $.prompt.submit({ text: 'One ordinary line', origin: { kind: 'composer' } })
+    expect(w.got.filter(g => g.path === '/ask/context')).toHaveLength(1)
+  })
+})
+
 /** Whether `p` has settled, once what can run has run. */
 async function settled(w: World, p: Promise<unknown>): Promise<boolean> {
   let done = false
@@ -486,7 +582,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -1030,7 +1126,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -1053,7 +1149,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1122,7 +1218,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)

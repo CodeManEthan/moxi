@@ -891,7 +891,11 @@ def _project_copy(plan: Plan, path: Path, name: str, *, description: bool = Fals
 
 
 def read_project_skill(plan: Plan, row: Row) -> Row:
-    """During a move back to native folders, the shared copy still gets read."""
+    """During a move back to native folders, the shared copy still gets read; and Muse
+    reads a project's own copy while another harness's copy it would read first is
+    missing."""
+    if row.kind == "skill" and row.harness == "muse" and row.state == "missing":
+        return _muse_reads_held(plan, row)
     if row.kind != "skill" or row.harness not in takes.PROJECT_SHARED_SKILL_ALIASES \
             or row.target is None \
             or row.state not in ("ok", "off"):
@@ -912,6 +916,26 @@ def read_project_skill(plan: Plan, row: Row) -> Row:
                 if row.harness == "muse" else "")
     return replace(row, target=str(shared), state="off" if inactive else "ok",
                    reason=inactive or f"{row.harness} reads this project skill at {shared}")
+
+
+def _muse_reads_held(plan: Plan, row: Row) -> Row:
+    """A missing Muse row, as Muse reads the skill now: from the project's own copy in a
+    folder Muse goes through, when there is one."""
+    from moxi import place
+
+    root = plan.roots.get(row.scope)
+    if root is None or row.target is None:
+        return row
+    root = Path(root).resolve()
+    for skill_dir in _MUSE_SKILL_DIRS:
+        path = root / skill_dir / row.name
+        if place.target_key(path) == place.target_key(row.target) \
+                or not _project_copy(plan, path, row.name, description=True):
+            continue
+        inactive = borrowed.muse_skill_off(path / "SKILL.md", root=root)
+        return replace(row, target=str(path), state="off" if inactive else "ok", code=0,
+                       reason=inactive or f"muse reads this project skill at {path}")
+    return row
 
 
 def _own_dest(plan: Plan, harness: str, kind: str, filename: str) -> Path | None:
