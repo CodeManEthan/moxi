@@ -773,6 +773,8 @@ interface ModuleRow {
   components: ComponentInfo[];
   /** Each with its `title` and the `home_as` it declared, or null where those don't hold. */
   refused: Array<{ name: string; reason: string; title: string | null; home_as: string | null }>;
+  /** Whether its page is one the phone reads, the gateway reaching every read it needs. */
+  has_phone_page?: boolean;
 }
 
 interface ModulesValue {
@@ -1700,6 +1702,7 @@ if (document.getElementById("moxi-shell") !== null) {
       name: item.name,
       page: components(item.name).find((comp) => comp.name === "page") ?? null,
       refused: item.refused.find((comp) => comp.name === "page")?.reason ?? null,
+      hasPhonePage: item.has_phone_page === true,
     })),
     known: (module) => row(module) !== undefined,
     blocks: () => panelBlocks(view.modules),

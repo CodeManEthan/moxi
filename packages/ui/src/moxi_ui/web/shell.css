@@ -166,6 +166,9 @@ a:focus-visible, button:focus-visible {
 
 .moxi-message h1 { margin: 0 0 8px; font-size: 1.25em; }
 .moxi-message p { margin: 0 0 8px; color: var(--moxi-text-dim); }
+/* On the phone, a page that opens at the desk: the line, then a link to Home. */
+.moxi-desk .moxi-bar { margin-top: 12px; }
+.moxi-desk a { color: var(--moxi-accent); font-weight: 600; text-decoration: none; }
 
 /* At a phone's width the top line is 40 px tall and the band is a list, one name per line,
    its current page in the accent at 600 with no underline. */

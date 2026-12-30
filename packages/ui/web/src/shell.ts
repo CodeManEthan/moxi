@@ -7,7 +7,10 @@
 // route="<route>">`. Moving between panels is `history.pushState`; the push stream and the
 // top line stay. Everything is built with DOM calls and text nodes, never HTML strings. On
 // the phone it hides Settings, which only the desk reaches, and its signed-out notice
-// links to the gateway's sign-in page. Every move off the panel runs through the gate
+// links to the gateway's sign-in page. There the band holds only the pages the phone
+// reads, each module's row saying so (`has_phone_page`), and an installed module's page
+// that isn't one is not placed: the panel holds the desk line, which says it opens at the
+// desk, and a link to Home. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
 // At the desk, while some module's install choice waits for review, one line before the page
 // says how many and links to the Settings page's first module holding one
@@ -90,6 +93,8 @@ export interface PanelModule {
   page: ComponentInfo | null;
   /** Why its `page` was refused, when it was. */
   refused: string | null;
+  /** Whether its row says `has_phone_page`: its page is one the phone reads. */
+  hasPhonePage: boolean;
 }
 
 /** What the shell takes from client.js. */
@@ -197,12 +202,14 @@ export interface BandEntry {
  * shell's own Modules last in `setup`. A group that is not `daily` reads as `setup` and
  * an order that is no number as 500. A page whose `band_unless` names a module of
  * `modules` is left out; its address still opens it. Settings is not in the band; the top
- * line holds it.
+ * line holds it. On the `phone` the band keeps only the pages whose module says
+ * `hasPhonePage`, Home and Modules by ui's own, and an emptied group is left out.
  */
-export function bandEntries(modules: PanelModule[]): BandEntry[] {
+export function bandEntries(modules: PanelModule[], phone = false): BandEntry[] {
   const present = new Set(modules.map((item) => item.name));
   const shown = (page: ComponentInfo): boolean => !(page.band_unless ?? []).some((name) => present.has(name));
-  const pages = modules.filter((item) => item.name !== "ui" && item.page !== null && shown(item.page)).map((item) => {
+  const read = (item: PanelModule): boolean => !phone || item.hasPhonePage;
+  const pages = modules.filter((item) => item.name !== "ui" && item.page !== null && shown(item.page) && read(item)).map((item) => {
     const page = item.page as ComponentInfo;
     const group: Group = page.group === "daily" ? "daily" : "setup";
     return { module: item.name, route: "", title: page.title, group,
@@ -211,8 +218,21 @@ export function bandEntries(modules: PanelModule[]): BandEntry[] {
                     || (a.module < b.module ? -1 : 1));
   const of = (group: Group): BandEntry[] => pages.filter((item) => item.group === group)
     .map(({ module, route, title }) => ({ module, route, title, group }));
-  return [{ module: "ui", route: "", title: "Home", group: "daily" }, ...of("daily"),
-          ...of("setup"), { module: "ui", route: "modules", title: "Modules", group: "setup" }];
+  const ui = phone ? modules.find((item) => item.name === "ui")?.hasPhonePage === true : true;
+  const home: BandEntry[] = ui ? [{ module: "ui", route: "", title: "Home", group: "daily" }] : [];
+  const own: BandEntry[] = ui ? [{ module: "ui", route: "modules", title: "Modules", group: "setup" }] : [];
+  return [...home, ...of("daily"), ...of("setup"), ...own];
+}
+
+/** The desk line's words, for a page at `title` the phone doesn't read. */
+export function deskLine(title: string): string {
+  return `${title} opens at the desk, on the computer's Moxi page.`;
+}
+
+/** Whether the shell on the `phone` leaves `item`'s page unplaced and draws the desk line:
+ * a module's own page, placed, that its row doesn't say is the phone's. */
+export function atDeskOnly(phone: boolean, item: PanelModule): boolean {
+  return phone && item.name !== "ui" && item.page !== null && !item.hasPhonePage;
 }
 
 /** Whether the band's `entry` is the page at `at`. Modules is current on `modules` and
@@ -259,15 +279,16 @@ export function settingsShown(gateway: boolean, at: { module: string; route: str
 
 /**
  * What the panel at `at` is, for telling whether an event changed it: its module, the
- * page's name and the module's page facts, not the full path, so an address a page
- * writes for itself is still the panel placed.
+ * page's name and the module's page facts, whether the phone reads it among them, not the
+ * full path, so an address a page writes for itself is still the panel placed.
  */
 export function panelSignature(at: { module: string; route: string } | null, modules: PanelModule[],
                                installed: boolean, known: boolean): string {
   if (at === null) return "none";
   const item = modules.find((mod) => mod.name === at.module);
   return JSON.stringify([at.module, pageName(at, modules), installed, known, item?.page?.url ?? "",
-                         item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? ""]);
+                         item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? "",
+                         item?.hasPhonePage ?? false]);
 }
 
 /** Where the focus is when Tab is pressed with the band open: the page-name button,
@@ -1227,6 +1248,24 @@ export function boot(deps: ShellDeps): void {
         : `${module} declares no panel.`);
       return;
     }
+    if (atDeskOnly(deps.gateway, item)) {
+      seq += 1;
+      const line = el("p", deskLine(item.page.title));
+      line.dataset.line = "desk";
+      const home = el("a", "Home");
+      home.href = "/m/ui/";
+      home.dataset.module = "ui";
+      home.dataset.route = "";
+      const bar = el("div");
+      bar.className = "moxi-bar";
+      bar.append(home);
+      const box = el("section");
+      box.className = "moxi-message moxi-desk";
+      box.append(line, bar);
+      panel.replaceChildren(box);
+      name(topName(deps.gateway, at, deps.modules()));
+      return;
+    }
     seq += 1;
     const mine = seq;
     panel.replaceChildren();
@@ -1242,7 +1281,7 @@ export function boot(deps: ShellDeps): void {
 
   const renderBand = (): void => {
     const at = where(location.pathname);
-    const entries = bandEntries(deps.modules());
+    const entries = bandEntries(deps.modules(), deps.gateway);
     const groups = GROUPS.map((group) => entries.filter((entry) => entry.group === group))
       .filter((items) => items.length > 0).map((items) => {
         const box = el("span");

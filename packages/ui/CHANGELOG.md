@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On the phone the band holds only the pages a paired phone reads (with the full install,
+  Home, Sessions, Services and Modules), and another installed module's page says it
+  opens at the desk, with a link to Home, in place of a page of failed reads.
 - For module authors: a page component may carry `phone_needs`, the modules beside its own
   that its phone screen is made of; a list, even an empty one, says the page is a paired
   phone's. The Modules page's value gives each module's row `has_phone_page` and

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bandEntries, bandTab, isCurrent, isHomeRoute, loadPanel, pageName, settingsShown, topName, where } from "../src/shell.ts";
+import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, panelSignature, settingsShown, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", windowed: false });
@@ -69,6 +69,66 @@ test("the band holds the shell's own two pages with no module, and never Setting
   assert.deepEqual(names(bandEntries([])), ["daily:ui/:Home", "setup:ui/modules:Modules"]);
   const full = bandEntries([mod("ui", "Modules", "setup", 500), mod("alpha", "Settings", "daily", 1)]);
   assert.deepEqual(full.filter((e) => e.module === "ui").map((e) => e.route), ["", "modules"]);
+});
+
+/** The full install as the phone sees it: each row's `has_phone_page` as the shell reads it. */
+const phoneMod = (name, title, group, order, hasPhonePage, extra = {}) => ({
+  name, page: { title, group, order, ...extra }, refused: null, hasPhonePage });
+const fullInstall = (turns = true) => [
+  phoneMod("ui", "Modules", "setup", 500, true),
+  phoneMod("sessions", "Sessions", "daily", 20, turns),
+  phoneMod("turns", "Live sessions", "daily", 25, false, { band_unless: ["sessions"] }),
+  phoneMod("usage", "Usage", "daily", 30, false),
+  phoneMod("comms", "Comms", "daily", 40, false),
+  phoneMod("services", "Services", "setup", 30, true),
+  phoneMod("loadout", "Loadout", "setup", 40, false),
+];
+
+test("on the phone the band keeps only the phone's pages, in the desk's groups and order", () => {
+  assert.deepEqual(names(bandEntries(fullInstall(), true)), [
+    "daily:ui/:Home", "daily:sessions/:Sessions", "setup:services/:Services", "setup:ui/modules:Modules"]);
+  // Without turns Sessions is not the phone's, and its band_unless still keeps Live sessions out.
+  const noTurns = fullInstall(false).filter((item) => item.name !== "turns");
+  assert.deepEqual(names(bandEntries(noTurns, true)), [
+    "daily:ui/:Home", "setup:services/:Services", "setup:ui/modules:Modules"]);
+  // The desk is unchanged.
+  assert.deepEqual(names(bandEntries(fullInstall())), [
+    "daily:ui/:Home", "daily:sessions/:Sessions", "daily:usage/:Usage", "daily:comms/:Comms",
+    "setup:services/:Services", "setup:loadout/:Loadout", "setup:ui/modules:Modules"]);
+  assert.deepEqual(names(bandEntries(fullInstall(), false)), names(bandEntries(fullInstall())));
+});
+
+test("on the phone the small install's band is Home and Modules, and an emptied group leaves none", () => {
+  const small = [phoneMod("ui", "Modules", "setup", 500, true)];
+  assert.deepEqual(names(bandEntries(small, true)), ["daily:ui/:Home", "setup:ui/modules:Modules"]);
+  const dailyGone = [phoneMod("ui", "Modules", "setup", 500, true), phoneMod("usage", "Usage", "daily", 30, false),
+                     phoneMod("services", "Services", "setup", 30, true)];
+  const entries = bandEntries(dailyGone, true);
+  assert.deepEqual(names(entries), ["daily:ui/:Home", "setup:services/:Services", "setup:ui/modules:Modules"]);
+  // ui's own row carries Home and Modules: a row that says no takes both out.
+  const uiOff = [phoneMod("ui", "Modules", "setup", 500, false), phoneMod("services", "Services", "setup", 30, true)];
+  assert.deepEqual(names(bandEntries(uiOff, true)), ["setup:services/:Services"]);
+  assert.deepEqual(names(bandEntries([], true)), []);
+});
+
+test("on the phone a placed page that isn't the phone's gets the desk line, and nothing else does", () => {
+  const [ui, sessions, turns, usage] = fullInstall();
+  assert.equal(atDeskOnly(true, usage), true);
+  assert.equal(atDeskOnly(true, turns), true);
+  assert.equal(atDeskOnly(true, sessions), false);
+  assert.equal(atDeskOnly(true, ui), false);
+  assert.equal(atDeskOnly(true, { ...ui, hasPhonePage: false }), false);
+  assert.equal(atDeskOnly(true, { name: "notes", page: null, refused: null, hasPhonePage: false }), false);
+  for (const item of fullInstall()) assert.equal(atDeskOnly(false, item), false);
+  assert.equal(deskLine("Usage"), "Usage opens at the desk, on the computer's Moxi page.");
+});
+
+test("a module's row that comes to say its page is the phone's, or no longer, changes the panel", () => {
+  const at = { module: "sessions", route: "" };
+  const [, sessions] = fullInstall();
+  const before = panelSignature(at, [sessions], true, true);
+  assert.notEqual(panelSignature(at, [{ ...sessions, hasPhonePage: false }], true, true), before);
+  assert.equal(panelSignature(at, [{ ...sessions }], true, true), before);
 });
 
 test("the current entry: the module's page, and on the shell's own routes Home or Modules only", () => {

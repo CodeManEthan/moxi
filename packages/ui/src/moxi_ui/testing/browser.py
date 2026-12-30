@@ -685,10 +685,14 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
 
 
 def _open_page(page: Any, module: str, route: str) -> None:
-    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn."""
+    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn:
+    its page, or, on the phone, the shell's desk line in its place."""
     page.evaluate("async ([m, r]) => (await import('/m/ui/client.js')).navigate(m, r)",
                   [module, route])
-    page.locator(f"#moxi-panel > moxi-{module}-page").wait_for(state="attached")
+    page.locator(f"#moxi-panel > moxi-{module}-page, #moxi-panel > .moxi-desk").first.wait_for(
+        state="attached")
+    if page.locator("#moxi-panel > .moxi-desk").count():
+        return
     page.wait_for_function(
         f"() => document.querySelector('#moxi-panel > moxi-{module}-page')"
         "?.shadowRoot?.querySelector('*') != null", timeout=RENDER_MS)
