@@ -116,7 +116,13 @@ clear, a followed `/new`, a compaction) a non-empty answer goes into the session
 once, when it is idle: one prompt with `noReply` and one `synthetic` text part, under a
 message id the host mints and keeps as its own, so no loop runs, no turn opens and no
 turn takes the id. A busy session, or a post that fails, keeps the answer as start
-context for the next delivery.
+context for the next delivery. On OpenCode 2 that answer goes into the idle session's
+inbox as one synthetic item (`POST /api/session/:id/synthetic`, `steer`, `resume:
+false`) under a marked id: it starts nothing, opens no turn, and goes in with the next
+prompt the person types. A busy session leaves it due until the execution has ended.
+The sweep keeps that item while this host is the one that put it there; when a
+delivery of the host's comes first, the item is taken out of the inbox and its text
+goes in front of the delivery's.
 
 **The version.** Before each server start the host reads `opencode --version` and picks
 its wire (`opencode_wire`) by the major number: 1 or 2. A version that can't be read, and
@@ -632,6 +638,22 @@ class _GivenUp:
     fails: int = 0
 
 
+@dataclass
+class _Text:
+    """Text at a clear or a compaction that waits in an OpenCode 2 inbox as one
+    synthetic item of the host's, for the person's next prompt."""
+
+    sid: str
+    mid: str
+    text: str
+
+
+def _joined(*parts: str | None) -> str | None:
+    """The parts that aren't empty, separated by a blank line; None for none."""
+    found = [part for part in parts if part]
+    return "\n\n".join(found) if found else None
+
+
 class _SessionGone(Exception):
     """The first page of a session's messages answered 404."""
 
@@ -802,6 +824,15 @@ class OpenCodeHarness(Harness):
         self._stream_no = 0
         #: One sweep at a time.
         self._sweeping = threading.RLock()
+        #: Text at a clear or a compaction on OpenCode 2 that isn't in the inbox yet:
+        #: placed there once the session is idle, or taken by the next delivery.
+        self._text_due: str | None = None
+        #: That text once it waits in the inbox (`_Text`), until it is delivered, taken
+        #: out, or taken by a delivery of the host's. The sweep keeps it only while
+        #: this names it.
+        self._text: _Text | None = None
+        #: One placing or taking of that text at a time.
+        self._texting = threading.Lock()
         #: The compaction this host asked for on OpenCode 2, `(request id, session)`,
         #: until its end or its failure is read; None when none is asked.
         self._compacting: tuple[str, str] | None = None
@@ -1166,6 +1197,7 @@ class OpenCodeHarness(Harness):
             with self._lock:
                 self._post = None
                 self._hold_mid, self._hold_post = None, None
+                self._text = None
             failed: list = []
 
             def sweep() -> None:
@@ -1753,11 +1785,17 @@ class OpenCodeHarness(Harness):
         """Post the listeners' context at `source` into the idle session as one prompt
         with no reply and one synthetic text part, under a message id the host keeps as
         its own. A busy session, or a post that fails, keeps it for the next delivery."""
+        if self.wire.major == 2:
+            with self._lock:
+                self._text_due = _joined(self._text_due, context)
+            log.info("the listeners' context at %s (%d characters) waits for the "
+                     "person's next prompt", source, len(context))
+            self._place_text()
+            return
         with self._lock:
             sid, http, ready = self.session_id, self.http, self._ready
         posted = False
-        if ready and http is not None and sid and self.wire.major == 1:
-            # On OpenCode 2 it waits for the next delivery.
+        if ready and http is not None and sid:
             posted = self._post_no_reply(http, sid, context)
         if posted:
             log.info("the listeners' context at %s (%d characters) went into session %s "
@@ -1768,6 +1806,83 @@ class OpenCodeHarness(Harness):
                                    f"{self._start_context}\n\n{context}")
         log.info("the listeners' context at %s (%d characters) waits for the next "
                  "delivery", source, len(context))
+
+    def _place_text(self) -> None:
+        """On OpenCode 2, put the text due at a clear or a compaction into the idle
+        session's inbox: one synthetic item (`steer`, `resume: false`) under a marked
+        id, which starts nothing and goes in with the next prompt the person types. A
+        text already waiting there is taken out and goes in front of it, under the new
+        id. A busy session leaves the text due: it is placed when the execution has
+        ended, unless a delivery of the host's takes it first. A post with no answer may
+        have put it there, so it counts as waiting; one the server refused leaves it
+        due."""
+        with self._texting:
+            with self._lock:
+                sid, http, ready = self.session_id, self.http, self._ready
+                if self._text_due is None or not ready or http is None or not sid:
+                    return
+            try:
+                status, body = http.json("GET", self.wire.status)
+            except (Unreachable, NoAnswer) as exc:
+                log.warning("the session's status could not be read before its text: %s",
+                            exc)
+                return
+            with self._lock:
+                if (not self.wire.idle(status, body, sid) or self._turn_id is not None
+                        or self._busy or self._post is not None
+                        or sid != self.session_id or self._created_noted is not None):
+                    return
+                text, self._text_due = self._text_due, None
+                old, self._text = self._text, None
+                mid = self.wire.mint_id()
+                self._own_mids.add(mid)
+            if old is not None:
+                self._take_out(http, old)
+                if old.sid == sid:
+                    text = _joined(old.text, text)
+            try:
+                code, answer = http.request("POST", self.wire.synthetic(sid),
+                                            self.wire.synthetic_body(mid, text))
+            except (Unreachable, NoAnswer) as exc:
+                log.warning("the session's text had no answer (%s): it may wait in the "
+                            "inbox", exc)
+                code, answer = None, None
+            with self._lock:
+                if code is not None and not 200 <= code < 300:
+                    log.warning("the session's text was refused (%s): it waits for the "
+                                "next delivery", code)
+                    self._text_due = _joined(text, self._text_due)
+                    return
+                self._text = _Text(sid, mid, text)
+            log.info("the session's text (%d characters) waits in its inbox as %s",
+                     len(text), mid)
+
+    def _take_out(self, http: Http, waiting: _Text) -> None:
+        """Delete a text of the host's from its inbox; one whose delete is unconfirmed is
+        given up, so a sweep deletes it."""
+        gone, answer = self._delete_2(http, waiting.sid, waiting.mid)
+        if not gone:
+            log.warning("the session's text %s could not be taken out of the inbox (%s); "
+                        "it is tried again", waiting.mid, answer)
+            with self._lock:
+                self._given_up.append(_GivenUp(waiting.sid, waiting.mid))
+                self._reconcile_wanted = True
+
+    def _take_texts(self) -> str | None:
+        """On OpenCode 2, the text due or waiting at a clear or a compaction, for the
+        host's own post, which comes first: one waiting in the inbox is taken out there
+        and goes in front of the post's text instead. Delivered in that instant, the
+        model reads it twice, which does no harm."""
+        with self._texting:
+            with self._lock:
+                due, self._text_due = self._text_due, None
+                waiting, self._text = self._text, None
+                sid, http = self.session_id, self.http
+            if waiting is None:
+                return due
+            if http is not None:
+                self._take_out(http, waiting)
+            return _joined(waiting.text if waiting.sid == sid else None, due)
 
     def _post_no_reply(self, http: Http, sid: str, text: str) -> bool:
         """One status read and a no-reply post into an idle `sid`; whether the server
@@ -1843,6 +1958,9 @@ class OpenCodeHarness(Harness):
         if self._turn_id is not None:
             self._end_turn_locked("aborted")
         self.session_id = new_id
+        if self._text is not None and self._text.sid != new_id:
+            # It waited for the person there: the old session's sweep takes it out.
+            self._text = None
         self._children.clear()
         self._busy = False
         self._last = {}
@@ -2087,12 +2205,16 @@ class OpenCodeHarness(Harness):
                 # own delete before this.
                 self._cancelling.discard(fact.id)
             elif fact.kind == "delivered":
+                if self._text is not None and self._text.mid == fact.id:
+                    self._text = None           # in the transcript
                 self._delivered_locked(fact.id)
             elif fact.kind == "cancelled":
                 self._items.pop(fact.id, None)
                 post = self._post
                 if fact.id in self._cancelling:
                     self._cancelling.discard(fact.id)
+                elif self._text is not None and self._text.mid == fact.id:
+                    self._text = None           # taken out in the window
                 elif post is not None and post.mid == fact.id:
                     # Taken back in the window.
                     self._post = None
@@ -2244,6 +2366,7 @@ class OpenCodeHarness(Harness):
                                         stepped=self._stepped)
         later = self._end_execution(turn_id, outcome, self._sweep_quietly)
         self._post_later(later)
+        self._place_text()
 
     def _end_execution(self, turn_id: str | None, outcome: str,
                        sweep: Callable[[list], bool]) -> list:
@@ -2357,6 +2480,10 @@ class OpenCodeHarness(Harness):
                 with self._lock:
                     own = self._own_locked(item_id, sid)
                     known = any(g.mid == item_id for g in self._given_up)
+                    text = self._text
+                    if text is not None and (text.mid, text.sid) == (item_id, sid) \
+                            and sid == self.session_id:
+                        continue                # waits for the person's next prompt
                 if own is None:
                     if known:
                         continue                # `_clean_given_up` has it
@@ -3191,6 +3318,20 @@ class OpenCodeHarness(Harness):
         """`_submit`'s loop; whether `d` was posted. On OpenCode 2 every post of `d`
         carries the one id `kept` holds."""
         kept: dict = {}
+        taken: list = []
+        posted = False
+        try:
+            posted = self._submit_loop(d, text, kept, taken)
+        finally:
+            if taken and not posted:
+                with self._lock:
+                    self._text_due = _joined(*taken, self._text_due)
+        return posted
+
+    def _submit_loop(self, d: Delivery, text: str, kept: dict, taken: list) -> bool:
+        """`_submit_text`'s loop. On OpenCode 2, before the first post of `d`, the text
+        at a clear or a compaction goes in front of its text (`_take_texts`), and
+        `taken` keeps it for the next delivery when `d` isn't posted."""
         while True:
             if self._stop.is_set():
                 self.endpoint.on_refused(d.id, "gone")
@@ -3213,6 +3354,11 @@ class OpenCodeHarness(Harness):
                 if reason != EXPIRED:
                     self.endpoint.on_refused(d.id, reason)
                 return False
+            if self.wire.major == 2 and kept.get("post") is None:
+                extra = self._take_texts()
+                if extra:
+                    taken.append(extra)
+                    text = _joined(extra, text)
             outcome = self._post_once(d, text, kept)
             if outcome == "posted":
                 return True

@@ -409,6 +409,16 @@ class Wire2(Wire1):
         return {"id": mid, "text": text, "delivery": "queue"}
 
     @staticmethod
+    def synthetic(sid: str) -> str:
+        return f"/api/session/{sid}/synthetic"
+
+    @staticmethod
+    def synthetic_body(mid: str, text: str) -> dict:
+        """Text that waits in the inbox, starts nothing and goes in with the next prompt:
+        `steer`, so it goes in front of a queued one, and `resume: false`."""
+        return {"id": mid, "text": text, "delivery": "steer", "resume": False}
+
+    @staticmethod
     def compact(sid: str) -> str:
         return f"/api/session/{sid}/compact"
 
