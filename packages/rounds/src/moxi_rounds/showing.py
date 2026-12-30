@@ -1155,6 +1155,8 @@ def _build_lines(listed: list) -> list[str]:
                       for flow in one["ci"]["workflows"] or ()]
         if one.get("hand_in") is not None:
             lines.append(f"    hand-in: {hand_in.line(one['hand_in'])}")
+            owed = hand_in.owed_lines(one["hand_in"])
+            lines += [f"      owed: {item}" for item in (owed if len(owed) > 1 else ())]
         if one.get("verdict") is not None:
             lines.append(f"    {build_verdict_line(one['verdict'])}")
             lines.append(f"      report: {one['verdict']['report']}")

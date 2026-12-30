@@ -64,17 +64,23 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: Interface 18 adds `saved_asking`: what a harness's own settings files hold about asking
 #: (its values, its permission rules, and each file read or not), a project's files too,
 #: as a `SavedReading` of `SavedValue` and `SavedRule`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
+#: Interface 19 adds three more fields to each `stage_jobs` row: `run_ids`, the request
+#: ids of the job's agent runs, and `brief_round` and `brief_stage`, the round and stage
+#: of rounds' fixed line in the brief of a job with no round step.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+                        19})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
 SUMMARY = ("Launch Claude Code, Codex and other harnesses' sessions from presets over a "
            "per-harness flag catalog, in this terminal, headless, in a slot or through "
            "turns' ACP host, and log every launch.")
+SHORT_SUMMARY = "launches sessions from presets"
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
-             "seat gets its instructions in start context and a seat's waiting handoff is "
+             "seat gets its identity block in start context and its instructions as the "
+             "thread's developer instructions, and a seat's waiting handoff is "
              "pointed to at its start, the line a handoff holds about its session is "
              "kept at a turn's end, and preview counts what a launch's agent reads at its "
              "start. Without it the brief is the harness's opening prompt.",
@@ -296,21 +302,27 @@ COMPONENTS = {
 }
 
 # The announcement's version, and the optional names it declares. Schema 3 brings a
-# timer's `stop`.
-ANNOUNCES = 3
+# timer's `stop`, and schema 6 each timer's words for a person (`title` and `purpose`).
+ANNOUNCES = 6
 #: The run queue's tick, every minute behind its switch. What a tick starts (a run's
 #: waiter and the harness under it) outlives the tick: `stop = "process"`.
 TIMERS = {
     "memory": {"command": "moxi-launcher-memory", "every": "1m",
-               "switch": "memory_warning.enabled", "doc": "check for a memory shortage"},
+               "switch": "memory_warning.enabled", "doc": "check for a memory shortage",
+               "title": "Memory shortage check",
+               "purpose": "Checks every minute whether this computer is running short "
+                          "of memory, and warns when it is."},
     "queue": {"command": "moxi-launcher-queue", "every": "1m",
               "switch": "queue.enabled", "stop": "process",
-              "doc": "run the next queued jobs that have room"},
+              "doc": "run the next queued jobs that have room",
+              "title": "Run queue",
+              "purpose": "Starts the next queued jobs that have room, once a minute."},
 }
 #: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
 #: every 15 minutes), declared at run time because neither has a switch: a config file
 #: the gate can't read would stop a gated timer with the queue's, so each reads its own
-#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`).
+#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`). Each
+#: carries its words for a person where it is declared.
 UNITS_FROM = "moxi_launcher.watch:declared"
 #: The launch log, the per-launch run files (prompt files and headless logs), the
 #: hash-named settings files of launches that keep skills, the handoff folder used when
@@ -363,6 +375,8 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
     "MOXI_LAUNCHER_WRITING_SKILL": "the writing skill and drafts folders for this launch",
+    "MOXI_TRACKER_ACCESS": "whether this launch may use the tracker. The launcher carries "
+                           "its launch marks into Codex tool shells",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
     "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "

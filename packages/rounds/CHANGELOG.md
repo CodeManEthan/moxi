@@ -2,11 +2,112 @@
 
 ## Unreleased
 
+- `moxi rounds render --at base` shoots a page whose render test the build itself added:
+  where the base lacks the test the tip's set names for a page, or holds its file without
+  that test, the tip's test file is written over the base's detached worktree before the
+  render command runs, and the run says which files it laid. A finding marked `before`
+  on such a page can then be answered at the base. A file whose place in the base's
+  worktree is a link, or whose folder there leads out of it by a link, is not laid, and
+  the run says so.
+- When main turns green after a red spell whose owner has no running session, the
+  director's notice says main is green, the spell is over and nothing is owed. It no
+  longer names who likely owns the fix, asks to bring that lead back or to commission a
+  red-main fix; its short summary and a notice tried again later say the same.
+- The account of CI's refs on the remotes reads `sweep.armed` and `sweep.refs_armed`
+  itself, and removes no ref while either is false, whoever asks it to remove; only
+  the command `drop --leftovers --refs --remove` read them before.
+- A verb run by a user with no name to give is refused as a bad argument on Windows too,
+  where `getpass.getuser` fails to import `pwd` when no variable names the user; it was
+  a traceback, or a 500 from the page.
+- The sweep of leftover folders gets a timer of its own, `sweep`, every hour, which runs
+  the new command `moxi-rounds-sweep`, so the sweep also runs where turns is not
+  installed. It does nothing while `sweep.armed` or `sweep.at_start` is false, or within
+  ten minutes of another removing run, and never touches CI's refs on a remote. It has no
+  switch: a full `moxi install rounds` installs it, on, and `moxi install rounds
+  --units-only` asks first and, with nobody at the keyboard, leaves it out. To keep the
+  sweep off, run `moxi config set rounds sweep.armed false` before you update.
+  `sweep.at_start` now covers both the timer and a session's start.
+- A whole check Moxi started by itself, the one the launcher's queue runs with
+  `--if-due`, takes no place of the machine's check lock while another whole check of any
+  build holds one, and says why it waits. It keeps its ticket and its turn and stands
+  ahead of nobody meanwhile, so checks you or an agent ask for, lander runs, pre-check
+  parts and picture sets start as before.
+- `check_due` reads a whole check of the stage that already runs or waits elsewhere as
+  not due, each with its own reason: `check-on-lane` for one placed on a lane from the
+  machine's check line, `check-in-cloud` for a cloud request at the tip that is asked,
+  being sent or sent with no recorded end, for up to the project's `cloud_check.wait_s`,
+  and `check-driven` while another check of the build holds its build's lock. Once that
+  check ends with no result, the check reads as due again.
+- The cloud check's sender takes what it sends as one description, `cloud_place.SendKind`:
+  its record types, its settings table, its count file, its ticket's word at the quiet
+  gate and the words it says. The steps every cloud sender shares (a request's sends and
+  state, the read of a booking to give away, the answer to a start) are in
+  `cloud_place`, and a booking is judged only as a request of its own kind. A check
+  records, reads, writes and says what it did before, in the same files.
+- A hand-in keeps every run a report owes. `moxi rounds hand-in` reads `owed:` under a
+  list mark, in bold or with a capital, its wrapped lines, several `owed:` lines and the
+  list under an empty `owed:`, where it used to stop at the first such line and record
+  the build as owing nothing. `none` counts only as the whole value. `hand-in`, `show`
+  and `next` name each owed item on a line of its own, and the record keeps them in a
+  new `owed_lines` beside `owed`; records written before read as they did.
+- `moxi rounds place ROUND B<n>` previews where a stage's build would be placed now,
+  here or in a Claude cloud session, and why. It places no build and writes nothing to
+  the round; where it reads the week, usage's own store of readings is opened as at any
+  read of it, and no account's reading is refreshed. This release routes no build: every
+  build is still built here, whatever the table says. A project's new `cloud_build`
+  table says which builds the preview would send to the cloud: `start`, `at_once`,
+  `week_stop`, `account`, `wait_s`, `branch`, `push_env`, `slices_max` and
+  `not_touches`. `start` is empty by default. A build would be kept here by a stage that targets a system, a stage that touches a word of
+  `not_touches`, a brief of more slices than `slices_max` or longer than 60,000
+  characters with its base brief, or, with `week_stop` above 0, an account's week at or
+  past the stop. The mark to build here can't be set yet. The new `usage` extra reads
+  the week; without it, or with no reading or one too old, the preview says such a
+  build would be placed here and why.
+- The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
+  now default to true, so an update turns the sweep on wherever the config file sets
+  neither key: with turns installed, each session's start removes the worktrees and
+  scratch folders ended builds left, once each may go. The first runs take everything
+  already due, which may be months of folders. To keep it off, run
+  `moxi config set rounds sweep.armed false` before you update;
+  `moxi rounds drop --leftovers` still lists what it would take. A config file that
+  sets either key keeps its value. If you set `sweep.armed = true` to run the sweep by
+  hand only, set `sweep.at_start = false` to keep it by hand.
+- `moxi rounds drop --leftovers --refs --remove` deletes CI's own stale refs on a
+  remote only once the new `sweep.refs_armed` is true; it ships false. While it or
+  `sweep.armed` is false the command removes nothing, no folder either, prints both
+  lists and is refused, naming the key. If you armed the sweep and use
+  `--refs --remove`, run `moxi config set rounds sweep.refs_armed true` once. A finish
+  and a drop still remove the refs of the build they end.
+- A reply to a message that put a question marks it answered or replied to only when
+  comms marks the reply as sent by the person at their own terminal or page, or when it
+  carries the operator's words from a name that may carry them. Any other reply marks
+  nothing and messages nobody: its sender gets one line with the open questions' ids,
+  newest first, at most five and how many more, why the reply didn't count and what to
+  do, worded for the door it came through. When comms can't be asked, nothing is marked
+  and the send gives the `rule` command for each question, at most five.
 - The lander uses shorter notice filenames to leave room for the temporary file suffix
   within Windows path limits.
 - The lander cancels only CI started by a batch's own push. Target runs finish before
   the lander reruns them. Red notices link to the full text, and failed short retries
   appear in the queue and doctor.
+- A new round setting, `drive_load_line`, is the load line of the machine the driver's
+  queue jobs run on: each fix and check brief the driver writes carries it in a section
+  of its own, which holds over any other line on tests and workers. Empty as shipped,
+  which carries none.
+- A new round setting, `drive_rounds`, keeps the driver's `drive` switch to the rounds it
+  names, by slug or as `<project>/<slug>`, so it can be tried on one round; the
+  project's other rounds are driven as with `drive` off. Empty as shipped, which is
+  every round.
+- `drive --dry-run` reads row 1 as the self-start's pass reads it: a parked stage says
+  it is parked, with its hold, and is passed over, where the dry run said the self-start
+  would commission it.
+- `verdict` refuses a report named `round-note.md` or `retro.md` in the round's folder,
+  and names another name to give it: rounds writes those files itself, and a
+  retrospective kept as `retro.md` was written over by the round's numbers at its
+  close.
+- A merge of the target into a build's branch owes the render step only for the render
+  paths where the merged tree differs from the target's side as well, so a clean merge
+  of main no longer owes a whole picture set.
 - The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
   `first-red/<batch>.json` in the repo's queue folder names each failed job with its
   link, the tests its log names as failed and their error lines, and the batch's `rerun`

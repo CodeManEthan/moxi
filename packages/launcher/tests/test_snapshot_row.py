@@ -1020,10 +1020,13 @@ def test_a_codex_seat_takes_no_writable_roots_from_the_live_project(
 
 #: A Codex thread the memory snapshot `p7` holds.
 THREAD = "0190a000-0000-7000-8000-00000000c0d1"
-#: turns' own answer whether its Codex host can start, which conftest stands in for in
-#: every test, and the reason it gives on Windows.
-TURNS_REFUSAL = presets.codex_host_refusal
-NO_HOST = "it doesn't run on Windows yet"
+
+
+@pytest.fixture
+def codex_host(harness, monkeypatch):
+    """Supply a host command for the recorded launch. Conftest supplies no refusal."""
+    host = console_script(harness.out.parent / "bin", "moxi-turns-codex-host")
+    monkeypatch.setattr(presets, "codex_host", lambda: str(host))
 
 
 @pytest.fixture
@@ -1043,19 +1046,17 @@ def copies(harness_name: str) -> dict[str, str]:
 
 
 def codex_seat_refused(monkeypatch, wanted: LaunchRequest, runs_dir: Path) -> None:
-    """The Codex launch `wanted` is refused with turns' reason its Codex host can't start,
-    in a window and headless, with no row, no run under `runs_dir` and no copy. On Windows
-    the reason is turns' own answer; elsewhere it is stood in for."""
-    monkeypatch.setattr(presets, "codex_host_refusal",
-                        TURNS_REFUSAL if WINDOWS else lambda: NO_HOST)
+    """Both targets repeat the simulated refusal and leave no row, run or copy."""
+    reason = "its app-server socket path is too long"
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: reason)
     monkeypatch.setattr(presets, "_codex_extra_installed", lambda: True)
     monkeypatch.setattr(presets, "codex_host", lambda: None)
     live = copies("codex")
     for target, problem in (
             ("terminal", "a Codex launch in a window runs under turns' Codex host, which "
-                         f"can't start here: {NO_HOST}"),
+                         f"can't start here: {reason}"),
             ("headless", "only turns' Codex host resumes a Codex thread, and it can't start "
-                         f"here: {NO_HOST}")):
+                         f"here: {reason}")):
         typed = {**wanted.typed, "target": target, "brief": "b"}
         with pytest.raises(memory_seat.catalog.Refused) as caught:
             api.launch(dataclasses.replace(wanted, typed=typed))
@@ -1111,8 +1112,7 @@ def test_a_seat_resumes_a_copy_of_the_cut_session_in_its_runs_clone(
 
 @pytest.mark.parametrize("harness_name", ["codex", "pi"])
 def test_a_codex_or_pi_seat_resumes_its_copy_where_the_harness_looks(
-        homes, snap, recorded, harness, monkeypatch, harness_name):
-    """On Windows, where turns' Codex host doesn't run, the Codex seat is refused."""
+        homes, snap, recorded, harness, codex_host, harness_name):
     if harness_name == "codex":
         session, flag = THREAD, "--resume"
         kept = T.CodexRollout(sessions.root("codex"), thread_id=THREAD, start=START,
@@ -1126,12 +1126,9 @@ def test_a_codex_or_pi_seat_resumes_its_copy_where_the_harness_looks(
     kept.clock = AT + 30
     kept.user(f"{AFTER} after it")
     kept.write()
-    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),)))
     wanted = request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
                      harness=harness_name)
-    if harness_name == "codex" and WINDOWS:
-        codex_seat_refused(monkeypatch, wanted, p7 / snapshot.RUNS_DIR)
-        return
 
     got = api.launch(wanted)
 
@@ -1224,12 +1221,11 @@ def _copied_to(start: dict, harness_name: str, home: Path, session: str) -> Path
       for how in ("account", "list-default", "profile_dir", "rotation")),
     ("pi", "profile_dir")])
 def test_the_copy_lies_in_the_home_the_launch_gives_its_harness(
-        homes, snap, recorded, harness, monkeypatch, harness_name, how):
-    """On Windows, where turns' Codex host doesn't run, each Codex seat is refused."""
+        homes, snap, recorded, harness, codex_host, harness_name, how):
     if harness_name == "pi":
         console_script(harness.out.parent / "bin", "pi", WAITING)
     session = _held_session(harness_name, sessions.root(harness_name), snap.repo)
-    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),)))
     other, spare = homes / "other home", homes / "spare home"
     typed, asked = {}, {}
     if how == "account":
@@ -1246,11 +1242,6 @@ def test_the_copy_lies_in_the_home_the_launch_gives_its_harness(
     wanted = dataclasses.replace(
         request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
                 harness=harness_name, **typed), **asked)
-    if harness_name == "codex" and WINDOWS:
-        codex_seat_refused(monkeypatch, wanted, p7 / snapshot.RUNS_DIR)
-        assert not other.exists() and not spare.exists()
-        return
-
     api.preview(wanted)
     assert not other.exists()
     got = api.launch(wanted)
@@ -1263,22 +1254,16 @@ def test_the_copy_lies_in_the_home_the_launch_gives_its_harness(
 
 @pytest.mark.parametrize("harness_name", ["claude", "codex"])
 def test_a_session_of_one_account_is_copied_into_the_home_of_another(
-        homes, snap, recorded, harness, monkeypatch, harness_name):
-    """On Windows, where turns' Codex host doesn't run, the Codex seat is refused."""
+        homes, snap, recorded, harness, codex_host, harness_name):
     one, other = homes / "one home", homes / "other home"
     _accounts(harness_name, one=one, other=other)
     source_root = sessions.root(harness_name, {**os.environ,
                                                HOME_ENVS[harness_name]: str(one)})
     session = _held_session(harness_name, source_root, snap.repo)
-    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),)))
     live, held = copies(harness_name), tree(one)
     wanted = request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
                      harness=harness_name, account="other")
-    if harness_name == "codex" and WINDOWS:
-        codex_seat_refused(monkeypatch, wanted, p7 / snapshot.RUNS_DIR)
-        assert tree(one) == held and not other.exists()
-        return
-
     api.launch(wanted)
 
     [start] = recorded
@@ -1360,7 +1345,7 @@ def test_a_harness_the_launcher_cant_resume_is_refused(homes, snap, harness, mon
     assert os.listdir(p7 / snapshot.RUNS_DIR) == []
 
 
-def test_a_codex_seat_is_refused_with_turns_reason_where_its_host_doesnt_run(
+def test_a_codex_seat_repeats_turns_reason_when_its_host_cant_start(
         homes, snap, harness, monkeypatch):
     session = _held_session("codex", sessions.root("codex"), snap.repo)
     p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path

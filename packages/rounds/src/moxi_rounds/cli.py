@@ -88,6 +88,7 @@
     moxi rounds land --repo KEY
     moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...
     moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
+    moxi rounds place ROUND STAGE [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
@@ -375,8 +376,9 @@ each branch's tip recorded.
 it `gone`, or `empty` with no commit of its own, sharing with no other build; any
 other is the operator's. The stage stays owed. A drop deletes no branch; it removes
 the folders of the builds it ends where the removal rule proves they may go, and
-`drop --leftovers` sweeps what that kept once it may: a dry run until `sweep.armed` is
-true, and with `--remove` the removal. `rule ROUND credit:B<n>` is the operator's word that what the target
+`drop --leftovers` sweeps what that kept once it may: a dry run, and with `--remove` the
+removal, unless `sweep.armed` was set to false; with `--refs --remove` it also removes
+CI's own stale refs on the remotes, once `sweep.refs_armed` is true. `rule ROUND credit:B<n>` is the operator's word that what the target
 gained under the head of a build `unclear` by a fast-forward is that build's work:
 it then reads `merged`, owing its check, verification and ratification, until
 `revoke:` takes the credit back.
@@ -3413,6 +3415,9 @@ def _hand_in(args, out) -> int:
     said = "handed in" if done.written else "already handed in, nothing written"
     print(f"{done.name} {args.stage}: {said}", file=out)
     print(f"hand-in: {hand_in.line(record)}", file=out)
+    owed = hand_in.owed_lines(record)
+    for item in owed if len(owed) > 1 else ():
+        print(f"  owed: {item}", file=out)
     if record.get("tip"):
         base = record.get("base") or "?"
         print(f"counted: {str(base)[:12]}..{str(record['tip'])[:12]}", file=out)
@@ -3884,8 +3889,8 @@ def _declare_drop(verbs) -> None:
             "A dropped build's stage stays "
             "owed. No branch is deleted; the ended builds' folders are removed where "
             "the removal rule proves they may go. With --leftovers: the sweep of the "
-            "folders ended builds left on this machine, a dry run until sweep.armed is "
-            "true.")
+            "folders ended builds left on this machine, a dry run without --remove, "
+            "and always one while sweep.armed is false.")
     parser = verbs.add_parser("drop", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>")
@@ -3925,7 +3930,9 @@ def _declare_drop(verbs) -> None:
                              "it reaches the network")
     parser.add_argument("--remove", action="store_true",
                         help="with --leftovers, remove what would go; refused, after "
-                             "the dry run, until sweep.armed is true")
+                             "the dry run, while sweep.armed is false, and with --refs "
+                             "until sweep.refs_armed is true as well, when no folder "
+                             "goes either")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="with --leftovers, print the account as JSON")
     _writes(parser)
@@ -3992,9 +3999,13 @@ def _drop_build(args, out) -> int:
 
 
 def _leftovers(args, out) -> int:
-    """`drop --leftovers [--remove]`: the sweep of ended builds' folders."""
+    """`drop --leftovers [--refs] [--remove]`: the sweep of ended builds' folders, and
+    with `--refs` the account of CI's own refs on the remotes. `--remove` removes while
+    `sweep.armed` is true; with `--refs` it needs `sweep.refs_armed` too, and while
+    either is false it removes nothing, prints both lists and is refused."""
     import json
 
+    from . import settings as own
     from . import sweeping
 
     given = [flag for flag, value in (("ROUND", args.round), ("--by", args.by),
@@ -4005,40 +4016,79 @@ def _leftovers(args, out) -> int:
     if given:
         raise BadArgument(f"the sweep changes no record of any round, so it takes no "
                           f"{', '.join(given)}", f"{sweeping.DRY_RUN} [--remove]")
-    swept = sweeping.run(remove=args.remove)
+    settings = own.load()
+    # With --refs, a removal needs both keys: while either is off, no folder goes either.
+    held = _held_keys(settings) if args.refs and args.remove else ()
+    swept = sweeping.run(remove=args.remove and not held, settings=settings)
     refs = None
     if args.refs:
         from . import ci_refs
-        from . import settings as own
 
-        refs = ci_refs.account(own.load(), removing=swept.removing)
+        refs = ci_refs.account(
+            settings, removing=swept.removing and bool(settings["sweep.refs_armed"]))
     if args.as_json:
         found = swept.as_json()
         if refs is not None:
             found["refs"] = refs.as_json()
         print(json.dumps(found, indent=2), file=out)
     else:
-        _account_lines(swept, out)
+        _account_lines(swept, out, held)
         if refs is not None:
-            _ref_account_lines(refs, swept, out)
+            _ref_account_lines(refs, swept, out, _held_keys(settings))
+    if held:
+        raise Refused([_refs_unmet(settings, held)])
     if args.remove and not swept.armed:
-        raise Refused([Unmet("the sweep is not armed (sweep.armed is false), so it "
+        raise Refused([Unmet("the sweep is switched off (sweep.armed is false), so it "
                              "removes nothing; above is what it would remove",
-                             "read the dry run, then set armed = true under [sweep] in "
-                             "rounds' config (moxi config rounds shows the file), and "
-                             f"run {sweeping.REMOVE}")])
+                             "to let it remove, set armed = true under [sweep] in "
+                             "rounds' config (moxi config set rounds sweep.armed true), "
+                             f"then run {sweeping.REMOVE}")])
     return codes.OK
 
 
-def _account_lines(swept, out) -> None:
+#: The keys a removal of CI's refs on the remotes needs, in the order they are named.
+_REFS_KEYS = ("sweep.armed", "sweep.refs_armed")
+
+
+def _held_keys(settings) -> tuple[str, ...]:
+    """Each key a removal of CI's refs on the remotes needs that is false."""
+    return tuple(key for key in _REFS_KEYS if not settings[key])
+
+
+def _set_words(keys) -> str:
+    """How to set each of the sweep's `keys` true, in words: `set armed = true under
+    [sweep] in rounds' config`."""
+    names = " and ".join(f"{key.partition('.')[2]} = true" for key in keys)
+    return f"set {names} under [sweep] in rounds' config"
+
+
+def _refs_unmet(settings, held) -> Unmet:
+    """The refusal of `--refs --remove` while one of the keys it needs is false: it
+    names each such key, and that no folder went either. While `sweep.armed` is true it
+    names the command that removes the folders alone."""
+    from . import ci_refs, sweeping
+
+    off = " and ".join(f"{key} is false" for key in held)
+    said = (f"removing CI's own refs on a remote needs sweep.armed and "
+            f"sweep.refs_armed both true, and {off}, so nothing was removed, no "
+            "folder either; above is what would go")
+    fix = f"{_set_words(held)} (moxi config rounds shows the file), then run {ci_refs.REMOVE}"
+    if settings["sweep.armed"]:
+        fix += f"; {sweeping.REMOVE}, without --refs, removes the folders alone"
+    return Unmet(said, fix)
+
+
+def _account_lines(swept, out, held=()) -> None:
     """The sweep's account: each leftover folder and trash entry, what became of it, and
-    the command that removes what would go."""
+    the command that removes what would go. `held` are the false keys that kept a run
+    with `--refs --remove` from removing."""
     from . import sweeping
 
     if swept.removing:
         print("leftover folders of ended builds on this machine", file=out)
     else:
-        why = "" if swept.armed else ": sweep.armed is false"
+        off = held or (() if swept.armed else ("sweep.armed",))
+        why = ": " + " and ".join(f"{key} is false" for key in off) if off else ""
         print(f"leftover folders of ended builds on this machine (dry run{why})",
               file=out)
     for line in swept.lines():
@@ -4051,8 +4101,7 @@ def _account_lines(swept, out) -> None:
     goes = swept.would_go or [one for one in swept.trash
                               if one.fate == sweeping.WOULD_DELETE]
     if goes and not swept.removing:
-        arm = "" if swept.armed else ("set armed = true under [sweep] in rounds' config, "
-                                      "then: ")
+        arm = "" if swept.armed else f"{_set_words(('sweep.armed',))}, then: "
         print(f"then: {arm}{sweeping.REMOVE}", file=out)
 
 
@@ -4062,21 +4111,22 @@ def _ref_lines(refs, out) -> None:
         print(one.line(), file=out)
 
 
-def _ref_account_lines(refs, swept, out) -> None:
+def _ref_account_lines(refs, swept, out, off=()) -> None:
     """The account of CI's own refs on the remotes, and the command that removes what
-    would go."""
+    would go. `off` are the keys a removal of refs needs that are false."""
     from . import ci_refs
 
-    why = "" if swept.removing else (" (dry run)" if swept.armed
-                                     else " (dry run: sweep.armed is false)")
+    why = ""
+    if not swept.removing:
+        named = " and ".join(f"{key} is false" for key in off)
+        why = f" (dry run: {named})" if off else " (dry run)"
     print(f"CI's own refs on the remotes{why}", file=out)
     for line in refs.lines():
         print(line, file=out)
     if not refs.refs and not refs.unlisted:
         print("no ref of CI's own is on a remote", file=out)
     if refs.would_go and not swept.removing:
-        arm = "" if swept.armed else ("set armed = true under [sweep] in rounds' config, "
-                                      "then: ")
+        arm = f"{_set_words(off)}, then: " if off else ""
         print(f"then: {arm}{ci_refs.REMOVE}", file=out)
 
 
@@ -4593,6 +4643,38 @@ def _serve(args, out) -> int:
     return serving.main(probe_only=args.probe)
 
 
+# -- place -------------------------------------------------------------------------------
+
+def _declare_place(verbs) -> None:
+    said = ("Say where a stage's build would be placed now, here on this computer or in a "
+            "Claude cloud session, and why: the first thing that keeps it here, read from "
+            "the stage, its project's cloud_build settings and, where cloud_build."
+            "week_stop is above 0, the week usage reads of cloud_build.account. What "
+            "reads the brief is not known until its brief is given. Nothing is written "
+            "to the round; where the week is read, usage's own store of readings is "
+            "opened as at any read of it, and no account's reading is refreshed. This "
+            "is a preview: no build is placed by it, or by the cloud_build settings.")
+    parser = verbs.add_parser("place", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the answer as data, not as lines")
+
+
+def _place(args, out) -> int:
+    import json
+
+    from . import build_place
+
+    found = build_place.of_stage(args.target, args.stage)
+    if args.as_json:
+        print(json.dumps(found.as_dict(), indent=2), file=out)
+    else:
+        for line in found.lines():
+            print(line, file=out)
+    return codes.OK
+
+
 # -- show --------------------------------------------------------------------------------
 
 def _declare_show(verbs) -> None:
@@ -4812,6 +4894,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_land,
     _declare_quiet,
     _declare_throughput,
+    _declare_place,
     _declare_serve,
     _declare_show,
     _declare_list,
@@ -4841,6 +4924,7 @@ _VERBS: dict[str, Callable] = {
     "merge-target": _merge_target,
     "next": _next,
     "open": _open,
+    "place": _place,
     "precheck": _precheck,
     "queue": _queue,
     "quiet": _quiet,

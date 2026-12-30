@@ -540,8 +540,12 @@ a send or reply to a person other than the chat (the operator, or a binding of a
 kind) whose `--posture` is `once`, `open` or `optional` and that names no question is
 refused where its project keeps questions. Elsewhere it posts, with a line saying nothing
 was recorded, and each `--ask` sentence goes as a `Question:` line. A reply with no
-`--posture` is never checked, nor is a person's own send, and a person's reply is handed
-to the module after it posts, with the way it was sent (`cli`, `tool` or `connector`).
+`--posture` is never checked, nor is a person's own send. A reply is handed to the
+module after it posts when a person sent it or it carries the operator's words (a
+message file's `said`, the tools' and the API's `words`), whoever sent it, with the way
+it was sent (`cli`, `tool` or `connector`); the module decides whether the words count
+as the operator's. An agent's reply without words is not handed to it, and one with
+words is still checked as an agent's send.
 What the module says of the reply, such as which question it marked answered, is in the
 answer to that send wherever it was sent from: `moxi comms reply` prints it, comms'
 `reply` and `send` tools show it and list it in `notes`, the chat's `send` with
@@ -608,7 +612,14 @@ the detail.
   into the thread at turn boundaries, and mail sent with `--steer` into the running turn, unless
   the launch's `--steered-by` keeps its sender out; a
   digest settles when its turn ends. `--resume THREAD_ID` continues an earlier
-  thread instead of starting a new one. Mail goes to the thread this launch
+  thread instead of starting a new one. `--instructions-file F` (with `--name`) adds
+  your own text to the thread's developer instructions: the wrapper writes one private
+  file, comms' own text first, a blank line, then F's text, so a seat's text can't hide
+  comms'. A launch that goes without comms' start text hands the host F as it is.
+  In a live check, Codex 0.172.0 read all 7,432 characters of the combined
+  developer instructions and kept them through a compaction. Not established: the
+  maximum length Codex takes as developer instructions. The wrapper checks no limit.
+  Mail goes to the thread this launch
   started or resumed: /clear, /new, /fork and /resume in the window start or open another thread,
   which comms does not follow. To start fresh, end the launch and launch again. Install
   the extra: `moxi install comms --with codex`. The settings flags are the host's own

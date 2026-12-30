@@ -99,21 +99,68 @@ def test_the_whole_lead_text_goes_between_identity_and_own_instructions(
     assert answer(event) is None
     assert preview_fleet(preview) is None
     event.env = {LEAD_ENV: "1"}
-    assert answer(event) == fleet.text(event.env)
+    said = answer(event)
+    assert isinstance(said, turns.PartedText)
+    assert said.text == fleet.text(event.env)
     [part] = preview_fleet(turns.PreviewRequest(harness, str(rig), env=event.env))
     assert part.text == fleet.text(event.env)
 
 
-def test_codex_under_turns_host_keeps_the_start_row(rig, fleet, monkeypatch):
-    def unexpected(_env):
-        pytest.fail("a Codex host launch uses fleet's start row")
+@pytest.mark.parametrize("named", [False, True])
+def test_codex_under_turns_host_carries_the_whole_text_in_the_hosts_file(
+        rig, fleet, named, monkeypatch):
+    """The lead's text goes first in the file the host reads as the thread's developer
+    instructions, with or without a comms name, and fleet's start row says nothing."""
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+    name = ("--identity", "lead") if named else ()
+    launch = api.preview(request_for(rig, "codex", "--instructions", OWN, *name))
+    assert launch.mode == "host"
+    assert launch.env[LEAD_ENV] == fleet.LEAD_IN_INSTRUCTIONS
+    assert launch.instructions_file.text == f"{fleet.instructions()}\n\n{OWN}\n"
+    assert launch.argv[launch.argv.index("--instructions-file") + 1] == \
+        launch.instructions_file.path
+    assert ("comms" in launch.argv) is named
+    assert not [warning for warning in launch.warnings if "fleet" in warning]
 
-    monkeypatch.setattr(fleet, "instructions", unexpected)
+
+def test_a_codex_lead_with_no_instructions_of_its_own_gets_fleets_text_alone(rig, fleet):
     launch = api.preview(request_for(rig, "codex"))
+    assert launch.env[LEAD_ENV] == fleet.LEAD_IN_INSTRUCTIONS
+    assert launch.instructions_file.text == f"{fleet.instructions()}\n"
+
+
+def test_a_named_codex_lead_whose_comms_takes_no_file_keeps_the_start_row(
+        rig, fleet, monkeypatch):
+    def unexpected(_env):
+        pytest.fail("fleet's start row delivers where comms' wrapper takes no file")
+
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+    monkeypatch.setattr(presets, "comms_codex_instructions", lambda: False)
+    monkeypatch.setattr(fleet, "instructions", unexpected)
+    launch = api.preview(request_for(rig, "codex", "--identity", "lead"))
     assert launch.mode == "host"
     assert launch.env[LEAD_ENV] == "1"
+    assert launch.instructions_file is None and "--instructions-file" not in launch.argv
     assert launch.launch_start.seat_text == ""
     assert not [warning for warning in launch.warnings if "fleet" in warning]
+
+
+def test_thirty_more_module_lines_reach_a_codex_lead_whole_and_are_counted_once(
+        rig, fleet, real_start_count, monkeypatch):
+    names = [f"sample-{i:02}" for i in range(30)]
+    install_modules(monkeypatch, names)
+    request = request_for(rig, "codex")
+    launch = api.preview(request)
+    text = launch.instructions_file.text
+    assert text.count(fleet.instructions()) == 1
+    for name in names:
+        assert f"- {name}: Description of {name}." in text.splitlines()
+    cost, problem = api.start_count(request, launch).counted()
+    assert problem is None
+    [counted] = [row for row in cost.rows if row.name == "launcher" and row.route == "launch"]
+    assert not counted.is_cut
+    assert counted.chars == counted.uncut_chars == len(text)
+    assert not [row for row in cost.rows if row.name == "fleet" and row.chars]
 
 
 @pytest.mark.parametrize(("harness", "target", "mode"), [

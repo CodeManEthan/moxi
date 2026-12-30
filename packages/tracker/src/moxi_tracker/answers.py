@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -35,6 +35,8 @@ class Fact:
     confirmed: float
     doubted: bool = False
     fix: Fix | None = None
+    #: The stored report whose reading or word completed the change.
+    by: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,8 @@ def newest_fix(reports: Iterable[StoredReport], accuracy_max_m: float) -> Fix | 
                key=lambda fix: (fix.at, fix.report_id), default=None)
 
 
-def _place_reading(fix: Fix, positioned: Iterable[Place]) -> str | Location | None:
+def place_reading(fix: Fix, positioned: Iterable[Place]) -> str | Location | None:
+    """What one usable fix says: the place it is inside, elsewhere, or nothing."""
     inside = []
     outside = True
     for place in positioned:
@@ -96,6 +99,8 @@ class _FactRun:
         self._since = 0.0
         self._recent: deque[Sample] = deque()
         self._independent = False
+        #: The stored report being read.
+        self.by: int | None = None
 
     def _reset(self) -> None:
         self._proposed = None
@@ -103,7 +108,7 @@ class _FactRun:
         self._independent = False
 
     def _change(self, reading: Value, at: float, since: float, fix: Fix | None) -> None:
-        self.fact = Fact(reading, since, at, at, fix=fix)
+        self.fact = Fact(reading, since, at, at, fix=fix, by=self.by)
         self.changes.append(Change(self.name, self.fact))
         self._reset()
 
@@ -161,7 +166,7 @@ def _speed_reading(previous: Fix, fix: Fix, threshold_mps: float) -> bool | None
 def _read_place(run: _FactRun, stored: StoredReport, fix: Fix | None,
                 positioned: Mapping[str, Place]) -> None:
     report = stored.report
-    reading = _place_reading(fix, positioned.values()) if fix is not None else None
+    reading = place_reading(fix, positioned.values()) if fix is not None else None
     if report.event is not None:
         word = Location.ELSEWHERE if report.event == "leave" else report.place
         run.word(word, report.at, fix if word == reading else None)
@@ -193,8 +198,13 @@ def _read_driving(run: _FactRun, stored: StoredReport, fix: Fix | None, previous
 
 
 def replay(reports: Iterable[StoredReport], places: Mapping[str, Place], limits: Mapping,
-           *, until: float | None = None) -> Answer:
-    """Work out every change and the latest facts without reading a clock or a store."""
+           *, until: float | None = None,
+           on_fix: Callable[[Fix, Fact | None, Fact | None], None] | None = None) -> Answer:
+    """Work out every change and the latest facts without reading a clock or a store.
+
+    `on_fix` is called for each usable fix, in order, with the place and the driving
+    fact as they stand once its report is read.
+    """
     changes: list[Change] = []
     place = _FactRun("place", changes)
     driving = _FactRun("driving", changes)
@@ -207,6 +217,7 @@ def replay(reports: Iterable[StoredReport], places: Mapping[str, Place], limits:
             break
         if stored.too_far_ahead:
             continue
+        place.by = driving.by = asleep.by = stored.report_id
         # A report is a reading only for the facts its key gave when it arrived.
         fix = usable_fix(stored, limits["accuracy_max_m"])
         if stored.counts_for("place"):
@@ -219,6 +230,8 @@ def replay(reports: Iterable[StoredReport], places: Mapping[str, Place], limits:
                 previous = fix
         if report.asleep is not None and stored.counts_for("asleep"):
             asleep.word(report.asleep, report.at)
+        if fix is not None and stored.counts_for("place") and on_fix is not None:
+            on_fix(fix, place.fact, driving.fact)
 
     return Answer({"place": place.fact, "driving": driving.fact, "asleep": asleep.fact},
                   changes, newest)

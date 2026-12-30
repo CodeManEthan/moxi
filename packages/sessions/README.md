@@ -389,12 +389,18 @@ way), and it adds four commands, besides `moxi sessions cloud` (see
   the times `read --around` takes, and `--folder` an absolute path. Nothing a person or a model said is printed unless
   `--text` is given; then the newest thing said in each session follows its line, cut at
   300 bytes. A root that can't be listed is named on stderr and the others are listed.
-- `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--results]
-  [--json]` prints part of one session, the way the page below shows a transcript: the last five turns, or
+- `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
+  [--before-position POSITION] [--results] [--json]` prints part of one session, the way the page below shows a transcript: the last five turns, or
   `--turns` of them (at most 50); with `--around TIME` (a time as `list` and `read` print
   one, such as `2026-11-06 2:03:22 PM` or `2026-11-06 14:03:22`; ISO 8601 such as
   `2026-11-06T14:03:22Z`, a time with no zone read in the time settings' zone; or epoch
-  seconds) the turns around that time; with `--all` the whole session. Each line starts
+  seconds) the turns around that time; with `--all` the whole session. To page back, a
+  read of the last turns that leaves earlier ones out prints a line `position: POSITION`
+  right after its `showing:` line, and `--before-position POSITION` reads the `--turns`
+  turns before it and prints the next position, until a read prints none: that one
+  reached the session's start. Pass a position as it was printed; it is a byte offset in
+  a session file and a message id in OpenCode's database, and one that is neither is
+  refused, exit 2. `--before-position` goes with neither `--around` nor `--all`. Each line starts
   with its time in the time settings' zone and clock, a form `--around` takes back. A message shows as its text, cut at 64 KiB with
   the cut said; a tool call as one line naming the tool and what it was called on, cut at
   160 characters; a tool result as its size and whether it failed. No flag prints more of
@@ -416,7 +422,9 @@ way), and it adds four commands, besides `moxi sessions cloud` (see
 
 With `--json`, each command prints one JSON object that starts with the shape version.
 `read --json` holds the same rows the page is sent, under `records`, with the header and
-whether earlier or later turns were left out. With `--results`, each tool result row also
+whether earlier or later turns were left out; `position` is where its turns start, the
+value `--before-position` takes for the turns before them (null when none are earlier),
+and `before_position` the one the read was asked for (null for the last turns). With `--results`, each tool result row also
 carries `output` (its first and last 4,000 characters put end to end, or null when
 withheld), `output_cut_chars` (how many were cut from between them) and `withheld_why`
 (null, or why the output is withheld). `list --json` holds the counts (`all`,
@@ -1752,7 +1760,12 @@ no waiting list or live chat. On the phone, the Sessions page shows only `Waitin
 you` and, at a session's address, that session's live chat; the session list and the
 stored transcript are not shown there, and no sessions read reaches the phone (its one
 gateway read, `/api/phone`, returns only the shape version). turns' gateway supplies
-the chat and open requests. Where the gateway has confirmed acts mounted, answers go
+the chat and open requests. With no request open, the page that names no session says
+`No agent is waiting on you.` once turns' read has answered so, and `Can't read what is
+waiting on you right now.` when that read fails; before an answer, and at a session's
+address, it says neither, and the desk shows no such line. The page's announcement says it
+is a page for the phone with `phone_needs`, the other modules its phone screen is made of:
+`["turns"]`, whose reads and acts are all that screen holds. Where the gateway has confirmed acts mounted, answers go
 through its confirmed answer route and the page then reads the answer's status back.
 Otherwise the page says that requests can be shown but answered only at the desk, and
 it shows no answer controls. The gateway has already taken out what holds a tool's input or

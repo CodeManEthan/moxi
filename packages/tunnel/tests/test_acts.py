@@ -8,7 +8,7 @@ import json
 import pytest
 
 from fake_tailscale import HOST
-from moxi_tunnel import acts, api, locks, record
+from moxi_tunnel import acts, api, doctor, locks, record
 from moxi_tunnel import confirm as warn
 from moxi_tunnel.errors import ApplyError, Busy, Refused, UsageError
 from moxi_tunnel.record import State
@@ -296,6 +296,9 @@ def test_remove_of_an_orphan(alpha, tailscale, yes, site):
     acts.add("alpha/gateway", ask=yes)
     (site.root / "moxi_alpha-0.1.0.dist-info" / "entry_points.txt").write_text(
         "[moxi.modules]\nalpha = moxi_alpha.module\n")
+    row = next(r for r in doctor.rows() if r.name == "alpha/gateway")
+    assert row.problem == ("The module that declared this address is gone, but tunnel "
+                           "still keeps it")
     assert states() == {"alpha/gateway": "orphan"}
     assert acts.repair(ask=yes).code == 3
     acts.remove("alpha/gateway", ask=yes)
@@ -314,6 +317,8 @@ def test_remove_of_a_target_whose_live_config_is_gone_drops_it(alpha, tailscale,
 def test_missing_is_reapplied_on_the_same_address(alpha, tailscale, yes):
     first = acts.add("alpha/gateway", ask=yes).address
     tailscale.set_serve({})
+    row = next(r for r in doctor.rows() if r.name == "alpha/gateway")
+    assert row.problem == "What tunnel applied for this address is no longer live"
     assert states() == {"alpha/gateway": "missing"}
     assert acts.repair(ask=yes).code == 0
     got = api.address("alpha", "gateway")
@@ -323,6 +328,8 @@ def test_missing_is_reapplied_on_the_same_address(alpha, tailscale, yes):
 def test_moved_is_followed_on_the_same_port_and_host(alpha, tailscale, yes, config_file):
     first = acts.add("alpha/gateway", ask=yes).address
     config_file("alpha", "port = 8500\n")
+    row = next(r for r in doctor.rows() if r.name == "alpha/gateway")
+    assert row.problem == "The target moved, so this address still forwards to where it was"
     assert states() == {"alpha/gateway": "moved"}
     acts.repair(ask=yes)
     got = api.address("alpha", "gateway")
@@ -439,6 +446,9 @@ def test_clash_is_left_and_names_both_settings(alpha, tailscale, yes, config_fil
     acts.add("alpha/gateway", ask=yes)
     acts.add("alpha/connector", ask=yes)
     config_file("alpha", "[other]\nport = 8461\n")
+    row = next(r for r in doctor.rows() if r.name == "alpha/gateway")
+    assert row.problem == ("Another target uses this target's local port, so an address may "
+                           "reach the wrong service")
     assert states() == {"alpha/gateway": "clash", "alpha/connector": "clash"}
     got = acts.repair(ask=yes)
     assert got.code == 3 and any("alpha other.port" in n for n in got.notes)

@@ -1,4 +1,12 @@
-"""The live ACP chat and waiting list on sessions' page, through turns' declared routes."""
+"""The live ACP chat and waiting list on sessions' page, through turns' declared routes.
+
+On a paired phone the page that names no session says, in the list's place, that no agent
+waits once turns has answered so, and that the read failed when it did; before an answer,
+with a request open, at a session's address and at the desk it says neither. Most of it is
+shown on a desk shell whose document is served as the gateway serves it; the page through
+a real gateway (`PhoneBridge`), on this install and on one of ui and sessions alone, fits
+360 and 400 px and violates none of the gateway's policy.
+"""
 
 from __future__ import annotations
 
@@ -162,7 +170,7 @@ def live_row() -> dict:
 class TurnsRoutes:
     def __init__(self, page: Any, *, refuse: bool = False, self_started: bool = True,
                  capabilities: list[str] | None = None, items: list[dict] | None = None,
-                 status_taken: bool = True) -> None:
+                 status_taken: bool = True, push_script: str = "") -> None:
         self.permission = interaction("permission", "permission-1")
         self.question = interaction("question", "question-1")
         self.posts: list[tuple[str, dict]] = []
@@ -171,7 +179,9 @@ class TurnsRoutes:
         self.capabilities = capabilities
         self.items = items
         self.status_taken = status_taken
-        page.add_init_script(_DROP_TURNS)
+        #: What answers the read of the open requests in place of the one permission.
+        self.waiting: Any = None
+        page.add_init_script(f"{_DROP_TURNS};{push_script}")
         page.route("**/m/turns/api/interactions", self._interactions)
         page.route("**/m/turns/api/sessions", self._sessions)
         page.route("**/m/turns/api/chat?*", self._chat)
@@ -183,6 +193,9 @@ class TurnsRoutes:
         route.fulfill(json={"taken": self.status_taken})
 
     def _interactions(self, route: Any) -> None:
+        if self.waiting is not None:
+            self.waiting(route)
+            return
         route.fulfill(json={"interactions": [self.permission]})
 
     def _sessions(self, route: Any) -> None:
@@ -329,7 +342,8 @@ def test_live_chat_waiting_interactions_options_and_acts(full_shell, ui_contexts
         composer.get_by_label("Message").fill(value)
         composer.get_by_role("button", name=label, exact=True).click()
     composer.get_by_role("button", name="Cancel", exact=True).click()
-    composer.get_by_role("button", name="Release", exact=True).click()
+    with page.expect_response("**/m/turns/api/release"):
+        composer.get_by_role("button", name="Release", exact=True).click()
 
     expect(composer).to_contain_text("Release only ends Moxi's wait; it does not stop the agent's work.")
     assert [path for path, _ in turns.posts] == [
@@ -376,9 +390,9 @@ def test_without_turns_there_is_no_waiting_list_or_live_chat(small_shell, ui_con
     assert not any("/m/turns/" in url for url in asked)
 
 
-#: The documents a test has the shell serve as its gateway does: a session's page, and the
-#: landing page `ui_render` opens the panel from.
-_DOCUMENTS = re.compile(r"/m/(sessions/claude/|ui/blank$)")
+#: The documents a test has the shell serve as its gateway does: the page that names no
+#: session, a session's page, and the landing page `ui_render` opens the panel from.
+_DOCUMENTS = re.compile(r"/m/(sessions/(claude/|(\?.*)?$)|ui/blank$)")
 
 
 def through_gateway_without_acts(page: Any) -> None:
@@ -417,7 +431,8 @@ def test_a_permission_option_press_sends_that_option(full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
     turns = TurnsRoutes(page)
     panel = open_session(page)
-    panel.locator("moxi-sessions-waiting").get_by_role("button", name="Always allow").click()
+    with page.expect_response("**/m/turns/api/answer"):
+        panel.locator("moxi-sessions-waiting").get_by_role("button", name="Always allow").click()
     expect(panel.locator("moxi-sessions-waiting")).to_contain_text("Waiting on you")
     assert turns.posts == [("answer", {"session": SESSION, "interaction": "permission-1",
                                        "option": "always"})]
@@ -766,6 +781,297 @@ def test_a_value_matching_the_pattern_in_its_middle_is_answered(full_shell, ui_c
     assert json.loads(posts[0][1]["content"]) == {"name": "Ada", "code": "abc123"}
 
 
+#: The line a phone's page shows in the waiting list's place, and its two sentences.
+LINE = '[data-line="waiting"]'
+NO_ASKS = "No agent is waiting on you."
+ASKS_UNREAD = "Can't read what is waiting on you right now."
+HAS_TURNS = pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                               reason="turns is not installed")
+
+
+def no_request(route: Any) -> None:
+    route.fulfill(json={"interactions": []})
+
+
+def phone_page(shell: Any, ui_contexts: Any, *, acts: bool = False, waiting: Any = no_request,
+               push_script: str = "") -> tuple:
+    """A page of `shell` served as the gateway serves it, with the phone's acts mounted or
+    not, and its stand-in for turns, whose read of the open requests `waiting` answers."""
+    page = ui_contexts(shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script(NO_WORKER)
+    turns = TurnsRoutes(page, push_script=push_script)
+    turns.waiting = waiting
+    if acts:
+        through_gateway_with_acts(page, turns)
+    else:
+        through_gateway_without_acts(page)
+    return page, turns
+
+
+def open_phone_list(page: Any):
+    page.goto("/m/sessions/")
+    panel = page.locator(PANEL)
+    expect(panel).to_be_attached()
+    assert page.evaluate("async () => (await import('/m/ui/client.js')).gateway()") is True
+    return panel
+
+
+@HAS_TURNS
+@pytest.mark.parametrize("acts", [False, True], ids=["acts-off", "acts-on"])
+def test_the_phone_says_no_agent_waits_once_turns_answers_and_nothing_before(
+        full_shell, ui_contexts, acts):
+    held: list = []
+    page, _ = phone_page(full_shell, ui_contexts, acts=acts, waiting=held.append)
+    panel = open_phone_list(page)
+    deadline = time.monotonic() + 30
+    while not held:
+        assert time.monotonic() < deadline, "the page did not read turns' open requests"
+        page.wait_for_timeout(50)
+    expect(panel.locator(LINE)).to_have_count(0)
+    expect(panel).not_to_contain_text(NO_ASKS)
+    expect(panel).not_to_contain_text(ASKS_UNREAD)
+    no_request(held[0])
+    expect(panel.locator(LINE)).to_have_text(NO_ASKS)
+    expect(panel.locator(LINE)).to_be_visible()
+    expect(panel.get_by_role("heading", name="Waiting on you")).to_have_count(0)
+    # Only the line stands there: the desk's list and its reads stay at the desk.
+    expect(panel.locator("moxi-sessions-list")).to_have_count(0)
+
+
+@HAS_TURNS
+@pytest.mark.parametrize("failed", [lambda route: route.fulfill(status=503, json={"error": "down"}),
+                                    lambda route: route.fulfill(json={"interactions": "none"}),
+                                    lambda route: route.abort()],
+                         ids=["refused", "misshapen", "unreached"])
+def test_the_phone_says_it_cannot_read_what_waits_when_turns_read_fails(
+        full_shell, ui_contexts, failed):
+    page, _ = phone_page(full_shell, ui_contexts, waiting=failed)
+    panel = open_phone_list(page)
+    expect(panel.locator(LINE)).to_have_text(ASKS_UNREAD)
+    expect(panel.locator(LINE)).to_have_css("font-weight", "600")
+    expect(panel).not_to_contain_text(NO_ASKS)
+    expect(panel.get_by_role("heading", name="Waiting on you")).to_have_count(0)
+
+
+@HAS_TURNS
+def test_the_phone_replaces_the_no_agent_line_when_a_later_read_fails(full_shell, ui_contexts):
+    page, turns = phone_page(full_shell, ui_contexts, push_script=f"({_SEND_INTERACTIONS})(null);")
+    panel = open_phone_list(page)
+    line = panel.locator(LINE)
+    expect(line).to_have_text(NO_ASKS)
+    expect(line).to_have_css("font-weight", "400")
+
+    turns.waiting = lambda route: route.fulfill(status=503, json={"error": "down"})
+    with page.expect_response("**/m/turns/api/interactions") as reread:
+        page.evaluate("() => window.sendTurnsInteractions({interactions: null})")
+    assert reread.value.status == 503
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+    expect(line).to_have_text(ASKS_UNREAD)
+
+    page.evaluate("() => window.sendTurnsInteractions([])")
+    expect(line).to_have_text(NO_ASKS)
+    expect(line).to_have_css("font-weight", "400")
+
+
+@HAS_TURNS
+def test_the_phone_with_a_request_open_draws_the_list_and_no_line(full_shell, ui_contexts):
+    page, _ = phone_page(full_shell, ui_contexts, waiting=None)
+    panel = open_phone_list(page)
+    expect(panel.locator("moxi-sessions-waiting").get_by_role(
+        "heading", name="Waiting on you")).to_be_visible()
+    expect(panel.locator(LINE)).to_have_count(0)
+    expect(panel).not_to_contain_text(NO_ASKS)
+
+
+@HAS_TURNS
+def test_a_sessions_own_address_on_the_phone_draws_its_chat_and_no_line(full_shell, ui_contexts):
+    page, _ = phone_page(full_shell, ui_contexts)
+    with page.expect_response("**/m/turns/api/interactions"):
+        page.goto(f"/m/sessions/claude/{SESSION}")
+    panel = page.locator(PANEL)
+    expect(panel.locator("moxi-sessions-chat")).to_contain_text("I need two answers.")
+    expect(panel.locator(LINE)).to_have_count(0)
+    expect(panel).not_to_contain_text(NO_ASKS)
+
+
+@HAS_TURNS
+def test_the_desk_says_nothing_where_no_request_is_open(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    turns = TurnsRoutes(page)
+    turns.waiting = no_request
+    with page.expect_response("**/m/turns/api/interactions"):
+        page.goto("/m/sessions/")
+    panel = page.locator(PANEL)
+    expect(panel.locator("moxi-sessions-list")).to_be_visible()
+    expect(panel.locator(LINE)).to_have_count(0)
+    expect(panel).not_to_contain_text(NO_ASKS)
+    expect(panel.get_by_role("heading", name="Waiting on you")).to_have_count(0)
+
+
+def test_a_phone_without_turns_says_nothing_of_what_waits(small_shell, ui_contexts):
+    page = ui_contexts(small_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script(NO_WORKER)
+    through_gateway_without_acts(page)
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    panel = open_phone_list(page)
+    expect(panel.locator(LINE)).to_have_count(0)
+    expect(panel).to_have_text("")
+    assert not any("/m/turns/" in url for url in asked)
+
+
+@pytest.mark.render
+@HAS_TURNS
+def test_the_phones_page_with_no_request_open_cuts_off_no_text(full_shell, ui_contexts, ui_render, on_page):
+    def as_phone(page: Any) -> None:
+        page.add_init_script(NO_WORKER)
+        turns = TurnsRoutes(page)
+        turns.waiting = no_request
+        through_gateway_without_acts(page)
+
+    on_page.append(as_phone)
+    page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
+    panel = open_phone_list(page)
+    expect(panel.locator(LINE)).to_have_text(NO_ASKS)
+    # The list's own render test shoots `sessions`; this state is shot under its own name.
+    ui_render(page, module="sessions", route="#phone-no-request")
+    expect(page.locator(PANEL).locator(LINE)).to_have_text(NO_ASKS)
+
+
+# -- through a real gateway -------------------------------------------------------------
+
+def _gateway(tmp_path_factory, name: str, *, only: tuple[str, ...] | None = None):
+    """A gateway-mode shell and the bridge to it, over this install or over the modules
+    `only` names. `gateway_shell` leaves out the tunnel module alone, so a smaller shell is
+    made unstarted and told the rest; one that lost its picked port to another program is
+    made again on another."""
+    _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
+    left = [] if only is None else [found.name for found in modules.scan() if found.name not in only]
+    for attempt in range(_phone.PORT_TRIES):
+        root = tmp_path_factory.mktemp(name)
+        if only is None:
+            shell = _phone.gateway_shell(root, [], env=env_of(root)["env"])
+            break
+        shell = _phone.gateway_shell(root, [], env=env_of(root)["env"], start=False)
+        shell.leave_out = tuple(dict.fromkeys([*shell.leave_out, *left]))
+        shell.start()
+        try:
+            _phone.wait_hold(shell, shell.gateway_port)
+            break
+        except AssertionError:
+            shell.stop()
+            if attempt == _phone.PORT_TRIES - 1:
+                raise
+    try:
+        bridge = _phone.PhoneBridge(shell.home, shell.gateway_port).start()
+    except BaseException:
+        shell.stop()
+        raise
+    return _phone, shell, bridge
+
+
+@pytest.fixture(scope="module")
+def full_gw(tmp_path_factory):
+    _phone, shell, bridge = _gateway(tmp_path_factory, "waiting-gw")
+    try:
+        yield _phone, shell, bridge
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+@pytest.fixture(scope="module")
+def small_gw(tmp_path_factory):
+    _phone, shell, bridge = _gateway(tmp_path_factory, "waiting-small-gw", only=("sessions", "ui"))
+    try:
+        yield _phone, shell, bridge
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+@pytest.fixture
+def paired(ui_browser):
+    """Pairs a phone with a gateway's shell: its page, with workers blocked so that the
+    shell's document comes from the network, where a test may serve it with the acts on,
+    and the list every error the page logs from then on is added to. Chromium is launched
+    per bridge, since its SPKI flag is a launch argument."""
+    browsers: list = []
+
+    def pair(gw: tuple) -> tuple:
+        _phone, shell, bridge = gw
+        browser = bridge.launch(ui_browser.browser_type)
+        browsers.append(browser)
+        context = browser.new_context(**_phone.PhoneBridge.context_args(
+            ui_browser.browser_type.name, ignore_https_errors=True), service_workers="block")
+        page = _phone.pair_page(context, shell, worker=False)
+        seen: list[str] = []
+        page.on("console", lambda msg: seen.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda err: seen.append(str(err)))
+        return page, seen
+
+    yield pair
+    for browser in browsers:
+        browser.close()
+
+
+def policy_errors(seen: list[str]) -> list[str]:
+    """The logged errors that name a policy the gateway serves the page under."""
+    return [e for e in seen if "policy" in e.lower() or "trusted" in e.lower()]
+
+
+def acts_on(page: Any, origin: str) -> None:
+    """Serves the shell's document at sessions' own address with the phone's acts on, as
+    the gateway does on its socket endpoint. The fetch carries the mark the gateway's
+    worker puts on a navigation it sends on, since Playwright's own client sends no
+    `Sec-Fetch-*` headers."""
+    def serve(route: Any) -> None:
+        response = route.fetch(headers={**route.request.headers, "x-moxi-navigation": "1"})
+        text = re.sub(r' data-gateway-reason="[^"]*"', "", response.text())
+        route.fulfill(response=response, body=text.replace('data-gateway-acts="off"', 'data-gateway-acts="on"'))
+
+    page.route(re.compile(re.escape(origin) + r"/m/sessions/(\?.*)?$"), serve)
+
+
+@HAS_TURNS
+@pytest.mark.parametrize("width", [360, 400])
+def test_through_the_gateway_the_phone_says_no_agent_waits_and_fits_with_the_acts_off_and_on(
+        full_gw, paired, ui_width_check, width):
+    origin = full_gw[0].ORIGIN
+    page, seen = paired(full_gw)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{origin}/m/sessions/")
+    panel = page.locator(PANEL)
+    expect(page.locator("html")).to_have_attribute("data-gateway-acts", "off")
+    expect(panel.locator(LINE)).to_have_text(NO_ASKS)
+    expect(panel.locator(LINE)).to_be_visible()
+    ui_width_check(page, width=width)
+    acts_on(page, origin)
+    page.goto(f"{origin}/m/sessions/")
+    expect(page.locator("html")).to_have_attribute("data-gateway-acts", "on")
+    expect(panel.locator(LINE)).to_have_text(NO_ASKS)
+    ui_width_check(page, width=width)
+    assert policy_errors(seen) == [], seen
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_through_the_gateway_a_phone_without_turns_says_nothing_and_fits(
+        small_gw, paired, ui_width_check, width):
+    origin = small_gw[0].ORIGIN
+    page, seen = paired(small_gw)
+    page.set_viewport_size({"width": width, "height": 800})
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    page.goto(f"{origin}/m/sessions/")
+    panel = page.locator(PANEL)
+    expect(panel).to_be_attached()
+    expect(panel.locator(LINE)).to_have_count(0)
+    expect(panel).to_have_text("")
+    ui_width_check(page, width=width)
+    assert not any("/m/turns/" in url for url in asked)
+    assert policy_errors(seen) == [], seen
+
+
 def test_the_phone_reaches_sessions_page_and_its_one_read_but_no_desk_read(
         tmp_path_factory):
     _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
@@ -822,6 +1128,9 @@ _SEND_SESSIONS = r"""(value) => {
     return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
   };
 }"""
+
+_SEND_INTERACTIONS = _SEND_SESSIONS.replace("turns.sessions", "turns.interactions").replace(
+    "sendTurnsSessions", "sendTurnsInteractions")
 
 
 def agent_entry(agent_id: str, description: str | None) -> dict:
@@ -924,7 +1233,7 @@ def test_a_subagent_s_request_shows_its_name_in_the_chat_and_beside_the_link(
     expect(waiting.locator("article")).to_have_attribute("aria-label", "Shell")
     expect(waiting.get_by_role("heading", level=3)).to_have_text("Shell")
 
-    with page.expect_request("**/m/turns/api/answer"):
+    with page.expect_response("**/m/turns/api/answer"):
         waiting.get_by_role("button", name="Allow once").click()
     assert turns.posts == [("answer", {"session": SESSION, "interaction": "permission-1",
                                        "option": "once"})]

@@ -49,38 +49,38 @@ read = "use"
 [lookup.daily_max]
 type = "int"
 default = 500
-doc = "Maximum address lookups per day. The current Tracker has no address lookup."
+doc = "Most calls to the map service in one day. Every call counts, a failed one too."
 read = "use"
 
 [lookup.enabled]
 type = "bool"
 default = false
-doc = "Allow address lookups. Status shows this setting. The current Tracker has no address lookup."
+doc = "Look up the address of a stop at a place with no name when a command asks with --address. The map service (Geoapify, or your Nominatim server, both built on OpenStreetMap data) then sees those coordinates, your key and your network address."
 read = "use"
 
 [lookup.provider]
 type = "enum"
 values = ["geoapify", "nominatim"]
 default = "geoapify"
-doc = "Address lookup provider, Geoapify or Nominatim. The current Tracker has no address lookup."
+doc = "Map service for address lookups: geoapify (Powered by Geoapify, with your own free key) or nominatim (a server at lookup.url that answers as Nominatim does). Both credit OpenStreetMap contributors."
 read = "use"
 
 [lookup.stop_s]
 type = "int"
 default = 120
-doc = "Seconds a position must stay within the same area for a lookup. The current Tracker has no address lookup."
+doc = "Seconds between two fixes within 100 m that show a stop worth an address lookup."
 read = "use"
 
 [lookup.url]
 type = "string"
 default = ""
-doc = "Address of your Nominatim server. The current Tracker has no address lookup."
+doc = "Reverse lookup address of your Nominatim server or LocationIQ account, starting with https://. Used by the nominatim provider."
 read = "use"
 
 [notify.enabled]
 type = "bool"
 default = false
-doc = "Allow Tracker notifications. Status shows this setting. The current Tracker sends no notifications."
+doc = "Let a switched-on agent ask with moxi tracker notify add to be told once, through comms, when you leave or arrive at a place, start driving or wake up, and run the pass that ends and tells asks every 5 minutes."
 read = "use"
 
 [place_stale_after_s]

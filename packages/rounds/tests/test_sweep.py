@@ -1,7 +1,8 @@
 """The sweep of leftover folders: candidates only from ended builds' records on this
 machine, the removal rule's two halves and the sweep's own rules (every log read, no
-process using the folder, quiet for the grace), a dry run until armed, one run at a
-time, and a log line for each removal and each trash rename and delete."""
+process using the folder, quiet for the grace), armed as it ships and a dry run once
+switched off, one run at a time, and a log line for each removal and each trash rename
+and delete."""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
 POINTER = "comms:1234567"
 ARMED = "[sweep]\narmed = true\n"
+UNARMED = "[sweep]\narmed = false\n"
 
 
 @pytest.fixture
@@ -629,8 +631,9 @@ def test_a_modified_time_set_back_still_reads_by_the_change_time(made, monkeypat
 # -- the arm ---------------------------------------------------------------------------------
 
 def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_same(
-        ended, capsys):
+        ended, write_config, capsys):
     _path, _tree, event = ended
+    write_config(UNARMED)
 
     assert cli.main(["drop", "--leftovers", "--remove"]) == 3
 
@@ -646,9 +649,265 @@ def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_
     assert f"would go {placed(event, 'scratch')}" in row.detail
     assert (row.problem, row.fix_words, row.fix_command) == (
         "The sweep found leftovers to clean up after ended builds",
-        "Preview what the sweep would remove. To remove it, set armed = true under [sweep] "
+        "The sweep is switched off (sweep.armed is false). The command only previews what "
+        "the sweep would remove. To remove the leftovers, set armed = true under [sweep] "
         "in rounds' config and run moxi rounds drop --leftovers --remove",
         "moxi rounds drop --leftovers")
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+def test_with_nothing_set_remove_takes_the_quiet_scratch_and_keeps_a_changed_worktree(
+        ended, repo, capsys):
+    _path, tree, event = ended
+    (tree.root / "work.txt").write_text("changed and not committed", encoding="utf-8")
+
+    assert cli.main(["drop", "--leftovers", "--remove"]) == 0
+
+    said = capsys.readouterr().out
+    assert "dry run" not in said
+    assert f"removed {placed(event, 'scratch')}" in said
+    assert not os.path.lexists(placed(event, "scratch"))
+    assert (tree.root / "work.txt").read_text(encoding="utf-8") == "changed and not committed"
+    assert f"kept {placed(event, 'worktree')}" in said and "work.txt" in said
+    assert repo.git("worktree", "list", "--porcelain").count("worktree ") == 2
+
+
+@pytest.fixture
+def session_start(monkeypatch):
+    """A session's start whose sweep runs here, in this process, where the test's clock
+    reaches it: `start()` calls turns' `ready` listener and returns each command line it
+    ran."""
+    from moxi_rounds import listener
+
+    ran = []
+
+    def spawn():
+        ran.append(listener.ARGV)
+        assert cli.main(list(listener.ARGV[1:])) == 0
+        return 0
+
+    monkeypatch.setattr(listener, "_spawn", spawn)
+
+    def start():
+        assert listener.ready(object()) is None
+        return ran
+
+    return start
+
+
+def test_with_nothing_set_a_session_s_start_takes_the_quiet_scratch_and_keeps_changed_work(
+        ended, repo, session_start, capsys):
+    _path, tree, event = ended
+    (tree.root / "new.txt").write_text("new and not committed", encoding="utf-8")
+
+    assert session_start() == [("rounds", "drop", "--leftovers", "--remove")]
+
+    assert not os.path.lexists(placed(event, "scratch"))
+    assert (tree.root / "new.txt").read_text(encoding="utf-8") == "new and not committed"
+    assert repo.git("worktree", "list", "--porcelain").count("worktree ") == 2
+    acts = [(one["act"], one["kind"]) for one in lines()]
+    assert acts == [("renamed", "scratch"), ("deleted", "scratch")]
+    assert f"kept {placed(event, 'worktree')}" in capsys.readouterr().out
+
+
+def test_switched_off_by_the_config_command_a_session_s_start_takes_nothing(
+        ended, session_start, capsys):
+    from moxi import cli as moxi_cli
+
+    _path, _tree, event = ended
+    assert moxi_cli.main(["config", "set", "rounds", "sweep.armed", "false"]) == 0
+    assert own.load()["sweep.armed"] is False
+
+    assert session_start() == []
+    assert cli.main(["drop", "--leftovers", "--remove"]) == 3
+    assert f"would go {placed(event, 'scratch')}" in capsys.readouterr().out
+
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+# -- the hourly timer's run -----------------------------------------------------------------
+
+@pytest.fixture
+def no_turns(monkeypatch):
+    """turns not installed: importing it fails, and Moxi finds no turns module."""
+    from moxi import modules
+
+    for name in [name for name in sys.modules if name.split(".")[0] == "moxi_turns"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "moxi_turns", None)
+    modules.reset()
+    yield
+    modules.reset()
+
+
+@pytest.fixture
+def no_refs(monkeypatch):
+    """CI's refs on the remotes, which no run that starts by itself reads."""
+    from moxi_rounds import ci_refs
+
+    def account(*args, **kwargs):
+        raise AssertionError("a run that starts by itself reached CI's refs on a remote")
+
+    monkeypatch.setattr(ci_refs, "account", account)
+
+
+def test_with_nothing_set_and_turns_not_installed_a_timer_run_takes_the_quiet_scratch(
+        ended, repo, no_turns, no_refs, monkeypatch, capsys):
+    import moxi.proc
+
+    from moxi_rounds import sweep_timer
+
+    _path, tree, event = ended
+    # The pass runs in the timer's own process: it starts no other.
+    monkeypatch.setattr(moxi.proc, "spawn", Mock(side_effect=AssertionError("spawned")))
+    (tree.root / "new.txt").write_text("new and not committed", encoding="utf-8")
+    from moxi import modules
+
+    assert modules.load("turns").state != modules.PRESENT
+
+    assert sweep_timer.main([]) == 0
+
+    assert not os.path.lexists(placed(event, "scratch"))
+    assert (tree.root / "new.txt").read_text(encoding="utf-8") == "new and not committed"
+    assert repo.git("worktree", "list", "--porcelain").count("worktree ") == 2
+    assert [(one["act"], one["kind"]) for one in lines()] == [("renamed", "scratch"),
+                                                              ("deleted", "scratch")]
+    said = capsys.readouterr().out
+    assert f"kept {placed(event, 'worktree')}" in said
+    assert "moxi-rounds-sweep: removed 1, kept 1, left 0" in said
+    assert sweeping.started_file().is_file()
+
+
+@pytest.mark.parametrize("key", ["armed", "at_start"])
+def test_with_either_key_off_a_timer_run_removes_nothing_and_says_so(
+        ended, write_config, monkeypatch, capsys, key):
+    from moxi_rounds import sweep_timer
+
+    _path, _tree, event = ended
+    write_config(f"[sweep]\n{key} = false\n")
+    monkeypatch.setattr(sweeping, "run", Mock(side_effect=AssertionError("it swept")))
+
+    assert sweep_timer.main([]) == 0
+
+    assert (f"sweep.{key} is false, so the sweep does not run; nothing removed"
+            in capsys.readouterr().out)
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+def test_switched_off_by_the_config_command_a_timer_run_removes_nothing(ended, capsys):
+    from moxi import cli as moxi_cli
+
+    from moxi_rounds import sweep_timer
+
+    _path, _tree, event = ended
+    assert moxi_cli.main(["config", "set", "rounds", "sweep.armed", "false"]) == 0
+
+    assert sweep_timer.main([]) == 0
+
+    assert "sweep.armed is false" in capsys.readouterr().out
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+@pytest.mark.parametrize("route", ["session start", "timer", "by hand"])
+def test_within_ten_minutes_of_a_removing_pass_by_any_route_a_timer_run_does_nothing(
+        ended, session_start, monkeypatch, capsys, route):
+    from moxi_rounds import sweep_timer
+
+    if route == "session start":
+        assert session_start() == [("rounds", "drop", "--leftovers", "--remove")]
+    elif route == "timer":
+        assert sweep_timer.main([]) == 0
+    else:
+        assert cli.main(["drop", "--leftovers", "--remove"]) == 0
+    began = sweeping.started_file().read_text(encoding="utf-8")
+    capsys.readouterr()
+    real_run = sweeping.run
+    monkeypatch.setattr(sweeping, "run", Mock(side_effect=AssertionError("it swept")))
+
+    assert sweep_timer.main([]) == 0
+
+    assert ("a removing sweep began less than 10 minutes ago, so this run does not "
+            "sweep; nothing removed") in capsys.readouterr().out
+    assert sweeping.started_file().read_text(encoding="utf-8") == began
+    monkeypatch.setattr(sweeping, "run", real_run)
+    eleven = time.time() - 11 * 60
+    files.atomic_write(sweeping.started_file(), log.stamp(eleven) + "\n")
+
+    assert sweep_timer.main([]) == 0
+
+    assert sweeping.started_file().read_text(encoding="utf-8") != log.stamp(eleven) + "\n"
+
+
+def test_while_another_pass_holds_the_lock_a_timer_run_removes_nothing(
+        ended, holder, capsys):
+    from moxi_rounds import sweep_timer
+
+    _path, _tree, event = ended
+    sweeping.lock_file().parent.mkdir(parents=True, exist_ok=True)
+    held = holder(sweeping.lock_file())
+
+    assert sweep_timer.main([]) == 75
+
+    said = capsys.readouterr().out
+    assert f"pid {held.own_pid}" in said and "nothing removed" in said
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+def test_a_timer_run_never_passes_refs_even_with_refs_armed(
+        ended, write_config, no_refs, capsys):
+    from moxi_rounds import sweep_timer
+
+    _path, _tree, event = ended
+    write_config("[sweep]\nrefs_armed = true\n")
+
+    assert sweep_timer.main([]) == 0
+    assert not os.path.lexists(placed(event, "scratch"))
+    with pytest.raises(SystemExit) as refused:
+        sweep_timer.main(["--refs"])
+    assert refused.value.code == 2
+    assert "unrecognized arguments: --refs" in capsys.readouterr().err
+
+
+def test_with_a_config_it_can_t_read_a_timer_run_removes_nothing_and_fails(
+        ended, write_config, capsys):
+    from moxi_rounds import sweep_timer
+
+    _path, _tree, event = ended
+    write_config("[sweep\narmed = true\n")
+
+    assert sweep_timer.main([]) == 1
+
+    said = capsys.readouterr()
+    assert "moxi-rounds-sweep: rounds' config can't be read (" in said.err
+    assert "nothing removed" in said.err and said.out == ""
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+def test_with_nothing_set_the_doctor_s_fix_is_the_removing_command(ended):
+    row = next(row for row in doctor.rows() if row.name == "leftovers")
+
+    assert (row.state, row.fix_command) == ("warn", "moxi rounds drop --leftovers --remove")
+
+
+def test_switched_off_in_the_file_no_run_removes_anything(ended, write_config, capsys):
+    _path, _tree, event = ended
+    write_config(UNARMED)
+
+    swept = sweeping.run(remove=True)
+
+    assert (swept.armed, swept.removing) == (False, False)
+    assert fates(swept) == {"worktree": ("would go", None), "scratch": ("would go", None)}
+    assert cli.main(["drop", "--leftovers"]) == 0
+    said = capsys.readouterr().out
+    assert f"would go {placed(event, 'scratch')}" in said
+    assert f"then: set armed = true under [sweep] in rounds' config, then: {sweeping.REMOVE}" in said
+    assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
 
 
 def test_the_doctor_folds_only_logs_that_name_a_place_here_with_the_same_answer(
@@ -814,11 +1073,19 @@ def test_the_sweep_takes_no_round_and_no_pointer(capsys):
 
 # -- the settings ----------------------------------------------------------------------------
 
-def test_the_sweep_settings_default_to_unarmed_and_two_hours(write_config):
+def test_the_sweep_settings_default_to_armed_at_start_two_hours_and_no_refs(write_config):
     write_config("")
     found = own.load()
-    assert (found["sweep.armed"], found["sweep.at_start"], found["sweep.grace_hours"]) == (
-        False, False, 2)
+    assert (found["sweep.armed"], found["sweep.at_start"], found["sweep.grace_hours"],
+            found["sweep.refs_armed"]) == (True, True, 2, False)
+
+
+@pytest.mark.parametrize("key", ["armed", "at_start"])
+def test_a_file_that_sets_a_sweep_key_keeps_its_value(write_config, key):
+    write_config(f"[sweep]\n{key} = false\n")
+    found = own.load()
+    other = "at_start" if key == "armed" else "armed"
+    assert (found[f"sweep.{key}"], found[f"sweep.{other}"]) == (False, True)
 
 
 @pytest.mark.parametrize("hours", [0, -1])

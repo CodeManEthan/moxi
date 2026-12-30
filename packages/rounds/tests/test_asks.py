@@ -10,9 +10,10 @@ import pytest
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     ENDED, PROJECT, ROUND, kit)
 from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
+from conftest import RELAY, SENDERS, operator_words
 from test_references import SESSION
 
-from moxi_rounds import (answering, api, asking, asks, folders, index, log, moving,
+from moxi_rounds import (answering, api, asking, asks, folders, heard, index, log, moving,
                          questions, ruling, telling)
 from moxi_rounds.cli import main
 
@@ -33,6 +34,12 @@ def told(monkeypatch):
     comms = Comms()
     monkeypatch.setattr(telling, "comms_api", lambda: comms)
     return comms
+
+
+@pytest.fixture
+def fake(heard_stand_in):
+    """comms as a reply's test reads it: the person mark and the operator's words."""
+    return heard_stand_in.fake
 
 
 # -- the target ------------------------------------------------------------------------------
@@ -188,7 +195,7 @@ def test_record_puts_each_ref_with_the_message(rounds):
 
 
 def test_a_put_that_fails_after_the_post_gives_the_command_that_records_it(
-        rounds, monkeypatch, told):
+        rounds, monkeypatch, told, fake):
     plan = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q1"]))["plan"]
     from moxi_rounds.errors import Locked
 
@@ -209,6 +216,7 @@ def test_a_put_that_fails_after_the_post_gives_the_command_that_records_it(
     assert main(["mark", ROUND, "Q1", "--put", "--record", "comms:4245"]) == 0
     assert question(ROUND, "Q1").put == ("comms:4245",)
 
+    fake.persons.add(4246)
     reply = asks.replied({"reply_id": "4246", "referent_id": "4245", "by": "you"})
     found = question(ROUND, "Q1")
     assert found.answered.record == "comms:4246" and found.replied is None
@@ -339,10 +347,11 @@ def test_a_record_that_fails_gives_the_command_with_the_references(rounds, monke
 
 # -- a person's reply ------------------------------------------------------------------------
 
-def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, told):
+def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, told, fake):
     asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],
                 "5001")
 
+    fake.persons.add(5002)
     answer = asks.replied({"reply_id": "5002", "referent_id": "5001", "by": "you"})
 
     found = question(ROUND, "Q4")
@@ -355,10 +364,11 @@ def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, to
     assert f"TEXT being your wording; {answering.FROM_MESSAGE}:" in message
 
 
-def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
+def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told, fake):
     asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"],
                                      asks=[f"{ROUND}:Q1"]))["plan"], "5003")
 
+    fake.persons.add(5004)
     asks.replied({"reply_id": "5004", "referent_id": "5003", "by": "you"})
 
     for item in ("Q1", "Q4"):
@@ -374,9 +384,10 @@ def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
 
 
 def test_a_reply_to_one_question_moved_into_a_round_marks_the_arrival_answered(
-        rounds, told):
+        rounds, told, fake):
     asked = asking.ask(PROJECT, "Is the export signed?", by=SENDER, origin="comms:6101")
     arrived = moving.adopt(ROUND, asked.id, by="curator")
+    fake.persons.add(6102)
 
     answer = asks.replied({"reply_id": "6102", "referent_id": "6101", "by": "you"})
 
@@ -386,12 +397,13 @@ def test_a_reply_to_one_question_moved_into_a_round_marks_the_arrival_answered(
     assert answer["lines"] == [f"{ROUND} {arrived.id} marked answered; {SENDER} told"]
 
 
-def test_a_reply_that_meets_one_open_question_of_several_marks_it_replied(rounds, told):
+def test_a_reply_that_meets_one_open_question_of_several_marks_it_replied(rounds, told, fake):
     plan = asks.prepare(request(on=ROUND, ask=["Is the export signed?",
                                                "Is the ledger named?"]))["plan"]
     asks.record(plan, "6201")
     answering.mark_answered(ROUND, "Q4", record="comms:6202", by="comms", comms=None)
 
+    fake.persons.add(6203)
     answer = asks.replied({"reply_id": "6203", "referent_id": "6201", "by": "you"})
 
     found = question(ROUND, "Q5")
@@ -406,9 +418,10 @@ def busy(*_args, **_kwargs):
 
 
 def test_a_mark_that_fails_gives_the_command_that_copies_the_reply(rounds, monkeypatch,
-                                                                   told):
+                                                                   told, fake):
     asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],
                 "5001")
+    fake.persons.add(5002)
     monkeypatch.setattr(answering, "write_marks", busy)
 
     answer = asks.replied({"reply_id": "5002", "referent_id": "5001", "by": "you"})
@@ -438,6 +451,259 @@ def test_a_reply_to_a_message_that_put_nothing_marks_nothing(rounds, told):
     answer = asks.replied({"reply_id": "5006", "referent_id": "5005", "by": "you"})
 
     assert answer == {"lines": [], "failed": None, "commands": []}
+    assert told.sent == []
+
+
+# -- a reply marks only with the person mark or the operator's words ----------------------
+
+def put_one(message="7001", sentence="Is the export signed?"):
+    asks.record(asks.prepare(request(on=ROUND, ask=[sentence]))["plan"], message)
+
+
+def reply(number, **more):
+    return asks.replied({"reply_id": str(number), "referent_id": "7001", "by": "you",
+                         **more})
+
+
+def unmarked_line(ids, cause):
+    got = heard.unmarked(cause, cures="connector")
+    return f"Still open: {ids}. This reply marked nothing: {got.cause}. {got.cure}."
+
+
+@pytest.mark.parametrize("why", [
+    "it doesn't end in a ::words line.",
+    "it doesn't end in a ::words line: the operator's message is longer than one "
+    "carries."], ids=["short", "long"])
+def test_the_operators_reply_with_the_person_mark_and_no_words_marks_answered(
+        rounds, told, fake, why):
+    put_one()
+    fake.answers[7002] = operator_words(7002, author="operator", tier="operator",
+                                        why=why)
+    fake.persons.add(7002)
+    fake.calls.clear()
+
+    answer = reply(7002)
+
+    assert question(ROUND, "Q4").answered.record == "comms:7002"
+    assert answer["lines"] == [f"{ROUND} Q4 marked answered; {SENDER} told"]
+    # The mark is enough: the words are never asked.
+    assert fake.calls == [("attributed", 7002)]
+
+
+def test_the_operators_lane_with_neither_mark_nor_words_marks_nothing(rounds, told, fake):
+    put_one()
+    fake.answers[7002] = operator_words(7002, author="operator", tier="operator")
+    fake.calls.clear()
+
+    answer = reply(7002, cures="cli")
+
+    assert question(ROUND, "Q4").answered is None
+    assert answer["failed"] is None and answer["commands"] == []
+    [line] = answer["lines"]
+    assert line == (f"Still open: {ROUND}:Q4. This reply marked nothing: it came from "
+                    "the operator's own lane with neither the person mark nor the "
+                    "operator's words. Reply again from your own terminal, or more "
+                    "briefly from the comms page.")
+    assert told.sent == []
+    # The person mark first, the words second.
+    assert fake.calls == [("attributed", 7002), ("operator_words", 7002)]
+
+
+def test_the_chats_reply_with_no_words_line_marks_nothing_and_gives_the_line(
+        rounds, told, fake):
+    put_one()
+
+    answer = reply(7002, by=RELAY, cures="connector")
+
+    assert question(ROUND, "Q4").answered is None
+    assert answer == {"lines": [unmarked_line(f"{ROUND}:Q4", operator_words(7002))],
+                      "failed": None, "commands": []}
+    assert answer["lines"][0].endswith(
+        "Reply again with the operator's exact words: in the words field.")
+    assert told.sent == []
+
+
+def test_a_reply_with_a_words_line_from_the_connectors_name_marks_answered(
+        rounds, told, fake):
+    put_one()
+    fake.answers[7002] = operator_words(7002, ("ship it",), "Is the export signed?")
+
+    answer = reply(7002, by=RELAY, cures="connector")
+
+    assert question(ROUND, "Q4").answered.record == "comms:7002"
+    assert answer["lines"] == [f"{ROUND} Q4 marked answered; {SENDER} told"]
+    [message] = told.to(SENDER)
+    # The asker's message points at the reply and does not quote the words.
+    assert "comms:7002" in message and "ship it" not in message
+
+
+def test_a_reply_with_words_to_a_message_that_put_two_marks_both_replied_to(
+        rounds, told, fake):
+    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"],
+                                     asks=[f"{ROUND}:Q1"]))["plan"], "7001")
+    fake.answers[7002] = operator_words(7002, ("both: yes",))
+
+    reply(7002, by=RELAY, cures="connector")
+
+    for item in ("Q1", "Q4"):
+        found = question(ROUND, item)
+        assert found.answered is None and found.replied.record == "comms:7002"
+
+
+def test_a_reply_that_doesnt_count_to_two_questions_marks_neither(rounds, told, fake):
+    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"],
+                                     asks=[f"{ROUND}:Q1"]))["plan"], "7001")
+
+    answer = reply(7002, by=RELAY, cures="tool")
+
+    for item in ("Q1", "Q4"):
+        found = question(ROUND, item)
+        assert found.answered is None and found.replied is None
+    [line] = answer["lines"]
+    assert line.startswith(f"Still open: {ROUND}:Q4, {ROUND}:Q1. This reply marked "
+                           "nothing: ")
+    assert told.sent == []
+
+
+@pytest.mark.parametrize("cause, got, cure", [
+    (heard.OWN_LANE, operator_words(7002, author="operator", tier="operator"),
+     "Reply again from your own terminal, or more briefly from the comms page."),
+    (heard.NOT_COUNTED, operator_words(7002, author="someone-else",
+                                       why="someone-else sent it."),
+     "Nothing to send: it stays open until the operator answers, or a name that may "
+     f"carry their words does ({RELAY} or {SENDERS[1]})."),
+    (heard.NOT_STANDING, operator_words(7002, author=SENDERS[1], tier="chosen",
+                                        why="it was chosen."),
+     f"Have {SENDERS[1]} provisioned as a standing identity, then reply again with the "
+     "operator's words."),
+    (heard.NO_WORDS, operator_words(7002),
+     "Reply again with the operator's exact words: in a message file (--message-file)."),
+])
+def test_each_cause_gives_its_own_cure_and_only_the_last_two_ask_for_words(
+        rounds, told, fake, cause, got, cure):
+    put_one()
+    fake.answers[7002] = got
+
+    [line] = reply(7002, cures="cli")["lines"]
+
+    assert heard.case(got) == cause
+    assert line.endswith(f". {cure}")
+    asks_words = "with the operator's" in cure
+    assert asks_words == (cause in (heard.NOT_STANDING, heard.NO_WORDS))
+
+
+def test_a_hand_over_with_no_cures_names_no_field(rounds, told, fake):
+    put_one()
+
+    [line] = reply(7002)["lines"]
+
+    assert line.endswith("Reply again with the operator's exact words.")
+    assert "field" not in line and "--message-file" not in line
+
+
+def test_seven_open_questions_give_five_ids_newest_first_and_two_more(rounds, told, fake):
+    sentences = [f"Is part {name} signed?" for name in
+                 ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf")]
+    asks.record(asks.prepare(request(on=ROUND, ask=sentences))["plan"], "7001")
+
+    [line] = reply(7002, by=RELAY, cures="connector")["lines"]
+
+    ids = ", ".join(f"{ROUND}:Q{number}" for number in (10, 9, 8, 7, 6))
+    assert line == unmarked_line(f"{ids} and 2 more", operator_words(7002))
+    assert line.count("This reply marked nothing") == 1
+    assert len(line.split(". This reply")[1].split()) <= 30
+
+
+def test_a_reply_to_a_message_that_put_none_never_asks_comms(rounds, told, fake):
+    fake.raises = fake.DaemonOffline("comms offline: the socket is gone")
+    fake.calls.clear()
+
+    answer = asks.replied({"reply_id": "7102", "referent_id": "7101", "by": "you"})
+
+    assert answer == {"lines": [], "failed": None, "commands": []}
+    assert fake.calls == []
+
+
+def test_comms_offline_with_an_open_question_fails_with_the_rule_command(
+        rounds, told, fake):
+    put_one()
+    fake.raises = fake.DaemonOffline("comms offline: the socket is gone")
+
+    answer = reply(7002)
+
+    assert question(ROUND, "Q4").answered is None
+    assert answer == {
+        "lines": [],
+        "failed": "rounds can't ask comms about this reply: comms offline: the socket "
+                  "is gone",
+        "commands": [f"moxi rounds rule {ROUND} Q4 --text TEXT --record comms:7002"]}
+    assert "record the ruling again" not in answer["failed"]
+    assert told.sent == []
+
+
+@pytest.mark.parametrize("raised", ["error", "missing", "installed"])
+def test_any_comms_that_cant_be_asked_fails_with_the_reason_alone(
+        rounds, told, fake, monkeypatch, raised):
+    put_one()
+    if raised == "error":
+        fake.raises = fake.DaemonError("the daemon refused the read")
+    elif raised == "missing":
+        fake.answers[7002] = operator_words(7002, found=False)
+    else:
+        monkeypatch.setattr(heard, "comms_api", lambda: (None, "comms is not installed"))
+
+    answer = reply(7002)
+
+    assert answer["failed"] == "rounds can't ask comms about this reply: " + {
+        "error": "the daemon refused the read", "missing": "comms holds no message 7002",
+        "installed": "comms is not installed"}[raised]
+    assert answer["commands"] == [
+        f"moxi rounds rule {ROUND} Q4 --text TEXT --record comms:7002"]
+    assert question(ROUND, "Q4").answered is None
+
+
+def test_comms_offline_gives_at_most_five_rule_commands_newest_first(rounds, told, fake):
+    sentences = [f"Is part {name} signed?" for name in
+                 ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf")]
+    asks.record(asks.prepare(request(on=ROUND, ask=sentences))["plan"], "7001")
+    fake.raises = fake.DaemonOffline("comms offline")
+
+    answer = reply(7002)
+
+    assert answer["commands"] == [
+        f"moxi rounds rule {ROUND} Q{number} --text TEXT --record comms:7002"
+        for number in (10, 9, 8, 7, 6)]
+
+
+def test_a_daemon_that_keeps_no_person_mark_lets_the_words_decide(rounds, told, fake):
+    put_one()
+    fake.keeps_mark = False
+    fake.persons.add(7002)
+
+    assert reply(7002, cures="tool")["lines"][0].startswith("Still open: ")
+    assert question(ROUND, "Q4").answered is None
+
+    fake.answers[7003] = operator_words(7003, ("yes",))
+    assert reply(7003, cures="tool")["lines"] == [
+        f"{ROUND} Q4 marked answered; {SENDER} told"]
+
+
+def test_a_chat_that_replies_it_has_not_put_the_question_yet_marks_nothing(
+        rounds, told, fake):
+    # A lead puts a question through the chat; seconds later the chat replies, with no
+    # words line, that it has not put it to the operator yet.
+    asks.record(asks.prepare(request(on=ROUND, sender="a-lead",
+                                     ask=["Should the release wait for the docs?"]))
+                ["plan"], "7001")
+    fake.answers[7002] = operator_words(7002, author=RELAY)
+
+    answer = reply(7002, by=RELAY, cures="connector")
+
+    found = question(ROUND, "Q4")
+    assert found.answered is None and found.replied is None
+    assert found.state == questions.OPEN
+    assert answer["lines"] == [unmarked_line(f"{ROUND}:Q4", operator_words(7002))]
+    assert answer["failed"] is None
     assert told.sent == []
 
 

@@ -31,6 +31,14 @@ def launch_test_host(profile=None, *, cwd, env=None, **kw):
     return launch(profile, cwd=cwd, env=env, **kw)
 
 
+def put_guards(host, runner):
+    """Put `runner` in place of `host`'s guard runner, and close the one it replaces: the
+    host closes only the runner it holds as it closes."""
+    replaced, host.guards = host.guards, runner
+    if replaced is not None:
+        replaced.close()
+
+
 def wait_open(endpoint, timeout=5.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -199,9 +207,9 @@ def test_a_deny_with_a_reject_fallback_selects_the_fallback_option(
     try:
         deny = Found("t.deny", Guard(name="deny", calls={"acp": ("execute",)},
                                      deny="no", step="ask"), "py", path="/g/t.py")
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(deny, ("list",)),)))
+            load=lambda on: Loaded(on=(On(deny, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission-fallback", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -221,9 +229,9 @@ def test_calls_acp_matches_per_call_when_the_reader_reads_no_name(
         deny = Found("t.deny", Guard(
             name="deny", calls={"test-acp": ("named-tool",), "acp": ("execute",)},
             deny="no", step="ask"), "py", path="/g/t.py")
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            reads_name=True, load=lambda on: Loaded(on=(On(deny, ("list",)),)))
+            reads_name=True, load=lambda on: Loaded(on=(On(deny, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -267,9 +275,9 @@ def test_a_deny_guard_picks_reject_once_and_an_allow_picks_allow_once(
     try:
         deny = Found("t.deny", Guard(name="deny", calls={"acp": ("execute",)},
                                      deny="no", step="ask"), "py", path="/g/t.py")
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(deny, ("list",)),)))
+            load=lambda on: Loaded(on=(On(deny, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -278,9 +286,9 @@ def test_a_deny_guard_picks_reject_once_and_an_allow_picks_allow_once(
         allow = Found("t.allow", Guard(
             name="allow", calls={"acp": ("execute",)}, judge=":j", step="ask"),
             "py", path="/g/t.py", space=SimpleNamespace(j=lambda call: Allow()))
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(allow, ("list",)),)))
+            load=lambda on: Loaded(on=(On(allow, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -289,6 +297,32 @@ def test_a_deny_guard_picks_reject_once_and_an_allow_picks_allow_once(
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
+
+
+def test_a_closed_host_leaves_no_guard_thread_of_its_own(turns_env, tmp_path):
+    before = set(threading.enumerate())
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        allow = Found("t.allow", Guard(
+            name="allow", calls={"acp": ("execute",)}, judge=":j", step="ask"),
+            "py", path="/g/t.py", space=SimpleNamespace(j=lambda call: Allow()))
+        put_guards(host, GuardRunner(
+            host.name, settings=lambda: ([], 3000), acp_match=True,
+            load=lambda on: Loaded(on=(On(allow, ("list",)),))))
+        host.guards.reload()
+        delivery = endpoint.deliver("ask-permission", by="test")
+        ended = endpoint.wait(delivery.id, "ended", 5)
+        assert '"optionId": "once"' in (ended.answer or "")
+        # The judge ran on a lane thread of the host's runner, which waits for its next job.
+        guard_threads = [t for t in set(threading.enumerate()) - before
+                         if t.name.startswith("turns-guard")]
+        assert any(t.name == "turns-guard-t.allow" for t in guard_threads)
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+    for worker in guard_threads:
+        worker.join(5)
+    assert [t.name for t in guard_threads if t.is_alive()] == []
 
 
 def test_unreported_work_never_keeps_the_session_busy(turns_env, tmp_path):
@@ -356,10 +390,13 @@ def test_an_allow_at_the_interaction_point_is_a_verdict():
     runner.reload()
     call = ToolCall(harness="copilot", session_id="s", agent_id=None,
                     tool="execute", input={})
-    answer = runner.ask(call, ("t.allow",), step="ask", interaction=True)
-    assert answer.allowed is True and answer.deny is None
-    plain = runner.ask(call, ("t.allow",), step="ask")
-    assert plain.allowed is False
+    try:
+        answer = runner.ask(call, ("t.allow",), step="ask", interaction=True)
+        assert answer.allowed is True and answer.deny is None
+        plain = runner.ask(call, ("t.allow",), step="ask")
+        assert plain.allowed is False
+    finally:
+        runner.close()
 
 
 def test_hook_commands_are_formed_for_each_shell():
@@ -433,14 +470,14 @@ def guarded_host(tmp_path, judge):
     profile = replace(make_test_profile((sys.executable, str(FAKE))),
                       question_tool="question")
     host, endpoint = launch_test_host(profile, cwd=tmp_path)
-    host.guards = None
+    put_guards(host, None)
     if judge is not None:
         found = Found("t.g", Guard(
             name="g", calls={"acp": ("execute", "question")}, judge=":j", step="ask"),
             "py", path="/g/t.py", space=SimpleNamespace(j=judge))
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(found, ("list",)),)))
+            load=lambda on: Loaded(on=(On(found, ("list",)),))))
         host.guards.reload()
     return endpoint
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The sweep timer's doctor row says what is wrong in one plain sentence, and whether
+  the fault is this machine's timer or record or a machine the pass could not sweep.
+  Its remedy comes as words, with `moxi install remote` or `moxi remote sweep` to copy
+  apart from them. A pass that failed and is also over 2 hours old names both.
+- remote's announcement gains its short line for the Modules page, and the hourly
+  sweep timer a title and a purpose for the services page. The timer's unit file and
+  digest stay the same. remote now announces 6.
 - Use a nine-character work folder name on every far machine, so longer job labels
   leave room for the command's paths. Keep the full label in the marker and run output.
 - Remove remote's session start text, start count entry and `turns` extra. machines

@@ -7,6 +7,7 @@ import json
 
 import moxi.paths
 import pytest
+from moxi.terminal import pasted_line
 
 from moxi_notes import export, exports, settings, snapshot
 
@@ -177,10 +178,31 @@ def test_a_refused_pass_leaves_a_record_a_later_pass_clears(tmp_path):
     assert ran.state == "refused" and not ran.committer_ran
     record = records()[export.RECORD_PREFIX + "api"]
     assert "after a snapshot ended refused" in record["text"]
-    assert record["fix"] == "moxi notes export api"
+    assert record["problem"] == ("Notes refused to export a notes folder after a "
+                                 "snapshot, so its copy is behind")
+    assert record["fix_words"] == "Run the export by hand, which says what stops it"
+    assert record["fix_command"] == ["moxi", "notes", "export", "api"]
+    assert record["fix"] == ("Run the export by hand, which says what stops it. Run: "
+                             + pasted_line(["moxi", "notes", "export", "api"]))
     sh(clone, "checkout", "-q", "main")
     assert export.run(row("api")).state == "done"
     assert export.RECORD_PREFIX + "api" not in records()
+
+
+def test_a_failed_pass_leaves_a_record_that_says_it_failed(tmp_path, monkeypatch):
+    world(tmp_path)
+    monkeypatch.setattr(export, "touched_rows", lambda paths, rows, places: rows)
+    monkeypatch.setattr(export, "run", lambda found, **kw: export.Ran(
+        name=found.name, state="failed", reason="origin can't be reached"))
+    [ran] = export.after_snapshot(["work/api/a.md"])
+    assert ran.state == "failed"
+    record = records()[export.RECORD_PREFIX + "api"]
+    assert record["text"] == ("the export of api after a snapshot ended failed: origin "
+                              "can't be reached")
+    assert record["problem"] == ("The export of a notes folder after a snapshot failed, "
+                                 "so its copy is behind")
+    assert record["fix_words"] == "Run the export by hand, which says what stops it"
+    assert record["fix_command"] == ["moxi", "notes", "export", "api"]
 
 
 def test_a_hand_commit_in_the_dir_is_exported_by_the_next_snapshot_that_touches_it(

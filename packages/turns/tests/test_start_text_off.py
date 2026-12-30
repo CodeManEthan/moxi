@@ -31,7 +31,7 @@ def registry(*entries, order, limit=0):
 
 
 def event(source="startup", *, off=None, stamp=None):
-    env = {"HOME": "/h"}
+    env = {"HOME": "/h", "MOXI_HOME": os.path.join(os.environ["HOME"], "moxi")}
     if off is not None:
         stamp = json.dumps(off)
     if stamp is not None:
@@ -46,7 +46,7 @@ def fresh(monkeypatch):
     monkeypatch.setattr(listeners, "_unreadable_stamps", set())
 
 
-def test_the_stamp_and_its_reader_are_offered_at_interface_15():
+def test_the_stamp_and_its_reader_are_offered_at_interface_15(tmp_path):
     from moxi import modules
 
     assert turns.START_TEXT_OFF_ENV == OFF_ENV
@@ -54,7 +54,8 @@ def test_the_stamp_and_its_reader_are_offered_at_interface_15():
     modules.reset()
     found = modules.load("turns", interface=15)
     assert found.state == modules.PRESENT, found.reason
-    assert found.api.start_text_off({OFF_ENV: '["comms", "memory"]'}) == {"comms", "memory"}
+    env = {"MOXI_HOME": str(tmp_path / "moxi"), OFF_ENV: '["comms", "memory"]'}
+    assert found.api.start_text_off(env) == {"comms", "memory"}
     assert OFF_ENV in found.session_env
 
 

@@ -11,7 +11,8 @@ A fleet lead reads:
 - five task paths, New work, Round, Launch, Decisions and Status, each naming the
   commands it uses;
 - the Moxi modules installed here, each in its own words with the skills it ships, the
-  ones that are broken, and the ones in the catalogue that aren't installed.
+  ones that are broken, and the ones in the catalogue that aren't installed. A package
+  that has a line of its own at the lead's start isn't named again in this list.
 
 Fleet builds the text from the modules installed on your machine. It adapts the path
 commands and instructions to the modules you have.
@@ -36,8 +37,9 @@ harness as described in
 The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
 lists the other modules.
 
-fleet is on turns' default `start.order`, last. If you set `start.order` yourself, add
-`fleet` to your list; turns' doctor names an installed module whose start row is off it.
+fleet is on turns' default `start.order`, after `machines`. If you set `start.order`
+yourself, add `fleet` to your list; turns' doctor names an installed module whose start
+row is off it.
 
 ## Launching the fleet lead
 
@@ -65,9 +67,12 @@ text before your seat's own instructions. It builds the text at each launch, rel
 and resume. The text stays with the seat across a clear or compaction. Run
 `moxi fleet show` to see modules installed since the last launch.
 
-Codex under turns' host currently gets its lead text in fleet's start row. A later
-launcher and comms release will carry the full text in the thread's developer
-instructions. Older versions use the start row.
+For Codex under turns' host, the launcher puts the full fleet text before the seat's
+own instructions and gives both to the host as developer instructions. If you
+type `/clear` in that launch's window, the host sends the saved fleet and seat
+text through the new thread's start hook. A named launch needs a comms wrapper
+that takes `--instructions-file` to use developer instructions. With an older
+wrapper, fleet uses its start row.
 
 Without the launcher, set `MOXI_FLEET_LEAD=1` in the environment you start the harness
 from to request fleet's start row. A launch that carries the lead's text with its own
@@ -85,14 +90,32 @@ To stop, launch without the row, or run `moxi uninstall fleet`.
 
     moxi fleet show [--json]
 
-Prints exactly what a fleet lead started here would read at its start, read fresh. With
-`--json` it prints one object: `role`, the role and the task paths; `tools`, the tool
-list; and `text`, the two joined as the start row joins them.
+Prints the fleet lead's text for this computer, read fresh: the role and the task paths,
+then the tool list with every module installed. With `--json` it prints one object:
+`role`, the role and the task paths; `tools`, the tool list; and `text`, the two joined
+as the start row joins them.
+
+A lead's start gives the same role and paths. Turns can shorten the start row's tool
+list when it places a package's own line. `show` prints the whole list.
 
 A launch that gets the start row sees newly installed modules the next time its
 harness asks turns for start text. A module that was broken and has since been repaired
 reads broken in the start row of a running session until its turns endpoint restarts.
 `moxi fleet show` reads the installed list on every call.
+
+## The tool list at a start
+
+The tool list names each installed module by its summary and the skills it ships.
+Fleet's start row gives turns the whole list and the text of each module's row.
+After placing the package lines for that start, turns can remove a module's summary
+if the block contains its line. One sentence takes the place of the first removed row.
+
+    Packages with a line of their own aren't repeated; moxi modules lists all.
+
+A module keeps its summary if its start text is off, its row answers without a line,
+or turns has no room for its line. With older turns versions, fleet gives the whole
+list as plain text. The start preview counts the whole list, and embedded launch
+instructions carry the whole list.
 
 ## Settings
 
@@ -108,8 +131,8 @@ One key, in `CONFIG/fleet/config.toml`, read at each use:
 The role and the paths, with every module present and the longest owner, are at most
 3,000 characters. The tool list follows them, one line per module. When the start row
 carries the text, turns' `start.limit_chars` applies and a cut falls on the end of the
-tool list first. The Not installed line goes before any module's line, and the Broken
-line, which comes first, stays.
+tool list first, starting with the Not installed line. Turns shares that room before
+removing any repeated rows. The notice fits within the space those rows free.
 
 When the launcher carries the text in its instructions, the start count includes
 it under the launcher's instructions. Otherwise, fleet's start preview counts the
@@ -130,17 +153,16 @@ launcher gives the session beside this text.
 - `instructions(env=None)`: the lead's text with the tool list as of the launch,
   available on interface 2.
 - `is_lead(env)`: whether an environment makes its session the lead.
-- `parts(env=None)`: the start text in its parts, `role` and `tools`; `text(env=None)`:
-  the two joined.
+- `parts(env=None)` gives `role` and the whole `tools` list. `text(env=None)` joins
+  them. `env` locates the config and catalogue and defaults to this process's environment.
 
 ## Dependencies
 
 `moxi`, Moxi's core, whose module scan and catalogue the tool list reads; and
-`moxi-turns`, which delivers the start row. fleet imports no other module: it reads each
-one's announcement through `moxi.modules`, never its library, but for turns' part type,
-`StartPart`, which its start preview takes from `moxi.modules.load("turns",
-interface=16)`, and gives nothing without. The launcher's `fleet` extra is the other
-side: it offers the `lead_fleet` row.
+`moxi-turns`, which delivers the start row. Fleet reads module announcements through
+`moxi.modules`. It uses turns' `StartPart` (interface 16) for the start preview and
+`PartedText` (interface 21) for the start row's module summaries. The launcher's
+`fleet` extra offers the `lead_fleet` row.
 
 ## License
 

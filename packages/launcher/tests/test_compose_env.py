@@ -24,6 +24,46 @@ def ctx(**fields) -> Context:
 
 # -- scrub ----------------------------------------------------------------------------------
 
+def test_tracker_access_resolves_from_seats_and_project_presets(tmp_path):
+    file = tmp_path / "presets.toml"
+    file.write_text('[seat.reader]\ntracker_access = true\n'
+                    '[project.reader]\ntracker_access = true\n', encoding="utf-8")
+    book = presets.read(file)
+    assert presets.resolve(presets.Request(cwd=str(tmp_path))).values["tracker_access"] is False
+    for choice in ({"seat": "reader"}, {"project_preset": "reader"}):
+        resolved = presets.resolve(presets.Request(cwd=str(tmp_path), **choice), presets=book)
+        assert resolved.values["tracker_access"] is True
+    assert "tracker_access" not in catalog.forked("claude", {"tracker_access": True})
+
+
+def test_tracker_stamp_is_owned_by_the_launch_and_absent_from_queue_jobs(tracker_announcement):
+    tracker_announcement["MOXI_TRACKER_ACCESS"] = ""
+    caller = {"MOXI_TRACKER_ACCESS": "on"}
+    stamps = modules.session_env()
+    for row, expected in (({}, "off"), ({"tracker_access": True}, "on")):
+        values = {"harness": "claude", "cwd": "/work", **row}
+        got = claude.compose(values, ctx())
+        assert common.child_env(caller, got, stamps)["MOXI_TRACKER_ACCESS"] == expected
+        queued = claude.compose(values, ctx(queue_job="job", extra_stamps=caller))
+        child = common.child_env(caller, queued, stamps)
+        assert child["MOXI_LAUNCHER_QUEUE_JOB"] == "job"
+        assert "MOXI_TRACKER_ACCESS" not in child
+        slot = claude.compose(values, ctx(queued=True, extra_stamps=caller))
+        assert "MOXI_TRACKER_ACCESS" not in common.child_env(caller, slot, stamps)
+    tracker_announcement.clear()
+    got = claude.compose({"harness": "claude", "cwd": "/work", "tracker_access": True}, ctx())
+    assert "MOXI_TRACKER_ACCESS" not in common.child_env(caller, got, stamps)
+
+
+def test_windows_queued_launch_strips_tracker_stamps_with_different_case(tracker_announcement):
+    tracker_announcement["MOXI_TRACKER_ACCESS"] = ""
+    caller = {"moxi_tracker_access": "on"}
+    values = {"harness": "claude", "cwd": "/work", "tracker_access": True}
+    got = claude.compose(values, ctx(queued=True, windows=True, extra_stamps=caller))
+    env = common.child_env(caller, got, modules.session_env(), is_windows=True)
+    assert "MOXI_TRACKER_ACCESS" not in {name.upper() for name in env}
+
+
 
 CALLER = {
     "PATH": "/usr/bin", "HOME": "/users/u", "LANG": "C.UTF-8",
@@ -55,6 +95,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_LAUNCHER_WRITING_SKILL",
+                                     "MOXI_TRACKER_ACCESS",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_SAFETY_AT",

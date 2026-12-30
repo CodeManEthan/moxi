@@ -17,8 +17,11 @@ open), or (2) a commit since `A`, the last render verdict, changes a path the re
 `render.ran` of the build with `shot_at = "tip"`, exit 0, no page, no missing page and no
 problem, recorded while no render finding was open. With neither it is the build's base.
 The commits since `A` are those of `git rev-list --first-parent A..T`, each read by the
-paths it changes against its first parent, so a merge of the target into the branch is
-read as the change it brings. Where git does not hold `A`, or `A` is neither `T` nor an
+paths it changes against its first parent. A merge of the target into the branch (a
+merge with a parent past the first that is the target's head or under it) is read by
+the paths it changes against its first parent that also differ from that parent, the
+target's side: a clean merge of the target changes none, and a path whose conflict
+the merge resolved, or that both sides changed, is changed. Where git does not hold `A`, or `A` is neither `T` nor an
 ancestor of it, the commits can't be read and the step is owed.
 
 `owed` reads this from git into an `Owed`, which `checking.seen_of` keeps as
@@ -73,7 +76,15 @@ removed after it, into the set's `base` folder, `{root}` the detached worktree,
 `{tip}` and `{since}` the merge base and `{shot_at}` `base`; the base index is checked
 as any
 and copied as `shots-B<n>-<head, 12 hex>-base.json`, and `render.ran` says `shot_at =
-"base"`.
+"base"`. A page whose test the base lacks is shot by the tip's test file over the base's
+product code (`_lay_tip_tests`): for each page shot at the base, the test the tip's set
+(the `index.json` of its tip set, `version` 1 and `at` `tip`) names for it, as a pytest
+node id from its package's folder (`tests/test_x.py::test_y`), is found in the tip's tree
+under the folder of one of that index's runs' packages; where the base lacks that file,
+or the file lacks the test's function or class, the tip's file is written over the
+detached worktree before the command runs, and each file so laid is said. A file whose
+place in the detached worktree is a link, or whose folder there leads out of it by a link,
+is not laid, and is said so: the base run goes on without it.
 
 **The sets** live in the store `shots`, `<rounds data>/shots/<project>/<slug>/B<n>/<head,
 12 hex>/` (`set_dir`). After each run the build keeps its two newest sets by their
@@ -283,13 +294,25 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
     globs = tuple(str(one) for one in render.get("paths") or ())
     changed: dict[str, frozenset[str] | None] = {}
 
-    def owes(commit: str) -> bool:
+    target = git.branch(build.target)
+
+    def own_change(commit: str) -> frozenset[str] | None:
         # A commit's own change, against its first parent; a root commit has none to
-        # read against, so it owes.
+        # read against, so it owes. A merge of the target changes only the paths
+        # where its tree differs from the target's side as well.
+        parents = git.parents(commit)
+        if not parents:
+            return None
+        found = git.changed_paths(parents[0], commit)
+        theirs = [one for one in parents[1:]
+                  if target is not None and git.is_ancestor(one, target)]
+        for one in theirs:
+            found &= git.changed_paths(one, commit)
+        return found
+
+    def owes(commit: str) -> bool:
         if commit not in changed:
-            parents = git.parents(commit)
-            changed[commit] = (git.changed_paths(parents[0], commit) if parents
-                               else None)
+            changed[commit] = own_change(commit)
         found = changed[commit]
         return found is None or any(drift.is_shared(path, globs) for path in found)
 
@@ -1086,6 +1109,94 @@ def _clear_set(shots_dir: Path, *, at_base: bool) -> None:
     shots_dir.mkdir(parents=True, exist_ok=True)
 
 
+#: A test's or its class's name in a pytest node id: what follows `::`, its parameters cut.
+_NODE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _holds(text: str, names: Sequence[str]) -> bool:
+    """Whether the test file's `text` holds a `def` or `class` of each of `names`."""
+    for name in names:
+        bare = _NODE_NAME.match(name)
+        if bare is None or re.search(rf"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+"
+                                     rf"{re.escape(bare.group(0))}\b", text,
+                                     re.MULTILINE) is None:
+            return False
+    return True
+
+
+def _inside(place: Path, target: Path) -> bool:
+    """Whether a file written at `target` stays in the folder `place`: `target` is no
+    link, and its parent folder, links followed, lies under `place`'s own."""
+    if target.is_symlink():
+        return False
+    try:
+        return target.parent.resolve().is_relative_to(place.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: Path,
+                   pages: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Write into the detached worktree `place`, checked out at `base` from the repo at
+    `root`, each test file of `tip` that the tip's set's index `tip_index` names for one
+    of `pages` and that the base lacks, or holds without the test (the module's
+    docstring says how one is found). A file so replaced is the tip's whole, so the
+    base's other tests in it are then the tip's versions too. A file whose place in
+    the worktree is a link, or whose folder there leads out of `place` by a link, is
+    not written. The repo paths written and those refused, each in order; nothing
+    where the index can't be read or is not a tip's."""
+    laid: list[str] = []
+    refused: list[str] = []
+    try:
+        index = json.loads(tip_index.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return laid, refused
+    if not isinstance(index, dict) or index.get("version") != INDEX_VERSION \
+            or index.get("at") != AT_TIP:
+        return laid, refused
+    packages = [str(run["package"]) for run in index.get("runs") or ()
+                if isinstance(run, Mapping) and isinstance(run.get("package"), str)
+                and run["package"] and "/" not in run["package"]]
+    tests = {record["page"]: record["test"] for record in index.get("pages") or ()
+             if isinstance(record, Mapping) and isinstance(record.get("page"), str)
+             and isinstance(record.get("test"), str)}
+    git = Git(root)
+    listed: list[str] | None = None
+    for page in pages:
+        file_part, *test_names = str(tests.get(page) or "").split("::")
+        parts = file_part.split("/")
+        if not test_names or not file_part.endswith(".py") or any(
+                part in ("", ".", "..") for part in parts):
+            continue
+        if listed is None:
+            try:
+                listed = git._run("ls-tree", "-r", "--name-only", "-z", tip)[1].split("\0")
+            except GitError:
+                return laid, refused
+        found = [path for path in listed for package in dict.fromkeys(packages)
+                 if path == f"{package}/{file_part}"
+                 or path.endswith(f"/{package}/{file_part}")]
+        if len(found) != 1 or found[0] in laid or found[0] in refused:
+            continue
+        path = found[0]
+        answer = git.answer("cat-file", "blob", f"{base}:{path}")
+        if answer.code == 0 and _holds(answer.out.decode("utf-8", "replace"), test_names):
+            continue
+        try:
+            data = git._bytes("cat-file", "blob", f"{tip}:{path}")
+        except GitError:
+            continue
+        target = place.joinpath(*PurePosixPath(path).parts)
+        if not _inside(place, target):
+            refused.append(path)
+            continue
+        from moxi import files
+
+        files.atomic_write(target, data, mode=0o644)
+        laid.append(path)
+    return laid, refused
+
+
 def _drop_worktree(root: Path, place: Path) -> None:
     """Remove the detached worktree at `place` of the repo at `root`, whatever is in
     it."""
@@ -1108,7 +1219,8 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
     shoot the pages of its open `before` findings at its merge base instead.
     `max_pages` is the sample's cap for this run, in place of the recorded one.
     `wait` says whether to wait for a place of the machine's check lock while none can be
-    taken, and `say` gets the waiting lines.
+    taken, and `say` gets the waiting lines and, at the base, the line naming the tip's
+    test files laid over it.
 
     Raises `BadArgument` for no stage or a cap below 0; what `folders.home` raises for
     a round that can't be found; and `Refused` with every condition that does not hold
@@ -1184,6 +1296,16 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                     except GitError as exc:
                         raise RoundsError(f"the base {head[:12]} could not be checked out "
                                           f"in {cwd}: {exc.reason}", again) from None
+                    laid, refused = _lay_tip_tests(
+                        found.root, cwd, tip=found.tip, base=head,
+                        tip_index=tip_dir / INDEX_FILE, pages=found.pages)
+                    if laid and say is not None:
+                        say(f"the base {head[:12]} takes the tip's {', '.join(laid)}, which "
+                            "it lacks, to shoot its pages")
+                    if refused and say is not None:
+                        say(f"the base {head[:12]} does not take the tip's "
+                            f"{', '.join(refused)}: its place there is a link or leads out "
+                            "of the base's tree, so its pages are shot without it")
                 output = _output_file(found.scratch)
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=cwd, output=output, timeout_s=timeout_s,

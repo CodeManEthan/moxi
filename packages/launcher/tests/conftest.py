@@ -8,13 +8,30 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
-from moxi import config
+from moxi import config, modules
 
 import launcher_starts as starts
 from moxi_launcher import api, names, presets, settings, start_count, startup, store
 from moxi_launcher.compose import common
+
+
+@pytest.fixture(autouse=True)
+def tracker_announcement(monkeypatch):
+    """Keep the optional Tracker announcement independent of the test installation."""
+    real = modules.announced
+    stamp = {}
+
+    def announced(name):
+        if name == "tracker":
+            return SimpleNamespace(ok=bool(stamp), session_env=stamp)
+        return real(name)
+
+    monkeypatch.setattr(modules, "announced", announced)
+    return stamp
+
 
 #: Why a test marked `slot_target` is skipped on native Windows.
 SLOT_TARGET_SKIP = ("the slot target tests drive slots as it runs on tmux; on native "
@@ -120,9 +137,12 @@ def no_reaper(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_codex_host_refusal(monkeypatch):
-    """turns gives no reason its Codex host can't start, whatever system the test runs on:
-    a test of the refusal puts its own reason in."""
+    """turns answers its Codex host's refusal and gives no reason, whatever system the
+    test runs on, so a headless launch is not held to Unix sockets in Python: a test of
+    the refusal puts its own reason in, and a test of an older turns its own answer to
+    `presets.headless_without_sockets`."""
     monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: False)
 
 
 @pytest.fixture(autouse=True)
