@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Home's Seat presets and Child presets palettes fill the screen on narrow pages.
 - On Windows, Home shortens paths under your home folder to `~/…` and trims long
   folder paths to fit the launch box.
 - With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to

@@ -568,6 +568,26 @@ def test_at_each_width_the_palettes_open_inside_the_page(shell, fake, ui_context
     ui_width_check(page, width=size["width"], height=size["height"])
 
 
+@pytest.mark.parametrize(("button", "dialog", "name"), [
+    ("Seat preset none", "Seat presets", "pilot"),
+    ("Child presets", "Child presets", "helper"),
+], ids=["seat", "child"])
+def test_short_preset_palettes_fill_the_phone(ui_shell, ui_contexts, button, dialog, name):
+    write_presets(ui_shell, '[seat.pilot]\nharness = "claude"\n\n[child.helper]\nstart = "fork"\n')
+    page = ui_contexts(ui_shell, viewport=PHONE).pages[0]
+    piece = kit.open_home(page)
+    # Keep the text and the list's fixed grid columns from filling the viewport by themselves.
+    piece.evaluate("""piece => {
+        const style = new CSSStyleSheet();
+        style.replaceSync('.pal * { font-size: 6px !important; } .pal .list { contain: inline-size; }');
+        piece.shadowRoot.adoptedStyleSheets.push(style);
+    }""")
+    piece.get_by_role("button", name=button, exact=True).click()
+    menu = piece.get_by_role("dialog", name=dialog, exact=True)
+    expect(menu.get_by_text(name, exact=True)).to_be_visible()
+    assert menu.bounding_box() == {"x": 0, "y": 0, **PHONE}
+
+
 # --- the small install -----------------------------------------------------------------------
 
 def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the_launch_on_home(

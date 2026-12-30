@@ -544,8 +544,8 @@ var Ap=Object.defineProperty;var Pp=Object.getOwnPropertyDescriptor;var J=(e,n,t
     .where { flex-wrap: wrap; row-gap: 4px; }
     .where .grow { display: none; }
     .where .trig.seat { flex: 1 0 100%; }
-    .menu.pal { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column; width: auto; max-width: none;
-                border: 0; border-radius: 0; }
+    .menu.pal, .menu.pal.seat, .menu.pal.childpal { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column;
+                width: auto; max-width: none; border: 0; border-radius: 0; }
     .pal .phd { flex-wrap: wrap; row-gap: 2px; padding: 18px 16px 0; }
     .pal .phd b { font-size: 16px; }
     .pal .phd .psub { order: 3; flex: 1 0 100%; }
