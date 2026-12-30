@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi_dev.testing import PROC_WAIT_S
 from test_page_acts import ROUND, PROJECT, kit  # noqa: F401 -- fixture
 
 from moxi import cli, times as moxi_times
@@ -873,6 +874,12 @@ def held_by_the_app(item, message_id, by="asker-1"):
     asks.put(ROUND, item, record=f"comms:{message_id}", by=by, to=["claude-app"])
 
 
+def the_chat():
+    """comms as set-aside reads it: the names a chat app acts as, and no teller."""
+    return SimpleNamespace(chat_activity=lambda ids=(): SimpleNamespace(
+        identities=("claude-app",)))
+
+
 def test_set_aside_is_refused_while_its_setting_is_off(kit, monkeypatch):  # noqa: F811
     from moxi_rounds import app_holds
 
@@ -882,7 +889,8 @@ def test_set_aside_is_refused_while_its_setting_is_off(kit, monkeypatch):  # noq
 
     [receipt] = result.structured["receipts"]
     assert receipt["state"] == "refused"
-    assert "answer doesn't take set-aside" in result.text
+    assert f"{ROUND} Q1: refused: {connector.SET_ASIDE_OFF}" in result.text
+    assert "turned off here" in receipt["reason"] and "stays open" in receipt["reason"]
     assert app_holds.read_journal() == []
 
 
@@ -891,7 +899,7 @@ def test_set_aside_ends_the_apps_hold_and_leaves_the_question_open(
     from moxi_rounds import app_holds
 
     write_config("[asking]\nset_aside = true\n")
-    monkeypatch.setattr(app_holds, "comms_api", lambda: None)
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
     held_by_the_app("Q1", 7002, by="first-agent")
     held_by_the_app("Q2", 7003, by="first-agent")
     before = len(events())
@@ -923,3 +931,69 @@ def test_set_aside_needs_the_users_words(kit, write_config):  # noqa: F811
 
     [receipt] = result.structured["receipts"]
     assert receipt["state"] == "refused" and "exact words" in receipt["reason"]
+
+
+def test_set_aside_answers_before_its_messages_are_sent(
+        kit, write_config, monkeypatch):  # noqa: F811
+    import threading
+
+    from moxi_rounds import app_holds
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    held_by_the_app("Q1", 7010, by="first-agent")
+    sending, go = threading.Event(), threading.Event()
+
+    def slow(**_kwargs):
+        sending.set()
+        assert go.wait(PROC_WAIT_S)
+        return []
+
+    monkeypatch.setattr(app_holds, "send_owed", slow)
+    result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside",
+                               "said": "skip it"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "recorded"
+    assert sending.wait(PROC_WAIT_S) and not go.is_set()
+    go.set()
+    for one in threading.enumerate():
+        if one.name == connector.SET_ASIDE_SENDER:
+            one.join(PROC_WAIT_S)
+
+
+def test_a_set_aside_that_cant_lock_the_record_says_it_was_not_taken(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    monkeypatch.setattr(app_holds.set_aside, "__kwdefaults__",
+                        {**app_holds.set_aside.__kwdefaults__, "timeout_s": 0.05})
+    held_by_the_app("Q1", 7011)
+
+    with app_holds._APPENDING:
+        result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside",
+                                   "said": "skip it"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused" and "not set aside" in receipt["reason"]
+    assert app_holds.read_journal() == []
+    assert len(app_holds.held(["claude-app"])) == 1
+
+
+def test_two_names_of_one_moved_question_are_one_entry(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds, moving
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    held_by_the_app("Q3", 7012)
+    moved = moving.move(PROJECT, f"{ROUND}:Q3", record="comms:21", by="atlas-lead")
+
+    result = answer(Comms(), [
+        {"item": f"{ROUND} Q3", "kind": "set-aside", "said": "skip it"},
+        {"item": f"{PROJECT} {moved.id}", "kind": "set-aside", "said": "that one"}])
+
+    assert result.refusal == "one-entry-per-item"
+    assert app_holds.read_journal() == []
