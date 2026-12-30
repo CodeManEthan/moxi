@@ -58,6 +58,7 @@ DEFAULTS = {
     "defaults.render.dark_widths": [1280],
     "defaults.render.pages": [],
     "defaults.render.max_pages": 6,
+    "defaults.render.start_at_hand_in": True,
     "defaults.render.timeout_s": 900,
     "defaults.trace": False,
     "defaults.exists_check": True,
@@ -137,6 +138,7 @@ TYPES = {
     "defaults.render.enabled": "bool", "defaults.render.paths": "list",
     "defaults.render.widths": "list", "defaults.render.dark_widths": "list",
     "defaults.render.pages": "list", "defaults.render.max_pages": "int",
+    "defaults.render.start_at_hand_in": "bool",
     "defaults.render.timeout_s": "int",
     "defaults.trace": "bool", "defaults.exists_check": "bool",
     "defaults.check_on": "enum", "defaults.director": "string",
@@ -510,7 +512,8 @@ SHIPPED_RENDER = {
     "enabled": True,
     "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
     "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
-    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None,
+    "max_pages": 6, "start_at_hand_in": True, "timeout_s": 900, "brief": [],
+    "command": None,
     "memory_mib": None, "workers": None}
 
 

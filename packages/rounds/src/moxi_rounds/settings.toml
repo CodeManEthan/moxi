@@ -187,6 +187,14 @@ label = "Most sampled pages in one run"
 line = "At least 0. Recorded at commission."
 unit = "pages"
 
+[defaults.render.start_at_hand_in]
+type = "bool"
+default = true
+doc = "Whether a hand-in reading state: done, recorded at a build's tip on the machine that holds its worktree, marks the render step for the launcher's queue when pictures are owed and no set serves the tip, so the queue runs moxi rounds render for it. It acts only where the project sets render.command, and works with drive off. Read live, not from the build's commission."
+read = "use"
+label = "Start the pictures at a hand-in"
+line = "Acts only where render.command is set; works with drive off."
+
 [defaults.render.timeout_s]
 type = "int"
 default = 900

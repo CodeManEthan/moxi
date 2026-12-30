@@ -122,7 +122,10 @@ it was shot at as the report's head where the tip moved on since, after the line
 names its failed base half and the command that tries it again where it has one; a fix
 first when the last render verdict read the tip or the set that serves it; or the verb,
 which for an open finding an older report marked `before` shoots both halves at the same
-tip for the judge to settle it.
+tip for the judge to settle it. Before the verb come the driver's row 7 lines
+(`driving.pictures_said`): the machine to run it on where the build's worktree was made
+on another, and a picture job that ended `failed` or `removed`, or a mark that was
+refused, at the tip, each with the same command.
 
 A tier's model is what the `models` setting names for the tier, as `model_of` gives
 it from `model_tiers.models_of`, the same reader that places a report's model in a
@@ -637,6 +640,11 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
                          "older report, from the base picture of each one's own key"]
     else:
         group["then"] = [run]
+    if move.what == render_step.RUN:
+        from . import driving  # driving reads next, so it is loaded here
+
+        group["then"] = [*driving.pictures_said(found.state, build, tip, name),
+                         *group["then"]]
 
 
 def _fix(found: showing.Shown, step: steps.Step) -> dict:
@@ -936,6 +944,7 @@ def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
     _recheck_groups(found, every, found_groups, models, seen)
+    found_groups += _pictures_groups(found, found_groups, models, seen, settings)
     for one in found_groups:
         hold = (None if one["stage"] is None
                 else parked.of(found.state, found.register, one["stage"]))
@@ -957,6 +966,35 @@ def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
                                       by=_switch_by(found, owed, settings))
                          for one, owed in switch_steps(found.state)]
     return found_groups
+
+
+def _pictures_groups(found: showing.Shown, made: Sequence[dict], models, seen,
+                     settings) -> list[dict]:
+    """The render step's group of each open build whose pictures the driver's row 7
+    starts and that `made` does not list, where they can't be started by themselves
+    (`driving.pictures_said`: the worktree is on another machine, or the job at the tip
+    was refused or failed), so the command and the machine are named."""
+    from . import driving  # driving reads next, so it is loaded here
+
+    listed = {one["stage"] for one in made if one["step"] == render_step.RENDER}
+    added = []
+    for build in builds.builds(found.state):
+        if (build.ended is not None or build.stage in listed
+                or not driving.starts_pictures(settings, build.repo)):
+            continue
+        step = steps.one(found.state, render_step.RENDER, build.stage, name=found.name,
+                         on_closed=found.on_closed, register=found.register, seen=seen)
+        here = places.made_here(checking.commission_of(found.state, build),
+                                unrecorded_is_here=True)
+        if step is None or step.state == steps.DONE or (here and step.state != steps.READY):
+            continue
+        read = (seen or {}).get(build.stage)
+        tip = None if read is None else (read.tip or read.head)
+        if driving.pictures_due(found.state, build, seen or {}) is not None:
+            continue
+        if driving.pictures_said(found.state, build, tip, found.name):
+            added.append(group(found, step, models, seen))
+    return added
 
 
 def _recheck_groups(found: showing.Shown, every: Sequence[steps.Step], made: list[dict],

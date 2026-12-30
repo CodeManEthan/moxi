@@ -67,7 +67,10 @@ def queue_work(*, settings=None) -> list[dict]:
 
     Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`.
     A `finish` queued with no brief adds `command`, the project's `land_command` filled
-    for the build, and `tip`, its branch's tip; its `brief` is None.
+    for the build, and `tip`, its branch's tip; its `brief` is None. So does a `render`
+    queued with no brief, its `command` `moxi rounds render ROUND B<n>`, given only
+    while the verb is to run with no set serving the tip and, for the driver's own
+    mark, while the driver queued it at that tip (`_render_row`).
     Unreadable rounds and projects with no rounds folder are skipped. Writes nothing.
     """
     settings = own.load() if settings is None else settings
@@ -101,6 +104,9 @@ def queue_work(*, settings=None) -> list[dict]:
             }
             for item in queued:
                 group = ready.get((item.step, item.stage))
+                if (group is None and item.step == steps.RENDER and item.brief is None
+                        and item.stage is not None):
+                    group = _render_ready(summary.name, item.stage, settings, jobs_read)
                 if group is None:
                     continue
                 row = {
@@ -115,8 +121,49 @@ def queue_work(*, settings=None) -> list[dict]:
                 if item.step == steps.FINISH and item.brief is None:
                     row.update(_land_row(round_state, summary.name, item.stage, settings,
                                          home.project))
+                if item.step == steps.RENDER and item.brief is None:
+                    command = _render_row(round_state, summary.name, item, settings)
+                    if command is None:
+                        continue
+                    row.update(command)
                 rows.append(row)
     return rows
+
+
+def _render_ready(name: str, stage: str, settings, jobs_read) -> dict | None:
+    """The render step's group of `stage` where it is ready with no waits though `next`
+    does not list it yet, as the driver's row 7 reads it (`driving.render_groups`): the
+    pictures run beside the steps before it."""
+    from . import driving  # driving reads next, so it is loaded here
+
+    found = showing.show(name, settings=settings, refresh=False)
+    if found.unreadable is not None or found.state is None:
+        return None
+    seen = checking.seen_of(found.state, found.name, settings=settings, run_trial=False)
+    for group in driving.render_groups(found, seen, jobs_read, settings=settings):
+        if group["stage"] == stage and not group.get("waits"):
+            return group
+    return None
+
+
+def _render_row(round_state: states.State, name: str, item, settings) -> dict | None:
+    """A render queued with no brief: `moxi rounds render ROUND B<n>` and the build's
+    `tip`, while the verb is to run there with no set serving the tip, and, where the
+    driver marked it, while its newest act at that tip queued it; else None, and the
+    row is not given, so the queue starts no run the driver did not start."""
+    from . import driving  # driving reads next, so it is loaded here
+
+    build = builds.current(round_state, item.stage)
+    if build is None:
+        return None
+    seen = checking.seen_of(round_state, name, settings=settings, run_trial=False)
+    tip = getattr(seen.get(item.stage), "tip", None)
+    if not tip or driving.pictures_due(round_state, build, seen) is not None:
+        return None
+    if item.actor == driving.ACTOR and driving.queued_line(
+            round_state, item.stage, item.step, tip) != {"driver": True}:
+        return None
+    return {"command": driving.render_command(name, item.stage), "tip": tip}
 
 
 def _land_row(round_state: states.State, name: str, stage: str, settings,

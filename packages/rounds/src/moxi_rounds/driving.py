@@ -11,11 +11,24 @@ matches and whose conditions all hold acts; none matching does nothing.
 | 4 | `fix` ready | below `drive_fix_passes` fix passes, on a stage that declared no slices: `brief --role fix --report R --goes fix`, then `mark --step fix --queued` | `drive` |
 | 5 | `verify-build` ready with a build verdict | `brief --role check --report R` (the newest verdict's report), then `mark --step verify-build --queued` | `drive` |
 | 6 | `finish` ready | the repo's merge queue not paused: `mark --step finish --queued`, with no brief: the queue runs `land_command` | `land_command` |
+| 7 | `render` ready, the verb to run | with the newest hand-in at the tip reading `state: done`, no set serving the tip and the build's worktree on this machine: `mark --step render --queued`, with no brief: the queue runs `moxi rounds render ROUND B<n>` | the build repo's `render.start_at_hand_in`, where it sets `render.command` |
 
 Where `drive_rounds` names rounds, rows 3 to 5 run only for those, by slug or by whole
 name, and every other round of the project is driven as with `drive` off.
 
-Rows 3 to 6 also need the stage in the plan and not parked, the queue read (a launcher
+**Row 7, the pictures.** Its switch is the render table's `start_at_hand_in` of the
+build's repo, on unless set false, and it acts only where that repo sets
+`render.command`: a project with none sees no change. It runs with `drive` off, as rows
+1 and 6 do. It acts only when `next`'s render step says the verb is to run
+(`render_step.move`) and no set serves the tip (`render_step.serving`, the one question
+`next` and the verb ask). A worktree made on another machine marks nothing: the row
+declines with code `NOT_HERE` and `next` names the command and the machine. With no
+launcher installed nothing is marked and no one is told: the hand-in prints the command
+(`pictures_line`). A job of the row that was refused or that ended `failed` or `removed`
+spends its key, so it is not started again at that tip by itself, and `next` says why
+with the same command (`pictures_said`).
+
+Rows 3 to 7 also need the stage in the plan and not parked, the queue read (a launcher
 that is not installed, too old, busy or in error leaves them all declined), and the
 step free: no open queue job carries it, its newest worker record is nobody's or the
 driver's, and no claim of the build since its commission holds it. The driver writes no build
@@ -97,9 +110,9 @@ from pathlib import Path
 from moxi import files, times
 
 from . import (briefing, builds, checking, commissioning, findings, fix_step, flows,
-               folders, hand_in, later_look, leads, log, next_step, parked, paths,
-               queue_file, queue_read, report_block, showing, stages, starting,
-               step_workers, steps, telling, write)
+               folders, hand_in, later_look, leads, log, next_step, parked, paths, places,
+               queue_file, queue_read, render_step, report_block, showing, stages,
+               starting, step_workers, steps, telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -116,6 +129,8 @@ KEPT_TO = "drive_rounds"
 LOAD_LINE = "drive_load_line"
 #: Row 6's command, argv words; empty, the driver never lands.
 LAND_COMMAND = "land_command"
+#: Row 7's switch, a key of a repo's render table (`render.start_at_hand_in`).
+START_AT_HAND_IN = "start_at_hand_in"
 #: The words `land_command` may hold, each filled for the build.
 LAND_FIELDS = ("round", "slug", "stage", "worktree")
 
@@ -141,6 +156,8 @@ SPENDS = frozenset({"done", "failed", "removed"})
 SLICES = "slices"
 PASSES = "fix-passes"
 NO_LAUNCHER = "no-launcher"
+#: Row 7's code where the build's worktree was made on another machine.
+NOT_HERE = "not-here"
 
 #: `drive_due`'s answer for a job.
 DRIVEN = "driven"
@@ -231,10 +248,23 @@ def land_command(settings, project: str) -> list[str]:
     return [str(one) for one in found] if isinstance(found, list) else []
 
 
+def starts_pictures(settings, repo: str) -> bool:
+    """Whether row 7 acts for a build of `repo`: its render table's `start_at_hand_in`
+    is on and it sets `render.command`."""
+    return (own.render_settings(settings, repo).get(START_AT_HAND_IN) is True
+            and own.has_render_command(settings, repo))
+
+
+def pictures_on(settings) -> bool:
+    """Whether row 7 acts for a build of any project table: a build's repo need not be
+    its round's project, so every round is read where one does."""
+    return any(starts_pictures(settings, key) for key in settings["projects"])
+
+
 def any_on(settings, project: str) -> bool:
     """Whether any of the driver's switches is on for `project`."""
     return (is_on(settings, project) or starting.is_on(settings, project)
-            or bool(land_command(settings, project)))
+            or bool(land_command(settings, project)) or pictures_on(settings))
 
 
 def filled_command(words: Sequence[str], *, name: str, stage: str,
@@ -337,7 +367,8 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
         made += _row_one(name, settings=settings, dry_run=dry_run, api=api, say=say)
     drive_on = is_on(settings, project) and not is_kept_from(settings, name)
     lands = land_command(settings, project)
-    if not drive_on and not lands:
+    pictures = pictures_on(settings)
+    if not drive_on and not lands and not pictures:
         return made
     found = showing.show(name, settings=settings, refresh=False)
     if found.unreadable is not None:
@@ -358,9 +389,17 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
               if one.get("stage") is not None and not str(one["step"]).startswith("switch ")
               and one.get("built")]
     unread = said.get("queue_unread")
+    if pictures:
+        listed = {one["stage"] for one in groups if one["step"] == render_step.RENDER}
+        groups += [one for one in render_groups(ctx.found, ctx.seen, jobs_read,
+                                                settings=settings)
+                   if one["stage"] not in listed]
     for group in groups:
         row = _row_of(group, ctx, drive_on=drive_on, lands=bool(lands))
         if row is None:
+            continue
+        if unread is not None and row == 7:
+            made.append(_pictures_unread(ctx, group, unread, jobs_read))
             continue
         if unread is not None:
             made.append(_unread(ctx, group, row, unread, jobs_read))
@@ -422,6 +461,10 @@ def _row_of(group: Mapping, ctx: _Round, *, drive_on: bool, lands: bool) -> int 
         return 4
     if step == steps.FINISH and lands:
         return 6
+    if step == render_step.RENDER:
+        build = builds.current(ctx.found.state, group["stage"])
+        if build is not None and starts_pictures(ctx.settings, build.repo):
+            return 7
     return None
 
 
@@ -469,6 +512,8 @@ def _one(ctx: _Round, group: Mapping, row: int) -> Decision:
     if spent is not None:
         return declined(f"spent at {key[2][:7]}: {spent}", key)
     verdict = _newest(state, build)
+    if row == 7:
+        return _pictures(ctx, group, build, key)
     if row == 3:
         record = (group.get("hand_in") or {}).get("record") or {}
         if not (group.get("hand_in") or {}).get("at_tip") or record.get("state") != "done":
@@ -498,6 +543,179 @@ def _one(ctx: _Round, group: Mapping, row: int) -> Decision:
     if _paused(ctx, build):
         return declined(f"{build.repo}'s merge queue is paused", key)
     return _queue(ctx, group, row, key, role=None)
+
+
+def render_groups(found: showing.Shown, seen: Mapping, jobs_read, *,
+                  settings) -> list[dict]:
+    """The render step's group of each open build whose repo starts its pictures at a
+    hand-in (`starts_pictures`), read alone, since `next` lists it only once the steps
+    before it in the flow are done and the pictures run beside them: its head as `next`
+    gives it, `on_hold` where its stage is parked, and the open queue jobs of its stage
+    that carry it."""
+    made = []
+    for build in builds.builds(found.state):
+        if build.ended is not None or not starts_pictures(settings, build.repo):
+            continue
+        step = steps.one(found.state, render_step.RENDER, build.stage, name=found.name,
+                         on_closed=found.on_closed, register=found.register, seen=seen)
+        if step is None or step.state != steps.READY:
+            continue
+        group = next_step.group(found, step, settings["models"], seen, fill=False)
+        hold = parked.of(found.state, found.register, build.stage)
+        if hold is not None:
+            group["on_hold"] = hold.data()
+        worktree = checking.commission_of(found.state, build).get("worktree")
+        place = ((places.expand_home(worktree),)
+                 if isinstance(worktree, str) and worktree else ())
+        group["jobs"] = [] if jobs_read is None or not jobs_read.ok else [
+            queue_read.entry(job) for job in jobs_read.jobs
+            if queue_read.field(job, "step") == render_step.RENDER
+            and queue_read.is_open(job)
+            and queue_read.tied(job, name=found.name, stage=build.stage, places=place)]
+        made.append(group)
+    return made
+
+
+def render_command(name: str, stage: str) -> list[str]:
+    """The command row 7's queue job runs, in the build's worktree."""
+    return ["moxi", "rounds", "render", name, stage]
+
+
+def _done_at_tip(state, stage: str, tip: str) -> bool:
+    """Whether the newest hand-in of `stage`'s build was counted at `tip` and reads
+    `state: done`."""
+    record = hand_in.newest(state, stage) or {}
+    return record.get("tip") == tip and record.get("state") == "done"
+
+
+def pictures_due(state, build, seen: Mapping) -> str | None:
+    """Why row 7 does not start the pictures of `build` at its tip as `seen` reads it,
+    None where it does: the verb is to run (`render_step.move`) and no set serves the
+    tip (`render_step.serving`)."""
+    now = seen.get(build.stage)
+    owed = None if now is None else getattr(now, "render", None)
+    tip = None if now is None else (getattr(now, "tip", None) or getattr(now, "head", None))
+    if owed is None or not owed.owed:
+        return "no pictures are owed at the tip"
+    serves = render_step.serving(owed)
+    if serves is not None:
+        return (f"the set at {str(serves.get('tip'))[:12]} serves the tip, so nothing is "
+                "shot")
+    move = render_step.move(state, build, owed, tip)
+    if move.what != render_step.RUN:
+        return f"the render step waits for its {move.what}, not for a run"
+    return None
+
+
+def _pictures(ctx: _Round, group: Mapping, build, key: tuple) -> Decision:
+    """Row 7: a hand-in reading `state: done` at the tip, a run due with no set serving
+    the tip, the worktree made here; then the step marked for the queue, with no brief."""
+    stage, step = group["stage"], group["step"]
+    state = ctx.found.state
+    if not _done_at_tip(state, stage, key[2]):
+        return Decision(stage, step, 7, DECLINED,
+                        "no hand-in reading state: done is at the build's tip", key=key)
+    why = pictures_due(state, build, ctx.seen)
+    if why is not None:
+        return Decision(stage, step, 7, DECLINED, why, key=key)
+    if _refused_at(state, build, key):
+        return Decision(stage, step, 7, DECLINED,
+                        f"refused at {key[2][:7]}: the driver does not try again at one "
+                        "tip", key=key)
+    commissioned = checking.commission_of(state, build)
+    if not places.made_here(commissioned, unrecorded_is_here=True):
+        return Decision(stage, step, 7, DECLINED,
+                        f"the worktree of {stage} was made on {commissioned.get('host')}: "
+                        f"run there: {' '.join(render_command(ctx.name, stage))}",
+                        key=key, code=NOT_HERE)
+    return _queue(ctx, group, 7, key, role=None)
+
+
+def _refused_at(state, build, key: tuple) -> bool:
+    """Whether the driver's mark of `key` was refused since its step was last freed."""
+    since = _freed_at(state, build, key[1])
+    return any(event.get("type") == DID and event.get("result") == REFUSED
+               and tuple(event.get("key") or ()) == key and event.get("n", 0) > since
+               for event in state.history)
+
+
+def _pictures_unread(ctx: _Round, group: Mapping, unread: str, jobs_read) -> Decision:
+    """Row 7 with the queue not read: declined, and no one told; with no launcher
+    installed the hand-in prints the command (`pictures_line`)."""
+    stage, step = group["stage"], group["step"]
+    if jobs_read is not None and jobs_read.how == queue_read.NOT_INSTALLED:
+        return Decision(stage, step, 7, DECLINED,
+                        f"no launcher is installed to run a queue: run "
+                        f"{' '.join(render_command(ctx.name, stage))}", code=NO_LAUNCHER)
+    return Decision(stage, step, 7, DECLINED, f"the queue was not read ({unread})")
+
+
+def pictures_line(name: str, stage: str, *, settings=None) -> str | None:
+    """The line the hand-in prints where row 7 would start the pictures of `stage` and
+    no launcher is installed to run them, else None. Writes nothing."""
+    settings = own.load() if settings is None else settings
+    try:
+        return _pictures_line(name, stage, settings=settings)
+    except UnfencedTest:
+        raise
+    except (RoundsError, OSError) as exc:
+        _say(f"{name} {stage}: whether the pictures start can't be read ({_words(exc)})")
+        return None
+
+
+def _pictures_line(name: str, stage: str, *, settings) -> str | None:
+    found = showing.show(name, settings=settings, refresh=False)
+    state = found.state
+    if found.unreadable is not None or state is None or state.status != states.OPEN:
+        return None
+    build = builds.current(state, stage)
+    if build is None or build.ended is not None or not starts_pictures(settings,
+                                                                        build.repo):
+        return None
+    if queue_read.read(log.stamp()).how != queue_read.NOT_INSTALLED:
+        return None
+    seen = checking.seen_of(state, found.name, settings=settings, run_trial=False)
+    tip = getattr(seen.get(stage), "tip", None)
+    if not tip or not _done_at_tip(state, stage, tip) or pictures_due(state, build, seen):
+        return None
+    return (f"pictures: no launcher is installed to run the queue, so nothing is marked; "
+            f"run: {' '.join(render_command(found.name, stage))}")
+
+
+def pictures_said(state, build, tip: str | None, name: str) -> list[str]:
+    """What `next` says of row 7 at `tip` for `build`'s owed run: a job of the row that
+    ended `failed` or `removed`, or a refused mark, with the same command, since the row
+    does not start it again at that tip; and the machine to run it on where the worktree
+    was made on another."""
+    said: list[str] = []
+    command = " ".join(render_command(name, build.stage))
+    commissioned = checking.commission_of(state, build)
+    if not places.made_here(commissioned, unrecorded_is_here=True):
+        said.append(f"the worktree of {build.stage} was made on "
+                    f"{commissioned.get('host')}, so the pictures are not started here: "
+                    f"run on {commissioned.get('host')}: {command}")
+    if not tip:
+        return said
+    since = _freed_at(state, build, render_step.RENDER)
+    for event in reversed(state.history):
+        if event.get("n", 0) <= since:
+            break
+        written = tuple(event.get("key") or ())
+        if written[:3] != (build.stage, render_step.RENDER, tip):
+            continue
+        if event.get("type") == ENDED and event.get("state") in ("failed", "removed"):
+            said.append(f"the picture job {event.get('job')} at {tip[:7]} ended "
+                        f"{event.get('state')}, and is not started again at this tip by "
+                        f"itself: {command}")
+            break
+        if event.get("type") == DID and event.get("result") == REFUSED:
+            said.append(f"the driver could not queue the pictures at {tip[:7]} "
+                        f"({event.get('code') or 'refused'}), and does not try again at "
+                        f"this tip: {command}")
+            break
+        if event.get("type") in (ENDED, DID):
+            break
+    return said
 
 
 def _report_of(ctx: _Round, verdict) -> str | None:
@@ -627,7 +845,7 @@ def _queue(ctx: _Round, group: Mapping, row: int, key: tuple, *, role: str | Non
     """Write the row's brief (none for row 6) and mark its step for the queue."""
     stage, step = group["stage"], group["step"]
     if ctx.dry_run:
-        what = "mark finish for the queue" if role is None else f"write a {role} brief and queue it"
+        what = f"mark {step} for the queue" if role is None else f"write a {role} brief and queue it"
         return Decision(stage, step, row, WOULD_QUEUE, what, key=key)
     brief = None
     try:
@@ -703,8 +921,9 @@ def _tell(ctx: _Round, key: tuple[str, ...], text: str) -> None:
 # -- the wakes ----------------------------------------------------------------------------
 
 def _rows_on(settings, project: str) -> bool:
-    """Whether a switch of rows 3 to 6 is on for `project`."""
-    return is_on(settings, project) or bool(land_command(settings, project))
+    """Whether a switch of rows 3 to 7 is on for `project`."""
+    return (is_on(settings, project) or bool(land_command(settings, project))
+            or pictures_on(settings))
 
 
 def _quiet(name: str, *, settings, comms, start: bool = False) -> Driven | None:
@@ -1388,6 +1607,7 @@ __all__ = [
     "LOCK",
     "MARKED",
     "NO_LAUNCHER",
+    "NOT_HERE",
     "PASSES",
     "PER_TICK",
     "PUT_BACK",
@@ -1397,6 +1617,7 @@ __all__ = [
     "SETTING",
     "SLICES",
     "SPENDS",
+    "START_AT_HAND_IN",
     "STARTED",
     "SWEEP_STEP",
     "TELL_AT",
@@ -1424,7 +1645,13 @@ __all__ = [
     "lines",
     "notices_pass",
     "open_rounds",
+    "pictures_due",
+    "pictures_line",
+    "pictures_on",
+    "pictures_said",
     "queued_line",
     "record_ended",
+    "render_command",
     "spent_by",
+    "starts_pictures",
 ]

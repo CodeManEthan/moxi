@@ -308,7 +308,7 @@ LANES_KEY = "lanes"
 RENDER_KEY = "render"
 #: The keys of `defaults.render`, each of which a project's render table may set too.
 RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
-               "timeout_s")
+               "start_at_hand_in", "timeout_s")
 #: The keys only a project's render table holds, each with what it reads when left out.
 RENDER_PROJECT_KEYS = {"brief": (), "command": None, "memory_mib": None, "workers": None}
 #: How a render page is named, in words, for a refusal to say.
@@ -3044,6 +3044,7 @@ _RENDER_CHECKS = {
                                                             empty_ok=True),
     "pages": _check_pages,
     "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
+    "start_at_hand_in": _check_bool,
     "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
     "brief": _check_strings,
     "command": _check_render_command,

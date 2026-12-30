@@ -1317,6 +1317,32 @@ with `drive` off. The fix and check briefs it writes carry
 set. With `defaults.land_command` set (empty as shipped), a ready
 `finish` is marked for the queue with no brief, the command filled for the build, while
 the repo's merge queue is not paused. The driver also runs the self-start where it is on.
+
+**The pictures start at the hand-in** (row 7). With `render.start_at_hand_in` on (on as
+shipped, read live from the build's repo's render table, not from its commission) in a
+repo that sets `render.command`, a hand-in reading `state: done` at the build's tip marks
+the `render` step for the queue with no brief when the build owes pictures there, no set
+serves the tip and the render step's next move is the verb, as `next` reads it. The queue
+then runs `moxi rounds render ROUND B<n>` in the build's worktree, beside the build's
+other checks: the render step is read alone, not only once the steps before it in the
+flow are done. It works with `drive` off. A project with no `render.command` sees no
+change, and owes no pictures. The row acts once per tip, never while a person or an open
+job has the step, and only on the machine that made the build's worktree: elsewhere it
+marks nothing, and `next` names the command and the machine. With no launcher installed
+nothing is marked and no one is told: the hand-in prints
+`pictures: no launcher is installed to run the queue, so nothing is marked; run: moxi
+rounds render ROUND B<n>`. A mark that was refused, or a picture job that ended failed or
+removed, spends the tip: the row does not start it again there by itself, and `next`
+says so with the same command. A hand-in recorded twice, one of an older tip, and one
+reading `state: left` or `state: blocked` start nothing. The notice timer's sweep picks
+up a hand-in the verb's wake missed. The queue is given the command row only while the
+verb is still to run at that tip and, for the driver's own mark, while it was the driver
+that queued it there, so a mark left from an older tip starts nothing. A starter of the
+project's own that runs `moxi rounds render` for a build can tell that rounds started
+one by the `drive.did` of `row` 7 at the tip (`key` `[B<n>, "render", <tip>]`), or by
+`next`'s render group: the refused run of the verb says the set serves the tip once it
+is recorded.
+
 It writes no build brief, records no verdict, ruling, switch, skip or drop, and gives no
 harness, level or place: the queue's config routes what it adds.
 
@@ -4765,6 +4791,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.dark_widths` | `[1280]` | the widths each page is also shot at in dark; `[]` for none; recorded at commission |
 | `defaults.render.pages` | `[]` | pages shot in every set, each `<module>` or `<module>:<route>`; they owe the step by nothing of their own; recorded at commission |
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
+| `defaults.render.start_at_hand_in` | `true` | whether a hand-in reading `state: done` at a build's tip, on the machine that made its worktree, marks the render step for the queue when pictures are owed and no set serves the tip, so the queue runs `moxi rounds render` (the driver's row 7, under The driver); it acts only where the project sets `render.command`, works with `drive` off, and is read live, not from the build's commission |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), `check_places`, the places its checks may run, in order (see A project's own order, under Lanes), and `render`, its own render table: any `defaults.render` key, `command`, `brief`, `memory_mib` and `workers` |
 | `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |

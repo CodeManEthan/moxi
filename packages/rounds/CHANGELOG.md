@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A build's pictures start by themselves at its hand-in. With the new
+  `render.start_at_hand_in` on (as shipped) in a project that sets `render.command`, a
+  hand-in reading `state: done` at the build's tip marks the render step for the
+  launcher's queue when pictures are owed and no set serves the tip, and the queue runs
+  `moxi rounds render ROUND B<n>` in the build's worktree, beside its other checks. It
+  works with `drive` off, once per tip, never while a person or an open job has the
+  step, and only on the machine that made the worktree; elsewhere `next` names the
+  command and the machine. With no launcher installed nothing is marked and the hand-in
+  prints the command. A refused mark or a picture job that failed is not started again
+  at that tip, and `next` says so with the command. A project without `render.command`
+  sees no change. A queued `render` takes no brief. A script of a project's own that
+  starts its picture sets should stop doing so for builds rounds now starts, or read
+  the driver's `drive.did` of row 7 at the tip.
+
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's

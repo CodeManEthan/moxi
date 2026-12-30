@@ -3411,7 +3411,9 @@ def _declare_hand_in(verbs) -> None:
             "build changed at its branch's tip, read from git: every path changed since "
             "the merge-base with the target, less generated files and one-line edits. A "
             "typed `files:` line is not the count. Nothing stops on the count. Until a "
-            "driver hands in each end of a queued job, a lead runs this by hand.")
+            "driver hands in each end of a queued job, a lead runs this by hand. Where "
+            "the hand-in would start the build's pictures and no launcher is installed "
+            "to run the queue, it prints the render command to run.")
     parser = verbs.add_parser("hand-in", help=said, description=said)
     parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
     parser.add_argument("stage", metavar="STAGE", help="the stage of the build, B<n>")
@@ -3444,6 +3446,12 @@ def _hand_in(args, out) -> int:
         print(f"counted: {str(base)[:12]}..{str(record['tip'])[:12]}", file=out)
     for _callback, exc in done.failed:
         print(f"warning: written, but an after-write step failed: {exc}", file=out)
+    if done.written:
+        from . import driving
+
+        pictures = driving.pictures_line(done.name, args.stage)
+        if pictures is not None:
+            print(pictures, file=out)
     return 0
 
 

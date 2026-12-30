@@ -14,7 +14,8 @@ Every step has one record of who works it, and the later write wins:
 
 With `--queued`, the step also records `{brief, brief_sha256, harness}` beside the who;
 a queued `finish` takes no brief where the project sets a `land_command`, as the queue
-runs that command for it.
+runs that command for it, and a queued `render` takes none, as the queue runs
+`moxi rounds render ROUND B<n>` for it.
 For a stage step the brief is sized first by `sizing`'s rules (and recorded with
 `brief.sized` when new); for a round's own step the brief file is read and hashed. The
 `harness` text is kept as given, unsplit. A later `--worker` drops all three.
@@ -291,7 +292,8 @@ def mark(target: str, step: str, *, stage: str | None = None,
     refused while the stage is on hold or the project's log cannot be read.
 
     A queued `finish` with no brief is taken only where the project sets a
-    `land_command`, else `--queued needs --brief FILE` as for any step.
+    `land_command`, else `--queued needs --brief FILE` as for any step. A queued
+    `render` takes no brief: the queue runs the render verb for it.
 
     Raises `BadArgument` for missing or conflicting arguments, `BadBlock` for a brief
     that can't be read or fails block checks, `UnknownProject`, `NoFolder` or `NoRound`
@@ -316,7 +318,7 @@ def mark(target: str, step: str, *, stage: str | None = None,
                           "--queued --brief FILE")
     # A queued finish takes no brief where the project sets a `land_command`: the queue
     # runs that command for it.
-    briefless = queued and step == steps.FINISH and brief is None
+    briefless = queued and step in (steps.FINISH, steps.RENDER) and brief is None
     if queued:
         if not briefless and (brief is None
                               or (isinstance(brief, str) and not brief.strip())):
@@ -344,7 +346,7 @@ def mark(target: str, step: str, *, stage: str | None = None,
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     round_dir = home.round_dir(slug)
-    if briefless and not _lands(settings, home.project):
+    if briefless and step == steps.FINISH and not _lands(settings, home.project):
         raise BadArgument(f"--queued needs --brief FILE: {home.project} sets no "
                           "land_command for a queued finish to run",
                           f"moxi rounds mark {name} {stage or 'B<n>'} --step {step} "
