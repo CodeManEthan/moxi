@@ -398,14 +398,15 @@ def test_the_ordinary_rules_apply_after_the_coverage_rule():
 
 # -- the record --------------------------------------------------------------------------------
 
-def part_push(tree, repo, tmp_path, bare, branch: str, data: dict, *,  # noqa: F811
-              seeded: bool = False) -> str:
+def part_push(tree, repo, tmp_path, bare, path: Path | None, branch: str,  # noqa: F811
+              data: dict, *, seeded: bool = False) -> str:
     """What a part's session pushes: the seed (the tip's tree on the tip), unless the
-    branch is `seeded` already, and on top of it the part's file alone."""
+    branch is `seeded` already, its send recorded in the round's log at `path` as the
+    sender records one, and on top of it the part's file alone."""
     from test_check_in_cloud import lane_push
 
     if not seeded:
-        lane_push(tree, branch)
+        sent(path, branch, lane_push(tree, branch))
     clone = tmp_path / f"part-{len(list(tmp_path.glob('part-*')))}"
     repo.git("clone", "-q", "--branch", branch, str(bare), str(clone))
     session_repo = type(repo)(clone)
@@ -415,6 +416,21 @@ def part_push(tree, repo, tmp_path, bare, branch: str, data: dict, *,  # noqa: F
                      "-q", "-m", "cloud check part [skip ci]")
     session_repo.git("push", "-q", "origin", f"HEAD:{branch}")
     return session_repo.rev()
+
+
+def sent(path: Path, branch: str, commit: str) -> dict:
+    """Record in the round's log at `path` that `commit` was sent to the part's `branch`
+    of the newest split request, as the sender's `check.sending` does."""
+    asked = [one for one in log.read_round(path)
+             if one["type"] == cloud_check.SPLIT_REQUESTED][-1]
+    return log.append(path, "check.sending", {
+        "stage": asked["stage"], "commit": asked["commit"],
+        "merge_base": asked["merge_base"], "branch": branch, "push_commit": commit},
+        by="coder")
+
+
+def seeds(path: Path, asked: dict, part: dict) -> set[str]:
+    return cloud_split.seeds_of(fold(path), asked, part)
 
 
 def outcomes(path: Path) -> list[dict]:
@@ -427,8 +443,8 @@ def test_intake_of_a_good_pair_records_one_green_check_ran_for_two_waiters(
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
     [one, two] = asked["parts"]
-    heads = [part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, "1/2")),
-             part_push(tree, repo, tmp_path, bare, two["branch"], part_data(asked, "2/2"))]
+    heads = [part_push(tree, repo, tmp_path, bare, path, one["branch"], part_data(asked, "1/2")),
+             part_push(tree, repo, tmp_path, bare, path, two["branch"], part_data(asked, "2/2"))]
 
     done = ask()
     again = ask()
@@ -450,7 +466,7 @@ def test_a_pair_with_a_part_missing_records_nothing_until_its_deadline(
         made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
-    part_push(tree, repo, tmp_path, bare, asked["parts"][0]["branch"],
+    part_push(tree, repo, tmp_path, bare, path, asked["parts"][0]["branch"],
               part_data(asked, "1/2"))
 
     waiting = ask()
@@ -473,7 +489,7 @@ def test_red_with_the_peer_missing_is_recorded_once_as_the_check(
         made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
-    part_push(tree, repo, tmp_path, bare, asked["parts"][1]["branch"],
+    part_push(tree, repo, tmp_path, bare, path, asked["parts"][1]["branch"],
               part_data(asked, "2/2", exit=1, failed_ids=["t::broken"],
                         packages={"launcher": "failed", "ui": "passed"}))
 
@@ -490,7 +506,7 @@ def test_a_read_git_can_t_make_records_nothing_and_the_retry_records_once(
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
     for one in asked["parts"]:
-        part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, one["part"]))
+        part_push(tree, repo, tmp_path, bare, path, one["branch"], part_data(asked, one["part"]))
     calls = []
     real = cloud_split.read_part
 
@@ -514,7 +530,7 @@ def test_an_older_rounds_reads_the_outcome_with_parts_as_an_ordinary_check(
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
     for one in asked["parts"]:
-        part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, one["part"]))
+        part_push(tree, repo, tmp_path, bare, path, one["branch"], part_data(asked, one["part"]))
     ask()
     older = types.EventType(checking.RAN, tuple(
         one for one in types.TYPES[checking.RAN].fields if one != "parts"))
@@ -536,19 +552,21 @@ def test_two_readers_of_different_parts_in_one_worktree_each_read_their_own_part
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
     [one, two] = asked["parts"]
-    heads = [part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, "1/2")),
-             part_push(tree, repo, tmp_path, bare, two["branch"], part_data(asked, "2/2"))]
+    heads = [part_push(tree, repo, tmp_path, bare, path, one["branch"], part_data(asked, "1/2")),
+             part_push(tree, repo, tmp_path, bare, path, two["branch"], part_data(asked, "2/2"))]
     real, second = cloud_check._git, []
 
     def git(argv, cwd, **options):
         answer = real(argv, cwd, **options)
         if "fetch" in argv and argv[-1] == f"refs/heads/{one['branch']}" and not second:
             # The second waiter's fetch lands between the first's fetch and its read.
-            second.append(cloud_split.read_part(tree.root, asked, two, remote="origin"))
+            second.append(cloud_split.read_part(tree.root, asked, two, remote="origin",
+                                                        seeds=seeds(path, asked, two)))
         return answer
 
     monkeypatch.setattr(cloud_check, "_git", git)
-    first = cloud_split.read_part(tree.root, asked, one, remote="origin")
+    first = cloud_split.read_part(tree.root, asked, one, remote="origin",
+                                  seeds=seeds(path, asked, one))
 
     assert len(second) == 1
     assert (first.state, first.head, first.data["part"]) == (cloud_check.RESULT, heads[0],
@@ -566,18 +584,21 @@ def test_a_branch_that_moves_between_its_listing_and_its_fetch_reads_pending_the
     asked = split_request(path, tree.rev(), repo.rev("main"))
     one = asked["parts"][0]
     seed = lane_push(tree, one["branch"])
+    sent(path, one["branch"], seed)
     real, moved = cloud_check._git, []
 
     def git(argv, cwd, **options):
         answer = real(argv, cwd, **options)
         if "ls-remote" in argv and not moved:
-            moved.append(part_push(tree, repo, tmp_path, bare, one["branch"],
+            moved.append(part_push(tree, repo, tmp_path, bare, path, one["branch"],
                                    part_data(asked, "1/2"), seeded=True))
         return answer
 
     monkeypatch.setattr(cloud_check, "_git", git)
-    before = cloud_split.read_part(tree.root, asked, one, remote="origin")
-    after = cloud_split.read_part(tree.root, asked, one, remote="origin")
+    before = cloud_split.read_part(tree.root, asked, one, remote="origin",
+                                  seeds=seeds(path, asked, one))
+    after = cloud_split.read_part(tree.root, asked, one, remote="origin",
+                                  seeds=seeds(path, asked, one))
 
     assert (before.state, before.head) == (cloud_check.PENDING, seed)
     assert (after.state, after.head) == (cloud_check.RESULT, moved[0])
@@ -588,7 +609,7 @@ def test_a_head_the_fetch_did_not_bring_is_a_failed_read_never_unusable(
     path, tree, bare = made()
     asked = split_request(path, tree.rev(), repo.rev("main"))
     one = asked["parts"][0]
-    part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, "1/2"))
+    part_push(tree, repo, tmp_path, bare, path, one["branch"], part_data(asked, "1/2"))
     real = cloud_check._git
 
     def git(argv, cwd, **options):
@@ -598,4 +619,265 @@ def test_a_head_the_fetch_did_not_bring_is_a_failed_read_never_unusable(
 
     monkeypatch.setattr(cloud_check, "_git", git)
     with pytest.raises(cloud_check.ReadFailed, match="not in the repo"):
-        cloud_split.read_part(tree.root, asked, one, remote="origin")
+        cloud_split.read_part(tree.root, asked, one, remote="origin",
+                                  seeds=seeds(path, asked, one))
+
+
+# -- what a pair must hold before it is green ---------------------------------------------
+
+def _both(request: dict, change) -> tuple[dict, dict]:
+    first, second = part_data(request, "1/2"), part_data(request, "2/2")
+    for data in (first, second):
+        change(data)
+    return first, second
+
+
+def _no_sessions(data: dict) -> None:
+    data["receipt"]["sessions"] = []
+
+
+def _no_suite_of_ui(data: dict) -> None:
+    data["receipt"]["sessions"] = [one for one in data["receipt"]["sessions"]
+                                   if one["package"] != "ui"]
+
+
+def _no_outcome_of_ui(data: dict) -> None:
+    del data["packages"]["ui"]
+
+
+def _a_session_ended_one(data: dict) -> None:
+    data["receipt"]["sessions"][0]["exit"] = 1
+
+
+def _a_suite_not_picked(data: dict) -> None:
+    data["receipt"]["sessions"].append(session("rounds", "suite", 2, data["part"]))
+
+
+@pytest.mark.parametrize("change, said", [
+    (_no_sessions, "lists no session"),
+    (_no_suite_of_ui, "lists 0 suite sessions of ui, not one"),
+    (_no_outcome_of_ui, "names no outcome of ui"),
+    (_a_session_ended_one, "names no failed or rerun test"),
+    (_a_suite_not_picked, "runs the suite of rounds, which it did not pick"),
+])
+def test_a_pair_that_does_not_hold_its_plan_is_never_green(change, said):
+    request = request_of()
+
+    pair = pair_of(request, *_both(request, change))
+
+    assert pair.state == cloud_check.UNFINISHED
+    assert any(said in one for one in pair.why), pair.why
+
+
+def test_parts_that_ran_other_common_steps_are_unfinished():
+    request = request_of()
+    first, second = part_data(request, "1/2"), part_data(request, "2/2")
+    del second["receipt"]["steps"]["sync"]
+
+    pair = pair_of(request, first, second)
+
+    assert pair.state == cloud_check.UNFINISHED
+    assert any("ran other common steps" in one for one in pair.why), pair.why
+
+
+def test_an_empty_list_of_common_steps_is_never_green():
+    request = request_of()
+
+    pair = pair_of(request, *_both(request, lambda data: data["receipt"].update(steps={})))
+
+    assert pair.state == cloud_check.UNFINISHED
+    assert any("names no common step" in one for one in pair.why), pair.why
+
+
+def test_a_session_that_ended_one_with_a_rerun_named_stays_green():
+    request = request_of()
+
+    def rerun(data: dict) -> None:
+        _a_session_ended_one(data)
+        data.update(exit=1, flaky=[f"t::flaky-{data['part']}"])
+
+    assert pair_of(request, *_both(request, rerun)).state == cloud_check.GREEN
+
+
+@pytest.mark.parametrize("where, value", [
+    ("selector", ["part", "1/2"]), ("selector", "1/2"), ("sessions", {"a": 1}),
+    ("sessions", ["not a table"]), ("steps", ["lock"]), ("steps", {"lock": 0}),
+    ("packages", "launcher"), ("packages", [1, 2]),
+])
+def test_a_receipt_of_another_shape_is_unusable_and_never_raises(where, value):
+    request = request_of()
+    second = part_data(request, "2/2")
+    if where == "selector":
+        second["receipt"]["sessions"][0]["selector"] = value
+    else:
+        second["receipt"][where] = value
+
+    pair = pair_of(request, part_data(request, "1/2"), second)
+
+    assert pair.state == cloud_check.UNFINISHED
+    assert [row["status"] for row in pair.parts] == [cloud_split.READ,
+                                                     cloud_check.UNUSABLE]
+
+
+def _red_but(request: dict, how: str) -> dict:
+    red = part_data(request, "1/2", exit=1, failed_ids=["t::broken"],
+                    packages={"launcher": "failed", "ui": "passed"})
+    if how == "file part":
+        red["part"] = "2/2"
+    elif how == "request":
+        red["request"] = request["n"] + 1
+    else:
+        red["receipt"][how] = {"tip": "c" * 40, "base": "c" * 40, "part": "2/2",
+                               "format": 2}[how]
+    return red
+
+
+@pytest.mark.parametrize("how", ["tip", "base", "part", "format", "file part", "request"])
+def test_red_of_a_receipt_that_is_not_the_part_s_decides_nothing(how):
+    request = request_of()
+
+    pair = pair_of(request, _red_but(request, how), None)
+
+    assert pair.state == cloud_check.PENDING
+    assert [row["status"] for row in pair.parts] == [cloud_check.UNUSABLE,
+                                                     cloud_split.MISSING]
+
+
+def test_a_cut_part_waits_for_its_missing_peer_whose_red_decides_the_pair():
+    request = request_of(deadline="2001-09-09T01:46:40Z")
+    cut = part_data(request, "1/2", exit=124, packages={})
+    red = part_data(request, "2/2", exit=1, failed_ids=["t::broken"],
+                    packages={"launcher": "failed", "ui": "passed"})
+
+    waiting = pair_of(request, cut, None, now_s=NOW_S - 1)
+    decided = pair_of(request, cut, red, now_s=NOW_S - 1)
+    late = pair_of(request, cut, None, now_s=NOW_S + 1)
+
+    assert waiting.state == cloud_check.PENDING
+    assert (decided.state, decided.data["failed_ids"]) == (cloud_check.RED, ["t::broken"])
+    assert decided.result_commit == "2" * 40
+    assert (late.state, late.cause) == (cloud_check.UNFINISHED, cloud_check.DEAD)
+    assert any("1/2" in one for one in late.why) and any("2/2" in one for one in late.why)
+
+
+def test_an_unusable_part_waits_for_its_missing_peer_too():
+    request = request_of()
+    reads = {"1/2": cloud_check.Read(cloud_check.UNUSABLE, "1" * 40, ("other code",)),
+             "2/2": cloud_check.Read(cloud_check.PENDING)}
+
+    pair = cloud_split.judge(request, reads, now_s=NOW_S)
+
+    assert pair.state == cloud_check.PENDING and "other code" in pair.why[-1]
+
+
+def unsupported_part(request: dict, part: str) -> dict:
+    return {"format": 1, "request": request["n"], "part": part,
+            cloud_split.UNSUPPORTED_KEY: "error: unrecognized arguments: --part --receipt"}
+
+
+def test_a_part_whose_command_takes_no_parts_ends_the_pair_at_once_and_says_so():
+    request = request_of()
+
+    alone = pair_of(request, unsupported_part(request, "1/2"), None)
+    both = pair_of(request, unsupported_part(request, "1/2"),
+                   unsupported_part(request, "2/2"))
+
+    for pair in (alone, both):
+        assert (pair.state, pair.cause) == (cloud_check.UNFINISHED, cloud_check.UNFINISHED)
+        assert "takes no parts at this tip" in pair.why[0]
+        assert "unrecognized arguments" in pair.why[0]
+    assert [row["status"] for row in cloud_split.outcome_parts(alone, request)] == [
+        cloud_split.UNSUPPORTED, cloud_split.MISSING]
+
+
+def test_a_mark_of_another_request_is_unusable_and_waits():
+    request = request_of()
+    mark = {**unsupported_part(request, "1/2"), "request": request["n"] + 1}
+
+    assert pair_of(request, mark, None).state == cloud_check.PENDING
+
+
+def test_a_red_peer_is_red_beside_a_part_that_takes_no_parts():
+    request = request_of()
+    red = part_data(request, "2/2", exit=1, failed_ids=["t::broken"],
+                    packages={"launcher": "failed", "ui": "passed"})
+
+    assert pair_of(request, unsupported_part(request, "1/2"), red).state == cloud_check.RED
+
+
+# -- the commit a part's result stands on --------------------------------------------------
+
+def test_a_result_on_a_same_tree_commit_that_was_not_sent_is_never_green(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    [one, two] = asked["parts"]
+    part_push(tree, repo, tmp_path, bare, path, two["branch"], part_data(asked, "2/2"))
+    tip = tree.rev()
+    sent(path, one["branch"], tree.git("commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m",
+                                       f"cloud check of {tip} [skip ci]"))
+    other = tree.git("commit-tree", f"{tip}^{{tree}}", "-m", "same tree, other history")
+    tree.git("push", "-q", "origin", f"{other}:refs/heads/{one['branch']}")
+    part_push(tree, repo, tmp_path, bare, path, one["branch"], part_data(asked, "1/2"),
+              seeded=True)
+
+    done = ask()
+
+    [cut] = outcomes(path)
+    assert (done.state, cut["type"]) == (cloud_check.UNFINISHED,
+                                         cloud_check.UNFINISHED_EVENT)
+    assert [row["status"] for row in cut["parts"]] == [cloud_check.UNUSABLE,
+                                                        cloud_split.READ]
+    assert "is not the commit sent to" in cut["parts"][0]["reason"]
+
+
+def test_a_result_with_no_send_on_record_is_unusable(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    from test_check_in_cloud import lane_push
+
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    one = asked["parts"][0]
+    lane_push(tree, one["branch"])
+    part_push(tree, repo, tmp_path, bare, None, one["branch"], part_data(asked, "1/2"),
+              seeded=True)
+
+    read = cloud_split.read_part(tree.root, asked, one, remote="origin",
+                                 seeds=seeds(path, asked, one))
+
+    assert read.state == cloud_check.UNUSABLE
+    assert "nothing sent is on record" in read.why[0]
+
+
+# -- where the outcome of a pair is read ---------------------------------------------------
+
+def test_the_read_line_and_show_name_the_part_s_file_and_branch(
+        made, configure, repo, tmp_path, capsys):  # noqa: F811 -- fixtures
+    from moxi_rounds import showing
+    from moxi_rounds.cli import main
+
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    [one, two] = asked["parts"]
+    heads = [part_push(tree, repo, tmp_path, bare, path, one["branch"],
+                       part_data(asked, "1/2")),
+             part_push(tree, repo, tmp_path, bare, path, two["branch"],
+                       part_data(asked, "2/2"))]
+    capsys.readouterr()
+
+    assert main(["check", ROUND, "B1"]) == 0
+
+    said = capsys.readouterr().out
+    assert (f"read: {cloud_split.PART_FILE} of part 1/2 on {one['branch']} at "
+            f"{heads[0][:12]}") in said
+    assert f"{cloud_check.RESULT_FILE} at" not in said
+    [ran] = outcomes(path)
+    assert showing._run_source(ran) == (
+        f"result {heads[0][:12]} on {one['branch']} (part 1/2 of {asked['branch']}) in a "
+        "cloud session")
+
+
+def test_an_ordinary_outcome_is_still_read_on_its_own_branch():
+    ran = {"by": checking.BY_CLOUD, "branch": "cc-b1", "result_commit": "1" * 40}
+
+    assert cloud_split.result_place(ran) == (cloud_check.RESULT_FILE, "cc-b1", None)

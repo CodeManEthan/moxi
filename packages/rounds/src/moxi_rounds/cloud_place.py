@@ -325,7 +325,8 @@ def idle_under_lock(named: Mapping, *, kind: SendKind, settings, worktree: Path 
             if part is None or worktree is None:
                 return False
             read = cloud_split.read_part(worktree, request, part,
-                                         remote=str(table()["remote"]), within_s=within_s())
+                                         remote=str(table()["remote"]), within_s=within_s(),
+                                         seeds=cloud_split.seeds_of(view.state, request, part))
             found = standing(view.state, stage, cloud_split.as_part(request, part), read,
                              wait_s=float(table()["wait_s"]), passed_s=passed_s, kind=kind)
             return found.state in {UNSENT, ANSWERED, cloud_check.UNUSABLE}

@@ -13,6 +13,12 @@
   receipts, and records one ordinary `check.ran` or `check.unfinished` for the pair, with
   `parts` beside the ordinary fields: red once a part is red, green only when both
   receipts cover the whole check and the ordinary rules pass, else unfinished with why.
+  A part's result counts only on top of the commit sent to its branch, and only once its
+  receipt names its part, the tip and the base; each picked package's own suite session
+  and its outcome must be there, a session that ended with failed tests must be answered
+  by a failed or rerun test, and a receipt with no session is never green. A cut or
+  unusable part waits for its peer, whose red still decides, until the deadline; a part
+  whose command refuses the part flags writes a mark that ends the pair at once.
   An older rounds keeps the new request in its history and reads the outcome as a whole
   check's. A result's branch is read by the commit `git ls-remote` names, so readers in
   one worktree never take each other's fetch. Turn the setting on only once the part

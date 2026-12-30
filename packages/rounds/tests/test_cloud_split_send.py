@@ -63,7 +63,7 @@ def rows() -> dict:
 def answer_parts(waits, tmp_path, repo, *parts: str) -> list[str]:  # noqa: F811
     """Push the result of each of `parts` of the split request, as its session does."""
     asked = split_of(waits.path)
-    return [part_push(waits.tree, repo, tmp_path, waits.bare, one["branch"],
+    return [part_push(waits.tree, repo, tmp_path, waits.bare, None, one["branch"],
                       part_data(asked, one["part"]), seeded=True)
             for one in asked["parts"] if one["part"] in parts]
 

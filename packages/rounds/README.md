@@ -3102,7 +3102,8 @@ cloud_check = { start = "check", at_once = 6, wait_s = 5400, split = { parts = 2
 
 Turn it on only once the task below is set up and every tip it checks has a check that
 runs a part and writes its receipt (`moxi-dev check --part K/2 --receipt PATH`): a part
-whose check can't do that ends its pair unfinished, and the next request goes whole.
+whose check refuses those flags writes its file all the same, saying so, which ends its
+pair unfinished at once, and the next request goes whole.
 Without the table, a pick that lacks a package of `with`, `--full` and `--local`, nothing
 changes: the same requests, sends, branches, words and places.
 
@@ -3120,9 +3121,15 @@ to the request's own branch.
 
 The pair is one check: it is red as soon as a part's result is red, whatever its peer
 says, and otherwise waits for both until the request's `deadline` (its `wait_s` from the
-send). Both receipts must then cover the check whole: the same tip, base, packages and
-sessions, each session's tests counted and digested the same before the cut, parts 1/2 and
-2/2, and the two halves adding up to the whole. Anything that differs, a part cut or
+send), a part that is cut or can't be used too, while its peer may still bring a red. A
+part's result counts only on top of the commit sent to its branch, and only once its file
+and receipt name the request, the part, the tip and the base and are of their format's
+shape; nothing else in it is weighed before that. Both receipts must then cover the check
+whole: the same packages, common steps and sessions, each common step passed, each picked
+package's own suite session in each receipt and its outcome in each result, a session
+ended with failed tests answered by a failed or rerun test, each session's tests counted
+and digested the same before the cut, parts 1/2 and 2/2, and the two halves adding up to
+the whole; a receipt with no session is never green. Anything that differs, a part cut or
 missing at the deadline, makes the pair unfinished and names why; the next request goes
 whole, and `--again` asks for a fresh pair. Only then are the ordinary rules applied. One
 `check.ran` or `check.unfinished` is recorded for the pair, under the request's own
@@ -3156,7 +3163,10 @@ fit, say which and end: run nothing and push nothing.
 
 3. The part: <CHECK COMMAND> --base BASE --part PART --receipt /tmp/receipt.json, run in
    the background and waited for as a whole check is. The receipt is that command's;
-   copy it whole.
+   copy it whole. If the command refuses --part or --receipt as flags it doesn't know,
+   before it runs anything, skip step 4 and write in step 5 {"format": 1, "request":
+   REQUEST, "part": "PART", "unsupported": "<the command's own words, one line>"} and
+   nothing else.
 
 4. The failures, as in a whole check: each failed test once more, alone, sorted into
    environment_failures, flaky and failed_ids.
