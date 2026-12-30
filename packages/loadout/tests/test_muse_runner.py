@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_loadout import hook_files, hook_runner, muse_calls, stores
+from moxi_loadout import hook_files, hook_runner, muse_calls, shell_rules, stores
 from moxi_loadout.hook_reach import reach
 
 UUID = "0b6f3e52-9a1c-4f7e-8d2a-3c4b5a6d7e8f"
@@ -592,3 +592,67 @@ sys.exit(code)
     assert [name for name in loaded if name.startswith("moxi")] == [
         "moxi_loadout", "moxi_loadout.hook_calls", "moxi_loadout.hook_runner",
         "moxi_loadout.muse_calls"]
+
+
+RULES = {
+    "ask-git": {"ask": [["git", "status"]]},
+    "ask-items": {"ask": [["Get-Item", "one"]]},
+    "deny-push": {"deny": [["git", "push"]]},
+}
+
+
+@pytest.mark.parametrize(("dialect", "text", "action", "unread"), [
+    ("sh", "X=1 env /usr/bin/git push origin", "deny", False),
+    ("sh", "git pushx", None, False),
+    ("sh", "echo 'git push'", None, False),
+    ("sh", "git status && echo \"$(git push)\"", "deny", False),
+    ("sh", "cat <(git push)", "deny", False),
+    ("sh", """bash -c "bash -c 'git push'" """, "deny", False),
+    ("sh", "git status; echo 'git", "deny", True),
+    ("sh", """eval 'git push'""", "deny", True),
+    ("sh", "$program git push", "deny", True),
+    ("sh", "echo 'git-status", None, False),
+    ("powershell", r"& 'C:\Program Files\Git\git.exe' push", "deny", False),
+    ("powershell", "git status; Write-Output $(git push)", "deny", False),
+    ("powershell", "Invoke-Expression 'Get-Item one'", "ask", True),
+    ("powershell", "powershell -EncodedCommand git", "deny", True),
+])
+def test_shell_rules_read_compounds_and_keep_limits(dialect, text, action, unread):
+    assert shell_rules.reader() is not None
+    found = shell_rules.decision(text, dialect, RULES, typed=False)
+    assert ((found[0], found[-1]) if found else (None, False)) == (action, unread)
+
+
+def test_shell_rules_without_turns_use_whole_words(monkeypatch):
+    monkeypatch.setattr(shell_rules, "reader", lambda: None)
+    assert shell_rules.decision("git deploy", "sh", RULES, typed=False) == (
+        "deny", "deny-push", ["git", "push"], True)
+    assert shell_rules.decision("git-deploy", "sh", RULES, typed=False) is None
+
+
+@pytest.mark.parametrize(("position", "mode", "text", "decision"), [
+    (0, "default", "git status", "ask"),
+    (0, "bypassPermissions", "git status", "deny"),
+    (1, "default", "git push", "deny"),
+    (2, "default", "git", "deny"),
+])
+def test_muse_rules_through_the_runner_program(tmp_path, position, mode, text, decision):
+    table = tmp_path / "rules.json"
+    table.write_text(json.dumps({"rules": RULES}), encoding="utf-8")
+    platform = "win32" if os.name == "nt" else "posix"
+    tool = muse_calls.SHELLS[platform][position]
+    fields = {"chars" if position == 2 else "command": text}
+    body = json.dumps(muse_call(tool, fields, tmp_path, mode=mode)).encode()
+    program = Path(sysconfig.get_path("scripts"), hook_files.SCRIPT
+                   + (".exe" if os.name == "nt" else ""))
+    result = subprocess.run([program, "muse", str(table), muse_calls.RULES_HOOK],
+                            input=body, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    answer = json.loads(result.stdout)["hookSpecificOutput"]
+    assert answer["hookEventName"] == "PreToolUse"
+    assert answer["permissionDecision"] == decision
+    assert ("deny-push" if position else "ask-git") in answer["permissionDecisionReason"]
+    if position == 2:
+        assert "couldn't read" in answer["permissionDecisionReason"]
+    if mode == "bypassPermissions":
+        assert "approvals are off" in answer["permissionDecisionReason"]

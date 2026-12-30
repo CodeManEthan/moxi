@@ -82,6 +82,27 @@ def muse_group(hook: dict, command: str, *, windows: bool) -> dict:
     return ({"matcher": native} if native else {}) | {"hooks": [handler]}
 
 
+def muse_rule_group(command: str) -> dict:
+    """Monitor starts the rule hook too, so Muse sends every call to this group."""
+    return muse_group(hook_data("PreToolUse", "", command, None), command,
+                      windows=False)
+
+
+def rule_problems(wanted: dict) -> dict[str, str]:
+    if not wanted:
+        return {}
+    try:
+        rules = json.loads(stores.hooks_path().read_text(encoding="utf-8")).get("rules", {})
+        if not isinstance(rules, dict):
+            raise ValueError
+    except FileNotFoundError:
+        return dict.fromkeys(wanted, "The Loadout hook table is missing")
+    except (AttributeError, OSError, ValueError):
+        return dict.fromkeys(wanted, "The Loadout hook table can't be read")
+    return {name: f"The Loadout hook table has an out-of-date rule for {name}"
+            for name, expected in wanted.items() if rules.get(name) != expected}
+
+
 def shared_command(command: str, argv: list[str]) -> str:
     """Dispatch in Grok with the runner present. Run the original shell text otherwise."""
     return f"{_PREFIX}{shlex.quote(argv[0])} ] || exec {shlex.join(argv)}; {command}"
@@ -203,9 +224,10 @@ def _ledger_hooks(data: dict, section: str) -> dict:
     return hooks
 
 
-def prepare_table(data: dict, wanted: dict) -> None:
+def prepare_table(data: dict, wanted: dict, rules: dict | None = None,
+                  rule_pending: dict | None = None) -> None:
     """Put the new commands in place while every installed selector still works."""
-    if not wanted:
+    if not (wanted or rules):
         return
     table = _installed_table()
     for section, add in wanted.items():
@@ -221,6 +243,18 @@ def prepare_table(data: dict, wanted: dict) -> None:
         table.pop("muse_servers", None)
         if servers := _muse_servers():
             table["muse_servers"] = servers
+    if rules:
+        standing = _installed_rules(table)
+        combined = {}
+        for names in (_ledger_rules(data), standing, rules):
+            for name, limits in names.items():
+                previous = combined.setdefault(name, {})
+                for action, prefixes in limits.items():
+                    held = previous.setdefault(action, [])
+                    held.extend(prefix for prefix in prefixes if prefix not in held)
+        table["rules"] = combined
+        if rule_pending is not None:
+            table["rule_pending"] = rule_pending
     _write_table(table)
 
 
@@ -241,12 +275,34 @@ def _installed_hooks(table: dict, section: str) -> dict:
 
 def muse_pending(name: str, file: str) -> dict:
     """The count of equal groups before a new Muse entry was written."""
-    line = _installed_hooks(_installed_table(), "muse").get(name, {})
-    pending = line.get("pending")
+    table = _installed_table()
+    if name == muse_calls.RULES_HOOK:
+        pending = table.get("rule_pending")
+    else:
+        pending = _installed_hooks(table, "muse").get(name, {}).get("pending")
     if (isinstance(pending, dict) and pending.get("file") == file
             and type(pending.get("copies")) is int):
         return pending
     return {}
+
+
+def _installed_rules(table: dict) -> dict:
+    rules = table.get("rules")
+    if not isinstance(rules, dict):
+        return {}
+    return {name: limits for name, limits in rules.items()
+            if isinstance(limits, dict) and all(
+                action in ("ask", "deny") and isinstance(prefixes, list)
+                and all(isinstance(prefix, list) and prefix
+                        and all(isinstance(word, str) for word in prefix)
+                        for prefix in prefixes)
+                for action, prefixes in limits.items())}
+
+
+def _ledger_rules(data: dict) -> dict:
+    return {record["item"].removeprefix("permissions:"): record["runner_rules"]
+            for record in data.get("entries", ())
+            if record.get("harness") == "muse" and record.get("runner_rules")}
 
 
 def _keep_placement_counts(hooks: dict, installed: dict) -> dict:
@@ -270,7 +326,8 @@ def _valid_hook(hook: dict, section: str) -> bool:
     return True
 
 
-def write_table(data: dict, sections: set[str], removed_muse: set[str]) -> None:
+def write_table(data: dict, sections: set[str], removed_muse: set[str], *,
+                wrote_rules: bool = False) -> None:
     """Keep the ledger's selectors and any installed commands that still name the table."""
     table = _installed_table()
     for section in sections:
@@ -292,6 +349,10 @@ def write_table(data: dict, sections: set[str], removed_muse: set[str]) -> None:
         table.pop("muse_servers", None)
         if table.get("muse") and (servers := _muse_servers()):
             table["muse_servers"] = servers
+    if wrote_rules:
+        table["rules"] = _ledger_rules(data)
+        if not table["rules"]:
+            table.pop("rule_pending", None)
     _write_table(table)
 
 

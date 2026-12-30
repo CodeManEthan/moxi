@@ -101,7 +101,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import borrowed, globalfile, grok_config
 from moxi_loadout import harness as hz
-from moxi_loadout import hook_files, hook_reach, muse_servers, opencode_rules, takes
+from moxi_loadout import hook_files, hook_reach, muse_calls, muse_servers, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -149,6 +149,7 @@ class Entry:
     mendable: bool = False   # and whether the person can mend some of that in their source
     note: str = ""
     runner_hook: dict | None = None
+    runner_rules: dict | None = None
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -275,6 +276,9 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                 try:
                     built = _build(kind, name, table, h, loadout_dir, run)
                     if not built and kind == "hook" and h == "muse":
+                        carried.add((item, h))
+                    if (not built and kind == "permissions" and h == "muse"
+                            and (run.rows[-1].state == "missing" or run.rows[-1].unsupported)):
                         carried.add((item, h))
                     out += built
                 except (_Carry, _Reject) as exc:
@@ -417,6 +421,34 @@ def _grok_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
     return out
 
 
+def _muse_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    from moxi_loadout import shell_rules
+
+    if shell_rules.reader() is None:
+        raise _Carry("Muse's permission rules need Moxi's turns module. Install turns, "
+                     "then run moxi loadout install")
+    file = str(hz.settings_file(h))
+    partly = "Muse's allow rules leave approvals in place" if table.get("allow") else ""
+    limits = {action: [rule["shell"] for rule in table[action]]
+              for action in ("ask", "deny") if table.get(action)}
+    if not limits:
+        run.rows.append(Row(USER, "permissions", name, h, "partly" if partly else "off",
+                            partly or "This item has no portable shell rules", file))
+        return []
+    try:
+        command = hook_files.muse_command(paths.script(hook_files.SCRIPT), muse_calls.RULES_HOOK,
+                                          windows=sys.platform == "win32")
+    except FileNotFoundError:
+        run.rows.append(Row(USER, "permissions", name, h, "missing",
+                            hook_files.RUNNER_MISSING, file, ERROR))
+        return []
+    except ValueError as exc:
+        run.rows.append(Row(USER, "permissions", name, h, "off", str(exc), file, unsupported=True))
+        return []
+    return [Entry(item, h, file, "hook", ["PreToolUse", "", command],
+                  hook_files.muse_rule_group(command), partly=partly, runner_rules=limits)]
+
+
 def _server(table, loadout_dir) -> tuple:
     """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
@@ -492,6 +524,7 @@ WRITERS = {
     "claude-cli": _claude_mcp,
     "codex-cli": _codex_mcp,
     "grok-lists": _grok_permissions,
+    "muse-rules": _muse_permissions,
     "grok-servers": _grok_mcp,
     "grok-hooks": _grok_hook,
     "muse-hooks": _muse_hook,
@@ -978,7 +1011,11 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
         run.actions.append(action)
     # The records that go on holding their entry: a planned one's, and each that stands.
     held = left + [r for i, r in enumerate(records)
-                   if i in used or (r.get("item"), r.get("harness")) in carried]
+                   if i in used or (r.get("item"), r.get("harness")) in carried
+                   or (r.get("runner_rules") and scope is not None
+                       and not covers(scope, Action(None, r, "stand")))]
+    in_scope = [e for e in want if not e.runner_rules or scope is None
+                or covers(scope, Action(e, None, "stand"))]
     for i, r in enumerate(records):
         if i in used:
             continue
@@ -997,7 +1034,8 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
         run.actions.append(
             _gone(
                 r, doc, records + left, held,
-                claimed=_claimed(claims, (kind, name), r.get("harness")), want=want,
+                claimed=_claimed(claims, (kind, name), r.get("harness")),
+                want=in_scope if r.get("runner_rules") else want,
             )
         )
     run.actions += [Action(None, r, "stand") for r in left]
@@ -1473,9 +1511,18 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         groups = _groups(doc, e.key)
         if e.harness == "muse" and rec is None:
             copies = groups.count(e.value)
-            pending = hook_files.muse_pending(e.ident()[1], e.file) if copies else {}
-            return Action(e, rec, "ok" if copies and copies > pending.get("copies", copies) else "add")
-        if e.runner_hook is not None and e.value in groups and (
+            if e.runner_rules and copies and any(
+                _locates(r, e) and r.get("written") == e.value for r in records
+            ):
+                return Action(e, rec, "ok", prior=_shared_prior(records, e))
+            name = muse_calls.RULES_HOOK if e.runner_rules else e.ident()[1]
+            pending = hook_files.muse_pending(name, e.file) if copies else {}
+            if copies and copies > pending.get("copies", copies):
+                return Action(e, rec, "ok")
+            if copies and e.runner_rules:
+                return Action(e, rec, "ok", prior=True)
+            return Action(e, rec, "add")
+        if (e.runner_hook is not None or e.runner_rules) and e.value in groups and (
             rec is None or rec.get("written") not in groups
         ):
             # The prepared runner table and group can reach disk before the ledger.
@@ -1947,6 +1994,10 @@ def row(a: Action) -> Row:
             and a.record.get("runner_hook") != a.entry.runner_hook):
         state, code = "stale", ERROR
         reason = "The hook changed in the manifest. Run moxi loadout install"
+    if (a.op == "ok" and not a.done and a.entry and a.entry.runner_rules and a.record
+            and a.record.get("runner_rules") != a.entry.runner_rules):
+        state, code = "stale", ERROR
+        reason = "The permission rule changed in the manifest. Run moxi loadout install"
     partly = state == "ok" and a.entry is not None and bool(a.partly)
     if partly:
         state, reason = "partly", a.partly
@@ -1996,6 +2047,15 @@ def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
         for i, r, a in checked:
             if r.harness == harness and (reason := problems.get(r.name)):
                 rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
+    rules = [(i, r, a) for i, (r, a) in enumerate(rows)
+             if r.state in ("ok", "partly", "stale") and a.entry and a.entry.runner_rules]
+    problems = hook_files.rule_problems({
+        r.name: a.record["runner_rules"] if r.state == "stale" else a.entry.runner_rules
+        for _, r, a in rules
+    })
+    for i, r, a in rules:
+        if reason := problems.get(r.name):
+            rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
     return rows
 
 
@@ -2126,6 +2186,12 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         keeper = Keeper()
     todo, followers = _todo(run, scope)
     wanted_hooks: dict[str, dict] = {}
+    wanted_rules = {a.entry.ident()[1]: a.entry.runner_rules
+                    for a in [*todo, *(a for a, _ in followers)]
+                    if a.entry and a.entry.runner_rules}
+    wrote_rules = bool(wanted_rules) or any(
+        a.record and a.record.get("runner_rules") for a in todo)
+    rule_pending = None
     sections = {"hooks"} if scope.whole else set()
     for a in todo:
         e, r = a.entry, a.record or {}
@@ -2133,6 +2199,10 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             sections.add(hook_files.RUNNER_SECTIONS[r["harness"]])
         if isinstance(run.docs.get(e.file if e else r.get("file")), muse_servers.Settings):
             sections.add("muse")
+        if e and e.runner_rules and a.op == "add":
+            doc = run.docs[e.file]
+            rule_pending = {"file": e.file, "copies": _groups(doc, e.key).count(e.value),
+                            "created_file": doc.raw is None}
         if e is None or e.runner_hook is None:
             continue
         section = hook_files.RUNNER_SECTIONS[e.harness]
@@ -2147,7 +2217,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         wanted_hooks.setdefault(section, {})[name] = line
         sections.add(section)
     try:
-        hook_files.prepare_table(data, wanted_hooks)
+        hook_files.prepare_table(data, wanted_hooks, wanted_rules, rule_pending)
     except OSError as exc:
         _hook_table_error(run, exc)
         return _applied_rows(run, scope)
@@ -2221,11 +2291,11 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         a.done, a.written = lead.done, lead.written
     _record(run, data, scope)
     try:
-        if sections:
+        if sections or wrote_rules:
             removed_muse = {a.record["item"].removeprefix("hook:") for a in todo
                             if a.op in ("end", "remove") and a.done and a.record
                             and a.record.get("harness") == "muse" and a.record.get("runner_hook")}
-            hook_files.write_table(data, sections, removed_muse)
+            hook_files.write_table(data, sections, removed_muse, wrote_rules=wrote_rules)
     except OSError as exc:
         _hook_table_error(run, exc)
     if scope.item is not None and scope.item[0] == "hook" and scope.covers(USER, *scope.item):
@@ -2304,10 +2374,16 @@ def _edit_all(doc, actions: list[Action], *, created_file: bool = False) -> bool
                and a.entry.kind == OPENCODE_RULE]
     if isinstance(doc, muse_servers.Settings) and doc.raw is None and actions:
         doc.data.update(muse_servers.SCHEMA)
+    removed_rules = set()
     for a in actions:
         if a.op == "remove" and a.record.get("kind") == OPENCODE_RULE \
                 and a.record.get("key") in written:
             continue
+        if a.op == "remove" and a.record.get("runner_rules"):
+            key = tuple(a.record["key"])
+            if key in removed_rules:
+                continue
+            removed_rules.add(key)
         _edit(doc, a)
     if created_file and actions and muse_servers.only_schema(doc.data):
         doc.data.clear()
@@ -2485,6 +2561,8 @@ def _record(run: Run, data: dict, scope) -> None:
             rec["sent"] = e.sent
         if e.runner_hook is not None:
             rec["runner_hook"] = e.runner_hook
+        if e.runner_rules:
+            rec["runner_rules"] = e.runner_rules
         if e.harness == "muse" and e.kind == "global-block":
             doc = run.docs[e.file]
             if doc.raw is None or (r and r.get("created_file")):
@@ -2516,8 +2594,11 @@ def _record(run: Run, data: dict, scope) -> None:
         and a.op in ("add", "update") and run.docs[a.entry.file].raw is None}
     created.update(a.entry.file for a in run.actions
                    if a.entry is not None and a.entry.harness == "muse"
-                   and a.entry.runner_hook is not None and a.done and not a.record
-                   and hook_files.muse_pending(a.entry.ident()[1], a.entry.file).get("created_file"))
+                   and (a.entry.runner_hook is not None or a.entry.runner_rules)
+                   and a.done and not a.record
+                   and hook_files.muse_pending(
+                       muse_calls.RULES_HOOK if a.entry.runner_rules else a.entry.ident()[1],
+                       a.entry.file).get("created_file"))
     muse_records = [a.record for a in run.actions if a.record
                     and a.record.get("kind") == muse_servers.KIND]
     known = {r["file"] for r in muse_records}

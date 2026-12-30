@@ -22,6 +22,8 @@ from moxi_loadout import (
     hook_files,
     install,
     ledger,
+    muse_calls,
+    shell_rules,
     stores,
     takes,
     teardown,
@@ -959,6 +961,108 @@ def test_muse_takes_out_only_its_hook(loadout, act):
         "schema_version": 1, "hooks": {"PreToolUse": [personal]}, "tui": {},
     }
     assert not stores.hooks_path().exists()
+
+
+def _permissions(loadout, push="push", status="status"):
+    kit.manifest(loadout, f"""
+[user]
+permissions = ["ask-git", "deny-push", "allow-log"]
+[permissions.ask-git]
+harnesses = ["muse"]
+ask = [{{shell = ["git", "{status}"]}}]
+[permissions.deny-push]
+harnesses = ["muse"]
+deny = [{{shell = ["git", "{push}"]}}]
+[permissions.allow-log]
+harnesses = ["muse"]
+allow = [{{shell = ["git", "log"]}}]
+""")
+
+
+def test_muse_shares_one_permission_hook_and_keeps_scoped_rules(loadout):
+    target = _settings({"tui": {}})
+    policy = target.with_name("approval-policy.json")
+    policy.write_text("{}", encoding="utf-8")
+    _permissions(loadout)
+    assert install.install().code == 0
+    table = stores.hooks_path()
+    [group] = _read_settings(target)["hooks"]["PreToolUse"]
+    assert set(group) == {"hooks"}
+    assert group["hooks"][0]["command"].endswith(muse_calls.RULES_HOOK)
+    original = target.read_bytes()
+    before = table.read_bytes()
+    assert install.install().code == 0
+    assert target.read_bytes() == original and table.read_bytes() == before
+    rows = _rows(install.status())
+    assert rows["permissions", "allow-log"].state == "partly"
+    assert rows["permissions", "ask-git"].state == rows["permissions", "deny-push"].state == "ok"
+    _permissions(loadout, push="fetch", status="diff")
+    scope = Scope(item=("permissions", "deny-push"))
+    assert install.install(scope).code == 0
+    assert _read_settings(table)["rules"] == {
+        "ask-git": {"ask": [["git", "status"]]},
+        "deny-push": {"deny": [["git", "fetch"]]},
+    }
+    assert _rows(install.status())["permissions", "ask-git"].state == "stale"
+    assert target.read_bytes() == original
+    assert writes.disable("permissions:deny-push@muse")
+    assert install.install(scope).code == 0
+    assert _read_settings(table)["rules"] == {"ask-git": {"ask": [["git", "status"]]}}
+    assert target.read_bytes() == original
+    assert writes.remove("permissions", "ask-git")
+    assert install.install(Scope(item=("permissions", "ask-git"))).code == 0
+    assert _read_settings(target) == {"schema_version": 1, "tui": {}}
+    assert policy.read_text(encoding="utf-8") == "{}"
+    assert not table.exists()
+
+
+def test_muse_rules_report_missing_table_and_block_without_turns(loadout, monkeypatch):
+    _permissions(loadout)
+    target = harness.settings_file("muse")
+    table = stores.hooks_path()
+    with monkeypatch.context() as patch:
+        patch.setattr(shell_rules, "reader", lambda: None)
+        rows = _rows(install.install())
+        assert rows["permissions", "deny-push"].state == "blocked"
+        assert "Install turns" in rows["permissions", "deny-push"].reason
+        assert not target.exists() and not table.exists()
+    assert install.install().code == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(shell_rules, "reader", lambda: None)
+        assert _rows(install.status())["permissions", "deny-push"].state == "blocked"
+        assert table.exists() and target.exists()
+    table.unlink()
+    assert _rows(install.status())["permissions", "deny-push"].state == "missing"
+    assert any(row.name == "hooks" and row.fix_command == "moxi loadout install"
+               for row in doctor.rows())
+    assert install.install().code == 0
+    assert _rows(install.status())["permissions", "deny-push"].state == "ok"
+    assert teardown.teardown() == 0
+    assert not target.exists() and not table.exists()
+
+
+def test_muse_keeps_rules_after_an_interrupted_settings_write(loadout, monkeypatch):
+    _permissions(loadout)
+    target = harness.settings_file("muse")
+    table = stores.hooks_path()
+    write = harness.write
+
+    def interrupted(doc, name, *args, **kwargs):
+        result = write(doc, name, *args, **kwargs)
+        if name == "muse":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(harness, "write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            install.install()
+    assert len(_read_settings(target)["hooks"]["PreToolUse"]) == 1
+    assert _read_settings(table)["rules"]["deny-push"] == {"deny": [["git", "push"]]}
+    assert install.install().code == 0
+    assert len(_read_settings(target)["hooks"]["PreToolUse"]) == 1
+    assert teardown.teardown() == 0
+    assert not target.exists() and not table.exists()
 
 
 def test_muse_keeps_manual_duplicate_and_its_live_table_line(loadout):

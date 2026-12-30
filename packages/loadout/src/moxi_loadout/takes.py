@@ -535,7 +535,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
     Takes("muse", "settings.json", "AGENTS.md",
           agent=Kind("muse-markdown", own_keys=()),
           hook=Kind("muse-hooks"),
-          permissions=Kind(None, "Muse has no permission rules that hold in every project"),
+          permissions=Kind("muse-rules"),
           mcp=Kind("muse-servers", own_keys=()),
           place_dirs={"agent": "agents", "skill": "skills"},
           scan_strays=True,

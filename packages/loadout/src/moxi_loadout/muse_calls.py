@@ -13,6 +13,8 @@ from moxi_loadout.hook_calls import Call
 
 #: The one tool of Muse's own reviewers. It passes before anything else.
 REVIEWER_TOOL = "submit_reminder_decision"
+#: Reserved runner argument. Manifest item names start with a letter or digit.
+RULES_HOOK = "_rules"
 #: Muse's tools that start no hook at all, with Claude's name for each.
 NO_HOOK = {"write_todos": "TodoWrite"}
 #: Muse's shell tools on each system: the shell, the monitor, and the one that types into a

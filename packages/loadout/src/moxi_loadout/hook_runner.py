@@ -787,8 +787,13 @@ def _run_muse(table: str, hook: str, body: bytes) -> int:
         raise ValueError("expected a JSON object on stdin")
     if payload.get("tool_name") == muse_calls.REVIEWER_TOOL:
         return 0
+    if hook == muse_calls.RULES_HOOK and not _muse_shell(payload):
+        return 0
     with open(_muse_table(table), encoding="utf-8") as fh:
         data = json.load(fh)
+    if hook == muse_calls.RULES_HOOK:
+        _write_answer(_muse_rule_answer(payload, data.get("rules", {})))
+        return 0
     line = data["muse"][hook]
     servers = data.get("muse_servers") or {}
     _, command, _, timeout_s = hook_values(line, muse_calls.EVENTS)
@@ -809,6 +814,41 @@ def _run_muse(table: str, hook: str, body: bytes) -> int:
         answer = _denied(event, str(exc))
     _write_answer(_muse_limits(event, answer, payload))
     return 0
+
+
+def _muse_shell(payload: dict) -> bool:
+    from moxi_loadout import muse_calls
+
+    platform = "win32" if sys.platform == "win32" else "posix"
+    return (payload.get("hook_event_name") == "PreToolUse"
+            and payload.get("tool_name") in muse_calls.SHELLS[platform])
+
+
+def _muse_rule_answer(payload: dict, rules: dict) -> dict:
+    from moxi_loadout import muse_calls
+
+    windows = sys.platform == "win32"
+    _, _, input_tool = muse_calls.SHELLS["win32" if windows else "posix"]
+    typed = payload["tool_name"] == input_tool
+    text = payload["tool_input"]["chars" if typed else "command"]
+    if not isinstance(text, str):
+        raise ValueError("expected shell text")
+    if not rules:
+        return {}
+    from moxi_loadout import shell_rules
+
+    dialect = "powershell" if windows else "sh"
+    found = shell_rules.decision(text, dialect, rules, typed=typed)
+    if found is None:
+        return {}
+    action, name, prefix, unread = found
+    event = "PreToolUse"
+    reason = f"Loadout permission rule {name!r} says {action} for {' '.join(prefix)}."
+    if unread:
+        reason += " Loadout couldn't read the shell text."
+    answer = {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": action,
+                                     "permissionDecisionReason": reason}}
+    return _muse_limits(event, answer, payload)
 
 
 def _write_answer(answer: dict) -> None:
