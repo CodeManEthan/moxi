@@ -251,7 +251,9 @@ every other refusal and comms' `unknown` end the send.
 * `chat_activity(ids=())` reads the connector's record of its chats (`ChatActivity`): the
   time of the read and its last sequence number, the names a chat app acts as
   (`identities`), the calls of its four tools in flight (`live`), each identity's latest
-  completed call and latest receipt, and the receipts of the message ids asked for. A
+  completed call, its completed call that started last (`last_started`, which differs
+  when an older call ended later) and its latest receipt, and the receipts of the
+  message ids asked for. A
   receipt (`ChatReceipt`) says a message's text was handed to the chat, by a tool's answer
   that was written or a ring that carried it and was accepted (`RECEIPT_BY`); a message
   cleared, only counted by a ring, pushed or in a digest still open has none. A call whose
@@ -1681,7 +1683,10 @@ class ChatActivity:
     `now` is the time of the read and `seq` the record's last sequence number;
     `identities` the names a chat app acts as (the connector's names, then the app names
     it can act for). `live` holds the calls in flight; `completed` each identity's latest
-    completed call, its `start`, `end` and `seq`; `latest` each identity's latest receipt;
+    completed call, its `start`, `end` and `seq`; `last_started` each identity's completed
+    call with the highest `start_seq`, which is not `completed` when calls overlapped and
+    an older one ended later, so a call that started after a receipt and has completed
+    stays to be seen; `latest` each identity's latest receipt;
     `receipts` the kept receipts that name one of the ids asked for, oldest first. A
     `ChatReceipt` says the text of the messages `ids` was handed to `identity`'s chat at
     `at`, the record's event `seq`, `by` a tool's answer or an accepted ring. Times are Unix
@@ -1694,12 +1699,14 @@ class ChatActivity:
     completed: Mapping[str, ChatCall]
     latest: Mapping[str, ChatReceipt]
     receipts: tuple[ChatReceipt, ...]
+    last_started: Mapping[str, ChatCall]
 
 
 def chat_activity(ids=()) -> ChatActivity:
     """The connector's record of its chats' calls and of the mail they were handed
-    (interface 16): which calls are in flight, each identity's latest completed call and
-    latest receipt, and the receipts of the message ids `ids`. A call of every one of the
+    (interface 16): which calls are in flight, each identity's latest completed call, its
+    completed call that started last and its latest receipt, and the receipts of the
+    message ids `ids`. A call of every one of the
     connector's four tools counts, a refused one too; a call whose process ended in it
     reads as ended when it started. A receipt is written only when a tool's answer that
     carried a message's text was written, or a ring that carried it was accepted: a
@@ -1710,7 +1717,7 @@ def chat_activity(ids=()) -> ChatActivity:
     snap = _chat_activity.read(ids)
     return ChatActivity(now=snap.now, seq=snap.seq, identities=names, live=snap.live,
                         completed=snap.completed, latest=snap.latest,
-                        receipts=snap.receipts)
+                        receipts=snap.receipts, last_started=snap.last_started)
 
 
 #: Where `session_place` finds this process: inside a live session, or where comms

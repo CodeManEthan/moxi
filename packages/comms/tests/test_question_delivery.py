@@ -6,6 +6,7 @@ process died. No test sends a real message or rings a real app."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import subprocess
 import sys
@@ -76,10 +77,104 @@ def test_a_call_in_flight_is_live_and_identities_keep_their_own_clocks():
     assert snap.completed[OTHER].end == T0 + 10
 
 
+def test_a_call_that_started_after_a_receipt_stays_seen_when_an_older_one_ends_later():
+    from moxi_comms import api
+
+    clock = Clock()
+    older = activity.call_started(ME, "send_and_wait", clock=clock)          # 1
+    activity.received(ME, "d1", ["1"], by=activity.BY_ANSWER, clock=clock)  # 2
+    newer = activity.call_started(ME, "agents", clock=clock)                 # 3
+    activity.call_ended(newer, clock=clock)                                  # 4
+    clock.t += 30
+    activity.call_ended(older, clock=clock)                                  # 5
+    snap = activity.read()
+    receipt = snap.latest[ME]
+    assert snap.completed[ME].request == older
+    assert snap.completed[ME].start_seq < receipt.seq
+    # The proof that a call started after the receipt and completed is still there.
+    proof = snap.last_started[ME]
+    assert (proof.request, proof.start_seq, proof.seq) == (newer, 3, 4)
+    assert proof.start_seq > receipt.seq
+    assert api.chat_activity().last_started[ME] == proof
+    # A call that starts and ends later still takes both.
+    again = activity.call_started(ME, "check_messages", clock=clock)
+    activity.call_ended(again, clock=clock)
+    snap = activity.read()
+    assert snap.completed[ME].request == again == snap.last_started[ME].request
+
+
+def test_a_record_written_before_last_started_reads_it_from_completed():
+    row = {"request": "r1", "tool": "agents", "start": T0, "start_seq": 1, "end": T0,
+           "seq": 2}
+    path = activity.record_path()
+    files.private_dir(path.parent)
+    path.write_text(json.dumps({"v": activity.VERSION, "seq": 2, "at": T0, "calls": {},
+                                "completed": {ME: row}, "latest": {}, "receipts": []}))
+    snap = activity.read()
+    assert snap.last_started[ME] == snap.completed[ME]
+    assert snap.last_started[ME].request == "r1"
+    activity.received(ME, "d1", ["1"], by=activity.BY_ANSWER, clock=Clock(T0 + 1))
+    doc = json.loads(path.read_bytes())
+    assert doc["last_started"][ME] == row
+
+
+def test_a_dead_call_that_started_last_is_the_last_started_one():
+    clock = Clock()
+    older = activity.call_started(ME, "agents", clock=clock)
+    done = subprocess.run([sys.executable, "-c", _DIE_IN_A_CALL.format(t0=T0)],
+                          capture_output=True, text=True, timeout=120, check=True)
+    newer = done.stdout.split()[0]
+    snap = activity.read()
+    assert snap.last_started[ME].request == newer and snap.last_started[ME].dead
+    activity.call_ended(older, clock=clock)
+    snap = activity.read()
+    assert snap.completed[ME].request == older
+    assert snap.last_started[ME].request == newer and snap.last_started[ME].dead
+
+
+def test_a_read_refused_once_by_another_process_replace_is_tried_again(monkeypatch):
+    from moxi_comms import api
+
+    activity.received(ME, "d1", ["1"], by=activity.BY_ANSWER)
+    real = Path.read_bytes
+    refused = []
+
+    def read_bytes(self):
+        if self.name == activity.FILE and not refused:
+            refused.append(self)
+            raise PermissionError(13, "the file is being replaced", str(self))
+        return real(self)
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert api.chat_activity(["1"]).receipts[0].ids == ("1",)
+    assert len(refused) == 1
+
+
+def test_a_read_refused_for_good_still_raises(monkeypatch):
+    activity.received(ME, "d1", ["1"], by=activity.BY_ANSWER)
+    real = Path.read_bytes
+    tries = []
+
+    def read_bytes(self):
+        if self.name == activity.FILE:
+            tries.append(self)
+            raise PermissionError(13, "access is denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.2)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(PermissionError):
+        activity.read()
+    assert len(tries) > 1
+
+
 def test_the_record_holds_ids_names_and_times_never_text():
     activity.received(ME, "d1", ["1"], by=activity.BY_RING)
     doc = json.loads(activity.record_path().read_bytes())
-    assert set(doc) == {"v", "seq", "at", "calls", "completed", "latest", "receipts"}
+    assert set(doc) == {"v", "seq", "at", "calls", "completed", "last_started", "latest",
+                        "receipts"}
     assert set(doc["receipts"][0]) == {"identity", "by", "digest", "ids", "at", "seq"}
 
 
@@ -170,6 +265,89 @@ def test_this_process_holds_its_generation_and_another_one_is_dead_once_let_go()
     assert not activity.is_alive(gen)
     assert activity.read().completed[ME].dead
     assert activity.generation() != gen
+
+
+_CALL_AND_END = """
+from moxi_comms import chat_activity as activity
+activity.call_ended(activity.call_started("claude-app", "agents"))
+print(activity.generation(), flush=True)
+"""
+
+
+def _generation_files() -> set[str]:
+    generations_dir = activity.activity_dir() / activity.GENERATIONS
+    return ({p.stem for p in generations_dir.glob("*.lock")} if generations_dir.exists()
+            else set())
+
+
+def test_processes_that_end_normally_leave_no_file_behind_them():
+    seen = []
+    for _ in range(6):
+        done = subprocess.run([sys.executable, "-c", _CALL_AND_END], capture_output=True,
+                              text=True, timeout=120, check=True)
+        seen.append(done.stdout.strip())
+        # Each write removed the file of the process before it: only the last is left.
+        assert _generation_files() == {seen[-1]}
+    mine = activity.generation()
+    activity.received(ME, "d1", ["1"], by=activity.BY_ANSWER)
+    assert _generation_files() == {mine}
+
+
+_STAY = """
+import sys
+from moxi_comms import chat_activity as activity
+request = activity.call_started("claude-app", "agents")
+if sys.argv[1] == "idle":
+    activity.call_ended(request)
+print(activity.generation(), request, flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_running_process_keeps_its_file_and_its_calls_stay_live():
+    stays = [subprocess.Popen([sys.executable, "-c", _STAY, how], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True)
+             for how in ("idle", "in-a-call")]
+    try:
+        (idle_gen, _), (busy_gen, busy_call) = (p.stdout.readline().split() for p in stays)
+        for n in range(3):
+            activity.received(ME, f"d{n}", [str(n)], by=activity.BY_ANSWER)
+        assert {idle_gen, busy_gen} <= _generation_files()
+        assert activity.is_alive(idle_gen) and activity.is_alive(busy_gen)
+        assert [c.request for c in activity.read().live] == [busy_call]
+    finally:
+        for p in stays:
+            p.communicate("", timeout=60)
+    mine = activity.generation()
+    activity.received(ME, "d9", ["9"], by=activity.BY_ANSWER)
+    assert _generation_files() == {mine}
+
+
+def test_a_generation_taken_by_another_or_removed_before_its_lock_takes_a_new_name(
+        monkeypatch):
+    names = iter(["aaaa", "bbbb", "cccc"])
+    monkeypatch.setattr(activity._random, "token_hex", lambda _n: next(names))
+    taken = activity.generation_path("aaaa")
+    files.private_dir(taken.parent)
+    holder = subprocess.Popen([sys.executable, "-c", _HOLD_THE_LOCK, str(taken)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    real_lock = files.lock
+
+    @contextlib.contextmanager
+    def lock(path, **kw):
+        with real_lock(path, **kw):
+            if Path(path).stem == "bbbb":
+                # A write removed the file just made, as its maker took the lock.
+                Path(path).unlink()
+            yield
+
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        monkeypatch.setattr(files, "lock", lock)
+        assert activity.generation() == "cccc"
+    finally:
+        holder.communicate("", timeout=60)
+    assert activity.is_alive("cccc") and not activity.is_alive("bbbb")
 
 
 # --------------------------------------------------------------------------- the ring
