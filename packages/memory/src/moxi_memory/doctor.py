@@ -746,10 +746,14 @@ def _export_fault(kind: str, n: int) -> _Fault:
                              "Where some export folders push to could not be checked, so "
                              "their exports were not pushed"))
     if kind == _EXPORT_UNREAD:
-        return _Fault("Git could not say where an export pushes to, so whether that is "
-                      "safe is unknown",
-                      "Check that origin of the export folder the detail names is not the "
-                      "project's own repo before you push")
+        return _Fault(_count(n, "Git could not say where an export pushes to, so whether "
+                                "that is safe is unknown",
+                             "Git could not say where some exports push to, so whether "
+                             "that is safe is unknown"),
+                      _count(n, "Check that origin of the export folder the detail names "
+                                "is not the project's own repo before you push",
+                             "Check that origin of each export folder the detail names "
+                             "is not the project's own repo before you push"))
     return _Fault("Repo is not linked, so an export writes its files and you commit and "
                   "push them", "Install repo beside memory", REPO_INSTALL_COMMAND)
 

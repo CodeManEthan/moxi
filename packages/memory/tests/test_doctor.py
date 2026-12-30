@@ -899,6 +899,40 @@ def test_the_export_row_tells_its_kinds_apart_and_names_repo_s_install(monkeypat
         "A project of the export settings cannot be exported, as the detail says", None, None)
 
 
+@pytest.mark.parametrize("lines", [1, 2])
+def test_the_export_row_counts_what_git_could_not_say(monkeypatch, tmp_path, lines):
+    from moxi_memory import export
+
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    project = tmp_path / "a project"
+    project.mkdir()
+    out = tmp_path / "an export"
+    out.mkdir()
+    write_config("memory", f'[export.dirs]\n"{project.as_posix()}" = "{out.as_posix()}"\n')
+    monkeypatch.setattr(export, "project_root", lambda root: str(project))
+    monkeypatch.setattr(export, "_own_checkout", lambda place, root: (False, None))
+    unread = tuple(f"git couldn't say thing {n}" for n in range(lines))
+    monkeypatch.setattr(export, "_push_place",
+                        lambda *a, **kw: export._PushPlace(unread=unread))
+    row = by_name()["export"]
+    if lines == 1:
+        sentence = "Git could not say where an export pushes to, so whether that is safe is " \
+                   "unknown"
+        words = "Check that origin of the export folder the detail names is not the " \
+                "project's own repo before you push"
+    else:
+        sentence = "Git could not say where some exports push to, so whether that is safe " \
+                   "is unknown"
+        words = "Check that origin of each export folder the detail names is not the " \
+                "project's own repo before you push"
+    assert all(line in row.detail for line in unread)
+    assert parts(row) == ("Some exports cannot go as set, for the reasons the detail gives",
+                          f"{words}. Install repo beside memory (moxi install memory --with "
+                          "repo)", None)
+    assert doctor._export_fault(doctor._EXPORT_UNREAD, lines) == doctor._Fault(sentence, words)
+
+
 @pytest.mark.parametrize("kind", ["damaged", "newer", "other"])
 def test_a_stopped_ingest_leaves_a_record_with_its_sentence_and_words(monkeypatch, kind):
     import json
