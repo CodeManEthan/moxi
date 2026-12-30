@@ -24,7 +24,9 @@
 // a seat on and takes a project preset off. Typing searches every group; a typed folder path
 // is offered first, under Neither. The up and down arrows move, `Enter` picks and
 // `Shift+Enter` opens a running agent's session. A running agent says `running` with `Open`,
-// which goes where the Seat palette's `Open` goes. On a narrow page the menu fills the
+// which goes where the Seat palette's `Open` goes: to this launcher's launch that holds the
+// name, else to the session that holds a seat of it where comms' roster names one, and with
+// neither known there is no `Open`. Tab goes on to the next control. On a narrow page the menu fills the
 // screen, with its title and `Close`. A launch names the one place the button names: Scratch
 // sends `scratch` and nothing else, a new inbox folder sends `inbox`, and a folder or a
 // projects row sends `scratch` off. A new inbox folder's slug is the date and the box's first
@@ -608,6 +610,7 @@ import {
   seatIdentity,
   seatLine,
   seatOfName,
+  seatRun,
   unnamedSeatOf,
   // keep-sorted end
 } from "./preset-model.ts";
@@ -2921,7 +2924,19 @@ export class LauncherPrompt extends LitElement {
     return { places: this.places, listed: this.#known.listed, inbox: this.#known.inbox, running: this.running,
              scratch: takesScratch(this.fields), newInbox: takesInbox(this.fields), slug: this.#slug, home: this.#home,
              agents: this.agents, agentsFailed: this.#agentsFailed, problems: this.problems, on: this.#agentOn,
-             unread: this.#unread };
+             unread: this.#unread, outside: this.#heldOutside };
+  }
+
+  /** The seats a session this launcher did not start holds, each with where sessions shows
+   * that session, or null where comms' roster names none, as the seat palette reads them. */
+  get #heldOutside(): Map<string, SessionPlace | null> {
+    const out = new Map<string, SessionPlace | null>();
+    for (const preset of this.presets) {
+      if (preset.kind !== "seat") continue;
+      const run = seatRun(preset, this.running, this.agentNames, this.heldPlaces);
+      if (run.outside) out.set(preset.name, run.outsidePlace);
+    }
+    return out;
   }
 
   /** The groups the place menu draws for what is typed. */
@@ -3055,8 +3070,9 @@ export class LauncherPrompt extends LitElement {
       if (path !== null) this.#choose({ kind: "folder", path });
       return;
     }
-    if (event.shiftKey && row.holder !== null) this.#openHolder(null, row.holder);
-    else if (!event.shiftKey) this.#takeRow(row);
+    if (!event.shiftKey) this.#takeRow(row);
+    else if (row.holder !== null) this.#openHolder(null, row.holder);
+    else if (row.openAt !== null) this.#openAt(null, row.openAt);
   }
 
   #keys(event: KeyboardEvent): void {
@@ -3557,11 +3573,13 @@ export class LauncherPrompt extends LitElement {
 
   /** One row of the place menu: the tick on the row in force, what it is (and for one of a
    * name's several presets, which), where, and when it was last used; a running agent says
-   * `running`, with `Open` where this launcher holds its launch; a row whose preset has an
-   * error says `needs a fix`, and one whose folder is gone `folder missing` and can't be
-   * picked. */
+   * `running`, with `Open` to this launcher's launch that holds it, or to the session one
+   * that it did not start holds where comms' roster names it, and no `Open` where neither is
+   * known; a row whose preset has an error says `needs a fix`, and one whose folder is gone
+   * `folder missing` and can't be picked. */
   #placeRow(row: OneRow, at: number, active: boolean) {
     const holder = row.holder;
+    const openAt = row.openAt;
     const classes = ["prow", row.detail === "" && row.which === "" ? "wide" : "", row.off ? "off" : "", active ? "act" : ""]
       .filter((one) => one !== "").join(" ");
     return html`<div class=${classes} id=${`place-${at}`} role="option"
@@ -3572,9 +3590,13 @@ export class LauncherPrompt extends LitElement {
         row.which === "" ? nothing : html`<span class="which">${row.which}</span>`}</span><span
         class="d">${row.detail}${row.note === "" ? nothing : html`<span class="note">${row.note}</span>`}</span><span class="r">${
           row.running ? html`<span class="run"><span class="dot" aria-hidden="true"></span>${RUNNING}</span>` : row.time}</span><span
-        class="acts">${holder === null ? nothing
-          : html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
-              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`}</span></div>`;
+        class="acts">${holder !== null
+          ? html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
+              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`
+          : openAt !== null
+          ? html`<a class="tb" data-act="open" href=${hrefOf(openAt)} aria-label=${`Open ${row.name}`}
+              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openAt(event, openAt); }}>${OPEN}</a>`
+          : nothing}</span></div>`;
   }
 
   #chip() {

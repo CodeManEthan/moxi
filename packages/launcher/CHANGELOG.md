@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Where a launch from Home's box works is a button in the box, after the harness and
+  model chip, naming the place and the agent on it, as `planner in kestrel`. Its menu is
+  one list under headings in place of the four tabs: Agents, Projects, Topics, Inbox and
+  Neither, each cut with a row that shows the rest, and one search over all of them. An
+  agent picked puts on what All agents' Start would, a seat or a project preset with its
+  place, each preset under a name its own row; a running agent has `Open`, also to a
+  session the launcher did not start where comms names it. The arrow keys, Enter,
+  Shift+Enter and Esc work it with no mouse. The line above the box keeps `From last
+  launch` and the preset lists.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no

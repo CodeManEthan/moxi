@@ -29,7 +29,7 @@ import { nameHolders, runningWords } from "./preset-model.ts";
 import { AGENTS_UNREAD, ordered, placeWords } from "./agents-model.ts";
 import type { Agent, Agents } from "./agents-model.ts";
 import type { PresetProblem } from "./panel.ts";
-import type { RunningEntry } from "./running-model.ts";
+import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
 
 /** The kind of place a row of the places is, before the menu groups it. */
 export type Tab = "oneoff" | "project" | "topic" | "agent";
@@ -44,8 +44,15 @@ export const EMPTY_WORDS: Readonly<Partial<Record<Tab, string>>> = {
   project: "No projects yet. moxi projects add KEY adds one.",
 };
 
-/** How `/api/places`' `unread` starts when the projects rows could not be read. */
+/** How `/api/places`' `unread` starts when the projects rows could not be read, and how its
+ * part starts that says the inbox could not be read; the parts are joined by `; `. */
 export const PROJECTS_UNREAD = "projects can't be read";
+export const NOTES_UNREAD = "notes";
+
+/** The part of `/api/places`' `unread` that starts with `start`, or "". */
+function unreadPart(unread: string, start: string): string {
+  return unread.split("; ").find((part) => part.startsWith(start)) ?? "";
+}
 
 /** The line an empty tab draws with no search, or undefined: none while the tab has rows or a
  * search is typed, and none on a tab of projects rows while those could not be read, where
@@ -314,13 +321,17 @@ export interface OneFacts extends MenuFacts {
   on: AgentOn;
   /** `/api/places`' `unread`, or "". */
   unread: string;
+  /** The seats a session this launcher did not start holds, by seat preset, each with where
+   * sessions shows that session, or null where comms' roster names none (`seatRun`). */
+  outside: ReadonlyMap<string, SessionPlace | null>;
 }
 
 /** One row of the one menu. `who` is the agent's name a row stands under (the cut counts
  * names, never rows), "" for a place; `which` says which of a name's presets the row is;
  * `note` is `needs a fix` or `folder missing`; `off` rows can't be picked; `running` says a
  * launch runs under the name, `holder` the newest of this launcher's that does, `open` that
- * launch's request id as `/api/agents` gives it. */
+ * launch's request id as `/api/agents` gives it; `openAt` is where sessions shows the session
+ * a seat of the name is held by that this launcher did not start, null for none known. */
 export interface OneRow {
   id: string;
   group: Group;
@@ -338,20 +349,26 @@ export interface OneRow {
   running: boolean;
   holder: RunningEntry | null;
   open: string | null;
+  openAt: SessionPlace | null;
   hay: string;
 }
 
-/** The groups the one menu draws: Agents with an answer that lists one, an agent folder or a
- * failed read to say so; Projects with projects; Topics as the Topics tab was; Inbox while
- * notes is there and it has a row; Neither always. */
+/** The groups the one menu draws: Agents with an answer that lists one, an agent folder, or
+ * a read that failed in whole or in part, to say so; Projects with projects; Topics as the
+ * Topics tab was; Inbox while notes is there and it has a row or its read failed; Neither
+ * always. A group that
+ * can't be filled, as Projects and Topics without projects, or Topics and Inbox without
+ * notes, is left out. */
 export function groupsShown(facts: OneFacts): Group[] {
   const listed = facts.listed;
   const out: Group[] = [];
   if ((facts.agents?.agents.length ?? 0) > 0 || (facts.agents?.more ?? 0) > 0 || facts.agentsFailed
-      || (listed ?? []).some((row) => row.kind === "agent")) out.push("agent");
+      || (facts.agents?.unread ?? "") !== "" || (listed ?? []).some((row) => row.kind === "agent")) out.push("agent");
   if (listed !== null) out.push("project");
   if (listed !== null && tabsShown(listed, facts.inbox).includes("topic")) out.push("topic");
-  if (facts.inbox !== null && (facts.newInbox || facts.inbox.length > 0)) out.push("inbox");
+  if (facts.inbox !== null && (facts.newInbox || facts.inbox.length > 0 || unreadPart(facts.unread, NOTES_UNREAD) !== "")) {
+    out.push("inbox");
+  }
   out.push("neither");
   return out;
 }
@@ -372,12 +389,16 @@ function presetsUnder(agent: Agent): ({ kind: "seat"; name: string } | { kind: "
  * which (`seat preset planner-codex`, `project preset kestrel in kestrel`), else one. */
 function agentRows(agent: Agent, facts: OneFacts, own: Listed | null, times: Times, now: TimeAt): OneRow[] {
   const holder = nameHolders(agent.name, facts.running)[0] ?? null;
-  const running = agent.running > 0 || holder !== null;
+  // A seat of the name a session this launcher did not start holds: running, and Open goes
+  // where sessions shows that session, where comms' roster names one.
+  const heldSeat = holder === null ? agent.seats.find((seat) => facts.outside.has(seat)) ?? null : null;
+  const openAt = heldSeat === null ? null : facts.outside.get(heldSeat) ?? null;
+  const running = agent.running > 0 || holder !== null || heldSeat !== null;
   const detail = own !== null ? "own folder" : placeWords(agent);
   const time = running ? "" : placeTime(agent.last_started ?? "", times, now);
   const base = {
     group: "agent" as const, who: agent.name, dim: "", name: agent.name, detail, time, running, holder, open: agent.open,
-    off: agent.folder_missing,
+    openAt, off: agent.folder_missing,
   };
   const on = facts.on;
   const presets = presetsUnder(agent);
@@ -408,7 +429,7 @@ function agentRows(agent: Agent, facts: OneFacts, own: Listed | null, times: Tim
 function placeRow(row: MenuRow, group: Group): OneRow {
   return { id: row.id, group, pick: row.pick, agent: null, who: "", which: "", dim: row.dim, name: row.name,
            detail: row.detail, time: row.time, note: "", off: false, current: row.current, running: row.holder !== null,
-           holder: row.holder, open: null, hay: row.hay };
+           holder: row.holder, open: null, openAt: null, hay: row.hay };
 }
 
 /** Every row of the one menu, before a search, each group's in its order: Agents in
@@ -467,7 +488,8 @@ export function typedOne(query: string, pick: Pick, home: string): OneRow | null
  * `whole`. A search shows every match of every group, no cut, a typed path first under
  * Neither, and Neither first then; a group with no match is left out. `Another folder` is
  * the menu's to draw at Neither's foot; an empty Projects or Topics says how to add one; a
- * failed read says so in its group.
+ * failed read says so in its group: the agents' in Agents, the projects rows' in Projects
+ * and Topics, the inbox's in Inbox.
  */
 export function oneGroups(rows: readonly OneRow[], facts: OneFacts, query: string, whole: ReadonlySet<Group>,
                           pick: Pick): GroupView[] {
@@ -492,8 +514,9 @@ export function oneGroups(rows: readonly OneRow[], facts: OneFacts, query: strin
       }
     }
     const older = group === "agent" && (facts.agents?.more ?? 0) > 0;
-    const unread = group === "agent" && facts.agentsFailed ? AGENTS_UNREAD
-      : (group === "project" || group === "topic") && facts.unread.startsWith(PROJECTS_UNREAD) ? facts.unread : "";
+    const unread = group === "agent" ? (facts.agentsFailed ? AGENTS_UNREAD : facts.agents?.unread ?? "")
+      : group === "project" || group === "topic" ? unreadPart(facts.unread, PROJECTS_UNREAD)
+      : group === "inbox" ? unreadPart(facts.unread, NOTES_UNREAD) : "";
     const empty = searching || unread !== "" || (group !== "project" && group !== "topic") ? ""
       : emptyLine(group, all.length, query, facts.unread) ?? "";
     if (searching && kept.length === 0 && !older) continue;
