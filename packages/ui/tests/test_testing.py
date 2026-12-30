@@ -1816,7 +1816,7 @@ def ui_contexts(ui_contexts):
     return open_context
 
 @pytest.mark.render
-def test_the_fixture_page(ui_page, ui_render, monkeypatch):
+def test_the_fixture_page(ui_page, ui_render, monkeypatch, tmp_path_factory):
     from moxi_ui import testing
     from moxi_ui.testing import browser
 
@@ -1830,6 +1830,8 @@ def test_the_fixture_page(ui_page, ui_render, monkeypatch):
 
     def reading(page, **kwargs):
         assert kwargs["require_stable"] is True
+        assert kwargs["fixed_text"] == browser.FixedText(
+            temp_dirs=(str(tmp_path_factory.getbasetemp()),))
         seen.append((kwargs["theme"], page.evaluate(READ)))
         return shoot(page, **kwargs)
 

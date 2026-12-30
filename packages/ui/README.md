@@ -1042,7 +1042,9 @@ viewport-high tiles; and again in the dark colour scheme at 1280 px
 (`--ui-shot-dark-widths`, empty for none), band shown and hidden. The kit waits for the
 page to settle before each take and keeps a shot once two consecutive takes have
 identical PNG bytes. The kit disables partial raster in Chromium so two takes of a still
-page produce the same picture. If four takes produce no matching pair, the test fails
+page produce the same picture. Just before each take it writes the page's text in fixed
+form, as `--fixed-text` does for `moxi ui shots` (below), with pytest's temp root as the
+run's temp folder, so two runs of one commit give the same pictures. If four takes produce no matching pair, the test fails
 with the page, width, band and colour scheme and publishes no pictures of that page.
 Shots with equal bytes are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`.
 The stem comes from the page's name. The kit replaces runs of characters outside
