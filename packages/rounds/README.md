@@ -7478,7 +7478,7 @@ timer's pass makes one pass, once, over the builds landed in the 90 days before 
 agent the launcher started:
 
 ```text
-usual usage B3: usually 0.1 to 0.5 of the 100 points of Backup's week, if it all ran there; cloud checks not counted
+usual usage B3: usually 0.1 to 0.5 of the 100 points of acct-a's week, if it all ran there; cloud checks not counted
 ```
 
 It reads `usual usage not known yet` while the repo has too few complete builds,

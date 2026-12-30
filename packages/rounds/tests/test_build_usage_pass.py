@@ -23,14 +23,15 @@ def at(days_ago: float) -> str:
 def rounds(git_repo, tmp_path, capsys):
     """`rounds(name, *builds)`: open the round `name` of `proj-a` and write each build,
     `(stage, commissioned days ago, ended days ago or None, end type)`, with a claim
-    by a queue run `run-<stage>` between. Returns the round's log."""
+    by a queue run `run-<stage>` between, or the records `between` gives in its place
+    (`(type, fields)`). Returns the round's log."""
     from moxi import cli
 
     assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
     assert cli.main(["projects", "set", "proj-a", "--notes-root",
                      str(tmp_path / "notes")]) == 0
 
-    def make(name, *made):
+    def make(name, *made, between=None):
         opening.open_round(name, description="a placeholder round", by="planner",
                            flow="fix")
         path = log.round_log(tmp_path / "notes" / "rounds" / name.split("/")[1])
@@ -42,9 +43,11 @@ def rounds(git_repo, tmp_path, capsys):
                 "stage": stage, "repo": "proj-a", "branch": stage.lower(),
                 "base": "0" * 40, "target": "main", "builder": "coder"},
                 by="planner", at=at(began))
-            log.append(path, "build.claimed", {
-                "stage": stage, "build": 1, "role": "builder", "act": "act-1",
-                "launch": f"run-{stage}"}, by="coder", at=at(began))
+            records = between if between is not None else [("build.claimed", {
+                "build": 1, "role": "builder", "act": "act-1", "launch": f"run-{stage}"})]
+            for kind_of, fields in records:
+                log.append(path, kind_of, {"stage": stage, **fields}, by="coder",
+                           at=at(began))
             if ended is not None:
                 log.append(path, kind, {"stage": stage, "by": "lead"}
                            if kind == "build.dropped" else {"stage": stage, "tip": "1" * 40},
@@ -105,22 +108,53 @@ def test_a_build_landed_before_runs_were_labelled_is_closed_with_its_queue_jobs_
     rounds("proj-a/a-round", ("B1", 20, 10, "finish.done"))
     usage = FakeUsage(known={"run-B1", "run-check", "run-brief"})
     launcher = FakeLauncher([
+        job("build", ["run-B1"], round="proj-a/a-round", stage="B1", step="build"),
         job("check", ["run-check"], round="proj-a/a-round", stage="B1", step="verify"),
         job("command", [], round="proj-a/a-round", stage="B1", step="check"),
         job("brief", ["run-brief"], brief_round="proj-a/a-round", brief_stage="B1")])
 
     run(usage, launcher)
 
-    assert [one[0] for one in calls(usage, "label_run")] == [
-        "run-B1", "run-check", "run-brief"]
+    assert [one[:3:2] for one in calls(usage, "label_run")] == [
+        ("run-B1", "builder/build"), ("run-check", "verify"),
+        ("run-brief", "other")]
     assert calls(usage, "close_group")[0][-1] == 0
+
+
+@pytest.mark.parametrize("by", ["the one pass", "the lander"])
+@pytest.mark.parametrize("how", ["no builder run", "its build job removed",
+                                 "a fix and a merge run claim as builder"])
+def test_a_build_whose_builder_ran_outside_the_queue_is_saved_incomplete(rounds, how, by):
+    between = [("build.claimed", {"build": 1, "role": "checker", "act": "act-1",
+                                  "launch": "chk-1"})]
+    if how != "no builder run":
+        between.append(("drive.ended", {"step": "build", "job": "build-job", "run": 1,
+                                        "state": "removed"}))
+    if how == "a fix and a merge run claim as builder":
+        between += [("build.claimed", {"build": 1, "role": "builder", "act": f"act-{run}",
+                                       "launch": run}) for run in ("fix-1", "merge-1")]
+    rounds("proj-a/a-round", ("B1", 20, 10, "finish.done"), between=between)
+    usage = FakeUsage(known={"chk-1", "fix-1", "merge-1"})
+    launcher = FakeLauncher([job("build-job", [], round="proj-a/a-round", stage="B1",
+                                 step="build")])
+
+    if by == "the lander":
+        build_usage.after_landing("proj-a/a-round", "B1", settings=own.load(), usage=usage,
+                                  launcher=launcher)
+    else:
+        run(usage, launcher)
+
+    assert not {one[2] for one in calls(usage, "label_run")} & set(build_usage.BUILDING)
+    assert calls(usage, "close_group")[0][-1] == 1
 
 
 def test_a_build_older_than_the_queue_keeps_its_jobs_is_saved_incomplete(rounds):
     rounds("proj-a/a-round", ("B1", 120, 30, "finish.done"))
     usage = FakeUsage(known={"run-B1"})
+    launcher = FakeLauncher([job("build", ["run-B1"], round="proj-a/a-round", stage="B1",
+                                 step="build")])
 
-    run(usage)
+    run(usage, launcher)
 
     assert calls(usage, "close_group")[0][-1] == 1
     assert len(calls(usage, "save_result")) == 1

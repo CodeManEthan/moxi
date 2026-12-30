@@ -55,8 +55,8 @@ class WordsUsage(FakeUsage):
 
     def range_figures(self, ranges, rates):
         assert ranges.whole == Range(1.0, 5.0)
-        return (Figure("Main", 0.04, 0.3), Figure("Backup", 0.1, 0.5),
-                Figure("Codex", reason="rate not steady yet"))
+        return (Figure("acct-a", 0.04, 0.3), Figure("acct-b", 0.1, 0.5),
+                Figure("acct-c", reason="rate not steady yet"))
 
 
 def test_the_words_give_each_accounts_points_if_it_all_ran_there():
@@ -65,9 +65,9 @@ def test_the_words_give_each_accounts_points_if_it_all_ran_there():
     said = build_usage.usual_words(Record(Guess(Range(1.0, 5.0))), Ranges(Range(None, None)),
                                    {}, usage=usage)
 
-    assert said == ("usually under 0.1 to 0.3 of the 100 points of Main's week, if it all "
-                    "ran there; usually 0.1 to 0.5 of the 100 points of Backup's week, if "
-                    "it all ran there; Codex: rate not steady yet; cloud checks not counted")
+    assert said == ("usually under 0.1 to 0.3 of the 100 points of acct-a's week, if it all "
+                    "ran there; usually 0.1 to 0.5 of the 100 points of acct-b's week, if "
+                    "it all ran there; acct-c: rate not steady yet; cloud checks not counted")
 
 
 def test_a_range_on_too_few_builds_is_not_known_yet_and_no_guess_says_so():

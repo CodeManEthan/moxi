@@ -47,14 +47,16 @@ class Record:
 
 class FakeUsage:
     """usage's API as far as a close goes: `known` are the run ids it has records of,
-    `fails` the calls that raise once."""
+    `labelled` the parts some of them were given at their start, `fails` the calls that
+    raise once."""
 
     GROUP_DROPPED = "dropped"
     GROUP_FINISHED = "finished"
 
-    def __init__(self, *, known=(), fails=()):
+    def __init__(self, *, known=(), labelled=None, fails=()):
         self.calls: list[tuple] = []
-        self.known = set(known)
+        self.known = set(known) | set(labelled or {})
+        self.labelled = dict(labelled or {})
         self.fails = list(fails)
         self.records: dict[tuple[str, float], Record] = {}
 
@@ -69,7 +71,9 @@ class FakeUsage:
 
     def label_run(self, run_id, group, part):
         self._call("label_run", run_id, group, part)
-        return (group, part) if run_id in self.known else None
+        if run_id not in self.known:
+            return None
+        return group, self.labelled.setdefault(run_id, part)
 
     def close_group(self, group, closed_at, *, opened_at, outcome, missing_runs=0):
         self._call("close_group", group, closed_at, opened_at, outcome, missing_runs)
@@ -101,6 +105,16 @@ def calls(usage: FakeUsage, name: str) -> list[tuple]:
     return [one[1:] for one in usage.calls if one[0] == name]
 
 
+def built(run: str | None = "run-1", n: int = 3) -> dict:
+    """The end of the build's queue job, run by the queue run `run`; with none, the job
+    removed before any run of it."""
+    if run is None:
+        return event("drive.ended", n, step="build", job="build-job", run=1,
+                     state="removed")
+    return event("drive.ended", n, step="build", job="build-job", run=1, state="done",
+                 launch=run)
+
+
 # -- what a landing gathers ---------------------------------------------------------------
 
 def test_a_landing_labels_the_logs_launches_and_the_queue_jobs_runs_and_saves_its_result():
@@ -109,7 +123,7 @@ def test_a_landing_labels_the_logs_launches_and_the_queue_jobs_runs_and_saves_it
         event("verdict.recorded", 3, step="verify", launch="run-verify"),
         event("drive.ended", 4, step="fix", launch="run-fix"),
         event("check.sent", 5, outcome="started"), event("check.sent", 6, outcome="refused"),
-        event("check.sent", 7, outcome="unclear"))
+        event("check.sent", 7, outcome="unclear"), built("run-build", 8))
     usage = FakeUsage(known={"run-build", "run-verify", "run-fix", "run-step", "run-brief"})
     launcher = FakeLauncher([
         job("j1", ["run-step"], round=ROUND, stage="B1", step="verify"),
@@ -129,31 +143,102 @@ def test_a_landing_labels_the_logs_launches_and_the_queue_jobs_runs_and_saves_it
     assert calls(usage, "save_result") == [(GROUP, build_usage.epoch(AT_OPEN), "proj-a", 2)]
 
 
-def test_a_run_the_log_and_a_job_both_name_is_labelled_once_by_the_log():
+def test_a_run_the_log_and_a_job_both_name_is_labelled_once_by_its_step():
     span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
     usage = FakeUsage(known={"run-1"})
-    launcher = FakeLauncher([job("j1", ["run-1"], brief_round=ROUND, brief_stage="B1")])
+    launcher = FakeLauncher([job("j1", ["run-1"], round=ROUND, stage="B1", step="build")])
 
     build_usage.close(ROUND, span, STEPS, usage=usage, launcher=launcher, now=NOW)
 
     assert calls(usage, "label_run") == [("run-1", GROUP, "builder/build")]
+    assert calls(usage, "close_group")[0][-1] == 0
 
 
-def test_a_builder_from_a_step_and_one_from_a_brief_line_both_count_as_building():
+@pytest.mark.parametrize("held", ["builder/build", "build"])
+def test_a_builder_from_a_step_and_one_from_a_brief_line_both_count_as_building(held):
     # The launcher labels a round step's run `<role>/<step>` and a run of rounds' brief
-    # line by the line's role.
-    from_step, from_brief = "builder/build", "build"
+    # line by the line's role, at the run's start.
     span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
-    usage = FakeUsage(known={"run-1"})
-    build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=NOW)
-    (claimed,) = calls(usage, "label_run")
+    usage = FakeUsage(labelled={"run-1": held})
 
-    assert {from_step, from_brief, claimed[2]} <= set(build_usage.BUILDING)
+    build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=NOW)
+
+    assert held in build_usage.BUILDING
     assert not {"builder/fix", "fix"} & set(build_usage.BUILDING)
+    assert calls(usage, "close_group")[0][-1] == 0
+
+
+# -- the builder's run --------------------------------------------------------------------
+
+def test_a_build_whose_builder_ran_outside_the_queue_closes_incomplete():
+    # Built elsewhere: its build job ended removed with no run, one check claimed it, and
+    # its fix run and its merge run claimed in the builder's role.
+    span = landed(
+        built(None, 2), event("build.claimed", 3, role="checker", launch="chk-1"),
+        event("build.claimed", 4, role="builder", launch="fix-1"),
+        event("build.claimed", 5, role="builder", launch="merge-1"))
+    usage = FakeUsage(known={"chk-1", "fix-1", "merge-1"})
+
+    build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=NOW)
+
+    assert calls(usage, "label_run") == [
+        ("chk-1", GROUP, "checker/verify"), ("fix-1", GROUP, "builder"),
+        ("merge-1", GROUP, "builder")]
+    assert calls(usage, "close_group")[0][-1] == 1
+
+
+@pytest.mark.parametrize("how", ["no run at all", "only a check", "its build job removed"])
+def test_a_build_with_no_builders_run_closes_incomplete(how):
+    between = {"no run at all": [],
+               "only a check": [event("build.claimed", 2, role="checker", launch="chk-1")],
+               "its build job removed": [built(None)]}[how]
+    usage = FakeUsage(known={"chk-1"})
+    launcher = FakeLauncher([job("build-job", [], round=ROUND, stage="B1", step="build")])
+
+    build_usage.close(ROUND, landed(*between), STEPS, usage=usage, launcher=launcher,
+                      now=NOW)
+
+    assert calls(usage, "close_group")[0][-1] == 1
+
+
+@pytest.mark.parametrize("step", ["fix", "merge"])
+def test_a_run_that_claims_as_builder_keeps_the_part_of_the_step_it_ran(step):
+    span = landed(built("run-1", 2), event("build.claimed", 3, role="builder", launch="run-2"))
+    usage = FakeUsage(known={"run-1", "run-2"})
+    launcher = FakeLauncher([job("j2", ["run-2"], round=ROUND, stage="B1", step=step)])
+
+    build_usage.close(ROUND, span, STEPS, usage=usage, launcher=launcher, now=NOW)
+
+    parts = dict(one[::2] for one in calls(usage, "label_run"))
+    assert parts == {"run-1": "builder/build",
+                     "run-2": "builder/fix" if step == "fix" else "merge"}
+    assert calls(usage, "close_group")[0][-1] == 0
+
+
+def test_a_fix_run_alone_is_no_builders_run():
+    span = landed(event("drive.ended", 2, step="fix", job="fix-job", run=1, state="done",
+                        launch="run-fix"),
+                  event("build.claimed", 3, role="builder", launch="run-fix"))
+    usage = FakeUsage(known={"run-fix"})
+
+    build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=NOW)
+
+    assert calls(usage, "label_run") == [("run-fix", GROUP, "builder/fix")]
+    assert calls(usage, "close_group")[0][-1] == 1
+
+
+def test_a_run_the_launcher_labelled_at_its_start_keeps_that_label():
+    span = landed(event("build.claimed", 2, role="builder", launch="run-fix"))
+    usage = FakeUsage(labelled={"run-fix": "builder/fix"})
+
+    build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=NOW)
+
+    assert usage.labelled == {"run-fix": "builder/fix"}
+    assert calls(usage, "close_group")[0][-1] == 1
 
 
 def test_a_command_job_has_no_run_and_makes_nothing_incomplete():
-    span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
+    span = landed(event("build.claimed", 2, role="builder", launch="run-1"), built())
     usage = FakeUsage(known={"run-1"})
     launcher = FakeLauncher([job("check", [], round=ROUND, stage="B1", step="check")])
 
@@ -165,11 +250,11 @@ def test_a_command_job_has_no_run_and_makes_nothing_incomplete():
 @pytest.mark.parametrize("why", ["a claim with no launch", "a run usage has no record of",
                                  "no launcher", "older than the queue keeps its jobs"])
 def test_what_the_close_cannot_count_makes_the_build_incomplete(why, monkeypatch):
-    span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
+    span = landed(event("build.claimed", 2, role="builder", launch="run-1"), built())
     usage, launcher, now = FakeUsage(known={"run-1"}), FakeLauncher(), NOW
     if why == "a claim with no launch":
-        span = landed(event("build.claimed", 2, role="builder", launch="run-1"),
-                      event("build.claimed", 3, role="checker"))
+        span = landed(event("build.claimed", 2, role="builder", launch="run-1"), built(),
+                      event("build.claimed", 4, role="checker"))
     elif why == "a run usage has no record of":
         usage.known.clear()
     elif why == "no launcher":
@@ -185,7 +270,7 @@ def test_what_the_close_cannot_count_makes_the_build_incomplete(why, monkeypatch
 
 
 def test_a_build_open_more_than_ninety_days_reads_incomplete_with_the_shipped_keep():
-    span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
+    span = landed(event("build.claimed", 2, role="builder", launch="run-1"), built())
     usage = FakeUsage(known={"run-1"})
     now = build_usage.epoch(AT_OPEN) + 91 * 24 * 60 * 60
 
@@ -265,7 +350,7 @@ def test_a_rounds_drop_closes_each_build_it_ended_as_dropped():
 def test_the_new_builds_close_reads_the_queue_from_its_own_commission():
     history = [commissioned(1), event("build.dropped", 2, AT_MID), commissioned(3, AT_END),
                event("build.claimed", 4, AT_END, role="builder", launch="run-2"),
-               event("finish.done", 5, AT_LAST)]
+               {**built("run-2", 5), "at": AT_END}, event("finish.done", 6, AT_LAST)]
     usage, launcher = FakeUsage(known={"run-2"}), FakeLauncher()
 
     build_usage.after_write(ROUND, history[4:], history, usage=usage, launcher=launcher)
