@@ -1,0 +1,17 @@
+{
+  "tip": "9a916a92f858c478aa74dbbb49c3ef8907e1c2a7",
+  "base": "c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "command": "uv run --locked moxi-dev check --base c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 6
+  },
+  "duration_s": 589,
+  "notes": "All steps and the loadout suite passed (2919 passed, 6 skipped); browser tests ran with Chromium linked from /opt/pw-browsers. git is 2.43.0 (git-core PPA blocked by the proxy); no failures needed rerunning."
+}
