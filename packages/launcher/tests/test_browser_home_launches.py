@@ -655,10 +655,13 @@ def test_run_again_stands_after_resume_on_an_ended_launch_that_can_run_again(ui_
     expect(link).to_have_attribute("href", f"/m/ui/box/again/{ids['both']}")
     expect(link).to_have_text("Run again")
     expect(link).to_have_attribute("data-act", "again")
+    expect(both.locator("[data-act='resume']")).to_be_visible()
     assert _acts(both) == ["resume", "again"]
     expect(_launch(ui_page, ids["alone"]).get_by_role("link", name="Run again again-alone")).to_be_visible()
     assert _acts(_launch(ui_page, ids["alone"])) == ["again"]
-    assert _acts(_launch(ui_page, ids["resume"])) == ["resume"]
+    resume_only = _launch(ui_page, ids["resume"])
+    expect(resume_only.locator("[data-act='resume']")).to_be_visible()
+    assert _acts(resume_only) == ["resume"]
     for kind in ("failed", "relaunched", "scratch"):
         ui_page.evaluate("(hash) => { location.hash = hash; }", f"#launch-{ids[kind]}")
         row = _launch(ui_page, ids[kind])
@@ -667,10 +670,12 @@ def test_run_again_stands_after_resume_on_an_ended_launch_that_can_run_again(ui_
     # Opened, the row keeps both, in that order.
     press(both.locator("button.line"))
     expect(both).to_have_attribute("data-open", "true")
+    expect(both.locator("[data-act='resume']")).to_be_visible()
     assert _acts(both) == ["resume", "again"]
 
 
-def test_a_press_on_run_again_opens_the_box_on_that_launch_and_posts_nothing(ui_shell, ui_times):
+def test_a_press_on_run_again_opens_the_box_on_that_launch_and_posts_nothing(ui_shell, ui_times,
+                                                                           ui_browser):
     at = datetime(2020, 11, 24, 17, 12, tzinfo=ZoneInfo(ui_times.zone))
     request_id = seed(ui_shell, "again-both", at=at, again=True)
     page = ui_times.context(ui_shell).pages[0]
@@ -700,6 +705,7 @@ def test_both_links_and_a_long_name_fit_at_every_width(ui_shell, ui_page, ui_wid
     ui_page.goto("/m/ui/#launches")
     row = _launch(ui_page, ids["both"])
     expect(row.locator("[data-act='again']")).to_be_visible()
+    expect(row.locator("[data-act='resume']")).to_be_visible()
     # The pin shows while the row holds the focus.
     row.locator("[data-act='again']").focus()
     if width > 720:
