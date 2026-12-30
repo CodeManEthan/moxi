@@ -181,7 +181,7 @@ def test_the_readers_real_statements_all_run_under_its_authorizer(db, monkeypatc
     monkeypatch.setattr(opencode, "connect", traced)
 
     with Snapshot(path) as snap:
-        snap.require(*opencode.TABLES)
+        snap.require_stores()
         snap.has_session(parent.id)
         snap.session(parent.id)
         snap.sessions(updated_since=0)
@@ -231,7 +231,7 @@ def test_a_missing_column_is_named(tmp_path):
 def test_the_builder_writes_every_column_the_reader_reads(db):
     db.session()
     with Snapshot(db.write()) as snap:
-        snap.require(*opencode.TABLES)
+        assert snap.require_stores() == (opencode.STORE_1,)
 
 
 # --- the session row ------------------------------------------------------------------

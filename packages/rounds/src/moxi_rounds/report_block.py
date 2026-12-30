@@ -64,9 +64,11 @@ of a full pass needs `exists` is the record's to say (`exists.report_unmet`).
 
 **A render report** is a step report whose `step` is `render`: the judge's report on the
 pictures of a build's pages. Each of its findings names the page it was seen on, `page`
-(`<module>` or `<module>:<route>`), and may say `before = true` when the judge thinks
-the page had the defect before the build. It takes `[[wait]]` entries, which a report of
-any other step does not. `page` and `before` are keys of a render report's findings only.
+(`<module>` or `<module>:<route>`), and may name its `picture`, the file of the
+finding's picture in the set the report read. It may say `before = true` when the base
+picture of the same key shows the defect too, with `base` naming that base picture's
+file. It takes `[[wait]]` entries, which a report of any other step does not. `page`,
+`picture`, `before` and `base` are keys of a render report's findings only.
 
 **A build report's switches** are what must be done after landing before the work runs
 as built (`switches`): `switches = "listed"` with a `[[switch]]` row for each, or
@@ -202,8 +204,10 @@ RENDER = "render"
 @dataclass(frozen=True, kw_only=True)
 class Finding(Entry):
     """Something a pass found: how heavy it is, and whether it is still open. A render
-    report's finding names the `page` it was seen on, and `before` says the judge
-    thinks the page had it before the build; None and false on any other report's.
+    report's finding names the `page` it was seen on and may name its `picture`, a
+    file of the set the report read; `before` says the judge saw it in the base picture
+    of the same key, which `base` names, a file of the set's base half; None and false
+    on any other report's.
     `goes` is where an open finding of a build or step report goes, one of `GOES`, or
     `LEAD` for one a reread finds untagged; None for any other finding."""
 
@@ -213,6 +217,8 @@ class Finding(Entry):
     text: str
     page: str | None = None
     before: bool = False
+    picture: str | None = None
+    base: str | None = None
     goes: str | None = None
     #: A design report's finding of an existing feature the `[[exists]]` rows missed:
     #: its path with its line, or the command; None for any other finding.
@@ -299,7 +305,7 @@ class ReportBlock(Entry):
 
 #: Where a render finding's own keys belong, for the refusal of one put elsewhere.
 _RENDER_ONLY = {name: f"`{name}` is a key of a finding of a {RENDER} report only"
-                for name in ("page", "before")}
+                for name in ("base", "before", "page", "picture")}
 
 #: Where `goes` belongs, for the refusal of one in a design report.
 _GOES_ONLY = {"goes": "`goes` is a key of a finding of a build or step report only"}
@@ -345,8 +351,14 @@ STEP_FINDING = Table("finding", FINDING.says, (
     _GOES,
     _page("page", f"a {RENDER} report's findings only, and each of them: the page it "
                   "was seen on, <module> or <module>:<route>"),
-    flag("before", f"a {RENDER} report's findings only: true when the page had the "
-                   "defect before the build", required=False),
+    flag("before", f"a {RENDER} report's findings only: true when the base picture of "
+                   "the same key shows the defect too", required=False),
+    line("picture", f"a {RENDER} report's findings only: the file of the finding's "
+                    "picture in the set it read, as compare.json names it; needed with "
+                    "before = true", required=False),
+    line("base", f"a {RENDER} report's findings only, with before = true: the file of "
+                 "the base picture compare.json gives for that picture's key",
+         required=False),
 ), elsewhere=_MISSED_ONLY)
 
 WAIT = Table("wait", "one for each piece of work that needs the operator; often none", (
@@ -533,7 +545,8 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
         findings=tuple(
             Finding(id=one["id"], severity=one["severity"], state=one["state"],
                     text=one["text"], page=one.get("page"),
-                    before=one.get("before", False), goes=_goes_of(kind, one),
+                    before=one.get("before", False), picture=one.get("picture"),
+                    base=one.get("base"), goes=_goes_of(kind, one),
                     missed=one.get("missed"),
                     **_placed(found, ("finding", number), one))
             for number, one in enumerate(data.get("finding", ()))),

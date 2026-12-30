@@ -2136,7 +2136,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     if not (naming or gate):
         return None
     request = {"sender": sender.qualified, "ask": [a.strip() for a in ask], "asks": refs,
-               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args)}
+               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args),
+               "to": list(dict.fromkeys(plan.resolved))}
     if see:
         request["see"] = [one.strip() for one in see]
     try:

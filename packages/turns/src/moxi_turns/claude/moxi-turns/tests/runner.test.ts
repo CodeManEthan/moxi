@@ -141,6 +141,35 @@ describe('/relaunch', () => {
     await $.prompt.submit({ text: 'One ordinary line', origin: { kind: 'composer' } })
     expect(w.got.filter(g => g.path === '/ask/context')).toHaveLength(1)
   })
+
+  test('/previous and /previous earlier open no turn and leave a standing request', async ($: E, on) => {
+    const w = world(on)
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ outcome: 'dry-run', run_open: true }),
+      stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    w.answers['/report'] = { taken: true }
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    await turnStart($, 'T1')
+    expect((await relaunch($, 'composer')).text).toContain('Sending a line of your own takes back the request')
+    await turnEnd($, 'T1')
+    const kinds = w.kinds()
+    expect(kinds).toContain('relaunch.asked')
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: text })
+    for (const args of ['', 'earlier']) {
+      const text = args === '' ? '/previous' : `/previous ${args}`
+      await $.prompt.submit({ text, origin: { kind: 'composer' }, command: { name: 'previous', args } })
+    }
+    // No prompt ask: no turn's window is opened, and nothing tells the endpoint a line of
+    // the person's came, which would end the request.
+    expect(w.got.filter(g => g.path === '/ask/context')).toEqual([])
+    expect(w.kinds()).toEqual(kinds)
+    await $.prompt.submit({ text: 'One ordinary line', origin: { kind: 'composer' } })
+    const asks = w.got.filter(g => g.path === '/ask/context')
+    expect(asks).toHaveLength(1)
+    expect(asks[0]!.body).toMatchObject({ event: 'prompt', opens: true })
+    expect(typeof asks[0]!.body.submitted_at).toBe('number')
+  })
 })
 
 /** Whether `p` has settled, once what can run has run. */
@@ -582,7 +611,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -1143,7 +1172,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -1166,7 +1195,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1235,7 +1264,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.23', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)

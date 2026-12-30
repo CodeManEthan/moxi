@@ -6,6 +6,25 @@
   macOS too, as it does on Windows, where it waited 2 s, so a slow machine no longer
   starts a session without it. An endpoint that ends before that line still ends the
   wait at once.
+- turns' Codex host runs on Windows, with Codex 0.172.0 or later. `codex_host_refusal(env)`
+  says why it can't start on a system, or None: on Linux and macOS always None; on Windows
+  a reason when Windows has no Unix sockets, when the app-server's socket path would pass
+  Codex's limit (with the path, its length and the settings that shorten it), or when the
+  Codex it would run is older than 0.172.0 (by its `--version`, read once for each program
+  file in a process). `codex_extra_installed()` says whether the `codex` extra is there,
+  and `codex_host_available()` is the extra with no reason. Where there is a reason,
+  `moxi-turns-codex-host` exits 1 with it before it opens anything, and `moxi doctor turns`
+  keeps the extra row `ok` and adds a `Codex host` row, `off`, with the reason.
+- The `session` answer of an ACP host carries `agent_version`, the version the agent
+  reported of itself in its `initialize` answer, when it reported one.
+- The `session` answer carries `cache_store`, the kind of store the session is kept in,
+  when the harness names one (`opencode-2` for an OpenCode 2 session). A reader compares
+  it with the stores it can read; the answer never says what a reader can do.
+- Claude Code gets `/previous`: the session this one replaced, read-only in Claude Code's
+  panel at its end, one page of at most 80,000 characters at a time, with "Earlier
+  turns" and "Later turns"; typed again it closes. It is registered where sessions is
+  installed, and its plugin, `moxi-turns-previous`, is installed and loaded only on
+  Claude Code 2.1.351 or newer.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - For a Codex window opened by the launcher with seat instructions, `/clear` gives

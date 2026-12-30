@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
+  launch without an identity included, beside a turns that gives `codex_host_refusal`.
+  Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
+  path too long for Codex, or a Codex older than 0.172.0), a Codex launch with a comms
+  identity, any Codex resume or fork, and a Codex launch in a terminal or slot with turns'
+  `codex` extra installed are refused (`not-yet`, exit 3) before anything starts, with
+  turns' reason; a headless launch without an identity is `codex exec`, with the reason in
+  its warning, and a window without the extra opens plain Codex. Beside an older turns,
+  a headless launch stays `codex exec` where Python has no Unix sockets, as before.
+  `keep_warm` and `recycle_on_expiry` are still refused where Python has no Unix sockets.
 - A launch in a project goes without the start text of each package the project leaves
   out, and `start_text_off = []` on the launch or its preset no longer brings one back: a
   launch's own list only adds to the project's. A resume, a relaunch, a queued run and a

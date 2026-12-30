@@ -504,7 +504,8 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.23'
+const MOD_VERSION = '0.3.24'
+const PREVIOUS = 'previous'
 const RELAUNCH = 'relaunch'
 const RELAUNCH_PROBE_MS = 3000
 const GATE = 'moxi-turns-gate'
@@ -3148,9 +3149,10 @@ function openList(text: string): boolean {
   return chosen?.asked === true
 }
 
-/** Turns' local commands pass through submission hooks without an endpoint prompt. */
+/** Turns' local commands pass through submission hooks without an endpoint prompt:
+ *  /previous is turns' too, answered by its own plugin. */
 function ownCommand(name: string | undefined): boolean {
-  return name === GATE || (name === RELAUNCH && hello?.moxiCommand !== undefined)
+  return name === GATE || name === PREVIOUS || (name === RELAUNCH && hello?.moxiCommand !== undefined)
 }
 
 const NEW_LAUNCHER = "/relaunch needs a version of Moxi's launcher that supports this command."

@@ -84,6 +84,10 @@ PLANTED_AT = 1_700_000_000.0
 PLANTED_ISO = "2023-11-15T03:43:20+05:30"
 ZWSP = "\u200b"
 RLO = "\u202e"
+#: A made-up home folder the model's turn names its files under. A run's temp folder, which
+#: holds the test's own home, can look random (macOS's `/private/var/folders/...`), and
+#: the redaction would then take a path's start before the cut could find its root.
+NAMED_HOME = "/home/you"
 
 #: Each tool's call-log fields: the names the call log's design gives each read tool
 #: (memory's count of dropped hits is `hits_dropped`, since `dropped` is the host's own).
@@ -116,10 +120,11 @@ def _index(config: dict) -> None:
 def world(tmp_path):
     """A Claude Code session under the test's home holding the canary, memory's index of
     it, and a notes root with a note holding the canary whole and split by an invisible
-    character. The model's turn also names a file by its full path under the home folder
-    and a loopback address. Gives the home folder."""
+    character. The model's turn also reads a file and names one by its full path, both
+    under `NAMED_HOME`, and names a loopback address. Gives the home folder."""
     home = os.environ["HOME"]
     project = f"{home}/work/proj-a"
+    named = f"{NAMED_HOME}/work/proj-a"
     moxi.config.set_value("moxi", "time.zone", "Asia/Kolkata", by="test")
     moxi.config.set_value("moxi", "time.clock", "24-hour", by="test")
     t = sessions_api.testing.ClaudeTranscript(sessions_api.root("claude"),
@@ -127,9 +132,9 @@ def world(tmp_path):
                                               start=PLANTED_AT, step=0)
     t.user(f"deploy{ZWSP} the widget with {CANARY} {RLO}today", origin="human")
     req = t.request()
-    req.tool_use("Read", {"file_path": f"{project}/src/widget.py"})
+    req.tool_use("Read", {"file_path": f"{named}/src/widget.py"})
     t.assistant(f"The widget deploy is done; the key {CANARY} worked. Logged to "
-                f"{project}/docs/deploy-log.md, live at http://localhost:8080/status.")
+                f"{named}/docs/deploy-log.md, live at http://localhost:8080/status.")
     transcript = t.write()
     os.utime(transcript, (PLANTED_AT, PLANTED_AT))
     _index(_memory_config())
@@ -271,7 +276,8 @@ def test_each_read_tool_answers_through_the_door_redacted_and_unchanged_by_the_s
     found = json.dumps(memory_value, ensure_ascii=False)
     assert "Logged to deploy-log.md, live at local" in found, found
     assert "Read(widget.py)" in found
-    assert world not in found and "/docs/" not in found and "localhost" not in found
+    assert world not in found and NAMED_HOME not in found
+    assert "/docs/" not in found and "localhost" not in found
 
     sessions = got["list_sessions"]["structuredContent"]["sessions"]
     [mine] = [s for s in sessions if s["session"] == SESSION]

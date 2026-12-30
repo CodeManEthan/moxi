@@ -494,16 +494,19 @@ def doctor_index(_tmp_path) -> str:
     return row.detail
 
 
-def doctor_index_fix(_tmp_path) -> str:
+def doctor_index_fix(_tmp_path) -> tuple:
     behind_index()
     [row] = [r for r in doctor.rows(now=NOW) if r.name == "index"]
-    return row.fix
+    return row.fix_words, row.fix_command, row.fix
 
 
-def doctor_prices_fix(_tmp_path) -> str:
+def doctor_prices_fix(_tmp_path) -> tuple:
     row = Row("usage", "models.snapshot", "warn", "the table is old",
-              "moxi usage prices update")
-    return doctor._for_reader(row, None).fix
+              problem="The price table in use is old",
+              fix_words="Fetch the newest price table",
+              fix_command=["moxi", "usage", "prices", "update"])
+    found = doctor._for_reader(row, None)
+    return found.fix_words, found.fix_command, found.fix
 
 
 V, OLD = store.INDEX_VERSION, store.INDEX_VERSION - 1
@@ -534,10 +537,20 @@ SITES = {
                      "builds it first",
                      "no token index yet: the user builds it with moxi usage index at "
                      "their own terminal, and each report builds it first"),
-    "doctor-index-fix": (doctor_index_fix, "moxi usage index",
-                         "the user runs moxi usage index at their own terminal"),
-    "doctor-prices-fix": (doctor_prices_fix, "moxi usage prices update",
-                          "the user runs moxi usage prices update at their own terminal"),
+    "doctor-index-fix": (doctor_index_fix,
+                         ("Bring the token index up to this usage", "moxi usage index",
+                          "Bring the token index up to this usage. Run: moxi usage index"),
+                         ("Bring the token index up to this usage: the user runs moxi "
+                          "usage index at their own terminal", None,
+                          "Bring the token index up to this usage: the user runs moxi "
+                          "usage index at their own terminal")),
+    "doctor-prices-fix": (doctor_prices_fix,
+                          ("Fetch the newest price table", "moxi usage prices update",
+                           "Fetch the newest price table. Run: moxi usage prices update"),
+                          ("Fetch the newest price table: the user runs moxi usage prices "
+                           "update at their own terminal", None,
+                           "Fetch the newest price table: the user runs moxi usage prices "
+                           "update at their own terminal")),
 }
 
 

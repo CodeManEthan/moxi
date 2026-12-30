@@ -859,7 +859,15 @@ The OpenCode adapter adds `agent_model`, `{"agent": <name>, "model": "<provider>
 or null}`, the default agent and its model as turns' host reports them in its `session`
 answer, or `null` when the host could not name one or the session has not been found yet,
 so a first `bind` before the session is found reports `agent_model: null` (which withdraws
-an earlier report). A `ready` with
+an earlier report). Once it has its host's answer, an OpenCode adapter adds
+`cache_store`, the kind of store the session is kept in (`opencode-2` on OpenCode 2), or
+null when the host names none. A frame with the key, null included, replaces the
+binding's store and its `cache_source` together, and what it leaves out is withdrawn; a
+frame without the key (an older adapter, another harness) changes neither, and nor does
+a new `session_id` alone. The daemon reads a named store `no-cache`, code `no-clock`,
+unless cache's api lists it in `STORES` and `cache_source` was reported. The ACP adapter
+names `opencode-unknown` for an OpenCode whose version it couldn't tell: that reads
+`unknown`, so a send to it is refused. A `ready` with
 no `source` only carries a new report; it releases nothing.
 
 Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149

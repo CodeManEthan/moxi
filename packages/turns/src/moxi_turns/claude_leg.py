@@ -432,6 +432,13 @@ body's. Answer `{}`.
 queued, as it comes off the queue. The endpoint re-checks it and records its decision
 before it answers, as `/gate/entry` does.
 
+`/ask/previous` — `{}` from `/previous`'s plugin (`moxi-turns-previous`), not the
+runner, at each session start once the runner's mod.sock path is in its `$.state`. Answer
+`{moxi_command, launcher, memory, sessions}`: the absolute Moxi command when the sessions
+module is installed, else null, and whether each of the three modules is installed. The
+plugin registers `/previous` only with a command, and starts that command, by its path,
+for each read. An older endpoint has no such path; the plugin then registers nothing.
+
 `/ask/hold` and `/report/hold-release` are Pi's alone (below); Claude's runner asks
 neither.
 
@@ -547,10 +554,12 @@ PATH_HOLD_RELEASE = "/report/hold-release"
 #: Claude Code's session ends (its session-end hook, on Windows): a report the session
 #: holds is settled before the answer.
 PATH_SESSION_END = "/report/session-end"
+#: What `/previous`'s plugin asks once the runner's endpoint is up.
+PATH_PREVIOUS = "/ask/previous"
 PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
          PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
          PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
-         PATH_HOLD_RELEASE, PATH_SESSION_END)
+         PATH_HOLD_RELEASE, PATH_SESSION_END, PATH_PREVIOUS)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"

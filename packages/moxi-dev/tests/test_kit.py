@@ -545,6 +545,12 @@ def test_short_dir_is_short_and_goes():
     assert not where.exists()
 
 
+def test_short_dir_is_made_in_the_root_it_is_given(tmp_path):
+    with short_dir("m", root=tmp_path) as where:
+        assert where.is_dir() and where.parent == tmp_path and where.name.startswith("m")
+    assert not where.exists()
+
+
 def test_wait_for_returns_the_value_and_times_out():
     calls = []
     assert wait_for(lambda: calls.append(1) or (len(calls) >= 3 and "done")) == "done"
