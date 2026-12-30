@@ -11,6 +11,11 @@
   and `codex_host_available()` is the extra with no reason. Where there is a reason,
   `moxi-turns-codex-host` exits 1 with it before it opens anything, and `moxi doctor turns`
   keeps the extra row `ok` and adds a `Codex host` row, `off`, with the reason.
+- The `session` answer of an ACP host carries `agent_version`, the version the agent
+  reported of itself in its `initialize` answer, when it reported one.
+- The `session` answer carries `cache_store`, the kind of store the session is kept in,
+  when the harness names one (`opencode-2` for an OpenCode 2 session). A reader compares
+  it with the stores it can read; the answer never says what a reader can do.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - For a Codex window opened by the launcher with seat instructions, `/clear` gives
