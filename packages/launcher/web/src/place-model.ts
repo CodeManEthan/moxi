@@ -1,18 +1,20 @@
-// The place menu of the line above Home's box, worked out with no DOM so the Node tests can
+// The place menu of the button in Home's box, worked out with no DOM so the Node tests can
 // drive it. prompt.ts draws it.
 //
-// The menu sorts every place a launch can start in into tabs by kind, in this order:
-// One-offs (`Scratch`, `+ New inbox folder` and the kept inbox folders with notes, the
-// folders launched in that are no project's, and a typed folder path), Projects (projects
-// rows of every kind but `agent` and `topic`), Topics (rows of kind `topic`, while notes is
-// there to declare the kind) and Agents (rows of kind `agent`, an agent's home folder; a
-// seat is a preset, never a row, so none is listed here). Without projects only One-offs is
-// left, and the menu draws no tabs. Each tab's rows are those launched in first, newest
-// first, then the rest by key; the kept inbox folders go newest changed first.
+// The menu is one list under headings, in this order: Agents (`/api/agents`' names in
+// `ordered`'s order, each name a row, or a row per preset where several presets start it; an
+// agent's own folder, a projects row of kind `agent`, reached through the agent whose
+// `project_key` it is, and one no agent holds standing by itself), Projects (projects rows of
+// every kind but `agent` and `topic`), Topics (rows of kind `topic`, while notes is there to
+// declare the kind), Inbox (`New inbox folder` and the kept inbox folders, with notes) and
+// Neither (`Scratch` and the folders launched in that are no project's). Without projects
+// only Agents and Neither can be filled. Each group of places has those launched in first,
+// newest first, then the rest by key; the kept inbox folders go newest changed first. Agents
+// shows its first four names and the others their first three rows, with a row that shows the
+// rest; the row in force is shown past the cut too.
 //
-// Typing searches the open tab by key, root, folder or slug, case folded; each tab's label
-// counts what matches, and a search with no match on the open tab names the tabs that have
-// one.
+// Typing searches every group at once by name, key, root, folder, slug or preset, case
+// folded, and shows every match; a typed folder path is offered first, under Neither.
 //
 // Every string here goes into the page as text.
 
@@ -29,27 +31,11 @@ import type { Agent, Agents } from "./agents-model.ts";
 import type { PresetProblem } from "./panel.ts";
 import type { RunningEntry } from "./running-model.ts";
 
-/** A tab of the menu. */
+/** The kind of place a row of the places is, before the menu groups it. */
 export type Tab = "oneoff" | "project" | "topic" | "agent";
-
-/** The tabs, in their order. */
-export const TABS: readonly Tab[] = ["oneoff", "project", "topic", "agent"];
-
-/** Each tab's label. */
-export const TAB_WORDS: Readonly<Record<Tab, string>> = {
-  oneoff: "One-offs", project: "Projects", topic: "Topics", agent: "Agents",
-};
 
 /** The menu's title on a narrow page, where it fills the screen. */
 export const MENU_TITLE = "Where this launch goes";
-
-/** Each tab's find field. */
-export const FIND_WORDS: Readonly<Record<Tab, string>> = {
-  oneoff: "Find an inbox folder, or type a folder path",
-  project: "Find a project",
-  topic: "Find a topic",
-  agent: "Find an agent's home",
-};
 
 /** The line a tab with no row draws, where one is drawn: how to add one. */
 export const EMPTY_WORDS: Readonly<Partial<Record<Tab, string>>> = {
@@ -106,8 +92,8 @@ export interface MenuRow {
   hay: string;
 }
 
-/** The tab a projects row of `kind` sits in. */
-export function tabOf(kind: string): Tab {
+/** The kind a projects row of `kind` is. */
+function tabOf(kind: string): Tab {
   return kind === "agent" ? "agent" : kind === "topic" ? "topic" : "project";
 }
 
@@ -116,15 +102,7 @@ export function tabOf(kind: string): Tab {
 export function tabsShown(listed: readonly Listed[] | null, inbox: readonly InboxOne[] | null): Tab[] {
   if (listed === null) return ["oneoff"];
   const topics = inbox !== null || listed.some((row) => row.kind === "topic");
-  return TABS.filter((tab) => tab !== "topic" || topics);
-}
-
-/** The tab the menu opens on: the tab of the place picked now. */
-export function tabOfPick(pick: Pick, listed: readonly Listed[] | null, shown: readonly Tab[]): Tab {
-  let tab: Tab = "oneoff";
-  if (pick.kind === "project") tab = tabOf(listed?.find((row) => row.key === pick.key)?.kind ?? "");
-  else if (pick.kind === "choose") tab = "project";
-  return shown.includes(tab) ? tab : "oneoff";
+  return (["oneoff", "project", "topic", "agent"] as const).filter((tab) => tab !== "topic" || topics);
 }
 
 function folded(...parts: string[]): string {
@@ -197,9 +175,6 @@ export function newInboxWords(slug: string): string {
   return `notes makes ${INBOX_DIM}${slug} at launch`;
 }
 
-/** The word the line under the box starts with for a new inbox folder. */
-export const INBOX_WORD = "Inbox";
-
 /** The line under the box for the place picked, where it has one: `word`, the row's
  * `name` in bold (none for a new inbox folder), what `said`, and the launch `holder`
  * that `Open` goes to. */
@@ -211,14 +186,11 @@ export interface PlaceLine {
 }
 
 /**
- * The line under the box for `pick`: for a new inbox folder, `Inbox · notes makes
- * inbox/<slug> at launch`, following the box as the slug does; for an agent home a launch
- * running now holds by its key, `Agent <key> · running in slot 3 · Open`, read by the same
- * name match as the Seat palette, the button staying a launch. Null for any other place.
+ * The line under the box for `pick`: for an agent home a launch running now holds by its
+ * key, `Agent <key> · running in slot 3 · Open`, read by the same name match as the Seat
+ * palette, the button staying a launch. Null for any other place.
  */
-export function placeLine(pick: Pick, listed: readonly Listed[] | null, running: readonly RunningEntry[],
-                          slug: string): PlaceLine | null {
-  if (pick.kind === "inbox") return { word: INBOX_WORD, name: "", said: newInboxWords(slug), holder: null };
+export function placeLine(pick: Pick, listed: readonly Listed[] | null, running: readonly RunningEntry[]): PlaceLine | null {
   if (pick.kind !== "project" || listed?.find((row) => row.key === pick.key)?.kind !== "agent") return null;
   const holder = nameHolders(pick.key, running)[0] ?? null;
   return holder === null ? null : { word: kindWord("agent"), name: pick.key, said: runningWords(holder), holder };
@@ -238,54 +210,6 @@ export function typedRow(query: string, pick: Pick, home: string): MenuRow | nul
 export function matches(row: MenuRow, query: string): boolean {
   const said = query.trim().toLowerCase();
   return said === "" || row.hay.includes(said);
-}
-
-/** The rows a tab shows for `query`: its rows that match, a typed path first on One-offs. */
-export function tabRows(rows: readonly MenuRow[], tab: Tab, query: string, pick: Pick, home: string): MenuRow[] {
-  const typed = tab === "oneoff" ? typedRow(query, pick, home) : null;
-  const found = rows.filter((row) => row.tab === tab && matches(row, query));
-  return typed === null ? found : [typed, ...found];
-}
-
-/** How many rows each shown tab has for `query`. */
-export function tabCounts(rows: readonly MenuRow[], shown: readonly Tab[], query: string, pick: Pick,
-                          home: string): Record<Tab, number> {
-  const out = { oneoff: 0, project: 0, topic: 0, agent: 0 };
-  for (const tab of shown) out[tab] = tabRows(rows, tab, query, pick, home).length;
-  return out;
-}
-
-/** The tab `step` tabs on from `tab` among those shown, round the ends. */
-export function nextTab(tab: Tab, shown: readonly Tab[], step: number): Tab {
-  const at = Math.max(0, shown.indexOf(tab));
-  return shown[(at + step + shown.length * 2) % shown.length];
-}
-
-/** A search with no match on the open tab: what it says, and the other tabs that have
- * matches with how many each, in order. */
-export interface Miss {
-  said: string;
-  others: { tab: Tab; count: number }[];
-}
-
-/** The miss line for `query` on `tab`, or null when the tab has a match or nothing is typed. */
-export function missLine(tab: Tab, counts: Readonly<Record<Tab, number>>, shown: readonly Tab[],
-                         query: string): Miss | null {
-  const said = query.trim();
-  if (said === "" || counts[tab] > 0) return null;
-  const others = shown.filter((other) => other !== tab && counts[other] > 0)
-    .map((other) => ({ tab: other, count: counts[other] }));
-  if (others.length === 0) {
-    return { said: `Nothing matches “${said}”. Type a folder path, starting with ~ or /, to start in that folder.`,
-             others };
-  }
-  return { said: `No ${TAB_WORDS[tab].toLowerCase()} match “${said}”.`, others };
-}
-
-/** A tab's count while nothing is typed, as its find field says it: `4 projects`; with a
- * search, `1 of 4`. */
-export function countWords(tab: Tab, shown: number, total: number, query: string): string {
-  return query.trim() === "" ? `${total} ${TAB_WORDS[tab].toLowerCase()}` : `${shown} of ${total}`;
 }
 
 // --- a new inbox folder's slug ---------------------------------------------------------------

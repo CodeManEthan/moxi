@@ -195,7 +195,6 @@ def test_the_title_follows_the_place_the_model_and_the_clock(page, shell, work_d
     piece = kit.open_home(page)
     expect(title(piece)).to_have_accessible_name(re.compile(rf"^Title: {work_dir.name}-"))
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] [data-tab="project"]').click()
     piece.locator('[data-menu="where"] .prow[data-place="key:proj-a"]').click()
     expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: proj-a-"))
     piece.locator(".chip").click()
@@ -265,10 +264,11 @@ def test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch(page
     expect(tools).to_have_accessible_name("Tools: All tools")
     for chip in (perm, tools):
         expect(chip).to_have_attribute("aria-expanded", "false")
-    # Beside the model, in the row's order.
-    expect(chips).to_have_count(5)
-    expect(chips.nth(2)).to_have_attribute("data-chip", "perm")
-    expect(chips.nth(3)).to_have_attribute("data-chip", "tools")
+    # Beside the model and the place, in the row's order.
+    expect(chips).to_have_count(6)
+    expect(chips.nth(2)).to_have_class("where")
+    expect(chips.nth(3)).to_have_attribute("data-chip", "perm")
+    expect(chips.nth(4)).to_have_attribute("data-chip", "tools")
     # A pick in the Permissions menu is a changed row, and the preview takes it.
     perm.click()
     expect(perm).to_have_attribute("aria-expanded", "true")
@@ -383,6 +383,7 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
         page.screenshot(path=str(shot))
         shots.append(str(shot))
 
+    folded = 0
     for scheme in ("light", "dark"):
         for width in (390, 1280, 1440, 1920):
             page = ui_contexts(shell, viewport={"width": width, "height": 900}, color_scheme=scheme).pages[0]
@@ -397,10 +398,14 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             expect(piece.locator('[data-menu="perm"]')).to_be_visible()
             shoot(page, "perm", width, scheme)
             page.keyboard.press("Escape")
-            tools_chip(piece).click()
-            expect(piece.locator('[data-menu="tools"]')).to_be_visible()
-            shoot(page, "tools", width, scheme)
-            page.keyboard.press("Escape")
+            # The place's button shares the row: where it is full the Tools chip is in Options.
+            if tools_chip(piece).is_visible():
+                tools_chip(piece).click()
+                expect(piece.locator('[data-menu="tools"]')).to_be_visible()
+                shoot(page, "tools", width, scheme)
+                page.keyboard.press("Escape")
+            else:
+                folded += 1
             perm_chip(piece).click()
             menu = piece.locator('[data-menu="perm"]')
             menu.locator('[data-list="permission_mode"] .row[data-value="bypassPermissions"]').click()
@@ -411,4 +416,4 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             if scheme == "light" and width == 1280:
                 ui_render(page, module="ui", route="box/project/proj-a")
             page.close()
-    assert len(shots) == 40
+    assert len(shots) == 40 - folded
