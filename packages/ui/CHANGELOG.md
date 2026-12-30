@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The phone's offline page shows when Moxi last answered as a row between rules, the
+  key on the left and the day and time on the right, and leaves the row out when it
+  isn't known. The retry line sits close under `Try again`, and a last line says that
+  nothing from Moxi is kept on the phone, so its pages show again when it answers.
 - The phone's gate pages no longer carry the error colour: each says a problem in heavy
   words, and their shared sheet holds only the colours they draw.
 - The phone's offline page has the gate pages' top line with `Offline` in place of a

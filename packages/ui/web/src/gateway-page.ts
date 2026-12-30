@@ -11,7 +11,7 @@ import tokens from "../tokens.json" with { type: "json" };
 import { type Line, PAIR_PLACE } from "./gate-model.ts";
 import { HOME, KEY_STORAGE } from "./passkey.ts";
 
-type Colour = "bg" | "bg-raised" | "border-strong" | "text" | "text-dim" | "accent" | "on-accent";
+type Colour = "bg" | "bg-raised" | "border" | "border-strong" | "text" | "text-dim" | "accent" | "on-accent";
 
 const THEMES: Record<string, { light: string; dark: string }> = tokens.$themes;
 
@@ -59,7 +59,15 @@ button {
 button.go { border-color: ${colour("accent")}; background: ${colour("accent")}; color: ${colour("on-accent")}; }
 button:disabled { opacity: 0.6; cursor: not-allowed; }
 .lines { margin-top: 22px; }
+.under { margin-top: 10px; }
 .after { margin-top: 22px; }
+.facts { margin-top: 22px; border-top: 1px solid ${colour("border")}; }
+.facts > div {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 2px;
+  border-bottom: 1px solid ${colour("border")}; font-size: 14px; line-height: 20px;
+}
+.facts .k { color: ${colour("text-dim")}; }
+.facts .f { font-variant-numeric: tabular-nums; text-align: right; }
 :focus-visible { outline: 2px solid ${colour("accent")}; outline-offset: 2px; }
 [hidden] { display: none !important; }
 `;
