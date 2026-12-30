@@ -647,6 +647,8 @@ OFFLINE = {
 }
 #: The line under Try again.
 RETRY = "Tries again every 30 seconds while this page is open."
+#: The page's last line.
+KEPT = "Nothing from Moxi is kept on this phone, so its pages show again when it answers."
 #: A day, in milliseconds.
 DAY_MS = 24 * 60 * 60 * 1000
 
@@ -673,6 +675,40 @@ def _as_the_worker_makes_it(page, reach: str, last_ms: int | None) -> None:
     page.goto("/offline")
 
 
+def _facts_row(page, value: str) -> None:
+    """When Moxi last answered as the page's facts row, `value` its value: the dim key at
+    the row's left, the value at its right, a rule above and below, between the reason
+    and Try again."""
+    row = page.locator("main .facts > div")
+    expect(row).to_have_count(1)
+    key, fact = row.locator(".k"), row.locator(".f")
+    expect(key).to_have_text("Moxi last answered")
+    expect(fact).to_have_text(value)
+    box, key_box, fact_box = _box(row), _box(key), _box(fact)
+    assert key_box["x"] < fact_box["x"]
+    assert key_box["x"] == pytest.approx(box["x"] + 2, abs=1)
+    assert fact_box["x"] + fact_box["width"] == pytest.approx(box["x"] + box["width"] - 2, abs=1)
+    assert key_box["y"] == pytest.approx(fact_box["y"], abs=4)
+    assert _colour(key, "color") == _colour(page.locator("main p.dim").first, "color")
+    assert _colour(key, "color") != _colour(fact, "color")
+    facts = page.locator("main .facts")
+    for side, node in (("Top", facts), ("Bottom", row)):
+        assert _colour(node, f"border{side}Style") == "solid", side
+        assert _colour(node, f"border{side}Width") == "1px", side
+    reason, button = _box(page.locator("main .say-box")), _box(page.get_by_role("button"))
+    assert reason["y"] + reason["height"] < box["y"]
+    assert box["y"] + box["height"] < button["y"]
+
+
+def _under_and_after(page) -> None:
+    """The retry line 10 px under Try again, and the page's last line 22 px under it."""
+    button = _box(page.get_by_role("button", name="Try again"))
+    retry = _box(page.locator("main p.dim", has_text=RETRY))
+    kept = _box(page.locator("main p.dim", has_text=KEPT))
+    assert retry["y"] - (button["y"] + button["height"]) == pytest.approx(10, abs=0.5)
+    assert kept["y"] - (retry["y"] + retry["height"]) == pytest.approx(22, abs=0.5)
+
+
 @pytest.mark.parametrize("width", WIDTHS)
 @pytest.mark.parametrize("reach", sorted(OFFLINE))
 def test_the_offline_page_says_its_case_and_yesterday_for_a_last_answer_a_day_back(
@@ -686,9 +722,11 @@ def test_the_offline_page_says_its_case_and_yesterday_for_a_last_answer_a_day_ba
       return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
     }""", last_ms)
     lines = page.locator("main p")
-    expect(lines).to_have_text([*OFFLINE[reach], f"Moxi last answered yesterday {when}.", RETRY])
+    expect(lines).to_have_text([*OFFLINE[reach], RETRY, KEPT])
     expect(lines.first.locator("strong")).to_have_text(OFFLINE[reach][0])
-    expect(page.locator("main p.dim")).to_have_text([f"Moxi last answered yesterday {when}.", RETRY])
+    expect(page.locator("main p.dim")).to_have_text([RETRY, KEPT])
+    _facts_row(page, f"yesterday {when}")
+    _under_and_after(page)
     button = page.get_by_role("button")
     expect(button).to_have_count(1)
     expect(button).to_have_text("Try again")
@@ -698,14 +736,20 @@ def test_the_offline_page_says_its_case_and_yesterday_for_a_last_answer_a_day_ba
     assert errors == [], errors
 
 
-def test_the_offline_page_with_no_last_answer_leaves_its_line_out_and_try_again_loads_it_again(
-        gate, phone):
-    page, errors = phone()
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_offline_page_with_no_last_answer_leaves_its_row_out_and_try_again_loads_it_again(
+        gate, phone, width):
+    page, errors = phone(width)
     _as_the_worker_makes_it(page, "down", None)
-    expect(page.locator("main p")).to_have_text([*OFFLINE["down"], RETRY])
+    expect(page.locator("main p")).to_have_text([*OFFLINE["down"], RETRY, KEPT])
+    # With no last answer the facts row is left out whole, its rules too.
+    expect(page.locator("main .facts")).to_have_count(0)
+    assert page.evaluate("""() => [...document.querySelectorAll("main *")].filter(
+      (node) => getComputedStyle(node).borderTopStyle !== "none" && node.tagName !== "BUTTON").length""") == 0
+    _under_and_after(page)
     with page.expect_navigation():
         page.get_by_role("button", name="Try again").click()
-    expect(page.locator("main p")).to_have_text([*OFFLINE["down"], RETRY])
+    expect(page.locator("main p")).to_have_text([*OFFLINE["down"], RETRY, KEPT])
     # The policy allows no eval, so the navigation's type is read, not waited for.
     assert page.evaluate("() => performance.getEntriesByType('navigation')[0].type") == "reload"
     assert errors == [], errors

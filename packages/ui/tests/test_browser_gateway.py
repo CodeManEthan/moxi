@@ -771,8 +771,10 @@ def _expect_answered(page, times, start: float, said: str) -> None:
     `start` in `times`' zone and clock, and holds no other time."""
     offline = page.locator("main#moxi-offline")
     expect(offline).to_contain_text(said)
-    expect(offline).to_contain_text(re.compile(r"Moxi last answered (today|yesterday) "))
-    word, shown = re.search(r"Moxi last answered (today|yesterday) (.+?)\.", offline.inner_text()).groups()
+    expect(offline.locator(".facts .k")).to_have_text("Moxi last answered")
+    fact = offline.locator(".facts .f")
+    expect(fact).to_have_text(re.compile(r"^(today|yesterday) "))
+    word, shown = re.fullmatch(r"(today|yesterday) (.+)", fact.inner_text()).groups()
     assert shown in _clocks(times, start, time.time()), shown
     # The day word is the zone's day of the time shown, which began at `start` at the
     # earliest: yesterday only across a midnight.
@@ -832,6 +834,8 @@ def test_the_band_of_a_signed_in_page_says_the_offline_pages_words_in_one_line(
         assert said == DOWN + " Moxi isn't running on gw.moxi.test, or its phone access is off."
         assert shown in _clocks(ui_times, start, time.time()), shown
         assert "\n" not in text and "Tailscale" not in text
+        # The offline page's last line, about what the phone keeps, stays off the band.
+        assert "kept on this phone" not in text
         ui_times.check(page)
     finally:
         bridge.stop()

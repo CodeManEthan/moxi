@@ -2159,8 +2159,9 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
         day = datetime.fromtimestamp(last_answered_ms / 1000, ZoneInfo(ui_times.zone)).date()
         today = datetime.now(ZoneInfo(ui_times.zone)).date()
         word = "today" if day == today else "yesterday"
-        expect(offline).to_contain_text(
-            f"Moxi last answered {word} {_shown_clock(ui_times, last_answered_ms / 1000)}.")
+        expect(offline.locator(".facts .k")).to_have_text("Moxi last answered")
+        expect(offline.locator(".facts .f")).to_have_text(
+            f"{word} {_shown_clock(ui_times, last_answered_ms / 1000)}")
         ui_times.check(phone)
         expect(root).to_have_attribute("data-time-zone", ui_times.zone)
         expect(root).to_have_attribute("data-clock", ui_times.clock)
