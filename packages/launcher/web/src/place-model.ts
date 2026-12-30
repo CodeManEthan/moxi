@@ -315,7 +315,7 @@ export interface AgentOn {
 export const NO_AGENT_ON: AgentOn = { seat: null, preset: null, name: null };
 
 /** What the one menu sorts beside the places: `/api/agents`' answer (null without one or
- * when it failed: `agentsRead` says which), the presets' problems, and what the box names. */
+ * when it failed: `agentsFailed` says which), the presets' problems, and what the box names. */
 export interface OneFacts extends MenuFacts {
   agents: Agents | null;
   /** Whether `/api/agents` was asked and failed. */
