@@ -1,0 +1,26 @@
+{
+  "tip": "244f8639658b18e428a5b88027bd0da896ecfcdc",
+  "base": "f9af1df168cffae91e08ba07e9eef1799573a113",
+  "command": "uv run --locked moxi-dev check --base f9af1df168cffae91e08ba07e9eef1799573a113",
+  "exit": 1,
+  "packages": {
+    "slots": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_slots.py::test_states_and_the_run_pane_facts",
+    "packages/slots/tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "slots": 0,
+    "services": 1
+  },
+  "failure_text": {
+    "packages/slots/tests/test_live_slots.py::test_states_and_the_run_pane_facts": "        assert isinstance(one.pane_pid, int) and one.pane_pid > 0\n        assert (two.state, two.launchable, two.idle) == (ENDED, True, True)\n>       assert two.pane_id == ended and two.dead_status == 3 and two.pane_pid is None\nE       AssertionError: assert ('%4' == '%4'\nE         \nE           %4 and None == 3)\nE        +  where None = Slot(number=2, name=None, state='ended', hold=None, launchable=True, idle=True, attached=0, label=None, pane_id='%4', ...one, current_command=None, dead_status=None, last=None, created=1798612616.025112, crashed=False, home_runs_shell=True).dead_status\n\ntests/test_live_slots.py:222: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal": "        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError"
+  },
+  "duration_s": 1062,
+  "notes": "All static steps passed; slots suite had 2 failures (934 passed), both passed alone on rerun (flaky); services 2472 passed, 1 skipped; slots readers in turns (31 passed) and launcher (1015 passed, 1 skipped) passed. git is 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine."
+}
