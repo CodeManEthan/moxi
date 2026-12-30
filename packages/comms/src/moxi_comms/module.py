@@ -133,7 +133,10 @@ RESERVED_NAMES = ["comms-notices"]
 #: every other listed name's address file and its lock; message-files holds the files
 #: sessions write for `--message-file`, each removed when it is sent, or a day later when
 #: comms names the next one; ring is the empty folder a ring runs `claude` in, which
-#: holds nothing private; the rest are folders a holder or an adapter makes on first use.
+#: holds nothing private; chat-activity is the record of the connector's calls and the
+#: receipts of the mail they handed a chat, ids, names and times only, at most 1000
+#: receipts and none past 14 days, with each connector process's generation lock; the
+#: rest are folders a holder or an adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -151,6 +154,9 @@ STORES = {
     "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
                           "kind": "file", "private": True, "retention": "keep",
                           "rebuildable": True, "lazy": True},
+    "chat-activity": {"root": "state", "path": "chat-activity", "kind": "dir",
+                      "private": True, "retention": "14d", "rebuildable": False,
+                      "lazy": True},
     "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
                        "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True},
