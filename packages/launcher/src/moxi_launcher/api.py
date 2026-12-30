@@ -2683,8 +2683,10 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     17 `requeued` and `requeue_at`, and from interface 19 `run_ids`, `brief_round` and
     `brief_stage`. `round`, `stage`, `step` and `ended_at` are None where
     the job records no round step or has not ended. `run_ids` are the request ids of the
-    job's agent runs, oldest first, the ids usage keeps their records by; a command job,
-    which starts no agent session, has none. `brief_round` and `brief_stage` tie a job
+    job's agent runs, oldest first, the ids usage keeps their records by: each run that
+    began an agent session, or may have, also one usage holds no record of. A run that
+    ended at its launch before its harness started began none and is left out, and a
+    command job, which starts no agent session, has none. `brief_round` and `brief_stage` tie a job
     with no round step to its build by rounds' fixed line in its brief, and are None for
     a job with a round step or with no such line: a job tied by that line alone has None
     for `round`, `stage` and `step` and its round and stage there. `reason` is the job's reason, None for
