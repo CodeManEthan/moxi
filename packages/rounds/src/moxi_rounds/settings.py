@@ -1143,7 +1143,7 @@ def _check_push_env(file, where, value) -> None:
 
 def _check_cloud_build(file, where, value) -> None:
     """A project's `cloud_build` table: each key one of `CLOUD_BUILD_KEYS`, of its kind,
-    and an `account` wherever `week_stop` is above 0."""
+    each number finite, and an `account` wherever `week_stop` is above 0."""
     from .design_block import TOUCHES
 
     if not isinstance(value, dict):
@@ -1182,9 +1182,10 @@ def _check_cloud_build(file, where, value) -> None:
                           "usage names it, or set week_stop = 0")
     if "wait_s" in value:
         found = value["wait_s"]
-        if isinstance(found, bool) or not isinstance(found, int | float) or found <= 0:
-            raise ConfigError(file, f"{where}.wait_s", f"is {found!r}, not a number of "
-                              "seconds above 0",
+        if (isinstance(found, bool) or not isinstance(found, int | float)
+                or not math.isfinite(found) or found <= 0):
+            raise ConfigError(file, f"{where}.wait_s", f"is {found!r}, not a finite "
+                              "number of seconds above 0",
                               "give how long a sent session is waited for, in seconds: "
                               "14400 by default")
     if "branch" in value:

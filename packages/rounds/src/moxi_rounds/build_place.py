@@ -23,8 +23,11 @@ mark at `week_stop` percent of the 7-day window. Without usage, with one that of
 such interface, with no reading of the account's week, or with an answer usage can't
 give, the build is placed here and the reason says so; nothing in rounds fails.
 
-`where_now` puts both together for one build and records nothing; `of_stage` reads it
-for a stage of a round on record, as `moxi rounds place ROUND B<n>` prints it. What a
+`where_now` puts both together for one build and writes nothing to its round; `of_stage`
+reads it for a stage of a round on record, as `moxi rounds place ROUND B<n>` prints it.
+Where the week is read, usage's own store of readings is opened as at any read of it;
+whether usage may also refresh the account's reading is `pull`, which each caller gives:
+`of_stage`, the preview, gives it off. What a
 build that fits and is under the week's stop gets then depends on whether one of the
 project's `cloud_build.at_once` places is free at its placing, which this module does not
 read.
@@ -196,11 +199,13 @@ def fit_of(table: Mapping, stage, *, brief: Brief | None = None,
                unknown=tuple(unknown))
 
 
-def week_of(table: Mapping, *, now: float | None = None) -> Week:
+def week_of(table: Mapping, *, pull: bool, now: float | None = None) -> Week:
     """What `table`'s `week_stop` says of a build placed now: not read where it is 0;
     else usage's answer for `account`'s 7-day window, a stop wherever usage can't be
-    used or has no reading. Never raises. `now` is passed to usage, None being the
-    clock."""
+    used or has no reading, a reading too old included. Never raises. `pull` is usage's
+    own: true lets usage refresh the account's reading, which may start its reader; a
+    preview passes false, and only a caller that places a build passes true. `now` is
+    passed to usage, None being the clock."""
     stop = table.get("week_stop") or 0
     if not stop:
         return Week(stops=False, why="cloud_build.week_stop is 0, so the week is not "
@@ -213,7 +218,8 @@ def week_of(table: Mapping, *, now: float | None = None) -> Week:
                         f"the week, can't be used here ({found.reason or found.state})")
     rule = {"marks": [{"window": WEEK_WINDOW, "percent": stop}]}
     try:
-        room = found.api.room(HARNESS, rule, usage_account=account or None, now=now)
+        room = found.api.room(HARNESS, rule, usage_account=account or None, now=now,
+                               pull=pull)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- usage is a neighbour: its failure places here
@@ -232,15 +238,16 @@ def week_of(table: Mapping, *, now: float | None = None) -> Week:
                                 f"({room.reason})")
 
 
-def where_now(table: Mapping, stage, *, brief: Brief | None = None,
+def where_now(table: Mapping, stage, *, pull: bool, brief: Brief | None = None,
               marked_here: bool = False, now: float | None = None) -> Answer:
     """Where the build of `stage` would be placed now, and why, by `fit_of` and then
-    `week_of`, under the project's `cloud_build` table `table`. Records nothing."""
+    `week_of` (given `pull`), under the project's `cloud_build` table `table`. Writes
+    nothing to the round."""
     at_once = int(table.get("at_once") or 0)
     fit = fit_of(table, stage, brief=brief, marked_here=marked_here)
     if not fit.fits:
         return Answer(place=HERE, why=fit.why, fit=fit, week=None, at_once=at_once)
-    week = week_of(table, now=now)
+    week = week_of(table, pull=pull, now=now)
     if week.stops:
         return Answer(place=HERE, why=week.why, fit=fit, week=week, at_once=at_once)
     return Answer(place=CLOUD, why=fit.why if not week.read else f"{fit.why}, and {week.why}",
@@ -276,7 +283,9 @@ class Placing:
         said = [f"{self.name} {self.stage}: {where}", f"why: {answer.why}"]
         if self.unknown is not None:
             said.append(f"brief: {self.unknown}")
-        said.append("Nothing was recorded.")
+        said.append("Nothing is written to the round.")
+        if answer.week is not None and answer.week.read:
+            said.append("usage's own store of readings is opened as at any read of it.")
         return said
 
 
@@ -285,7 +294,9 @@ def of_stage(target: str, stage_id: str, *, settings=None,
     """Where the build of `stage_id` of the round `target` would be placed now, read from
     its round's log, its project's `cloud_build` and the neighbours `where_now` asks. No
     brief is given, so the lines that read one are not known; nothing marks a build to
-    build here, so line 5 holds for none. Writes nothing.
+    build here, so line 5 holds for none. Asks usage with `pull` off, so no account is
+    refreshed and no reader started: a reading too old or missing places the build here
+    for that reason. Writes nothing to the round.
 
     Raises `BadArgument` for a round or stage that can't be one; `UnknownProject`,
     `NoFolder` or `NoRound` for a round that can't be found; and `Refused` for a stage
@@ -317,7 +328,7 @@ def of_stage(target: str, stage_id: str, *, settings=None,
                              "builds nothing of its own to place",
                              f"moxi rounds place {stage.round} B<n>")])
     table = own.cloud_build(settings, stage.repo)
-    answer = where_now(table, stage, now=now)
+    answer = where_now(table, stage, pull=False, now=now)
     return Placing(name=name, stage=stage_id, answer=answer,
                    unknown=unknown_line(answer.fit.unknown, table))
 

@@ -4647,7 +4647,10 @@ def _declare_place(verbs) -> None:
             "Claude cloud session, and why: the first thing that keeps it here, read from "
             "the stage, its project's cloud_build settings and, where cloud_build."
             "week_stop is above 0, the week usage reads of cloud_build.account. What "
-            "reads the brief is not known until its brief is given. Nothing is recorded.")
+            "reads the brief is not known until its brief is given. Nothing is written "
+            "to the round; where the week is read, usage's own store of readings is "
+            "opened as at any read of it, and no account's reading is refreshed. This "
+            "is a preview: no build is placed by it, or by the cloud_build settings.")
     parser = verbs.add_parser("place", help=said, description=said)
     parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
     parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
