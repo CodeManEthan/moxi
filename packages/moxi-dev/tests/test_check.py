@@ -4009,8 +4009,8 @@ def _digest(ids) -> str:
 class Parted(Runs):
     """A step runner whose suites write the kit's durations file as a part does: `tests`
     maps a package to its collected ids before the cut; each session keeps its part's
-    stride of them and runs it, or, with `exit_5`, runs none. `seen` holds the receipt
-    as it read when each suite started."""
+    stride of them and runs it, ending with exit 5 when the stride gives it none. `seen`
+    holds the receipt as it read when each suite started."""
 
     def __init__(self, tests, codes=None, *, receipt=None, omitted=None):
         super().__init__(codes)

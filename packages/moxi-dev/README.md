@@ -123,13 +123,57 @@ CI's Linux browser jobs run a package's browser tests in parts, one job each, wi
 `MOXI_TEST_PART=k/n`: every nth test of what the run's `-m` and `-k` select, in
 collected order, from the kth on, for any n. The check clears it with the others.
 
+## A check in two parts
+
+`moxi-dev check [--base REV] --part K/2 --receipt PATH` runs one of the two halves of
+a check, with K 1 or 2. Both parts run the same plan as the check without `--part`: the
+same pick, the same dependent test files, and the lock, the whole-tree steps, the stamps
+and the lint. Every suite and every session of dependent files gets
+`MOXI_TEST_PART=K/2`, so it keeps every second test of what the rest of its selection
+leaves, in pytest's own collected order, from the Kth on. Two parts run on the same
+tip, base and dependencies hold each test of the check once. Nothing stands on a line
+pass, and a part keeps no durations record and reads no delta: its times are half a
+suite's. The summary line names the part after the packages.
+
+`--part` needs `--receipt`, and `--receipt` needs `--part`. `--part` takes only `1/2`
+and `2/2`, and neither goes with `--static`, `--only` or `--pick`. Every other form
+stops the check with exit 2 and the reason, before anything runs.
+
+The receipt is a JSON file with `format` 1, `tip`, `base` (the commit `--base`, else
+`main`, names), `part`, `packages`, `steps` (the lock's, each whole-tree step's, the
+stamps', the web's, the sync's and the lint's results), `complete` and `sessions`. The
+check writes it once the packages are picked, again with every session of its plan
+before the first one runs, again as each session ends and once more at its end. Each
+write replaces the file whole, so a kill in the middle of one leaves the last write.
+Each session names its `package`, its `role` (`suite`, or `readers` for dependent
+files), its sorted `files` and its `selector`, and says whether its browser tests run
+(`browser`: `run`, `left out` when Chromium can't start, or null). Once it ends it holds
+what the test kit says of its collection: `collected` (its tests before the cut),
+`digest` (the SHA-256 of the UTF-8 JSON array of their ids in order, with no space
+between items), `selected`, `ran` (each test whose run ended, counted once: a rerun
+counts once and an ordinary skip counts), `omitted` (the tests of each tier left out),
+`agree` (every xdist worker collected the same), `empty`, `exit` and `cut`. Two parts of
+one collection give the same `collected` and `digest`; a collection that changed
+between them gives another digest.
+
+`complete` is true only when every session of the plan ran to its end (pytest's exit
+0, 1 or 5), said what it collected with every worker agreeing, and ran every test it
+selected. A run cut at its bound or interrupted, a check that stopped before its
+sessions, and a session that said nothing of its collection read false. A failed test
+reads in the session's `exit`, not in `complete`.
+
+A session whose pytest ends with exit 5, no test, passes (`none` in the summary) only
+when its collection proves an empty half: one test or more collected, none selected,
+and the stride of K/2 giving this part none (`empty`). Exit 5 without that proof is
+what it is in a check without `--part`.
+
 ## Skipping what a line check already passed
 
 A caller that records the checks it runs (Moxi's rounds module) can hand a check the
 passing ones in `MOXI_ROUNDS_PASSED`: entries `<commit>:<merge-base>:<clean|hand>`,
 newest first, joined by commas. `moxi-dev check` reads the list only from that variable
 and has no flag for it; it ignores it under `--full`, `--finding`, `--package`,
-`--static`, `--only` and `--pick`, and no suite inherits it. `precheck show` and `run`
+`--part`, `--static`, `--only` and `--pick`, and no suite inherits it. `precheck show` and `run`
 take the same list as `--passed LIST`, refused when the variable is set, and print it in
 every command they name. Neither command writes a pass record.
 
