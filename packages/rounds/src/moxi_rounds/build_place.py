@@ -556,6 +556,176 @@ def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings
     return {**fields, "place": CLOUD, "why": said, "branch": branch}
 
 
+# -- moving a placing ------------------------------------------------------------------
+
+#: The command the launcher is given for the build step of a stage placed in the cloud,
+#: with the round's name and the stage filled in.
+SEND_COMMAND = ("moxi", "rounds", "build", "{name}", "{stage}", "--cloud", "--wait")
+#: The words of a placing made by `place ROUND B<n> --here`.
+MARKED_HERE = "it was marked to build here"
+
+
+def send_command(name: str, stage: str) -> list[str]:
+    """The words of `SEND_COMMAND` for the build of `stage` of the round `name`, as a
+    queued finish's `command` gives its words."""
+    return [one.format(name=name, stage=stage) for one in SEND_COMMAND]
+
+
+def placed_words(standing: Mapping | None) -> str | None:
+    """A placing in words, `cloud: <why>` or `here: <why>`; None for none."""
+    if standing is None:
+        return None
+    return f"{standing.get('place')}: {standing.get('why')}"
+
+
+def let_go(state, stage_id: str, *, env=None) -> str | None:
+    """Drop the untimed row of the cloud placing that stands for `stage_id` in `state`,
+    as read before its mark was taken off or its build dropped, and return its branch;
+    None where none stood. A row given an end stays. Never raises but for the test
+    fence: a row that stays is swept."""
+    from . import stages
+
+    try:
+        standing = placed_of(state, stage_id)
+        if standing is None or standing.get("place") != CLOUD or not standing.get("branch"):
+            return None
+        stage = stages.find(state, stage_id)
+        if stage is None or stage.repo is None:
+            return None
+        count(stage.repo, env).remove(str(standing["branch"]), untimed_only=True)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a row that stays is swept by a later add
+        return None
+    return str(standing["branch"])
+
+
+def claimed(state, build) -> str | None:
+    """Who holds a claim on `build`, as the driver reads one (`driving.holds`), None for
+    none."""
+    from . import driving
+
+    for one in state.history:
+        if (one.get("type") == "build.claimed" and one.get("stage") == build.stage
+                and one.get("n", 0) > build.n and driving.holds(state, one)):
+            return str(one.get("actor") or "a person")
+    return None
+
+
+def move(target: str, stage_id: str, *, here: bool, record: str, by: str, settings=None,
+         now: float | None = None) -> dict:
+    """Record a new placing of the build of `stage_id` of the round `target` and return
+    its fields: with `here`, here, marked to build here (fit line 5); else in the cloud by
+    the placing's own steps, that mark taken off, here where it does not fit, the week
+    stops it or no place is free. A cloud placing it replaces gives its row back first.
+    `record` is the pointer to why.
+
+    Refused while the build step is marked for the queue or a claim holds the build,
+    naming the way on. Raises as `of_stage` does for a round or stage that can't be one."""
+    from . import builds, ending, folders, log, needs, pointers, questions, stages, write
+    from . import settings as own
+    from . import step_workers as workers
+    from .errors import BadArgument, NoLog, NoRound, Unmet
+
+    if not isinstance(target, str) or "/" not in target:
+        raise BadArgument(f"{target!r} is not a round",
+                          "name the round as <project>/<slug>: place ROUND B<n>")
+    if not questions.STAGE.fullmatch(stage_id or ""):
+        raise BadArgument(f"{stage_id!r} is not a stage's id",
+                          "name the stage as B<n>: place ROUND B<n>")
+    flag = "--here" if here else "--cloud"
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = needs.home(project, settings)
+    name = f"{home.project}/{slug}"
+    round_dir = home.round_dir(slug)
+    read = None
+    if not here:
+        try:
+            state = needs.round_state(log.round_log(round_dir))
+        except NoLog:
+            raise NoRound(name) from None
+        stage = stages.find(state, stage_id)
+        if stage is not None and stage.repo is not None:
+            table = own.cloud_build(settings, stage.repo)
+            found = None
+            try:
+                found = where_now(table, stage, pull=True, now=now)
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- placed here, for that reason
+                read = Ahead(table=table, brief=None, answer=None,
+                             failed=f"where it goes could not be read "
+                                    f"({type(exc).__name__}: {exc})")
+            if read is None:
+                read = Ahead(table=table, brief=None, answer=found)
+    let = {}
+
+    def movable(view):
+        stage = stages.find(view.state, stage_id)
+        if stage is None:
+            return Unmet(f"{name} declares no stage {stage_id}", f"moxi rounds show {name}")
+        if stage.repo is None:
+            return Unmet(f"{stage_id} of {name} is the round {stage.round}, which builds "
+                         "nothing of its own to place", f"moxi rounds place {stage.round} B<n>")
+        build = builds.current(view.state, stage_id)
+        if build is None or build.ended is not None:
+            return Unmet(f"{stage_id} of {name} has no open build to place",
+                         f"moxi rounds next {name}")
+        if workers.build_worker(view.state, build).queued:
+            return Unmet(f"{stage_id}'s build step is marked for the queue, and a build "
+                         "is placed only before its mark",
+                         f"take the mark off first: moxi rounds mark {name} {stage_id} "
+                         f"--step build --worker NAME, then place {name} {stage_id} "
+                         f"{flag} --record PTR")
+        who = claimed(view.state, build)
+        if who is not None:
+            return Unmet(f"{who} claimed {stage_id}'s build, and a claimed build is not "
+                         "moved", f"moxi rounds show {name}")
+        return None
+
+    def placing(view, _result):
+        stage = stages.find(view.state, stage_id)
+        let["state"] = view.state
+        if here:
+            table = own.cloud_build(settings, stage.repo)
+            fields = {"stage": stage_id, "place": HERE, "why": MARKED_HERE, "line": 5,
+                      "brief": None, "week": None, "branch": None,
+                      "at_once": int(table.get("at_once") or 0), "here_marked": True}
+        else:
+            standing = placed_of(view.state, stage_id)
+            if standing is not None and standing.get("place") == CLOUD:
+                let["kept"] = standing.get("branch")
+            fields = place(view.state, stage, name=name, read=read or Ahead(
+                table=own.cloud_build(settings, stage.repo), brief=None, answer=None,
+                failed="where it goes could not be read before it was placed"),
+                settings=settings, here_marked=False)
+        return write.Entry(PLACED, {**fields, "record": record})
+
+    try:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[ending.takes_new_work(name, "a placing"),
+                   lambda _view: pointers.unmet(record, f"moxi rounds place {name} "
+                                                        f"{stage_id} {flag} --record PTR",
+                                                names="why the build is placed so"),
+                   movable],
+            event=placing)
+    except NoLog:
+        raise NoRound(name) from None
+    one = written.events[-1]
+    if "state" in let and (here or let.get("kept") != one.get("branch")):
+        let_go(let["state"], stage_id)
+    return {**{key: one.get(key) for key in events_fields()}, "round": name}
+
+
+def events_fields() -> tuple[str, ...]:
+    """The fields of a `PLACED` record."""
+    from . import events
+
+    return events.TYPES[PLACED].fields
+
+
 def _percent(value) -> str:
     return f"{value:g}%"
 

@@ -87,7 +87,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import (answering, builds, checking, ci, closing, cloud_check, corrections,
+from . import (answering, build_place, builds, checking, ci, closing, cloud_check, corrections,
                decisions, drift, findings, finish_actions, flows, holds, leads, log, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
@@ -1416,7 +1416,8 @@ def _facts(part_: Part, column: str, stage: str | None,
                   ["head", data.get("head")], ["idle", data.get("idle")],
                   ["shares", ", ".join(f"{one['round']} {one['stage']}"
                                        for one in data.get("shares", ())) or None],
-                  ["problem", (data.get("problem") or {}).get("reason")]]
+                  ["problem", (data.get("problem") or {}).get("reason")],
+                  ["placed", build_place.placed_words(build_place.placed_of(state, stage))]]
     elif column == steps.FINISH and stage is not None:
         facts += [["still off", ", ".join(still_off(state, stage)) or None]]
     return [{"key": key, "value": _fact_word(value)} for key, value in facts

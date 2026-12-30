@@ -23,7 +23,8 @@ A `build` step marked `--queued` is placed first (`build_place.place`): where it
 read before the round's lock is taken, the week included, and in the mark's one hold of
 the lock the placing is decided again from the log and recorded as `build.placed`, before
 the mark. A placing that stands is kept, and one that fails places the build here: no
-failure of it stops the mark.
+failure of it stops the mark. Taking the mark off a build placed in the cloud (`--worker
+NAME`) gives its place back (`build_place.let_go`), and its next mark places it again.
 """
 
 from __future__ import annotations
@@ -476,6 +477,8 @@ def mark(target: str, step: str, *, stage: str | None = None,
 
     def make_events(view, _result):
         role = role_of(view.state.steps, step)
+        if step == steps.BUILD and not queued and stage is not None:
+            parsed["before"] = view.state
         entries: list[write.Entry] = []
         if briefless:
             fields = {"step": step, "stage": stage, "role": role, "worker": None,
@@ -522,6 +525,8 @@ def mark(target: str, step: str, *, stage: str | None = None,
         if self_start and exc.file == where.project_log:
             raise SelfStartProjectUnreadable(exc) from None
         raise
+    if "before" in parsed:
+        build_place.let_go(parsed["before"], stage)
     one = written.events[-1]
     return MarkedStep(
         name=name, step=step, stage=stage, role=one.get("role"),

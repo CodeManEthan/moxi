@@ -548,15 +548,17 @@ class Sessions:
                 found[one] = row
         return found
 
-    def remove(self, branch: str) -> None:
-        """Count the session of `branch` no more. Never raises for the file: a row that
-        stays ends by itself."""
+    def remove(self, branch: str, *, untimed_only: bool = False) -> None:
+        """Count the session of `branch` no more; with `untimed_only`, only an untimed row
+        of `branch` goes, and one given an end stays. Never raises for the file: a row
+        that stays ends by itself, or is swept."""
         def change(raw: bytes | None) -> bytes:
             rows = self._rows(raw)
             named = self._requests(raw)
             untimed = self._untimed(raw)
-            rows.pop(branch, None)
-            named.pop(branch, None)
+            if not untimed_only:
+                rows.pop(branch, None)
+                named.pop(branch, None)
             untimed.pop(branch, None)
             return self._written(rows, self._noted(raw), named, untimed)
 
