@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Home's Add project form opens on `A new folder`: the parent, filled from
+  `projects_dir` and changed for one project or saved with `Make this my default`, and
+  one `Name` that is the folder's and the project's. It says when the parent will be made
+  too, when the new folder is there with files in it (`Use that folder` goes over to it),
+  and when a name can't be used or is taken. A folder you already have takes its folder's
+  name, or the one under `A different name in Moxi`. A question asked yes or no with a
+  suggested answer is a tick box.
+- In Home's Add project form, a folder you already have that isn't there stops the add
+  with `That folder doesn't exist. Make it?`; `Make it` makes it with its Git repo, after
+  showing the questions for a made folder. A kind whose folder Moxi may not make asks you
+  to make it first, and a folder that didn't answer goes ahead as before.
+- Home's Add project form has `Lead agent` right under the name, filled with the
+  project's name and `-lead` until you type in it; cleared, it stays empty. The prefilled
+  lead's questions show before anything is sent, as a typed lead's do.
 - A project can keep the packages its agents aren't told about: the setting
   `packages.left_out_by_project`, a table from a project's key to package names, empty as shipped.
   Only the operator changes it: an agent's `moxi config set` of it becomes a request
