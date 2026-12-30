@@ -14,7 +14,7 @@ from fake_opencode_2 import DESCRIPTION, FakeOpenCode2, description, faults, ope
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns.opencode_server import Http
 from moxi_turns.opencode_wire import FEATURE_ROUTES, NEEDED_EVENTS, NEEDED_ROUTES
-from moxi_turns.opencode_wire import check_openapi
+from moxi_turns.opencode_wire import Wire2, check_openapi
 
 
 def until(fn, timeout=PROC_WAIT_S):
@@ -35,6 +35,8 @@ def test_the_cut_is_2_7_0s_and_lacks_nothing_the_host_needs():
         assert method.lower() in doc["paths"][path]
     for name in NEEDED_EVENTS:
         assert name in doc["components"]["schemas"]
+    for _reason, _feature, path in Wire2.open_asks("{sessionID}"):
+        assert "get" in doc["paths"][path]
 
 
 def test_the_cut_names_no_machine():
@@ -121,9 +123,23 @@ def test_every_answer_and_event_of_the_stand_in_holds_2_7_0s_shapes(fake):
     assert status == 200 and len(messages["data"]) == 2 and messages["cursor"]["next"]
     assert messages["data"][0]["type"] == "idle"
     assert http.json("POST", f"/api/session/{sid}/fork", {})[0] == 200
-    assert http.request("POST", f"/api/session/{sid}/permission/per_1/reply",
+    # The asks: open, listed, answered.
+    request, form = fake.ask(sid), fake.form(sid)
+    assert [r["id"] for r in http.json("GET", f"/api/session/{sid}/permission")[1][
+        "data"]] == [request]
+    assert [f["id"] for f in http.json("GET", f"/api/session/{sid}/form")[1]["data"]] == [
+        form]
+    assert http.request("POST", f"/api/session/{sid}/permission/{request}/reply",
                         {"decision": "reject", "message": "nobody"})[0] == 204
+    assert http.request("POST", f"/api/session/{sid}/permission/{request}/reply",
+                        {"decision": "reject", "message": "nobody"})[0] == 404
+    assert http.request("DELETE", f"/api/session/{sid}/form/{form}?message=nobody")[0] == 204
+    assert http.json("GET", f"/api/session/{sid}/permission")[1]["data"] == []
+    assert fake.settled == [("permissions", request, {"decision": "reject",
+                                                      "message": "nobody"}),
+                            ("forms", form, {"message": "nobody"})]
     kinds = set(fake.kinds())
+    assert {"form.created", "permission.asked"} <= kinds
     assert {"session.created", "session.forked", "session.inbox.enqueued",
             "session.inbox.delivered", "session.inbox.cancelled",
             "session.execution.started", "session.execution.interrupted",

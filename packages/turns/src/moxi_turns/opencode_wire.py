@@ -130,21 +130,29 @@ def fact_of(event) -> Fact | None:
     if kind == "session.compaction.failed":
         return Fact("compact failed", sid, error=_words(data.get("error")))
     if kind == "permission.asked":
-        resources = data.get("resources")
-        what = str(data.get("action"))
-        if isinstance(resources, list) and resources:
-            what += f" ({', '.join(str(r) for r in resources)})"
-        request_id = data.get("id")
-        return Fact("ask", sid, id=request_id, reason="permission",
-                    detail=what) if isinstance(request_id, str) else None
+        return ask_fact("permission", data)
     if kind == "form.created":
-        form = data.get("form") if isinstance(data.get("form"), dict) else {}
-        owner, form_id = form.get("sessionID"), form.get("id")
-        if not isinstance(form_id, str) or not isinstance(owner, str):
-            return None
-        return Fact("ask", owner, id=form_id, reason="form",
-                    detail=str(form.get("title") or "a form"))
+        return ask_fact("form", data.get("form"))
     return None
+
+
+def ask_fact(reason: str, record) -> Fact | None:
+    """The `ask` fact of one open ask's record, as `permission.asked` and the open
+    permission list carry it (`Permission.Request`), or as `form.created` and the open
+    form list carry a form (`Form.Info`); None for a record the host can't answer."""
+    if not isinstance(record, dict):
+        return None
+    owner, ask_id = record.get("sessionID"), record.get("id")
+    if not isinstance(ask_id, str) or not ask_id or not isinstance(owner, str):
+        return None
+    if reason == "form":
+        return Fact("ask", owner, id=ask_id, reason="form",
+                    detail=str(record.get("title") or "a form"))
+    resources = record.get("resources")
+    what = str(record.get("action"))
+    if isinstance(resources, list) and resources:
+        what += f" ({', '.join(str(r) for r in resources)})"
+    return Fact("ask", owner, id=ask_id, reason="permission", detail=what)
 
 
 def outcome_2(execution: str | None, reason: str | None, finish: str | None, *,
@@ -397,6 +405,13 @@ class Wire2(Wire1):
         return f"/api/session/{sid}/permission/{request_id}/reply", body
 
     @staticmethod
+    def open_asks(sid: str) -> tuple:
+        """The session's open asks' lists, each `(reason, feature, path)`: the stream
+        may have missed one."""
+        return (("permission", "permissions", f"/api/session/{sid}/permission"),
+                ("form", "forms", f"/api/session/{sid}/form"))
+
+    @staticmethod
     def form_cancel(sid: str, form_id: str, message: str) -> str:
         """The path that deletes a form with `message`, which lets the model go on."""
         from urllib.parse import quote
@@ -536,6 +551,7 @@ __all__ = [
     "WIRES",
     "Wire1",
     "Wire2",
+    "ask_fact",
     "blank_params",
     "check_openapi",
     "context_of",
