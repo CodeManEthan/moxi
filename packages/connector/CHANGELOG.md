@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The page server answers `GET /api/refused?day=`: what the door turned away that day,
+  each request once and none of `moxi connector check`'s: calls with no sign-in the file
+  knows, sign-ins that failed, registrations turned away and requests slowed; calls from
+  sign-ins that are over; the busiest minute; wrong codes by client; and the return
+  addresses registrations were refused for.
 - The page server answers `GET /api/calls?day=`: the day's tool calls under a sign-in,
   newest first, each with its sign-in, tool and title, how long it took, how it ended
   (`ok`, `refused`, `failed`, `cut` or `hung-up`) and, for a send, whether it went out

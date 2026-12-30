@@ -12,6 +12,11 @@ page the browser UI shell serves at the desk.
                       record, the last use, the tools, and the faults that need no call
                       log; or only `elsewhere`, ui's line, when this server places the
                       connector's folders where the terminal doesn't
+    GET /api/refused  what the door turned away on a day (`day`, today by default),
+                      each request once and none of the door's own check: the counts by
+                      kind, the calls from sign-ins that are over, the busiest minute,
+                      wrong codes by client and the return addresses registrations were
+                      refused for; and the kept days before it that hold a refusal
     GET /api/signins  every sign-in and key the grants file keeps, `live` and `ended`, each
                       with its label, app, the name its client gave, kind, identity, when
                       made, last used and ended, by what, whether it is stale, and its
@@ -181,6 +186,51 @@ CALLS = {
     "earlier": lb.Out("list", items=lb.Out("string")),
 }
 
+#: What the door turned away on a day, by kind, each request once and none of the door's
+#: own check: calls with no sign-in the file knows, sign-ins that failed, registrations
+#: turned away, and requests slowed.
+KINDS = lb.Out("table", nullable=True, items={
+    "no-sign-in": lb.Out("int"),
+    "bad-sign-in": lb.Out("int"),
+    "turned-away": lb.Out("int"),
+    "slowed": lb.Out("int"),
+})
+
+#: The minute with the most calls without a sign-in, from 10 up: its start and count.
+BUSIEST = lb.Out("table", nullable=True, items={
+    "at": lb.Out("float"),
+    "count": lb.Out("int"),
+})
+
+#: Wrong sign-in codes typed by one client, named by the name it gave itself: when it
+#: registered, whether it holds a live sign-in, how many and the first and last.
+CODES = lb.Out("table", items={
+    "client_name": _NAME,
+    "registered": _MAYBE_TIME,
+    "signed_in": lb.Out("bool"),
+    "misses": lb.Out("int"),
+    "first": lb.Out("float"),
+    "last": lb.Out("float"),
+})
+
+#: A return address a registration was refused for, with the name the client gave.
+CALLBACK = lb.Out("table", items={
+    "client_name": _NAME,
+    "app_address": lb.Out("string", mark="redact"),
+    "at": lb.Out("float"),
+})
+
+REFUSED = {
+    **COMMON,
+    "day": lb.Out("string"),
+    "kinds": KINDS,
+    "ended_calls": lb.Out("int", nullable=True),
+    "busiest": BUSIEST,
+    "codes": lb.Out("list", items=CODES),
+    "callbacks": lb.Out("list", items=CALLBACK),
+    "earlier": lb.Out("list", items=lb.Out("string")),
+}
+
 SIGNINS = {
     **COMMON,
     "live": lb.Out("list", items=SIGNIN),
@@ -192,11 +242,13 @@ PAGE = lb.Page(
         lb.Route("/api/calls", "read", "moxi_connector.uipagehandlers:calls",
                  query={"day": DAY}, returns=CALLS),
         lb.Route("/api/door", "read", "moxi_connector.uipagehandlers:door", returns=DOOR),
+        lb.Route("/api/refused", "read", "moxi_connector.uipagehandlers:refused",
+                 query={"day": DAY}, returns=REFUSED),
         lb.Route("/api/signins", "read", "moxi_connector.uipagehandlers:signins",
                  returns=SIGNINS),
     ),
 )
 
-__all__ = ["CALL", "CALLS", "CALL_FIELDS", "COMMON", "DAY", "DOOR", "DOOR_KEYS", "DOOR_PARTS",
-           "ERROR", "FAULT", "LAST_USE", "PAGE", "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "TOOL",
-           "UP"]
+__all__ = ["BUSIEST", "CALL", "CALLBACK", "CALLS", "CALL_FIELDS", "CODES", "COMMON", "DAY",
+           "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "KINDS", "LAST_USE", "PAGE",
+           "REFUSED", "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "TOOL", "UP"]
