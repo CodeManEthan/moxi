@@ -45,8 +45,16 @@ def enabled() -> bool:
 
 # -- enable, disable ----------------------------------------------------------------------
 
+@pytest.fixture
+def answering(monkeypatch):
+    """The control socket, answered: the server is up."""
+    from moxi_connector import checks
+
+    monkeypatch.setattr(checks, "ask", lambda method, params=None, *, wait=None: {"pid": 1})
+
+
 def test_on_sets_the_switch_and_says_to_add_the_tunnel_entry(config_file, applied, no_tunnel,
-                                                           capsys):
+                                                           answering, capsys):
     config_file("")
     assert cli.main(["enable"]) == 0
     assert enabled() and applied == [("connector", "enabled")]
@@ -54,7 +62,8 @@ def test_on_sets_the_switch_and_says_to_add_the_tunnel_entry(config_file, applie
     assert "moxi tunnel add connector/mcp" in out
 
 
-def test_on_with_an_address_prints_the_url_to_paste(config_file, applied, no_tunnel, capsys):
+def test_on_with_an_address_prints_the_url_to_paste(config_file, applied, no_tunnel, answering,
+                                                    capsys):
     config_file('public_url = "https://door.example.net:8443"\n')
     assert cli.main(["enable"]) == 0
     out = capsys.readouterr().out
@@ -413,7 +422,7 @@ def test_check_is_refused_while_off_or_with_no_process(config_file, no_tunnel, c
     config_file("enabled = true\n")
     assert cli.main(["check", "--json"]) == 3
     got = json.loads(capsys.readouterr().out)
-    assert "doesn't answer" in got["error"] and got["fix"] == "moxi install connector"
+    assert "doesn't answer" in got["error"] and got["fix"] == "moxi connector enable"
 
 
 def test_check_notes_the_tailnet_through_tailscale(make_host, config_file, monkeypatch,
