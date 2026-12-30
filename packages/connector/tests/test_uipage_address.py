@@ -221,7 +221,7 @@ def test_locked_another_change_holds_tunnel_s_lock(ts):
          "with locks.tunnel():\n    print('held', flush=True)\n    sys.stdin.read()\n"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
-        assert holder.stdout.readline() == b"held\n"
+        assert holder.stdout.readline().strip() == b"held"
         assert step_of() == ("failed", "locked")
         assert entry() is not None
     finally:

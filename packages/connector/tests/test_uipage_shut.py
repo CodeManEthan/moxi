@@ -189,7 +189,7 @@ def test_the_switch_step_held_behind_the_core_lock_answers_202_and_reads_running
     holder = subprocess.Popen([sys.executable, "-c", HOLDER], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE)
     try:
-        assert holder.stdout.readline() == b"held\n"
+        assert holder.stdout.readline().strip() == b"held"
         assert post("/api/shut-off", {"job": JOB})[0] == 202
         got = wait_for(lambda: (lambda s: s if len(s["steps"]) == 2 else None)(
             uipage_kit.get("/api/status", job=JOB)))

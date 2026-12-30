@@ -193,7 +193,9 @@ def test_ui_s_own_check_refuses_a_page_whose_env_differs(config_file, jobs,
     seed_grants()
     before = raw_grants()
     there = dict(os.environ)
-    there["XDG_STATE_HOME"] = str(tmp_path / "another-state")
+    # MOXI_HOME places Moxi's folders on every system; XDG_STATE_HOME moves nothing on
+    # Windows, where the state folder is under the local application data folder.
+    there["MOXI_HOME"] = str(tmp_path / "another-home")
     terminal.write(there)
     status_, body = post("/api/revoke", {"grant": "0a0b0c0d", "job": JOB})
     assert status_ == 422 and body["refused"], body
