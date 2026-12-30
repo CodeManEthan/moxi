@@ -868,6 +868,29 @@ moxi ui gateway enable
 then open Settings, pick `ui`, press `Pair a phone` in its Phone group and scan the QR
 code. No domain, no key to type.
 
+The phone's pairing and sign-in pages load before it holds a session, so their look is
+built into their own script. Each has a top line with `Moxi` and the page's plain name
+(`Pair this phone`, `Sign in`), the title `<name> - Moxi`, one column at most 400 px wide,
+and the accent only on the button the page is for; a problem is said in heavy words, not
+in a colour. Each carries a `theme-color` per scheme, the default theme's background; the
+gateway's shell document carries the colour of the theme it is drawn in, one per scheme,
+or one when the mode is forced. The pages name the computer by the first label of a
+tailnet name (one ending in `.ts.net`) and by the whole host otherwise, show no text from
+the computer's answers, and point to `Settings › ui › Pair a phone` for a new pairing.
+
+The pairing page checks its link with `POST /api/pair/check` as it opens, which spends
+nothing, so a link that expired, was used or holds no code says so before a name is typed;
+so does a reload, since the page drops the code from its address. When the check gets no
+answer, begin decides. `Continue` spends the code, and the second step makes a passkey, or
+pairs without one on a browser that can't make one here; either signs in and opens Home.
+
+The sign-in page fetches its challenge as it opens. When begin's `ended` says `removed`, it
+shows `This phone was removed at the desk.` before any tap, with no button, and so it does
+when finish's `reason` says it; a reload of that page offers the sign-in again, for a phone
+paired anew that offered its old passkey. Any other refused passkey shows `Try again`,
+which runs the prompt with a new challenge. A browser with no passkeys says so, with the
+way to pair again at the desk.
+
 | `moxi ui gateway` | what it does |
 |---|---|
 | `pair` | prints a one-use pairing URL, good for 2 minutes, whether or not the shell runs |

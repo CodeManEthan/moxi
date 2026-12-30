@@ -640,7 +640,8 @@ def gateway_shell(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (
     in the `site` directories, with the tunnel module left out: the gateway's switch as
     `enabled`, its port `port` (a free one by default, kept as `shell.gateway_port`), and
     with `address` the tunnel entry `on` for that port. Started unless `start` is false;
-    when it holds, the hold is waited for. `options` go to `TestShell`.
+    when it holds, the hold is waited for. `options` go to `TestShell`, a `leave_out` of
+    theirs joining the tunnel module's.
 
     A port picked here is free when picked, but the shell binds it later, and on a busy
     machine another program can take it in between. The shell then removes its tunnel
@@ -648,7 +649,8 @@ def gateway_shell(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (
     lost the port picked here is stopped and started again on another one."""
     from .shell import TestShell
 
-    shell = TestShell(home, site=site, gateway=True, leave_out=["tunnel"], **options)
+    leave_out = ["tunnel", *(name for name in options.pop("leave_out", ()) if name != "tunnel")]
+    shell = TestShell(home, site=site, gateway=True, leave_out=leave_out, **options)
     tries = PORT_TRIES if port is None else 1
     while True:
         shell.gateway_port = port or free_port()
@@ -787,7 +789,7 @@ def pair_page(context: Any, shell: Any, *, passkey: bool = False, worker: bool =
         raise AssertionError(f"the desk's pair route answered {status}: {data}")
     page = context.pages[0] if context.pages else context.new_page()
     page.goto(data["url"])
-    expect(page).to_have_title("Moxi: pair this phone")
+    expect(page).to_have_title("Pair this phone - Moxi")
     page.get_by_role("button", name="Continue").click()
     name = "Create a passkey" if passkey else "Pair without a passkey"
     document = ORIGIN + "/m/ui/"
