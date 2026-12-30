@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A long check in the cloud can run in two parts, a session each, that deal its tests out
+  between them (`cloud_check.split = { parts = 2, with = [...], start = "..." }`). At the
+  check's turn two free places are booked at once and the request becomes a
+  `check.split-requested` naming two branches of its own; with one free place the
+  ordinary whole check goes as before, and with no setting nothing changes. Both parts
+  are sent with no wait between them, a part is never sent twice, one unsent after a
+  restart is sent while its place is still its own, and each part gives back its own
+  place once it ends. Rounds reads both parts' `CLOUD-CHECK-PART.json` and their
+  receipts, and records one ordinary `check.ran` or `check.unfinished` for the pair, with
+  `parts` beside the ordinary fields: red once a part is red, green only when both
+  receipts cover the whole check and the ordinary rules pass, else unfinished with why.
+  An older rounds keeps the new request in its history and reads the outcome as a whole
+  check's. A result's branch is read by the commit `git ls-remote` names, so readers in
+  one worktree never take each other's fetch. Turn the setting on only once the part
+  task and the tips carry it; README has the task's prompt.
 - The sweep of leftover folders gets a timer of its own, `sweep`, every hour, which runs
   the new command `moxi-rounds-sweep`, so the sweep also runs where turns is not
   installed. It does nothing while `sweep.armed` or `sweep.at_start` is false, or within

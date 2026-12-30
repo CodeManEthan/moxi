@@ -352,6 +352,40 @@ def _reason(status: str, read: Read | None) -> str | None:
     return None
 
 
+def part_branches(branch: str) -> list[dict]:
+    """The parts a split request whose own branch is `branch` names, each `{"part",
+    "branch"}`: the branch with `-p1` and `-p2` added."""
+    return [{"part": part, "branch": f"{branch}-p{part[0]}"} for part in PARTS]
+
+
+def as_part(request: Mapping, part: Mapping) -> dict:
+    """The split `request` as the sender reads one `part` of it (`parts_of`): its `branch`
+    the part's and `part` its name. Its sends are recorded by that branch, so the sends,
+    the refusals and the state of each part are read as a request's are
+    (`cloud_place.sends`, `cloud_place.standing`)."""
+    return {**request, "branch": str(part["branch"]), "part": str(part["part"])}
+
+
+def takes(split: Mapping | None, picked: object) -> bool:
+    """Whether a check whose pick printed the packages `picked` (None where no pick ran)
+    may be sent in two parts by the project's `split` table: every package its `with`
+    names is in the pick."""
+    named = None if not split else split.get("with")
+    return (isinstance(named, list) and bool(named) and isinstance(picked, list | tuple)
+            and set(named) <= {str(one) for one in picked})
+
+
+def after_a_cut_pair(state, stage: str, request: Mapping) -> bool:
+    """Whether the request at `request`'s tip just before it is a pair that ended
+    unfinished: `request` then goes whole, as a cut check goes on to its next place."""
+    earlier = [one for one in cloud_check.requests(state, stage)
+               if one["n"] < request["n"] and one.get("commit") == request.get("commit")]
+    if not earlier or not cloud_check.is_split(earlier[-1]):
+        return False
+    ended = cloud_check.result_of(state, stage, earlier[-1])
+    return ended is not None and ended["type"] == cloud_check.UNFINISHED_EVENT
+
+
 def read_pair(cwd: Path, request: Mapping, *, remote: str, now_s: float) -> Pair:
     """Read both parts' branches of the split `request` from `remote` into the repo at
     `cwd`, then judge the pair (`judge`). Raises `cloud_check.ReadFailed` when git can't
@@ -371,5 +405,6 @@ def outcome_parts(pair: Pair, request: Mapping) -> list[dict]:
 
 
 __all__ = ["FORMAT", "MISSING", "PARTS", "PART_FILE", "Pair", "READ", "SAME_FIELDS",
-           "aggregate", "coverage", "is_red", "judge", "outcome_parts", "parts_of",
-           "read_pair", "read_part", "steps_failed"]
+           "after_a_cut_pair", "aggregate", "as_part", "coverage", "is_red", "judge",
+           "outcome_parts", "part_branches", "parts_of", "read_pair", "read_part",
+           "steps_failed", "takes"]

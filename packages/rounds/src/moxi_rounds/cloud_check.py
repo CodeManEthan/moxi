@@ -716,11 +716,12 @@ def why_here(packages: Sequence[str], table: Mapping) -> str | None:
 
 
 def _refuse_kept(look, *, settings, say: Callable[[str], None] | None,
-                 limits: bool = True) -> None:
+                 limits: bool = True) -> list[str] | None:
     """Run the pick of the build read in `look` and raise `KeptHere` when it keeps the
-    build on this machine; say why nothing was read of it when a pick failed, or when a
-    key needs one and the project declares none. With `limits` false the project's
-    `packages_max` and `not_packages` keep no build here."""
+    build on this machine, else return the packages it printed (None where it printed
+    none); say why nothing was read of it when a pick failed, or when a key needs one and
+    the project declares none. With `limits` false the project's `packages_max` and
+    `not_packages` keep no build here."""
     table = own.cloud_check(settings, look.build.repo)
     if not limits:
         table = {**table, "packages_max": 0, "not_packages": []}
@@ -729,15 +730,16 @@ def _refuse_kept(look, *, settings, say: Callable[[str], None] | None,
         here = why_here(packages, table)
         if here is not None:
             raise KeptHere(here)
-        return
+        return packages
     if say is None:
-        return
+        return None
     if why is not None:
         say(f"the pick could not be read ({why}), so this build is checked in the cloud "
             "whatever it touches")
     elif table["packages_max"] or table["not_packages"]:
         say("the project's check declares no pick, so cloud_check's packages_max and "
             "not_packages keep no build here")
+    return None
 
 
 @dataclass
