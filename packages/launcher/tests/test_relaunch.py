@@ -375,6 +375,80 @@ def test_a_dry_run_arm_writes_nothing(conn, tmp_path):
     nothing_written(conn, slots_api)
 
 
+# -- the dry run with no handoff ----------------------------------------------------------
+
+
+def probe(conn, *, session=None, slots_api=None, **kw):
+    """`--self --dry-run` with no `--handoff`."""
+    return relaunch.arm_self(None, dry_run=True, conn=conn,
+                             turns=FakeTurns(session or FakeSession()),
+                             slots_api=slots_api if slots_api is not None else FakeSlots(),
+                             **kw)
+
+
+def test_a_dry_run_with_no_handoff_says_the_session_can_relaunch_and_no_run_is_open(conn):
+    slots_api = FakeSlots()
+    result = probe(conn, slots_api=slots_api)
+    assert result.exit_code == 0
+    assert result.data == {"session_id": SID, "request_id": "r1", "slot": "3",
+                           "outcome": "dry-run", "run_open": False, "run_id": None}
+    assert result.lines == (f"session {SID} can relaunch itself in slot 3; no relaunch run "
+                            "is open",)
+    nothing_written(conn, slots_api)
+
+
+def test_a_dry_run_with_no_handoff_says_a_run_is_open(conn, tmp_path):
+    slots_api = FakeSlots()
+    armed = arm(conn, handoff(tmp_path), slots_api=slots_api)
+    slots_api.alive.add(armed.run.job.removeprefix("slots:"))
+    result = probe(conn, slots_api=slots_api)
+    assert result.data["run_open"] is True and result.data["run_id"] == armed.run.run_id
+    assert f"run {armed.run.run_id} is open" in result.lines[0]
+    assert len(runs(conn)) == 1
+
+
+def test_a_dry_run_with_no_handoff_counts_a_run_whose_job_is_gone_as_not_open(conn):
+    run = store.insert_run(conn, kind="relaunch", mode="self", request_id="r1",
+                           session_id=SID, by="planner", handoff_path="/work/h.md", slot="3",
+                           pane_id="%9", turn_number=4, job="slots:relaunch-gone",
+                           at=LONG_AGO)
+    assert probe(conn).data["run_open"] is False
+    assert store.get_run(conn, run.run_id).open
+
+
+def test_a_dry_run_with_no_handoff_checks_no_open_turn_and_no_subagents(conn):
+    session = FakeSession(turn_open=True, agents=[agent()])
+    result = probe(conn, session=session)
+    assert result.data["outcome"] == "dry-run"
+    assert session.closed == 1
+
+
+@pytest.mark.parametrize("value", [None, "off"])
+def test_a_dry_run_with_no_handoff_refuses_a_launch_not_set_to_relaunch(conn, value):
+    unset_recycle(conn, value)
+    slots_api = FakeSlots()
+    with pytest.raises(relaunch.Refused) as refused:
+        probe(conn, slots_api=slots_api)
+    assert refused.value.code == "no-self-recycle"
+    assert "recycle_at_limit relaunch" in refused.value.hint
+    nothing_written(conn, slots_api)
+
+
+def test_a_dry_run_with_no_handoff_refuses_a_launch_not_in_a_slot(tmp_path):
+    conn = store.connect(tmp_path / "launcher.db")
+    launched(conn, target_name="terminal")
+    with pytest.raises(relaunch.Refused) as refused:
+        probe(conn)
+    conn.close()
+    assert refused.value.code == "not-slot"
+
+
+def test_an_arm_with_no_handoff_that_is_not_a_dry_run_is_a_bug(conn):
+    with pytest.raises(ValueError):
+        relaunch.arm_self(None, conn=conn, turns=FakeTurns(FakeSession()),
+                          slots_api=FakeSlots())
+
+
 # -- the self-recycle gate ----------------------------------------------------------------
 
 
