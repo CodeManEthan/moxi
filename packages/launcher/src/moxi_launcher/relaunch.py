@@ -1,6 +1,7 @@
 """`moxi launcher relaunch`: exit a launched session and launch it again in its slot.
 
     arm_self(handoff)              # --self --handoff FILE: the session relaunches itself
+    may_arm()                      # --self --dry-run: can it, and is a run open
     call_director(session, handoff)  # SESSION_ID | IDENTITY [--handoff FILE]: a director
                                      # relaunches it
     status(run)                    # --status RUN: the run and its events, exit by its end
@@ -16,6 +17,12 @@ Claude slot launch; not in a scratch folder; with a handoff folder. It needs no 
 mark: a launch with none is never told, and its agent may still run the verb. Any other is
 refused `no-self-recycle`, a dry run too, with the item it fails. A director's call and a
 repair need no such launch.
+
+`--self --dry-run` with no `--handoff` (`may_arm`) asks only whether the session can
+relaunch itself and whether a run of its launch is open: it answers from `offered` and
+`may_recycle` alone, as exit 0 and JSON `outcome` `dry-run` with a boolean `run_open`, or
+refuses with their codes. It checks no handoff, no live subagents and no launch: the arm
+checks those.
 
 A launch that names no model comes back on the model its session last used (`pin`): the
 arm and the call read it and put it in their `--json` (`model`, `model_how`), and the job
@@ -183,7 +190,7 @@ class Result:
 # -- the self arm -----------------------------------------------------------------------
 
 
-def arm_self(handoff: str, *, dry_run: bool = False,
+def arm_self(handoff: str | None, *, dry_run: bool = False,
              caller_env: Mapping[str, str] | None = None, pid: int | None = None,
              turns: Any | None = None, slots_api: Any | None = None,
              settings: Mapping[str, Any] | None = None,
@@ -192,7 +199,12 @@ def arm_self(handoff: str, *, dry_run: bool = False,
     """Arm a relaunch of the session this process runs in, with `handoff` as the new
     session's first turn. Raises a refusal with nothing written. `sessions` stands in for
     sessions' API, which the model pin reads through (None: not installed), and `check`
-    for the launch check (`job.launch_check`)."""
+    for the launch check (`job.launch_check`). A dry run with no `handoff` is the
+    reachability probe (`may_arm`)."""
+    if handoff is None:
+        if not dry_run:
+            raise ValueError("arm_self needs a handoff unless it is a dry run")
+        return may_arm(pid=pid, turns=turns, slots_api=slots_api, conn=conn)
     env = dict(os.environ if caller_env is None else caller_env)
     current = settings if settings is not None else _settings()
     with _store(conn) as c:
@@ -238,6 +250,36 @@ def arm_self(handoff: str, *, dry_run: bool = False,
                                 model=model, how=how)
             return Result(exits.OK, tuple(text.splitlines()), run,
                           {**data, "run_id": run.run_id, "outcome": "armed"})
+        finally:
+            found.close()
+
+
+def may_arm(*, pid: int | None = None, turns: Any | None = None,
+            slots_api: Any | None = None,
+            conn: sqlite3.Connection | None = None) -> Result:
+    """Whether the session this process runs in can relaunch itself, and whether a run of
+    its launch is open: `--self --dry-run` with no `--handoff`. It answers from `offered`
+    and `may_recycle` alone, refusing with their codes (`not-slot`, `no-self-recycle`
+    among them) and nothing written; it checks no handoff, no live subagents and no
+    launch. The JSON is `outcome` `dry-run` with a boolean `run_open`, and the open run's
+    `run_id` (None when none is open). A run whose job is gone counts as not open, as the
+    arm counts it."""
+    with _store(conn) as c:
+        found = target.caller(pid=pid, conn=c, turns=turns, slots_api=slots_api)
+        try:
+            api = offered(found, slots_api)
+            row, sid = found.row, found.session_id
+            may_recycle(row, slots_here=lambda: True)    # `offered` asked slots already
+            run = store.open_run(c, row.request_id)
+            if run is not None and store.run_stale(run, lambda j: job.gone(j, slots_api=api)):
+                run = None
+            data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot,
+                    "outcome": "dry-run", "run_open": run is not None,
+                    "run_id": None if run is None else run.run_id}
+            line = (f"session {sid} can relaunch itself in slot {row.slot}; "
+                    + ("no relaunch run is open" if run is None
+                       else f"run {run.run_id} is open"))
+            return Result(exits.OK, (line,), run, data)
         finally:
             found.close()
 
@@ -1328,6 +1370,7 @@ __all__ = [
     "from_record",
     "is_director",
     "job_argv",
+    "may_arm",
     "may_recycle",
     "model_words",
     "not_warm",
