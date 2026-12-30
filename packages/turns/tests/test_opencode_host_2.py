@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import itertools
+import logging
 import time
 
 import pytest
 
-from fake_opencode_2 import FakeOpenCode2, openapi
+from conftest import end_endpoint, opener
+from fake_opencode_2 import FakeOpenCode2, mint, openapi
 from moxi_dev.testing import PROC_WAIT_S
-from moxi_turns import opencode
+from moxi_turns import opencode, opencode_plugin
 from moxi_turns.opencode_server import Http
-from moxi_turns.opencode_wire import check_openapi
+from moxi_turns.opencode_wire import check_openapi, is_marked, mint_marked_id
+from moxi_turns.results import Agent, Lost, Started
 
 TRIED = "The newest version turns was tried on is 2.7.0: npm install -g @opencode/cli@2.7.0"
 
@@ -62,9 +65,11 @@ class World2:
         self.auto = True
         self.openapi_answer = None
         self.argvs: list = []
+        self.envs: list = []
 
     def factory(self, binary, *, env, cwd, on_line=None, argv=None):
         self.argvs.append(argv)
+        self.envs.append(env)
         return InProc2(self, env, argv)
 
     @property
@@ -77,6 +82,22 @@ def harness2(tmp_path, world, *, version="opencode v2.7.0", **kw):
                                     server_factory=world.factory,
                                     backoff_factory=lambda: itertools.repeat(0.05),
                                     version=lambda _binary: version, **kw)
+
+
+def watching(session):
+    """The session's events, collected on a thread into a queue; subscribed on return."""
+    import queue
+    import threading
+
+    q = queue.Queue()
+
+    def run():
+        for ev in session.watch():
+            q.put(ev)
+
+    threading.Thread(target=run, daemon=True).start()
+    time.sleep(0.3)
+    return q
 
 
 def until(fn, timeout=PROC_WAIT_S):
@@ -287,3 +308,365 @@ def test_a_fork_is_announced_as_forked_with_a_notice_in_its_inbox(fake):
     assert made["fork"]["sessionID"] == sid and "parentID" not in made
     assert [(i["type"], i["delivery"]) for i in fake.inbox(made["id"])] == [
         ("synthetic", "steer")]
+
+
+# -- the second wire: start, delivery, the sweep, turns, outcome ---------------------------
+
+@pytest.fixture
+def host2(turns_env, tmp_path):
+    made = []
+    world = World2()
+
+    def make(*, auto=True, **kw):
+        world.auto = auto
+        h = harness2(tmp_path, world, **kw)
+        s = opencode._run(h)
+        made.append(h)
+        return s, h, world
+
+    yield make
+    for h in made:
+        end_endpoint(h.endpoint)
+    for server in world.servers:
+        assert server.fake.off_description() == [], "the host spoke off 2.7.0's shapes"
+
+
+def prompts(fake):
+    return [body for method, path, body in fake.requests
+            if method == "POST" and path.endswith("/prompt")]
+
+
+def deletes(fake):
+    return [path.rsplit("/", 1)[1] for method, path, _ in fake.requests
+            if method == "DELETE" and "/inbox/" in path]
+
+
+def test_a_delivery_is_posted_once_under_a_marked_id_with_queue_and_its_id_ties_it(host2):
+    s, h, world = host2()
+    d = s.deliver("hello", only_if_idle=True)
+    started = d.wait_started(5)
+    assert isinstance(started, Started)
+    [post] = prompts(world.fake)
+    assert post["text"] == "hello" and post["delivery"] == "queue"
+    assert is_marked(post["id"]) and started.turn_id == post["id"]
+    assert d.wait_ended(5).outcome == "answer"
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+
+
+def test_the_server_runs_with_the_password_its_own_and_an_inherited_one_dropped(
+        turns_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCODE_PASSWORD", "inherited")
+    world = World2()
+    h = harness2(tmp_path, world)
+    opencode._run(h)
+    try:
+        [env] = world.envs
+        assert "OPENCODE_PASSWORD" not in env
+        assert env["OPENCODE_SERVER_PASSWORD"] == h.password
+        assert h.cache_store == "opencode-2"
+        assert h.tool_points()["after"] is False
+    finally:
+        end_endpoint(h.endpoint)
+
+
+def test_mail_sent_during_the_persons_turn_goes_in_after_it_as_its_own_turn(host2):
+    s, h, world = host2(auto=False)
+    events = watching(s)
+    world.fake.type_prompt(h.session_id, "long answer")
+    person = events.get(timeout=5)
+    assert opener(person) is None
+    d = s.deliver("mail")
+    time.sleep(0.3)
+    assert prompts(world.fake) == []            # the host's own idle check waits
+    world.fake.release()
+    ended = events.get(timeout=5)
+    assert (ended.turn_id, ended.outcome) == (person.turn_id, "answer")
+    assert isinstance(d.wait_started(5), Started)
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+
+
+def mail_in_turn(s, h, world, monkeypatch, text="mail"):
+    """A delivery the host posts in the instant the person's prompt goes in first: it
+    waits in OpenCode's inbox while the person's turn runs. Returns it once posted."""
+    real = h.http.request
+
+    def request(method, path, body=None, timeout=None):
+        if method == "POST" and path.endswith("/prompt") and not prompts(world.fake):
+            # The person's prompt goes in between the host's idle check and its post.
+            world.fake.type_prompt(h.session_id, "long answer")
+            assert until(lambda: s.facts().turn_open)
+        return real(method, path, body, timeout)
+
+    monkeypatch.setattr(h.http, "request", request)
+    d = s.deliver(text)
+    assert until(lambda: prompts(world.fake))
+    return d
+
+
+def test_a_post_delivered_after_a_step_ends_the_open_turn_and_opens_its_own(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    events = watching(s)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    world.fake.release()                        # the step ends; the mail goes in
+    person = events.get(timeout=5)              # held while the post was out
+    assert opener(person) is None
+    ended = events.get(timeout=5)
+    assert (ended.turn_id, ended.outcome) == (person.turn_id, "answer")
+    started = d.wait_started(5)
+    assert isinstance(started, Started)
+    assert started.turn_id == prompts(world.fake)[0]["id"]
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    assert world.fake.kinds(h.session_id).count("session.execution.started") == 1
+
+
+def test_an_execution_alone_and_a_compaction_alone_open_no_turn(host2):
+    s, h, world = host2()
+    sid = h.session_id
+    world.fake.emit("session.execution.started", {"sessionID": sid})
+    world.fake.emit("session.execution.succeeded", {"sessionID": sid})
+    item = mint("msg")
+    world.fake.emit("session.execution.started", {"sessionID": sid})
+    world.fake.emit("session.inbox.enqueued", {
+        "sessionID": sid, "inboxID": item,
+        "item": {"type": "compaction", "payload": {"auto": True}, "delivery": "steer"}})
+    world.fake.emit("session.inbox.delivered", {"sessionID": sid, "inboxID": item})
+    world.fake.emit("session.execution.succeeded", {"sessionID": sid})
+    time.sleep(0.3)
+    assert s.facts().turn_number == 0 and not s.facts().turn_open
+    world.fake.events.clear()                   # made by hand, not the fake's shapes
+
+
+def test_a_subagents_result_while_idle_opens_a_turn_nobody_prompted(host2):
+    s, h, world = host2()
+    events = watching(s)
+    sid = h.session_id
+    world.fake.post(sid, world.fake._item(sid, mint("msg"), "synthetic", "queue",
+                                          "the subagent's result"))
+    started = events.get(timeout=5)
+    assert opener(started) is None
+    assert events.get(timeout=5).outcome == "answer"
+
+
+@pytest.mark.parametrize(("act", "outcome"), [
+    (lambda fake, sid: fake.interrupt(sid), "aborted"),
+    (lambda fake, sid: fake.interrupt(sid, "shutdown"), "error"),
+    (lambda fake, sid: fake.finish_next(sid, "content-filter"), "refusal"),
+    (lambda fake, sid: fake.finish_next(sid, "error"), "error"),
+    (lambda fake, sid: fake.finish_next(sid, "length"), "answer"),
+])
+def test_the_outcome_follows_the_execution_and_its_last_step(host2, act, outcome):
+    s, h, world = host2(auto=False)
+    d = s.deliver("x", only_if_idle=True)
+    assert isinstance(d.wait_started(5), Started)
+    act(world.fake, h.session_id)
+    world.fake.release()
+    assert d.wait_ended(5).outcome == outcome
+
+
+def test_a_failed_execution_is_an_error_with_opencodes_words_kept(host2):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = s.deliver("x", only_if_idle=True)
+    assert isinstance(d.wait_started(5), Started)
+    world.fake.emit("session.execution.failed", {
+        "sessionID": sid, "error": {"type": "ProviderError", "message": "rate limited"}})
+    assert d.wait_ended(5).outcome == "error"
+    assert h._last_error == "rate limited"
+    world.fake.release()
+
+
+def test_an_item_left_by_an_ended_execution_is_posted_again_once_under_its_id(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.interrupt(h.session_id)          # Esc: the mail stays in the inbox
+    started = d.wait_started(5)
+    assert isinstance(started, Started) and started.turn_id == mid
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    assert [p["id"] for p in prompts(world.fake)] == [mid, mid]
+    assert deletes(world.fake) == [mid]
+
+
+def test_an_item_that_waits_at_two_sweeps_is_deleted_and_lost_with_opencodes_error(
+        host2):
+    s, h, world = host2()
+    world.fake.fail_next(h.session_id, times=2)
+    d = s.deliver("mail")
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost)
+    assert "Agent not found" in lost.reason
+    mid = prompts(world.fake)[0]["id"]
+    assert deletes(world.fake) == [mid, mid]
+    assert world.fake.inbox(h.session_id) == []
+    assert not s.facts().turn_open
+
+
+def test_a_given_up_delivery_is_taken_out_of_the_inbox_before_its_id_is_let_go(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    h.on_expired(d.id)
+    assert until(lambda: deletes(world.fake) == [mid])
+    assert world.fake.inbox(h.session_id) == []
+    world.fake.release()
+    assert until(lambda: not s.facts().turn_open)
+    assert mid not in [m["id"] for m in world.fake.messages(h.session_id)]
+
+
+def test_a_cancel_the_host_didnt_ask_for_loses_the_delivery(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    world.fake.delete(h.session_id, prompts(world.fake)[0]["id"])   # in the window
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "taken out" in lost.reason
+    world.fake.release()
+
+
+def test_a_loaded_session_is_swept_before_ready_and_a_killed_hosts_mail_never_runs(
+        turns_env, tmp_path):
+    world = World2()
+    seed = FakeOpenCode2(store=world.store)
+    sid = seed.make_session()["id"]
+    left, theirs = mint_marked_id(), mint("msg")
+    world.store[sid]["inbox"] += [seed._item(sid, left, "user", "queue", "old mail"),
+                                  seed._item(sid, theirs, "user", "queue", "typed")]
+    h = harness2(tmp_path, world, resume=sid)
+    s = opencode._run(h)
+    try:
+        assert deletes(world.fake) == [left]
+        assert [i["id"] for i in world.fake.inbox(sid)] == [theirs]
+        world.fake.type_prompt(sid, "first")
+        assert until(lambda: s.facts().turn_number == 1 and not s.facts().turn_open)
+        assert left not in [m["id"] for m in world.fake.messages(sid)]
+    finally:
+        end_endpoint(h.endpoint)
+
+
+def test_the_host_stopping_deletes_its_own_items(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    fake = world.fake
+    h.close()
+    assert mid in deletes(fake)
+    assert fake.inbox(h.session_id) == []
+
+
+def test_the_reconcile_ties_and_ends_a_turn_the_stream_missed(host2):
+    s, h, world = host2()
+    world.fake.mute = True
+    d = s.deliver("mail", only_if_idle=True)
+    assert until(lambda: "session.execution.succeeded" in world.fake.kinds(h.session_id))
+    world.fake.mute = False
+    world.fake.drop_clients()
+    assert d.wait_ended(5).outcome == "answer"
+    assert d.wait_started(1).turn_id == prompts(world.fake)[0]["id"]
+    assert not s.facts().turn_open
+
+
+def test_a_stop_answer_is_a_held_post_of_the_same_turn(host2):
+    s, h, world = host2()
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert d.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert all(f.task_types == () for f in seen)
+    texts = [(p["text"], is_marked(p["id"])) for p in prompts(world.fake)]
+    assert texts == [("hello", True), ("hold text", True)]
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+
+
+def test_a_running_shell_is_reported_at_the_stop_and_among_the_agents(host2):
+    s, h, world = host2()
+    shell = world.fake.shell(h.session_id)
+    seen = []
+    handler = s.handle_stops(lambda facts: seen.append(facts))
+    try:
+        assert s.deliver("x", only_if_idle=True).wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+    assert seen[0].task_types == ("shell",)
+    agents = h.agents()
+    assert agents.complete
+    assert [(a.id, a.kind, a.state) for a in agents.entries] == [
+        (shell, "shell", "running")]
+
+
+def test_a_shell_list_that_cant_be_read_is_not_complete(host2):
+    s, h, world = host2()
+    world.fake.broken.add("GET /api/shell")
+    assert not h.agents().complete
+
+
+def test_child_sessions_are_subagents_running_while_active(host2):
+    s, h, world = host2()
+    child = world.fake.child(h.session_id)
+    assert until(lambda: h.owns_session(child))
+    assert [(a.id, a.kind, a.state) for a in h.agents().entries] == [
+        (child, "subagent", "idle")]
+    world.store[child]["running"] = True
+    entry = h.agents().entries[0]
+    assert entry == Agent(child, "subagent", "running", None, "child")
+
+
+def test_clear_and_compact_are_unsupported_on_2(host2):
+    s, h, world = host2()
+    assert "clear" not in h.can and "compact" not in h.can
+
+
+def test_a_resume_opencode_2_doesnt_know_says_so(turns_env, tmp_path):
+    h = harness2(tmp_path, World2(), resume="ses_unknown")
+    with pytest.raises(opencode.OpenCodeOffline,
+                       match="OpenCode 2 may not know a session started on OpenCode 1"):
+        opencode._run(h)
+
+
+@pytest.mark.parametrize(("state", "line"), [
+    ({"status": "active"}, "turns' guards are active in OpenCode 2.7.0"),
+    ({"status": "failed", "error": "bad export"},
+     "turns' guards failed in OpenCode 2.7.0 (bad export)"),
+    (None, "turns' guards were not active in OpenCode 2.7.0 after 0.3s"),
+])
+def test_the_start_waits_for_the_guards_and_goes_on_when_they_fail(
+        turns_env, tmp_path, monkeypatch, caplog, state, line):
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda env=None: {"pre": True, "after": True})
+    world = World2()
+    real = World2.factory
+
+    def factory(self, binary, **kw):
+        made = real(self, binary, **kw)
+        start = made.start
+
+        def started():
+            out = start()
+            if state is None:
+                out.fake.plugins = []
+            else:
+                out.fake.plugins[0]["state"] = state
+            return out
+        made.start = started
+        return made
+
+    monkeypatch.setattr(World2, "factory", factory)
+    h = harness2(tmp_path, world, guards_wait=0.3)
+    with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
+        opencode._run(h)
+    try:
+        assert line in caplog.text
+        assert h.session_id
+    finally:
+        end_endpoint(h.endpoint)
