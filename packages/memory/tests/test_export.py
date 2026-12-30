@@ -862,6 +862,10 @@ def test_the_doctor_names_a_push_address_that_reads_with_no_credentials(
     assert row.state == "warn"
     assert "https://example.invalid/acme/mem" in row.detail
     assert "reads with no credentials" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "An export folder pushes to a public repo or the project's own, so its export is "
+        "refused", "Point origin of each export folder the detail names at a private export "
+        "repo of its own", None)
     assert "s3cret" not in row.detail and "each pushed" not in row.detail
 
 
@@ -881,6 +885,8 @@ def test_the_doctor_names_an_address_of_the_projects_own_repo(tmp_path, monkeypa
     row = next(r for r in doctor.rows() if r.name == "export")
     assert row.state == "warn"
     assert "https://example.invalid/acme/api" in row.detail and "own repo" in row.detail
+    assert row.problem == ("An export folder pushes to a public repo or the project's own, "
+                           "so its export is refused")
     assert "each pushed" not in row.detail
 
 
@@ -894,6 +900,9 @@ def test_the_doctor_names_a_remote_it_could_not_ask(world, clone, monkeypatch):
     configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
     row = next(r for r in doctor.rows() if r.name == "export")
     assert row.state == "warn" and "could not be asked" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Where an export folder pushes to could not be checked, so its export was not pushed",
+        None, None)
     assert "each pushed" not in row.detail
 
 
@@ -1393,6 +1402,10 @@ def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
     found = row()
     assert found.state == "warn" and "2 projects" in found.detail
     assert "nowhere isn't there" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "An export folder is not there, so its project's sessions are not exported",
+        "Clone each project's private export repo into the export folder the detail names "
+        "for it", None)
     configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
     assert row().state == "ok"
     configure(f'[import]\nfrom = {q(clone_dir)}\n')
@@ -1406,15 +1419,28 @@ def test_the_doctor_tells_a_silent_git_from_a_place_that_is_no_clone(world, clon
     def detail():
         return next(r for r in doctor.rows() if r.name == "export").detail
 
+    def said():
+        found = next(r for r in doctor.rows() if r.name == "export")
+        return found.problem, found.fix_words, found.fix_command
+
+    no_clone = ("An export folder is not a git clone with a remote to push to, so its export "
+                "cannot be pushed", "Make each export folder the detail names a clone of the "
+                "project's private export repo", None)
+    unsure = ("Git cannot say whether an export folder can be pushed from, so its export may "
+              "not be pushed", None, None)
     clone_dir, _ = clone
     configure(f'[export.dirs]\n{q(world["a"])} = {q(world["out"])}\n')
     assert "isn't the top of a git clone" in detail()
+    assert said() == no_clone
     configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
     subprocess.run(["git", "-C", str(clone_dir), "remote", "rename", "origin", "old"],
                    check=True, capture_output=True)
     assert "has no origin remote to push to" in detail()
+    assert said() == no_clone
     silent("get-url")
     assert f"git can't say whether {clone_dir} has an origin remote ({NO_ANSWER})" in detail()
+    assert said() == unsure
     silent("--show-toplevel")
     assert (f"git can't say whether {clone_dir} is the top of a git clone ({NO_ANSWER})"
             in detail())
+    assert said() == unsure

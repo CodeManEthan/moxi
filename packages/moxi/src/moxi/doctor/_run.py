@@ -572,10 +572,17 @@ def _daemon_seen(change, state, socket, *, socket_row: bool) -> tuple[str, str, 
     return worse[0], f"{seen[1]}; its socket: {held[1]}", worse[2], worse[3]
 
 
+#: launchd's `detail` of a unit whose plist is there and whose label is not loaded.
+NOT_LOADED = "not loaded"
+
+
 def _state_of(change, state) -> tuple[str, str, str, dict]:
     """The supervisor's state of a written unit as a row's state, detail, problem and fix:
     `active` ok, `failed` fail, `inactive` warn (ok for a unit declared `enabled = false`),
-    `missing` warn with the install line, `unknown` warn. A timer's state is its schedule
+    `missing` warn with the install line, `unknown` warn. On launchd an `inactive` unit
+    whose label is not loaded (`NOT_LOADED`) is fixed by the units-only install, which
+    loads a current plist launchd has not loaded (`moxi.units.write_fix`); one listed
+    disabled, and every other `inactive`, gives its log. A timer's state is its schedule
     on every backend, so a timer whose last run failed is `active` here; that run shows
     only in its run-line row. A systemd socket's `failed` and `inactive` name the units
     that are so, from its `detail`, and `failed` gives its `journalctl` line."""
@@ -605,6 +612,13 @@ def _state_of(change, state) -> tuple[str, str, str, dict]:
     if what == "inactive":
         if not change.enabled:
             return "ok", "inactive: declared enabled = false", "", {}
+        if (state.backend == "launchd" and state.detail == NOT_LOADED
+                and state.enabled is not False):
+            from .. import units
+
+            return ("warn", f"inactive ({NOT_LOADED})", f"{subject} is not loaded",
+                    {"fix_words": f"Load the background jobs for {change.module} again",
+                     "fix_command": units.write_fix(change.module).split()})
         detail = "inactive" + (", not enabled" if state.enabled is False else "")
         return "warn", detail, f"{subject} is inactive", {"fix": state.log}
     if what == "missing":

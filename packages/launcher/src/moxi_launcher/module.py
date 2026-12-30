@@ -79,7 +79,8 @@ SHORT_SUMMARY = "launches sessions from presets"
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
-             "seat gets its instructions in start context and a seat's waiting handoff is "
+             "seat gets its identity block in start context and its instructions as the "
+             "thread's developer instructions, and a seat's waiting handoff is "
              "pointed to at its start, the line a handoff holds about its session is "
              "kept at a turn's end, and preview counts what a launch's agent reads at its "
              "start. Without it the brief is the harness's opening prompt.",

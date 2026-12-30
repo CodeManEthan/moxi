@@ -16,16 +16,28 @@ Measured on OpenCode 1.18.34, and each one a rule here:
   * **The address comes from the server.** `--port 0` lets the server choose, and it
     says where it listens on its log (`opencode server listening on http://...`).
   * **The log is read, and drained, continuously.** A pipe nobody drains would stall the
-    server's logging. Each line goes to `on_line` (the host logs it at debug level).
-  * **The child dies with the host**, by the parent-death signal (`procs.die_with_parent`),
-    and is signalled only through the handle that spawned it. On Linux and macOS a stop
-    signals the server's own process group; Windows has none, so there a stop ends the
-    server's process tree (`moxi.proc.end_tree`).
+    server's logging. Each line goes to `on_line` (the host logs it at debug level),
+    with the host's password, and the token of the Basic header made from it, replaced
+    by `***`, and the last 20 are kept (`last_lines`, masked again as one text, so a
+    password cut by a line's end is masked too) for a server that ends before it
+    listens. A server that ended is read to the end of its pipe before its last lines
+    are shown, within `DRAIN_WAIT`.
+  * **The server never outlives the host**, by any death, on Linux, macOS and Windows:
+    it is started by `moxi.proc.tie`, which on Linux and macOS hands it to a watchdog
+    that knows the server and its descendants by pid and start time, and on Windows
+    starts it in a job that ends with the host. `Server` keeps that lifeline for as long
+    as the server may run; a tie that can't be made leaves no server running and raises
+    `OSError`. A stop asks first (SIGTERM to the server's own process group on Linux and
+    macOS, `moxi.proc.end_tree` on Windows, which has none), waits its grace, and then
+    always closes the lifeline, also when the first process, a wrapper perhaps, has
+    exited already: what it started ends with it. With `wait`, the stop returns once
+    the last server and its descendants are gone, or after `GONE_WAIT`, logged.
 """
 
 from __future__ import annotations
 
 import base64
+import collections
 import contextlib
 import http.client
 import json
@@ -40,16 +52,37 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .procs import TERM_GRACE, die_with_parent
+from .procs import TERM_GRACE
 
 log = logging.getLogger("moxi.turns.opencode.server")
 
 #: How long the server may take to say where it listens.
 LISTEN_WAIT = 60.0
+#: How many of the server's last log lines `Server` keeps, for a server that ends before
+#: it listens.
+LAST_LINES = 20
+#: The server environment variables that hold the host's password, masked in every line
+#: the server prints.
+PASSWORD_ENVS = ("OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD")
+#: What a password is replaced by.
+MASK = "***"
 #: The HTTP user OpenCode's basic auth expects.
 USERNAME = "opencode"
+#: How long the reading of an ended server's output may take before its last lines are
+#: shown.
+DRAIN_WAIT = 2.0
+#: How long a stop that waits gives the server and its descendants to be gone after the
+#: lifeline closed: the watchdog's TERM, its two seconds, and its KILL.
+GONE_WAIT = 10.0
 #: How long one request may take before it counts as unanswered.
 REQUEST_TIMEOUT = 10.0
+#: How long the launch's session request, the first a server takes, may take while the
+#: server runs. With a plugin in its config OpenCode installs the plugin's packages
+#: before it answers it (1.19.6: 60 MB, one to two minutes measured), so the bound fits
+#: a slow network.
+FIRST_START_WAIT_S = 900.0
+#: How long that request may take before the host says in its terminal what it waits for.
+FIRST_START_SAY_S = 5.0
 #: The longest an event stream may stay silent before it counts as cut. The server sends
 #: `server.heartbeat` every 10 s (measured on 1.18.34, also while a tool runs), so this
 #: is three heartbeats.
@@ -59,8 +92,10 @@ LISTENING = re.compile(r"listening on (http://[0-9A-Za-z.:\[\]-]+)")
 
 
 def serve_argv(binary: str) -> list:
-    return [binary, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs",
-            "--log-level", "INFO"]
+    """OpenCode 1's serve argv (`opencode_wire.Wire1.serve_argv`)."""
+    from .opencode_wire import Wire1
+
+    return Wire1.serve_argv(binary)
 
 
 class Unreachable(OSError):
@@ -72,10 +107,24 @@ class NoAnswer(OSError):
 
 
 class Server:
-    """One supervised `opencode serve` child. `start`, `alive`, `stop`, and the log."""
+    """One supervised `opencode serve` child. `start`, `alive`, `stop`, and the log.
+    `argv` is the wire's serve argv, OpenCode 1's (`serve_argv`) when not given."""
 
-    def __init__(self, binary: str, *, env: dict, cwd: str, log_path=None, on_line=None):
+    def __init__(self, binary: str, *, env: dict, cwd: str, log_path=None, on_line=None,
+                 argv: list | None = None):
         self.binary = binary
+        self.argv = list(argv) if argv is not None else serve_argv(binary)
+        secrets = [env[name] for name in PASSWORD_ENVS if env.get(name)]
+        # The Basic header's token too: `Http` sends it on every request.
+        secrets += [base64.b64encode(f"{USERNAME}:{secret}".encode()).decode()
+                    for secret in secrets]
+        self._secrets = sorted(set(secrets), key=len, reverse=True)
+        # A secret with a line's end anywhere in it, for the kept lines read as one text.
+        self._split = [re.compile("(?:\r?\n)?".join(map(re.escape, secret)))
+                       for secret in self._secrets]
+        #: The last `LAST_LINES` lines the server printed, each masked; `last_lines`
+        #: shows them masked as one text.
+        self._last: collections.deque = collections.deque(maxlen=LAST_LINES)
         self.env = env
         self.cwd = cwd
         self.log_path = Path(log_path) if log_path else None
@@ -84,28 +133,48 @@ class Server:
         self.url: str | None = None
         self.starts = 0
         self._listening = threading.Event()
+        self._drained: threading.Thread | None = None
+        #: The last server's lifeline and first process, kept until a stop closed it.
+        self._tied: subprocess.Popen | None = None
 
     def start(self) -> "Server":
+        """Start the server tied to this process; `OSError` when it can't be started or
+        tied, and then none runs."""
+        from moxi import proc as moxi_proc
+
         self.url = None
         self._listening.clear()
-        self.process = subprocess.Popen(
-            serve_argv(self.binary), cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-            preexec_fn=die_with_parent(os.getpid()))
+        self._last.clear()
+        self.process = moxi_proc.tie(
+            self.argv, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self._tied = self.process
         self.starts += 1
         log.info("spawned opencode server pid=%s (start #%d)", self.process.pid,
                  self.starts)
-        threading.Thread(target=self._drain, args=(self.process,), daemon=True).start()
+        self._drained = threading.Thread(target=self._drain, args=(self.process,),
+                                         daemon=True)
+        self._drained.start()
         return self
+
+    @property
+    def last_lines(self) -> list:
+        """The last `LAST_LINES` lines the server printed, masked as one text."""
+        text = "\n".join(self._last)
+        for pattern in self._split:
+            text = pattern.sub(MASK, text)
+        return text.splitlines()
 
     def _drain(self, proc: subprocess.Popen) -> None:
         sink = self.log_path.open("ab") if self.log_path else None
         try:
             for raw in proc.stdout:
+                line = self.mask(raw.decode(errors="replace"))
                 if sink is not None:
-                    sink.write(raw)
+                    sink.write(line.encode())
                     sink.flush()
-                line = raw.decode(errors="replace")
+                if proc is self.process:
+                    self._last.append(line.rstrip("\r\n"))
                 if self.url is None and proc is self.process:
                     m = LISTENING.search(line)
                     if m:
@@ -120,12 +189,22 @@ class Server:
             if sink is not None:
                 sink.close()
 
+    def mask(self, text: str) -> str:
+        """`text` with the host's password replaced by `MASK`."""
+        for secret in self._secrets:
+            text = text.replace(secret, MASK)
+        return text
+
     def wait_listening(self, timeout: float = LISTEN_WAIT) -> str | None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self._listening.wait(0.05):
                 return self.url
             if not self.alive:
+                # Its last lines are read to the end of the pipe before they are shown.
+                drained = self._drained
+                if drained is not None:
+                    drained.join(DRAIN_WAIT)
                 return None
         return self.url
 
@@ -137,8 +216,12 @@ class Server:
     def returncode(self):
         return None if self.process is None else self.process.poll()
 
-    def stop(self, grace: float = TERM_GRACE) -> None:
+    def stop(self, grace: float = TERM_GRACE, *, wait: bool = False) -> None:
+        """Ask the server to end, give it `grace`, then close its lifeline, which ends
+        it and every descendant, also when the first process has exited already. With
+        `wait`, return once they are gone, or after `GONE_WAIT`, logged."""
         proc, self.process = self.process, None
+        tied, self._tied = self._tied, None
         if proc is not None and proc.poll() is None and not hasattr(os, "killpg"):
             from moxi import proc as moxi_proc
 
@@ -147,29 +230,45 @@ class Server:
                 moxi_proc.end_tree(found, grace_s=grace)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=grace)
-            return
-        if proc is not None and proc.poll() is None:
+        elif proc is not None and hasattr(os, "killpg"):
+            # The group, also when its leader is gone: what it started may still run.
             with contextlib.suppress(OSError, ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
-            try:
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=grace)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(OSError, ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=grace)
+        if tied is not None:
+            _untie(tied, wait=wait)
+
+
+def _untie(proc: subprocess.Popen, *, wait: bool) -> None:
+    """Close `proc`'s lifeline: its watchdog (Linux, macOS) or its job (Windows) ends
+    what is left of it. With `wait`, until that is done, within `GONE_WAIT`."""
+    lifeline = getattr(proc, "lifeline", None)
+    if lifeline is not None:
+        with contextlib.suppress(OSError, ValueError):
+            lifeline.close()
+    if not wait:
+        return
+    watchdog = getattr(proc, "watchdog", None)
+    try:
+        if watchdog is not None:
+            watchdog.wait(timeout=GONE_WAIT)     # it exits once none is left
+        proc.wait(timeout=GONE_WAIT)
+    except subprocess.TimeoutExpired:
+        log.warning("the last opencode server (pid %s) or what it started was not gone "
+                    "within %gs; the next one starts all the same", proc.pid, GONE_WAIT)
 
 
 class Http:
     """Requests to one server, with its password. Every answer is (status, body)."""
 
-    def __init__(self, url: str, password: str | None, timeout: float = REQUEST_TIMEOUT):
+    def __init__(self, url: str, password: str | None, timeout: float | None = None):
         parts = urlsplit(url)
         self.url = url
         self.host = parts.hostname or "127.0.0.1"
         self.port = parts.port or 80
         self.password = password
-        self.timeout = timeout
+        self.timeout = REQUEST_TIMEOUT if timeout is None else timeout
 
     def headers(self) -> dict:
         h = {"content-type": "application/json", "accept": "application/json"}
@@ -216,10 +315,13 @@ class Http:
 class EventStream:
     """`GET /event`, read on its own thread. Every event goes to `on_event`; the end of
     the stream, for any reason, goes once to `on_close`. A stream that sends nothing,
-    not even a heartbeat, for `silence` seconds is closed as cut."""
+    not even a heartbeat, for `silence` seconds is closed as cut. `path` is the wire's
+    event route."""
 
-    def __init__(self, http_client: Http, *, on_event, on_close, silence: float = SILENCE):
+    def __init__(self, http_client: Http, *, on_event, on_close, silence: float = SILENCE,
+                 path: str = "/event"):
         self.http = http_client
+        self.path = path
         self.on_event = on_event
         self.on_close = on_close
         self.silence = silence
@@ -234,7 +336,7 @@ class EventStream:
         answer but 200."""
         conn = self.http.connect(timeout)
         try:
-            conn.request("GET", "/event", headers=dict(self.http.headers(),
+            conn.request("GET", self.path, headers=dict(self.http.headers(),
                                                        accept="text/event-stream"))
             # Set before the response is read: the response keeps this socket, and
             # every read on it then gives up after `silence` seconds with nothing.
@@ -244,10 +346,10 @@ class EventStream:
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:
             conn.close()
-            raise NoAnswer(f"GET /event: {exc}") from exc
+            raise NoAnswer(f"GET {self.path}: {exc}") from exc
         if resp.status != 200:
             conn.close()
-            raise NoAnswer(f"GET /event answered {resp.status}")
+            raise NoAnswer(f"GET {self.path} answered {resp.status}")
         self._conn = conn
         self._sock = sock
         self.connected.set()
@@ -304,5 +406,22 @@ class EventStream:
             log.exception("the stream's close could not be handled")
 
 
-__all__ = ["EventStream", "Http", "LISTEN_WAIT", "NoAnswer", "REQUEST_TIMEOUT", "SILENCE",
-           "Server", "Unreachable", "USERNAME", "serve_argv"]
+__all__ = [
+    "DRAIN_WAIT",
+    "EventStream",
+    "FIRST_START_SAY_S",
+    "FIRST_START_WAIT_S",
+    "GONE_WAIT",
+    "Http",
+    "LAST_LINES",
+    "LISTEN_WAIT",
+    "MASK",
+    "NoAnswer",
+    "PASSWORD_ENVS",
+    "REQUEST_TIMEOUT",
+    "SILENCE",
+    "Server",
+    "USERNAME",
+    "Unreachable",
+    "serve_argv",
+]

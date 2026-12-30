@@ -445,6 +445,13 @@ class AcpHost(Harness):
         why = self.profile.exit_codes.get(code)
         return f"the ACP agent exited with status {code}" + (f": {why}" if why else "")
 
+    @property
+    def agent_version(self) -> str | None:
+        """The version the agent's own `initialize` answer reports (`agentInfo.version`),
+        for the endpoint's `session` answer; None when it reported none."""
+        version = self.agent_info.get("version")
+        return version if isinstance(version, str) and version else None
+
     def held_guards(self) -> tuple[str, ...] | None:
         """The ids of the guards this session runs, for a harness that runs turns' own hook:
         known only once that hook was heard from the session open now, and on the version

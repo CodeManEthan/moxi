@@ -190,6 +190,11 @@ _QUEUED, _INFLIGHT, _STEERING, _FORKING = "queued", "in-flight", "steering", "fo
 _STARTED, _DONE = "started", "done"
 
 
+def new_nonce() -> str:
+    """A new launch's nonce, the key in its endpoint's name (`protocol.endpoint_name`)."""
+    return secrets.token_hex(6)
+
+
 def first_ready_wait_s(settings: moxi_config.Settings) -> float:
     """The bound on the first start text of an endpoint's life, in seconds: on Windows
     `FIRST_READY_WAIT_WINDOWS_S` while `listen.wait_ms` is its default, else
@@ -476,7 +481,7 @@ class Endpoint:
         #: The tools some after-tool row names (its `tools` option), sorted: the harness
         #: forwards the input and result of these calls alone.
         self.after_tool_io = self._after_tool.io_tools
-        self.nonce = secrets.token_hex(6)
+        self.nonce = new_nonce()
         self.version = package_version()
         self.started_at = time.time()
         #: The endpoint's name, its directory under version 2's root, and its address.
@@ -849,8 +854,11 @@ class Endpoint:
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
         session's tree; `endpoint_pid` is this process, which serves the endpoint.
-        `cache_source` and `agent_model` are the host's report on its prompt cache (the
-        OpenCode host's both, the Codex host's the first), each only when it has one.
+        `cache_source`, `agent_model` and `cache_store` are the host's report on its prompt
+        cache (the OpenCode host's all three, the Codex host's the first), each only when
+        it has one: `cache_store` names the kind of store the session is kept in.
+        `agent_version` is the version the agent itself reported, on an ACP host whose
+        agent reported one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message. `window` and
         `guards` are the harness's `has_window` and `held_guards`, each only when known."""
@@ -875,7 +883,7 @@ class Endpoint:
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
-            for key in ("agent_model", "cache_source"):
+            for key in ("agent_model", "agent_version", "cache_source", "cache_store"):
                 value = getattr(self.harness, key, None)
                 if value is not None:
                     answer[key] = value

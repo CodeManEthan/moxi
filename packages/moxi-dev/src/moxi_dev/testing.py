@@ -3202,14 +3202,16 @@ def wait_for(predicate: Callable[[], Any], timeout: float = 5.0, *, interval: fl
 
 
 @contextlib.contextmanager
-def short_dir(prefix: str = "mx-") -> Iterator[Path]:
+def short_dir(prefix: str = "mx-", root: str | Path | None = None) -> Iterator[Path]:
     """A new directory with a short path (under /tmp where it can be), removed after.
 
     A Unix socket's path is limited to about 100 bytes; pytest's tmp_path is often
     longer than that. In a fenced test it is made inside the test's short directory;
     made elsewhere (by a fixture of wider scope), it is one of the fence's allowed roots
-    until it is removed, so a test may reach a server whose socket is in it."""
-    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root()))
+    until it is removed, so a test may reach a server whose socket is in it. Such a
+    fixture may name another `root` to make it in, for a run whose own temp directory is
+    too long; a fenced test may not, since the fence refuses the write."""
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root() if root is None else root))
     real = os.path.realpath(path)
     _SHORT_DIRS.add(real)
     try:

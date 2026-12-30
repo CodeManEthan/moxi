@@ -3,8 +3,9 @@
 
 A socket that gives no status is not yet a door that isn't running: `silence` tells apart
 nothing listening, no answer in time, an answer that is no status, and a socket that
-can't be used, and `SILENCES` gives each its sentence and remedy, which the doctor's
-process row shares.
+can't be used, and `SILENCES` gives each its sentence and remedy. `silence_row` makes the
+row of each, which the doctor's process row and `health` give, and `silence_fix` its fix,
+which `moxi connector check`, `code` and `key` print when they can't reach the process.
 
 The control socket is `moxi.ipc.address("connector", "control")`, newline JSON-RPC with
 the core's `rpc.hello`. This reads it and nothing else: no network call.
@@ -19,9 +20,8 @@ CONTROL = "control"
 ASK_WAIT = 2.0
 #: The control socket's protocol versions this side speaks.
 VERSIONS = (1, 1)
-#: The fix printed by `moxi connector check` when the daemon doesn't answer, and by
-#: `moxi connector code` and `moxi connector key` when they can't reach it to mint a grant:
-#: `enable` starts a server that is down, and starts again one that runs but doesn't answer.
+#: The fix of a control socket nothing listens on (`cold`): `enable` starts a server that
+#: is down, and starts again one that runs but doesn't answer.
 RESTART = "moxi connector enable"
 #: What `enable` does with a server that runs but doesn't answer, and the fallback for a
 #: server that answers but has to start again, which `enable` alone leaves as it is.
@@ -81,6 +81,24 @@ def silence(exc: BaseException | None) -> str:
     return "broken"
 
 
+def silence_row(name: str, detail: str, kind: str):
+    """The `fail` row `name` of the connector for the silence `kind` of `SILENCES`, with
+    `detail`: its sentence and its remedy's words, with `RESTART` as the fix of `cold` and
+    the kind's own command, if any, as the fix of the rest."""
+    from moxi.doctor import Row
+
+    problem, words, command = SILENCES[kind]
+    if kind == "cold":
+        return Row(MODULE, name, "fail", detail, RESTART, problem=problem, fix_words=words)
+    return Row(MODULE, name, "fail", detail, problem=problem, fix_words=words,
+               fix_command=list(command) if command else None)
+
+
+def silence_fix(kind: str) -> str:
+    """The fix `silence_row` gives for the silence `kind`, as a refusal prints it."""
+    return silence_row("process", "the control socket doesn't answer", kind).fix
+
+
 def health():
     """The daemon's `HEALTH` row."""
     from moxi import ipc
@@ -89,16 +107,9 @@ def health():
     try:
         answer = ask("status")
     except ipc.IpcError as exc:
-        kind = silence(exc)
-        problem, words, command = SILENCES[kind]
-        if kind == "cold":
-            return Row(MODULE, "server", "fail",
-                       f"the control socket doesn't answer within {ASK_WAIT:g} s: {exc}",
-                       RESTART, problem=problem, fix_words=words)
-        return Row(MODULE, "server", "fail",
-                   f"the control socket doesn't answer within {ASK_WAIT:g} s: {exc}",
-                   problem=problem, fix_words=words,
-                   fix_command=list(command) if command else None)
+        return silence_row(
+            "server", f"the control socket doesn't answer within {ASK_WAIT:g} s: {exc}",
+            silence(exc))
     url = answer.get("url") if isinstance(answer, dict) else None
     return Row(MODULE, "server", "ok",
                f"answers; the door's address is {url}" if url else
@@ -106,4 +117,4 @@ def health():
 
 
 __all__ = ["ASK_WAIT", "CONTROL", "MODULE", "RESTART", "RESTART_WORDS", "SILENCES",
-           "START_WORDS", "VERSIONS", "ask", "health", "silence"]
+           "START_WORDS", "VERSIONS", "ask", "health", "silence", "silence_fix", "silence_row"]

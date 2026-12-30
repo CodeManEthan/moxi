@@ -3,11 +3,20 @@
 `page` is the sign-in's own page, which the door serves to a chat app; this module is the
 page the browser UI shell serves at the desk.
 
+    GET /api/calls    the day's granted tool calls (`day`, today by default), newest
+                      first: when, under which sign-in, the tool and its title, how long
+                      it took, how it ended (`ending`) and, for a send, whether it went
+                      out (`sent`); and the kept days before it that hold a call
     GET /api/door     whether the door is open and working: the switch, what the control
                       socket answered, the address set and the one served, tunnel's
-                      record, the last use, the tools, and the faults that need no call
-                      log; or only `elsewhere`, ui's line, when this server places the
-                      connector's folders where the terminal doesn't
+                      record, the last use, the last check of the address set, the tools,
+                      and the faults; or only `elsewhere`, ui's line, when this server
+                      places the connector's folders where the terminal doesn't
+    GET /api/refused  what the door turned away on a day (`day`, today by default),
+                      each request once and none of the door's own check: the counts by
+                      kind, the calls from sign-ins that are over, the busiest minute,
+                      wrong codes by client and the return addresses registrations were
+                      refused for; and the kept days before it that hold a refusal
     GET /api/signins  every sign-in and key the grants file keeps, `live` and `ended`, each
                       with its label, app, the name its client gave, kind, identity, when
                       made, last used and ended, by what, whether it is stale, and its
@@ -24,6 +33,7 @@ gateway's and none is confirmed: the step the page draws is the confirmation. Ev
 the shown zone (`moxi.times`), `YYYY-MM-DD`. No answer holds a hash, secret, token, code or
 client id, and no route sets the switch on, adds a tunnel entry or makes a code or a key.
 
+The page's own files, built from `web/` beside the package, are served from `web/` in it.
 The module is not announced: the connector's announcement names no `PAGE` and no
 `COMPONENTS`, so the shell shows nothing of it. Only a page server and loopback's export
 command import it, each in a process of its own. The connector's distribution doesn't
@@ -99,6 +109,15 @@ LAST_USE = lb.Out("table", nullable=True, items={
     "used": lb.Out("float"),
 })
 
+#: The newest `moxi connector check` of the address set: when, whether it passed, the
+#: step that failed, and the status its call without a sign-in got (null for none).
+LAST_CHECK = lb.Out("table", nullable=True, items={
+    "at": lb.Out("float"),
+    "passed": lb.Out("bool"),
+    "failed": _MAYBE,
+    "unsigned_status": lb.Out("int", nullable=True),
+})
+
 #: A tool the answering server serves, with the provider that gives it and its title.
 TOOL = lb.Out("table", items={
     "name": lb.Out("string"),
@@ -127,6 +146,7 @@ DOOR_PARTS = {
     "tunnel": _MAYBE,
     "tunnel_state": _MAYBE,
     "last_use": LAST_USE,
+    "last_check": LAST_CHECK,
     "tools": lb.Out("list", items=TOOL, nullable=True),
     "withheld": lb.Out("list", items=lb.Out("string"), nullable=True),
     "gates": lb.Out("list", items=lb.Out("string"), nullable=True),
@@ -135,6 +155,105 @@ DOOR_PARTS = {
 #: The Door's own keys, in the order `DOOR_PARTS` declares them.
 DOOR_KEYS = tuple(DOOR_PARTS)
 DOOR = {**COMMON, **DOOR_PARTS}
+
+#: What a call's row says that the page words: comms' counts and names, the identity a
+#: call acted as, and the facilitate switch a call set.
+CALL_FIELDS = lb.Out("table", items={
+    "recipients": lb.Out("list", items=lb.Out("string", mark="redact")),
+    "returned": lb.Out("int"),
+    "more_waiting": lb.Out("int"),
+    "cleared": lb.Out("int"),
+    "waited": lb.Out("float"),
+    "replied": lb.Out("bool"),
+    "other_unread": lb.Out("int"),
+    "identity": lb.Out("string"),
+    "facilitate": lb.Out("string"),
+})
+
+#: One granted tool call. `grant` is the grant's id, a key the page keeps and never draws;
+#: `label`, `app`, `client_name`, `kind` and `made` are the grant's, null for one the file
+#: no longer holds; `title` is the tool's own on the answering server, null when it doesn't
+#: answer. `ending` is `ok`, `refused`, `failed`, `cut` or `hung-up`; `sent`, for comms'
+#: sends only, `yes`, `no` or `maybe`; `refusal` the answer's code.
+CALL = lb.Out("table", items={
+    "at": lb.Out("float"),
+    "grant": _MAYBE,
+    "label": _NAME,
+    "app": _NAME,
+    "client_name": _NAME,
+    "kind": _MAYBE,
+    "made": _MAYBE_TIME,
+    "tool": _MAYBE,
+    "title": lb.Out("string", mark="redact", nullable=True),
+    "provider": _MAYBE,
+    "took_ms": _MAYBE_TIME,
+    "ending": lb.Out("string"),
+    "sent": _MAYBE,
+    "refusal": _MAYBE,
+    "fields": CALL_FIELDS,
+})
+
+#: A day the page reads, `YYYY-MM-DD` in the shown zone; today when it is left out.
+DAY = lb.Field("string", required=False, max=10)
+
+CALLS = {
+    **COMMON,
+    "day": lb.Out("string"),
+    "calls": lb.Out("list", items=CALL),
+    "earlier": lb.Out("list", items=lb.Out("string")),
+}
+
+#: What the door turned away on a day, by kind, each request once and none of the door's
+#: own check: calls with no sign-in the file knows, sign-ins that failed, registrations
+#: turned away, and requests slowed.
+KINDS = lb.Out("table", nullable=True, items={
+    "no-sign-in": lb.Out("int"),
+    "bad-sign-in": lb.Out("int"),
+    "turned-away": lb.Out("int"),
+    "slowed": lb.Out("int"),
+})
+
+#: The minute with the most calls without a sign-in, from 10 up: its start and count.
+BUSIEST = lb.Out("table", nullable=True, items={
+    "at": lb.Out("float"),
+    "count": lb.Out("int"),
+})
+
+#: Wrong sign-in codes typed by one client, named by the name it gave itself: when it
+#: registered, whether it holds a live sign-in, how many and the first and last.
+CODES = lb.Out("table", items={
+    "client_name": _NAME,
+    "registered": _MAYBE_TIME,
+    "signed_in": lb.Out("bool"),
+    "misses": lb.Out("int"),
+    "first": lb.Out("float"),
+    "last": lb.Out("float"),
+})
+
+#: A burn's time and the labels of the codes it dropped, null for a code without a label.
+_BURN = lb.Out("table", items={
+    "at": lb.Out("float"),
+    "dropped": lb.Out("list", items=_NAME),
+})
+
+#: A return address a registration was refused for, with the name the client gave.
+CALLBACK = lb.Out("table", items={
+    "client_name": _NAME,
+    "app_address": lb.Out("string", mark="redact"),
+    "at": lb.Out("float"),
+})
+
+REFUSED = {
+    **COMMON,
+    "day": lb.Out("string"),
+    "kinds": KINDS,
+    "ended_calls": lb.Out("int", nullable=True),
+    "busiest": BUSIEST,
+    "codes": lb.Out("list", items=CODES),
+    "burns": lb.Out("list", items=_BURN),
+    "callbacks": lb.Out("list", items=CALLBACK),
+    "earlier": lb.Out("list", items=lb.Out("string")),
+}
 
 SIGNINS = {
     **COMMON,
@@ -172,9 +291,14 @@ STATUS = {
 _ACTS = "moxi_connector.uipageacts"
 
 PAGE = lb.Page(
+    assets="web",
     routes=(
+        lb.Route("/api/calls", "read", "moxi_connector.uipagehandlers:calls",
+                 query={"day": DAY}, returns=CALLS),
         lb.Route("/api/check", "act", f"{_ACTS}:check", body={"job": JOB}, returns={}),
         lb.Route("/api/door", "read", "moxi_connector.uipagehandlers:door", returns=DOOR),
+        lb.Route("/api/refused", "read", "moxi_connector.uipagehandlers:refused",
+                 query={"day": DAY}, returns=REFUSED),
         lb.Route("/api/revoke", "act", f"{_ACTS}:revoke", body={"grant": GRANT, "job": JOB},
                  returns={}),
         lb.Route("/api/shut-off", "act", f"{_ACTS}:shut_off_route", body={"job": JOB},
@@ -186,6 +310,7 @@ PAGE = lb.Page(
     ),
 )
 
-__all__ = ["COMMON", "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "GRANT",
-           "JOB", "LAST_USE", "PAGE", "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "STATUS", "STEP",
-           "TOOL", "UP"]
+__all__ = ["BUSIEST", "CALL", "CALLBACK", "CALLS", "CALL_FIELDS", "CODES", "COMMON", "DAY",
+           "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "GRANT", "JOB", "KINDS",
+           "LAST_CHECK", "LAST_USE", "PAGE", "REFUSED", "SIGNIN", "SIGNINS", "SIGNIN_KEYS",
+           "STATUS", "STEP", "TOOL", "UP"]

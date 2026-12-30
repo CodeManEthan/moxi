@@ -84,8 +84,8 @@ and tails made.
 **The key.** A row's key names one record: the harness, then the line's own id where the
 harness writes one (Claude Code's `uuid`, OpenCode's row id) or else the source and the
 line's place in it, then the record's place among the records sessions gives for that
-line, counted from 0. The session id is not part of it, so a line a resumed Claude Code
-session copied from its parent lands once.
+line, counted from 0. A chat uses its app-qualified session id and the message id.
+A line a resumed Claude Code session copied from its parent lands once.
 
 Standard library at import; `moxi_secrets` is imported at the first redaction.
 """
@@ -393,6 +393,10 @@ def line_id(record: Any, source_key: str) -> str:
         uuid = record.extra.get("uuid") if isinstance(record.extra, Mapping) else None
         if isinstance(uuid, str) and uuid:
             return f"uuid:{uuid}"
+    if record.harness == "chat":
+        message_id = record.extra.get("id") if isinstance(record.extra, Mapping) else None
+        if isinstance(message_id, str) and message_id:
+            return f"{record.session_id}|{message_id}"
     at = record.at if isinstance(record.at, Mapping) else {}
     table, rid = at.get("table"), at.get("id")
     if isinstance(table, str) and rid is not None:

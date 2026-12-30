@@ -209,7 +209,9 @@ METHODS = {
 SESSION_OPTIONAL = {
     "after_tool_dropped",
     "agent_model",
+    "agent_version",
     "cache_source",
+    "cache_store",
     "guards",
     "transport",
     "trouble",

@@ -564,13 +564,17 @@ under turns' Codex host, with no window, wherever the host can start (turns' `co
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
 prompt, so the launch's deliverer sends the brief as its first turn, waits for that turn
 to end, records how it ended, and ends the host. Where the host can't start it is
-`codex exec`, and the launch says so in a warning line. On Windows the host doesn't run
-yet, and turns says so (`codex_host_refusal`). There a Codex launch with a comms
-identity, any Codex resume or fork, and, with turns' `codex` extra installed, a Codex
-launch in this terminal or a slot are refused (`not-yet`, exit 3) before anything starts,
-with turns' reason and what to do instead. A headless one without an identity is
-`codex exec`, with the reason in its warning, and one in a window without the extra opens
-plain Codex with its warning, as anywhere the host is not installed. `presets check` warns of a
+`codex exec`, and the launch says so in a warning line. The host runs on Linux, macOS and
+Windows, on Windows with Codex 0.172.0 or later. There turns can still give a reason it
+can't start (`codex_host_refusal`): a Windows with no Unix sockets, a socket path too long
+for Codex, or an older Codex. Where it does, a Codex launch with a comms identity, any
+Codex resume or fork, and, with turns' `codex` extra installed, a Codex launch in this
+terminal or a slot are refused (`not-yet`, exit 3) before anything starts, with turns'
+reason and what to do instead. A headless one without an identity is `codex exec`, with
+the reason in its warning, and one in a window without the extra opens plain Codex with
+its warning, as anywhere the host is not installed. Beside a turns too old to give such a
+reason, a headless launch stays `codex exec` where Python has no Unix sockets (Windows),
+with a warning. `presets check` warns of a
 rotation entry whose `limit.wrap_marks` can't reach its runs (`wrap-unreachable`). With a
 comms identity it runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
@@ -935,7 +939,9 @@ launch and picks no handoff; `run`, the page's preview and a relaunch never coun
 
 The launcher's own share is the seat text its launch carries (Claude Code's and Pi's
 system prompt file, the instructions file over ACP, under turns' OpenCode host and behind
-comms' terminal wrapper), a Codex session's block and instructions under turns' host, an
+comms' terminal wrapper, and a Codex seat's instructions under turns' host, which are
+never cut), a Codex session's block under turns' host (with its instructions where the
+launch could not give them to the host), an
 ACP session's launch lines, the handoff lines, its helpers' `parent_instructions` and
 lines, and the `moxi-handoff` skill where it is placed for the tool. Before the launch the
 session id isn't known, so a text that holds it counts one of a UUID's length.
@@ -1131,8 +1137,43 @@ A line shows only when it has a value. Claude Code gets all of it as an appended
 prompt file (`<runs>/<request id>.prompt.md`). The session id and the start posture
 close the file because they change from one launch of a seat to the next: everything
 before them is the same each time, so Claude's prompt cache reuses it instead of writing
-it again. A Codex seat under turns gets the same lines in its start context, with the
-launch lines ahead of the instructions, since turns cuts a long answer from its end.
+it again.
+
+**A Codex seat's instructions.** Under turns' Codex host a Codex seat gets the identity
+block and the launch lines in its start context, and its instructions as the thread's
+developer instructions. The launcher writes the instructions to a run file
+(`<runs>/<request id>.codex.md`, for its owner only) and names it on the host's line with
+`--instructions-file`, so they no longer share the start context's room and are not cut
+there. A launch with a comms name gives the file to comms' wrapper
+(`moxi comms codex --instructions-file F`), which puts comms' own text first and the
+seat's after it. The host gives the developer instructions when it starts, resumes or
+forks a thread. This holds for every Codex seat under the host, with or without a comms
+name. `presets check` no longer warns such a seat at 4,500 characters.
+
+The instructions are read once, when the launch is composed: at a launch, a relaunch and
+a resume. Edits to `instructions_file` take effect at the next launch, relaunch or
+resume. When you type `/clear` in the window, Codex opens a fresh thread and the host
+returns the saved seat instructions through the new thread's start hook. Codex can
+show a preview of a long hook response and save its full text to a file.
+
+With a comms whose Codex wrapper takes no instructions file, a launch with a comms name
+is as it was: the start context carries the block, the launch lines and then the
+instructions, the launch lines ahead since turns cuts a long answer from its end, and
+`presets check` warns past 4,500 characters. A session launched before this version
+keeps getting its instructions from the start context until it is launched again.
+Without turns' host a Codex launch carries no instructions, as before, and says so.
+
+When turns' Codex host starts, resumes or forks a thread with launch instructions,
+it uses those instructions in place of `developer_instructions` from your Codex
+config for that session. Launch instructions can come from a comms name, a seat's
+instructions file or the fleet lead's text. The host leaves your config file as saved.
+For instructions across projects, put your guidance in `AGENTS.md` in your Codex home.
+
+In a live check, Codex 0.172.0 kept 7,432 characters of developer instructions
+through a compaction.
+
+Not established: the maximum length Codex takes as developer instructions. The
+launcher checks no limit.
 
 A launch with a stable prefix (`stable_prefix`, set on the queue's headless Claude runs)
 keeps the system prompt file byte for byte the same for every launch of one preset, so
@@ -5289,7 +5330,8 @@ running launches, which it gives Home (see "The names it gives Home").
 - **The launch log** is Home's Launches section.
 - **Past sessions** resume from `Resume` on an ended launch in Home's Launches list, on
   every install, and, with sessions, from an opened row of the Sessions page; both open
-  Home's box on that session.
+  Home's box on that session. An ended launch you may run again has `Run again` there
+  too, which opens Home's box on that launch.
 
 The launcher's page server runs what the browser asks. A launch in a slot or headless is
 handed to a detached job that runs it, so closing the browser doesn't stop it. A preview can be launched once, within `page.launch_wait_s` seconds (600), and
@@ -5910,7 +5952,16 @@ started, with `(stale)` beside a launch still starting long after it should have
 `running` while its session is live and `ended` once it isn't. A failed launch has its
 reason under it in the error colour. `Resume` stands at the end of the line of an ended
 launch that can be resumed, a small button, open or not, and pressing it opens Home's box
-without opening the line. Click a launch to open it: where it ran and its
+without opening the line. `Run again` stands after it on an ended launch you may run
+again: one you made that did not fail, is no relaunch, resume or fork, did not work in a
+scratch folder and recorded where its values came from; a row that can do only one of the
+two has that one. It is a link to `/m/ui/box/again/<request id>`, which shows what will run
+and sends nothing until the box's own button is pressed. A screen reader announces each
+link's visible words, the launch's name and its time to the minute in the shown zone and
+clock. For an earlier day, it announces the date as well, and the date's tooltip shows
+the full launch time. If the time is unavailable, it announces the link and launch name
+alone. A plain press on either link goes there with no page load,
+and one with a modifier key opens a new tab. Click a launch to open it: where it ran and its
 comms name, its folder, `launch <request id>`, `Resume` on an ended launch that can be
 resumed (opening Home's box on `/m/ui/box/resume/<session id>` without launching anything
 itself), its reason, and for a live launch its
@@ -5927,8 +5978,11 @@ to that launch's row. The section reads `GET /api/launches`, `GET /api/state` an
 an addressed launch, joined on `request_id`, and read again when a launch turns `running`
 to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
 follows the stream's topics `launches` and `sessions`; each row of
-`/api/launches` carries `name`, what the launch is called wherever it is listed, and
-`harness_name`, `model` and `effort` as `/api/running` gives them. A log that can't be
+`/api/launches` carries `name`, what the launch is called wherever it is listed,
+`harness_name`, `model` and `effort` as `/api/running` gives them, and `again`, true when
+the reader may run that launch again by the rule `/api/recent` holds to, in every page,
+in the read by `?request=` and in the `launches` topic's rows. A row without `again`, from
+an older launcher, draws no `Run again`. A log that can't be
 read says so, and the report to Home says `unread: true`; else the report has no parts and
 no needs. The phone's gateway reaches none of those routes: there the component reads
 nothing and reports nothing, so the phone's Home shows no Launches list.
@@ -6259,7 +6313,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; under its Codex host a Codex seat's identity block in its start context and its instructions as the thread's developer instructions; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm`, `recycle_on_expiry` and `handoff_before_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | the three rows are unavailable; no session reads as kept warm |
@@ -6279,7 +6333,13 @@ On Claude Code, Pi, hosted OpenCode, and ACP, the launcher puts fleet's full tex
 before the seat's own instructions. It reads the installed modules at launch,
 relaunch and resume. The text stays with the seat across clears and compactions.
 
-Codex under turns' host and installs with an older fleet use fleet's start row.
+Codex under turns' host gets fleet's full text the same way, first in the thread's
+developer instructions (see "A Codex seat's instructions"). The list of modules is the
+one read at launch, relaunch or resume, where fleet's start row read it again at every
+clear. In the live check, Codex kept the full text through a compaction.
+
+A Codex launch with a comms name whose comms wrapper takes no instructions file, and
+installs with an older fleet, use fleet's start row.
 If neither channel is available, the launcher warns. `moxi fleet show` prints the
 current text. `start_text_off = ["fleet"]` turns off fleet's start row. To turn off
 delivery with the seat's own instructions, turn off `lead_fleet`.

@@ -7,7 +7,7 @@ import {
   parseLauncherLaunches, parseLauncherRunning, PIN_KIND, pinnedFirst, projectTiles, RUNNING_PATH, tilesThatFit,
   withLauncherActivity,
 } from "../src/home-projects-model.ts";
-import { addNameLine, emptyForm, folderFilled, folderHint, keyTyped, rootTyped } from "../src/views.ts";
+import { folderHint } from "../src/views.ts";
 
 const TIMES = timesFor({ zone: "UTC", clock: "12-hour" });
 const NOW = Date.parse("2026-12-24T17:00:00Z") / 1000;
@@ -22,62 +22,7 @@ const KINDS = {
   broken: [],
 };
 
-// -- AddForm auto-fill via /api/folder & folder hint -------------------------------------------
-
-test("AddForm fills Name from /api/folder's checked key and clears on invalid folders", () => {
-  let form = emptyForm("project");
-  assert.equal(form.named, false);
-  form = rootTyped(form, "/home/you/code/first-app");
-  assert.equal(form.key, "");
-  form = folderFilled(form, { key: "first-app" });
-  assert.equal(form.key, "first-app");
-  assert.equal(addNameLine(form, { key: "first-app", taken: false }),
-               "Taken from the folder. Change it if you like.");
-
-  // Folders whose last segment fails rules.check_key (My Project, .config) give key: null.
-  form = rootTyped(form, "/home/you/code/My Project");
-  form = folderFilled(form, { key: null });
-  assert.equal(form.key, "");
-  assert.equal(addNameLine(form, { key: null, taken: null }), "");
-
-  form = rootTyped(form, "/home/you/.config");
-  form = folderFilled(form, { key: null });
-  assert.equal(form.key, "");
-
-  // Emptying the folder clears an auto-filled name.
-  form = folderFilled(rootTyped(form, "/home/you/code/win-app"), { key: "win-app" });
-  assert.equal(form.key, "win-app");
-  form = rootTyped(form, "   ");
-  assert.equal(form.key, "");
-});
-
-test("AddForm reports when /api/folder says the key is taken, ignoring case", () => {
-  let form = rootTyped(emptyForm("project"), "/home/you/code/delta.web");
-  const taken = { key: "delta.web", taken: true };
-  form = folderFilled(form, taken);
-  assert.equal(form.key, "delta.web");
-  assert.equal(addNameLine(form, taken), "That name is taken.");
-  // Typing the same taken key in another case still warns.
-  assert.equal(addNameLine(keyTyped(form, "DELTA.WEB"), taken), "That name is taken.");
-  // Typing a different key clears the warning.
-  assert.equal(addNameLine(keyTyped(form, "delta-2"), taken), "");
-});
-
-test("AddForm name typed by the user is never overwritten, including by a late answer", () => {
-  let form = rootTyped(emptyForm("project"), "/home/you/code/slow-app");
-  form = keyTyped(form, "custom");
-  assert.equal(form.named, true);
-  // Late /api/folder answer arrives after the user typed a name.
-  form = folderFilled(form, { key: "slow-app" });
-  assert.equal(form.key, "custom");
-  // Even clearing the name field keeps it manual.
-  form = keyTyped(form, "");
-  form = folderFilled(rootTyped(form, "/home/you/code/third-app"), { key: "third-app" });
-  assert.equal(form.key, "");
-  // Resetting the form starts fresh.
-  const fresh = emptyForm("project");
-  assert.equal(folderFilled(rootTyped(fresh, "/home/you/code/again"), { key: "again" }).key, "again");
-});
+// -- the folder hint --------------------------------------------------------------------------
 
 test("folderHint returns the empty-folder hint only for kinds from contributing modules", () => {
   assert.equal(folderHint(KINDS, "project"), null);

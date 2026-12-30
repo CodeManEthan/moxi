@@ -32,6 +32,12 @@ from moxi_comms.context import CONTEXT_BLOCK
 from moxi_dev.testing import PROC_WAIT_S, toml_string
 
 NAME = "coder"
+#: A reason turns' `codex_host_refusal` might give: the wrapper and the doctor repeat it
+#: and decide nothing about the system themselves.
+STAND_IN_REFUSAL = "the app-server's socket path is too long here"
+SEAT = "Seat instructions here.\n"
+#: A seat text longer than any start share, with a line only its end holds.
+LONG_SEAT = "".join(f"seat line {n}: keep this.\n" for n in range(900)) + "THE LAST LINE\n"
 
 
 def args(*argv):
@@ -165,6 +171,10 @@ def test_a_roster_launch_is_the_rows_flags_with_no_window(tmp_path, monkeypatch)
     (["--name", NAME, "--option", "no-equals"], "expected KEY=VALUE"),
     (["--name", NAME, "--director", "bad name"], "bad name"),
     (["planner@proj-a", "--resume", "thread-old"], "--resume goes with --name"),
+    (["planner@proj-a", "--instructions-file", "seat.md"],
+     "--instructions-file: a roster launch"),
+    (["--name", NAME, "--instructions-file", "no-such-seat.md"],
+     "--instructions-file no-such-seat.md"),
     (["--name", NAME, "--resume", " "], "--resume names a thread id"),
 ])
 def test_a_launch_the_host_or_comms_refuses_is_refused_before_anything(
@@ -176,6 +186,69 @@ def test_a_launch_the_host_or_comms_refuses_is_refused_before_anything(
     assert codex_wrapper.main([*argv, "--dry-run"]) == moxi_exit.USAGE
     assert not codex_wrapper.sessions_dir().exists() or not any(
         codex_wrapper.sessions_dir().iterdir()), "nothing is written"
+
+
+def test_the_callers_instructions_are_read_and_joined_after_layer_one(tmp_path):
+    """The caller's file is read at the plan and never goes among the host's flags: the
+    host's line names the wrapper's own file, which holds layer one first."""
+    seat = tmp_path / "seat.md"
+    seat.write_text(SEAT, encoding="utf-8")
+    launch = plan(args("--name", NAME, "--instructions-file", str(seat)), cwd=str(tmp_path))
+    assert "--instructions-file" not in launch.flags
+    assert launch.caller_instructions == SEAT
+    assert launch.caller_instructions_path == str(seat)
+    line = launch.host_argv("host")
+    assert line.count("--instructions-file") == 1
+    assert line[line.index("--instructions-file") + 1] == str(launch.instructions)
+    assert read_host(launch) == read_host(plan(args("--name", NAME), cwd=str(tmp_path)))
+    joined = codex_wrapper.instructions_text("LAYER ONE\n", launch.caller_instructions)
+    assert joined == f"LAYER ONE\n\n{SEAT}"
+    assert codex_wrapper.instructions_text("LAYER ONE", None) == "LAYER ONE"
+    assert plan(args("--name", NAME), cwd=str(tmp_path)).caller_instructions is None
+
+
+def test_the_file_the_host_reads_holds_layer_one_then_the_callers_text(tmp_path):
+    """What the wrapper writes after the bind, on every system (Windows' spawn and wait
+    calls the same step): one 0600 file, comms' own text first, a blank line, the
+    caller's text whole and last."""
+    from moxi_comms.adapters import codex
+
+    seat = tmp_path / "seat.md"
+    seat.write_text(LONG_SEAT, encoding="utf-8")
+    launch = plan(args("--name", NAME, "--instructions-file", str(seat)), cwd=str(tmp_path))
+    launch.write()
+    codex_wrapper._write_layer_one(launch, launch.env(), roster={})
+    alone = plan(args("--name", NAME), cwd=str(tmp_path))
+    alone.write()
+    codex_wrapper._write_layer_one(alone, alone.env(), roster={})
+    layer_one = alone.instructions.read_text(encoding="utf-8")
+    assert layer_one == codex.wrapper_layer_one(
+        {}, alone.comms_path, self_q=alone.agent.qualified, directors=[],
+        policy_directors=alone.agent.policy_directors,
+        path_class=alone.comms_path_class)
+    text = launch.instructions.read_text(encoding="utf-8")
+    assert text == f"{layer_one.rstrip()}\n\n{LONG_SEAT}"
+    assert text.startswith(CONTEXT_BLOCK) and text.endswith(LONG_SEAT.splitlines()[-1] + "\n")
+    if os.name != "nt":
+        assert launch.instructions.stat().st_mode & 0o777 == 0o600
+    read = codex_wrapper.launch_args(launch.host_argv("host")[1:])
+    assert read["instructions"] == text, "turns' host reads the whole joined text"
+
+
+def test_the_dry_run_says_whose_instructions_the_file_holds(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seat = tmp_path / "seat.md"
+    seat.write_text(SEAT, encoding="utf-8")
+    code = cli.main(["codex", "--name", NAME, "--instructions-file", str(seat), "--dry-run"],
+                    prog="moxi comms")
+    out = capsys.readouterr().out
+    assert code == 0, out
+    (told,) = [ln for ln in out.splitlines() if ln.startswith("  instructions ")]
+    assert told == f"  instructions  layer one, then the caller's ({len(SEAT)} chars)"
+    (line,) = [ln for ln in out.splitlines() if ln.startswith("  launch     ")]
+    words = line.split()[1:]
+    assert words.count("--instructions-file") == 1
+    assert Path(words[-1]).name == "instructions.md", "the wrapper's file, not the caller's"
 
 
 def test_a_roster_identity_the_roster_lacks_is_refused(tmp_path, capsys):
@@ -229,7 +302,7 @@ def test_a_turns_host_refusal_stops_before_the_extra_question(
 
     def host_refusal(env=None):
         seen["env"] = env
-        return "it doesn't run on Windows yet"
+        return STAND_IN_REFUSAL
 
     monkeypatch.setattr(moxi_turns, "codex_host_refusal", host_refusal, raising=False)
     monkeypatch.setattr(
@@ -238,8 +311,7 @@ def test_a_turns_host_refusal_stops_before_the_extra_question(
     launch = plan(args("--name", NAME, "--no-window"), cwd=str(tmp_path))
     refused = codex_wrapper._cannot_start("host", launch)
     assert refused is not None
-    assert str(refused) == ("turns' Codex host can't start here: it doesn't run on "
-                            "Windows yet")
+    assert str(refused) == f"turns' Codex host can't start here: {STAND_IN_REFUSAL}"
     assert refused.code == moxi_exit.ERROR
     assert seen["env"]["MOXI_COMMS_NAME"] == NAME
 
@@ -252,11 +324,11 @@ def test_the_wrapper_prints_turns_host_refusal_and_exits_error(
     monkeypatch.setattr(codex_wrapper, "tools_endpoint", lambda: (None, "not asked"))
     monkeypatch.setattr(
         moxi_turns, "codex_host_refusal",
-        lambda env=None: "it doesn't run on Windows yet", raising=False)
+        lambda env=None: STAND_IN_REFUSAL, raising=False)
     code = codex_wrapper.main(["--name", NAME, "--no-window"], prog="moxi comms codex")
     assert code == moxi_exit.ERROR
-    assert ("moxi comms codex: turns' Codex host can't start here: it doesn't run on "
-            "Windows yet") in capsys.readouterr().err
+    assert (f"moxi comms codex: turns' Codex host can't start here: {STAND_IN_REFUSAL}"
+            in capsys.readouterr().err)
 
 
 @pytest.mark.parametrize("has_answer", [False, True])
@@ -388,6 +460,35 @@ def test_the_launch_binds_then_execs_the_host_which_keeps_the_pid(
         "the adapter ends with the host"
     assert wait_until(lambda: not any(codex_wrapper.sessions_dir().glob("codex-*")),
                       PROC_WAIT_S)
+
+
+@LAUNCHES
+def test_the_launch_hands_the_host_one_file_with_the_callers_text_after_layer_one(
+        rig, fake_host, tmp_path):
+    seat = tmp_path / "seat.md"
+    seat.write_text(LONG_SEAT, encoding="utf-8")
+    proc = run_wrapper(fake_host, "--name", NAME, "--scope", "proj-a", "--no-window",
+                       "--instructions-file", str(seat))
+    try:
+        assert wait_until(lambda: fake_host.out.exists()
+                          and "layer-one" in fake_host.out.read_text(), timeout=20), \
+            proc.stderr.read() if proc.poll() is not None else "the host did not start"
+        (line,) = [ln for ln in fake_host.out.read_text().splitlines()
+                   if ln.startswith("args ")]
+        words = line.split()
+        assert words.count("--instructions-file") == 1 and str(seat) not in words
+        session_dir = next(codex_wrapper.sessions_dir().glob("codex-*"))
+        instructions = session_dir / "instructions.md"
+        assert words[words.index("--instructions-file") + 1] == str(instructions)
+        text = instructions.read_text(encoding="utf-8")
+        assert text.startswith(CONTEXT_BLOCK)
+        assert text.endswith(f"\n\n{LONG_SEAT}"), "the caller's text, whole, after a blank line"
+        assert instructions.stat().st_mode & 0o777 == 0o600
+    finally:
+        fake_host.release.touch()
+        proc.communicate(timeout=20)
+    assert proc.returncode == 0
+    assert wait_until(lambda: "coder@proj-a" not in rig.daemon.bindings, PROC_WAIT_S)
 
 
 @LAUNCHES
@@ -735,6 +836,18 @@ def test_the_windows_adapter_reads_back_the_launch_it_was_given(tmp_path):
     assert (back.comms_path, back.comms_path_class, back.resume) == \
         (launch.comms_path, launch.comms_path_class, launch.resume)
     assert back.exit_rule.values == launch.exit_rule.values and back.brief == "go"
+
+
+def test_the_windows_spec_keeps_the_callers_instructions_file(tmp_path):
+    seat = tmp_path / "seat.md"
+    seat.write_text(SEAT, encoding="utf-8")
+    launch = plan(args("--name", NAME, "--instructions-file", str(seat)), cwd=str(tmp_path))
+    spec = json.loads(json.dumps(codex_wrapper.launch_spec(launch)))
+    assert spec["caller_instructions_path"] == str(seat)
+    assert codex_wrapper.launch_of(spec).caller_instructions_path == str(seat)
+    plain = json.loads(json.dumps(codex_wrapper.launch_spec(
+        plan(args("--name", NAME), cwd=str(tmp_path)))))
+    assert plain["caller_instructions_path"] is None
 
 
 class _Endpoint(SimpleNamespace):

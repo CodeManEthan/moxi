@@ -712,7 +712,9 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     assert all(one["then"] == [] for one in made.groups)
     found = board.record(made, "commission", "B1", board.Items())
     told = commissioning.printed_kind(states.State(), settings=own.load())
-    expected = [f"moxi rounds commission {ROUND} B1 --builder NAME {told.words}"]
+    # The kit's round has no finished line, so its first commission takes one.
+    expected = [f"moxi rounds commission {ROUND} B1 --builder NAME {told.words} "
+                "--finished-line TEXT"]
     if told.kinds:
         expected.append(told.kinds)
     assert found["next"]["then"] == expected

@@ -1,10 +1,12 @@
 """The OpenCode clock: the start of a session's last request, read from `opencode.db`.
 
 The launcher asks OpenCode where its database is (`opencode db path`, under the server's
-environment) and passes it as `cache_source`. cache reads the session through sessions
-(`records`), whose reader opens the database read only, with a short busy timeout and an
-authorizer that lets it read the `session`, `message` and `part` tables and nothing else.
-The database also holds accounts and credentials, which cache has no reason to read.
+environment; `opencode debug paths` on OpenCode 2) and passes it as `cache_source`. cache
+reads the session through sessions (`records`), whose reader opens the database read
+only, with a short busy timeout and an authorizer that lets it read the session, message
+and part tables of OpenCode 1 and of OpenCode 2 and nothing else, and reads the session
+from whichever of the two stores holds it. The database also holds accounts and
+credentials, which cache has no reason to read.
 
 **The order of the read.** The next pair first: the pair OpenCode will use for a prompt
 that names no model and no agent. It is the default agent's configured model as the
@@ -20,7 +22,15 @@ Otherwise the whole session is read. On every read: every message is one the rea
 step of a qualifying assistant message (this session's own, not a compaction, not a
 summary). Its stamp is the latest time known to be at or before the request's start: the
 message's creation for its first step, the end of the step before it for a later one. So
-the clock errs old. The last pair is that message's `providerID` and `modelID`. Pairs that
+the clock errs old.
+
+**OpenCode 2** (`STORE_2`). Its store writes each model step as an assistant message of its
+own, so the last request is the latest qualifying assistant message's one request, and its
+stamp is that message's creation. A compaction is a message of its own type
+(`message/compaction`) and never qualifies. The rows that are neither a user nor an
+assistant message (the end of an execution, an agent or model switched, a shell, a type
+the reader doesn't know) are passed over, as sessions passes them over; a row that does not
+decode still makes the read `unknown`. The last pair is that message's `providerID` and `modelID`. Pairs that
 differ read `cold`; equal pairs are looked up in the lifetime table, `"*"` matching any
 model of the provider. A clock with a lifetime carries `response_s` 0.0: its stamp is
 already at or before the request's start, so the response adds nothing to its age.
@@ -52,6 +62,12 @@ from .clock import (COLD, FRESH, MISSING, NO_CACHE, READ, WARM, Clock, Requests,
                     unknown, unknown_requests)
 
 HARNESS = "opencode"
+
+#: The name of OpenCode 2's store, the one a host names for an OpenCode 2 session.
+STORE_2 = "opencode-2"
+
+#: The table of OpenCode 2's messages, as a record's `at` names it.
+_MESSAGES_2 = "session_message"
 
 #: The record kinds the clock reads. Tool calls and results are left out: a message
 #: names the kinds of its parts, so a tool part still keeps a session from `fresh`.
@@ -162,15 +178,18 @@ class _Session:
     def messages(self) -> list:
         """Every message of the session as (its message record, its requests), oldest
         first. Raises Unread when a message is not one the reader knows: a row that is
-        not a JSON object, or has a role other than user or assistant."""
+        not a JSON object, or has a role other than user or assistant. An OpenCode 2 row
+        sessions reads as `other` is passed over."""
         out = []
         for record in self.records():
-            if record.at.get("table") == "message":
+            table = record.at.get("table")
+            if record.kind == "request":
+                if out:
+                    out[-1][1].append(record)
+            elif table == "message" or (table == _MESSAGES_2 and record.kind != "other"):
                 if record.kind != "message":
                     raise Unread(UNSHAPED_MESSAGE)
                 out.append((record, []))
-            elif record.kind == "request" and out:
-                out[-1][1].append(record)
         return out
 
     def no_revert(self):
@@ -343,7 +362,8 @@ def last_requests(session_id, *, cache_source, now) -> Requests:
 
 def _qualifies(message) -> bool:
     return (message.role == "assistant" and message.extra.get("agent") != "compaction"
-            and message.flags.get("summary") is not True)
+            and message.flags.get("summary") is not True
+            and message.raw_kind != "message/compaction")
 
 
 def _last_request(messages):
@@ -398,6 +418,7 @@ def _no_request(row, session_records, turned) -> Clock:
 
 __all__ = [
     "HARNESS",
+    "STORE_2",
     "Unread",
     "last_requests",
     "next_pair",

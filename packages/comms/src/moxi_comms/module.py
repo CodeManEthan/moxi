@@ -23,8 +23,10 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `person`); interface 14 is 13 plus what a send that asks to steer is told
 #: (`api.Recipient.steers`) and who may steer each agent (`api.Agent`'s and
 #: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
-#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`. Interface 16 is
+#: 15 plus the chat's activity (`api.chat_activity`) and where a process stands
+#: (`api.session_place`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
 #: The announcement schema comms speaks: 6 adds the delivery daemon's words for a
 #: person (`title`, `purpose` and `needed_by` in `DAEMONS`).
 ANNOUNCES = 6
@@ -133,7 +135,10 @@ RESERVED_NAMES = ["comms-notices"]
 #: every other listed name's address file and its lock; message-files holds the files
 #: sessions write for `--message-file`, each removed when it is sent, or a day later when
 #: comms names the next one; ring is the empty folder a ring runs `claude` in, which
-#: holds nothing private; the rest are folders a holder or an adapter makes on first use.
+#: holds nothing private; chat-activity is the record of the connector's calls and the
+#: receipts of the mail they handed a chat, ids, names and times only, at most 1000
+#: receipts and none past 14 days, with each connector process's generation lock; the
+#: rest are folders a holder or an adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -151,6 +156,9 @@ STORES = {
     "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
                           "kind": "file", "private": True, "retention": "keep",
                           "rebuildable": True, "lazy": True},
+    "chat-activity": {"root": "state", "path": "chat-activity", "kind": "dir",
+                      "private": True, "retention": "14d", "rebuildable": False,
+                      "lazy": True},
     "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
                        "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True},

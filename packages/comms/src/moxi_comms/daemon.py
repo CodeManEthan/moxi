@@ -338,6 +338,13 @@ class Binding:
     cache_source: str | None = None
     new_session: bool = False
     agent_model: object = cache.MISSING
+    #: The kind of store the binding's host named its session's (`cache_store` on its
+    #: report, as turns' host names it), None when it named none. The read compares it
+    #: with the stores cache can read (`cache.store_clock`).
+    named_store: str | None = None
+    #: The `(session id, store, reason)` lines said for this binding about its named
+    #: store's missing clock (`Daemon._store_line`): a binding made again says them again.
+    store_said: set = field(default_factory=set)
     #: The newest id CLAIMED for this binding since it registered (what the `owed`
     #: query reads as undelivered mail).
     handed_max: str = "0"
@@ -4359,7 +4366,14 @@ class Daemon:
         if isinstance(root, str) and root:
             b.projects_root = root
         source = frame.get("cache_source")
-        if isinstance(source, str) and source:
+        if "cache_store" in frame:
+            # A host's whole answer, null included: the store and the database it names
+            # replace the ones before together, and what it leaves out is withdrawn. A
+            # frame with no key (an older adapter, another harness) changes neither.
+            named = frame.get("cache_store")
+            b.named_store = named if isinstance(named, str) and named else None
+            b.cache_source = source if isinstance(source, str) and source else None
+        elif isinstance(source, str) and source:
             b.cache_source = source
         if "agent_model" in frame:
             # A wrapper that re-read its config and could not name the default agent
@@ -4408,12 +4422,15 @@ class Daemon:
                 root, turned = binding.projects_root, binding.turned
                 source, new_session = binding.cache_source, binding.new_session
                 agent_model, bound_at = binding.agent_model, binding.bound_at
+                named = binding.named_store
             clock = cache.clock_state(adapter, sid, projects_root=root, turned=turned,
                                       name=binding.qualified, cache_source=source,
                                       new_session=new_session, agent_model=agent_model,
                                       bound_at=bound_at, store=self.cache_store,
-                                      kinds=self.kinds)
+                                      kinds=self.kinds, cache_store=named)
             self._drift_lines(binding, clock, quiet=quiet)
+            if named and clock.code == cache.NO_CLOCK:
+                self._store_line(binding, named, clock)
         except Exception as exc:                                     # noqa: BLE001
             log.exception("the cache read failed for %s; it reads unknown",
                           getattr(binding, "qualified", "?"))
@@ -4463,6 +4480,23 @@ class Daemon:
         return f"unreadable ({reason})"
 
     # ------------------------------------------------------------------ the drift record
+    def _store_line(self, binding: Binding, named: str, clock) -> None:
+        """One log line, once per binding, session and reason, for a session whose named
+        store reads `no-cache`: comms skips the cold-cache hold for it. Where cache has no
+        clock for the store, which is expected, the line is ordinary; where cache lists
+        the store but its host reported no database, it is a warning. A binding made
+        again (a daemon rebind) says it again."""
+        key = (binding.session_id, named, clock.reason)
+        with self._drift_lock:
+            fresh = key not in binding.store_said
+            binding.store_said.add(key)
+        if not fresh:
+            return
+        listed = named in cache.listed_stores()
+        (log.warning if listed else log.info)(
+            "%s: %s; comms skips the cold-cache hold for it", binding.qualified,
+            clock.reason)
+
     def _drift_lines(self, binding: Binding, clock, *, quiet: bool = False) -> None:
         """comms' words about a Codex read's drift results: the journal notes (not on a
         `quiet` read), a lowering cache's store wrote (said once per model and

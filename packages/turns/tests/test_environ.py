@@ -75,7 +75,8 @@ def hosts(launch_env, tmp_path):
     world = World(tmp_path)
     oc = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                   server_factory=world.factory,
-                                  backoff_factory=lambda: itertools.repeat(0.05))
+                                  backoff_factory=lambda: itertools.repeat(0.05),
+                                  version=lambda _binary: "1.19.6")
     sessions["opencode"] = opencode._run(oc)
     stops.append(lambda: end_endpoint(oc.endpoint))
 
@@ -129,6 +130,7 @@ def test_a_launch_env_given_to_a_host_is_what_it_answers(launch_env, tmp_path):
     oc = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                   server_factory=world.factory,
                                   backoff_factory=lambda: itertools.repeat(0.05),
+                                  version=lambda _binary: "1.19.6",
                                   env={"MOXI_T_ENV_ONE": "given"})
     s = opencode._run(oc)
     try:

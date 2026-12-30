@@ -72,20 +72,80 @@ is there.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from typing import NamedTuple
 
 from moxi.doctor import Row
 
 MODULE = "memory"
-CONFIG = "moxi config memory"
-REINDEX = "moxi memory reindex"
+CONFIG_COMMAND = ("moxi", "config", "memory")
+CONFIG = " ".join(CONFIG_COMMAND)
+REINDEX_COMMAND = ("moxi", "memory", "reindex")
+REINDEX = " ".join(REINDEX_COMMAND)
+INGEST_COMMAND = ("moxi", "memory", "ingest")
 #: The fix for a sessions too old to read a harness right.
-UPDATE_SESSIONS = "moxi install sessions"
+UPDATE_SESSIONS_COMMAND = ("moxi", "install", "sessions")
+UPDATE_SESSIONS = " ".join(UPDATE_SESSIONS_COMMAND)
+#: The command that updates memory, `old_sessions.UPDATE_LINE`.
+UPDATE_MEMORY_COMMAND = ("moxi", "install", "memory")
+#: The command that sets memory up, `setup.SETUP_LINE`.
+SETUP_COMMAND = ("moxi", "install", "memory", "--setup-only")
+#: The fix of a row whose config can't be read: memory's settings shown, with the fault.
+CONFIG_WORDS = "Show memory's settings to find what is wrong, then correct it"
+#: The words of a fix that runs `moxi memory reindex` over an index that can be read, or
+#: over one with old sessions on, which keeps nothing it can't read anyway.
+REINDEX_WORDS = "Build the index again from the session files"
+#: The words of a fix that runs `moxi memory ingest`.
+INGEST_WORDS = "Start an ingest, which reads what changed into the index"
 #: What a row says when every harness of config `harnesses` is left out of it.
 NONE_HERE = "no session store of a configured harness on this machine"
 #: A request waiting this many seconds for the writer lock, with no rebuild running, is
 #: a `warn`: the child that held the lock didn't start it on its way out.
 WAITING_WARN = 600.0
+
+
+class _Fault(NamedTuple):
+    """One kind of fault a row found: its sentence, and its remedy in words and the command
+    that runs it, each None when there is none."""
+
+    problem: str
+    words: str | None = None
+    command: Sequence[str] | None = None
+
+
+def _faults_row(name: str, state: str, detail: str, faults: Sequence[_Fault],
+                several: str) -> Row:
+    """A `warn` or `fail` row of `faults`: one fault's own sentence and remedy, or `several`,
+    a sentence true of them all, with the remedy of each in words. The command is the
+    first one's; a later fault's command stands in the words, and one that is the same as
+    an earlier one's adds nothing."""
+    from moxi.terminal import pasted_line
+
+    problem = faults[0].problem if len(faults) == 1 else several
+    words: list[str] = []
+    commands: list[tuple[str, ...]] = []
+    command = None
+    for fault in faults:
+        if fault.words is None:
+            continue
+        this = tuple(fault.command) if fault.command is not None else None
+        if this is not None and this in commands:
+            continue
+        if not words:
+            words.append(fault.words)
+            command = this
+        else:
+            words.append(fault.words if this is None
+                         else f"{fault.words} ({pasted_line(list(this))})")
+        if this is not None:
+            commands.append(this)
+    return Row(MODULE, name, state, detail, problem=problem,
+               fix_words=". ".join(words) or None,
+               fix_command=list(command) if command is not None else None)
+
+
+def _count(n: int, one: str, more: str) -> str:
+    return one if n == 1 else more
 
 
 def rows() -> Iterator[Row]:
@@ -97,7 +157,9 @@ def rows() -> Iterator[Row]:
     try:
         config = settings.read()
     except ConfigError as exc:
-        yield Row(MODULE, "config", "fail", f"memory's config can't be read: {exc}", CONFIG)
+        yield Row(MODULE, "config", "fail", f"memory's config can't be read: {exc}",
+                  problem="Memory's settings cannot be read, so memory cannot run as set",
+                  fix_words=CONFIG_WORDS, fix_command=list(CONFIG_COMMAND))
         config = None
     harnesses = tuple(config["harnesses"]) if config else settings.HARNESSES
     absent = status.left_out(harnesses)
@@ -114,7 +176,9 @@ def rows() -> Iterator[Row]:
             found = check(*args)
             yield from found if isinstance(found, list) else (found,)
         except Exception as exc:  # noqa: BLE001 - one broken check never hides the rest
-            yield Row(MODULE, name, "fail", f"the check failed: {exc}")
+            yield Row(MODULE, name, "fail", f"the check failed: {exc}",
+                      problem="This check stopped on an error, so what it looks at is "
+                              "unknown")
 
 
 def _plural(n: int, word: str) -> str:
@@ -123,29 +187,69 @@ def _plural(n: int, word: str) -> str:
 
 # -- index ------------------------------------------------------------------------------
 
-def _unreadable(exc: Exception) -> tuple[str, str | None]:
-    """What to say of an index that `index.open_read` refused with `exc`, and its fix: not a
-    rebuild where that would leave the index as it is (`old_sessions.IndexStays`)."""
+#: The sentence of an index that can't be read, and what it means.
+_CANT_READ = "The index cannot be read, so past sessions cannot be searched"
+
+
+def _unreadable(exc: Exception) -> tuple[str, _Fault]:
+    """What to say of an index that `index.open_read` refused with `exc`, and its fault: no
+    rebuild where that would leave the index as it is (`old_sessions.IndexStays`), and none
+    as a command where it loses what the index held from before memory was set up."""
     from moxi.config import ConfigError
 
     from . import index, old_sessions, settings
-    from .clock import show
 
     if isinstance(exc, index.PointerUnreadable):
-        return str(exc), None
+        return str(exc), _Fault("The file that names the index in use cannot be read, so "
+                                "memory reads and builds nothing",
+                                "Make the file the detail names readable again")
     try:
         is_on = old_sessions.is_on(settings.read())
     except ConfigError:
         is_on = True
     if is_on:
-        return str(exc), REINDEX
+        return str(exc), _Fault(_CANT_READ, REINDEX_WORDS, REINDEX_COMMAND)
     stays = old_sessions.why_it_stays(exc)
     if stays is not None:
-        return str(stays), old_sessions.UPDATE_LINE if stays.is_newer else None
+        if stays.is_newer:
+            return str(stays), _Fault("The index was written by a newer memory, so this "
+                                      "memory cannot search it", "Update memory",
+                                      UPDATE_MEMORY_COMMAND)
+        return str(stays), _Fault(
+            "The index cannot be read just now, so past sessions cannot be searched",
+            "Try again once it can be read. If it never can, turn old sessions on and build "
+            f"it again, which loses each session whose file is gone: "
+            f"{old_sessions.ENABLE_LINE}, then {REINDEX}")
+    from .clock import show
+
     moment = old_sessions.read_moment()
     since = "memory was set up here" if moment is None else show(moment)
     return (f"{exc}. Old sessions are off, so what it held from before {since} goes with it; "  # noqa: MX7 -- since is clock.show
-            f"{old_sessions.ENABLE_LINE} reads again what still has a file"), REINDEX
+            f"{old_sessions.ENABLE_LINE} reads again what still has a file"), _Fault(
+        _CANT_READ,
+        f"Build it again with {REINDEX}, which loses what it held from before memory was "
+        f"set up, as old sessions are off. Run {old_sessions.ENABLE_LINE} first to read "
+        "again what still has a file")
+
+
+def _missing(scope) -> _Fault:
+    """The fault of no index, for the case `search.missing_index` tells; its text and
+    command, which status and search print too, stay the detail's."""
+    from . import search
+    from .setup import INGEST_LINE, SETUP_LINE
+
+    fix = search.missing_index(scope)[1]
+    if scope.imported_from is not None:
+        return _Fault("The index imported from an export is gone, so there is nothing to "
+                      "search", "Import the export again",
+                      ("moxi", "memory", "import", scope.imported_from))
+    if fix == SETUP_LINE:
+        return _Fault("Memory is not set up yet, so there is nothing to search",
+                      "Set memory up", SETUP_COMMAND)
+    if fix == INGEST_LINE:
+        return _Fault("No session has been read into the index yet, so there is nothing "
+                      "to search", INGEST_WORDS, INGEST_COMMAND)
+    return _Fault("There is no index yet, and memory cannot read its setup record to say why")
 
 
 def _index() -> Row:
@@ -159,11 +263,11 @@ def _index() -> Row:
     try:
         reader = index.open_read()
     except index.IndexMissing:
-        said, fix = search.missing_index(scope)
-        return Row(MODULE, "index", "warn", f"no index yet. {said}", fix)
+        said = search.missing_index(scope)[0]
+        return _faults_row("index", "warn", f"no index yet. {said}", [_missing(scope)], "")
     except index.IndexUnreadable as exc:
-        said, fix = _unreadable(exc)
-        return Row(MODULE, "index", "fail", f"the index can't be read: {said}", fix)
+        said, fault = _unreadable(exc)
+        return _faults_row("index", "fail", f"the index can't be read: {said}", [fault], "")
     with reader as r:
         conn = r.conn
         tiers = conn.execute("SELECT count(*) FROM rows").fetchone()[0]
@@ -188,10 +292,15 @@ def _index() -> Row:
              f"redact version {stored}", f"{tiers} messages and calls",
              f"{tails} result tails"]
     state = "ok"
+    faults = []
     from .rows import redact_version
 
     now = redact_version()
     if stored < now:
+        faults.append(_Fault("Rows stored under an older redaction may hold secrets that "
+                             "the installed one hides",
+                             "Build the index again, which redacts every stored row anew",
+                             REINDEX_COMMAND))
         parts.append(f"rows stored under redact version {stored} may hold secrets that "
                      f"secrets' redact version {now} catches; run `{REINDEX}` once to "
                      "redact them again")
@@ -242,10 +351,17 @@ def _index() -> Row:
 
         parts.append(f"a rebuild started at {show(unfinished)} did not finish")
         state = "warn"
-    fix = REINDEX if state == "warn" else None
+        faults.append(_Fault("A rebuild of the index stopped before it finished, and none "
+                             "has finished since", REINDEX_WORDS, REINDEX_COMMAND))
     if scope.is_on is not False and progress is not None and progress.blocked:
         state = "warn"
-    return Row(MODULE, "index", state, "; ".join(parts), fix)
+        faults.append(_Fault("The first read of past sessions is held open, as a live "
+                             "sessions folder could not be listed"))
+    if not faults:
+        return Row(MODULE, "index", "ok", "; ".join(parts))
+    return _faults_row("index", state, "; ".join(parts), faults,
+                       "The index is out of date or incomplete, for the reasons the detail "
+                       "gives")
 
 
 # -- ingest -----------------------------------------------------------------------------
@@ -262,18 +378,26 @@ def _ingest(harnesses) -> Row:
     old = [h for h in harnesses if not ingest.reader_is_right(h) and status.has_root(h)]
     too_old = [f"{h}: not read, since the sessions installed doesn't offer interface "
                f"{ingest.WHOLE_READ[h]}; update sessions" for h in old]
+    faults = [_Fault(_count(len(old), "Memory leaves out a harness's sessions, as the "
+                                      "installed sessions is too old to read them",
+                            "Memory leaves out some harnesses' sessions, as the installed "
+                            "sessions is too old to read them"),
+                     "Update sessions", UPDATE_SESSIONS_COMMAND)] if old else []
+    several = "Some sessions are not read into memory, for the reasons the detail gives"
     try:
         reader = index.open_read()
     except (index.IndexMissing, index.IndexUnreadable) as exc:
-        is_missing = isinstance(exc, index.IndexMissing)
-        if is_missing:
-            fix = search.missing_index(search.old_session_scope())[1]
+        if isinstance(exc, index.IndexMissing):
+            found = _missing(search.old_session_scope())
             said = "no index yet, so nothing is ingested"
+            problem = "No session is read into memory yet, as there is no index"
         else:
-            fix = _unreadable(exc)[1]
+            found = _unreadable(exc)[1]
             said = "the index can't be read, as its row says"
-        return Row(MODULE, "ingest", "warn", "; ".join([said, *too_old, *waiting]),
-                   "; ".join([UPDATE_SESSIONS] * bool(old) + [fix] * bool(fix)) or None)
+            problem = "No session can be read into the index, as the index cannot be read"
+        faults.append(_Fault(problem, found.words, found.command))
+        return _faults_row("ingest", "warn", "; ".join([said, *too_old, *waiting]), faults,
+                           several)
     with reader as r:
         walks = {h: index.meta_get(r.conn, f"last_walk.{h}") for h in harnesses}
         first_read_done = index.meta_get(r.conn, "first_read") == "1"
@@ -282,6 +406,7 @@ def _ingest(harnesses) -> Row:
         backlog = status.backlog(r.conn) or {}
     parts = []
     state = "ok"
+    unwalked = 0
     for harness, last in walks.items():
         if harness in old:
             continue
@@ -294,35 +419,55 @@ def _ingest(harnesses) -> Row:
             parts.append(f"{harness}: no walk yet")
             if first_read_done:
                 state = "warn"
+                unwalked += 1
             continue
         behind = backlog.get(harness)
         said = (f"{_plural(behind, 'source')} changed since" if behind is not None
                 else "its root can't be listed")
         parts.append(f"{harness}: last walk {show(float(last))}, {said}")
+    if unwalked:
+        faults.append(_Fault(_count(unwalked, "No walk has read a harness's sessions yet, so "
+                                              "its newest may be missing",
+                                    "No walk has read some harnesses' sessions yet, so their "
+                                    "newest may be missing"),
+                             INGEST_WORDS, INGEST_COMMAND))
     if compressed:
         parts.append(f"{_plural(compressed, 'Codex session')} not read: Codex compressed "
                      "the rollout, which sessions can't read")
         state = "warn"
+        # No ingest reads them: there is nothing to do but know it.
+        faults.append(_Fault(_count(compressed, "A Codex session is not searchable, as Codex "
+                                                "compressed it in a form sessions cannot read",
+                                    "Some Codex sessions are not searchable, as Codex "
+                                    "compressed them in a form sessions cannot read")))
     parts += waiting
     if waiting_warn:
         state = "warn"
-    fix = "moxi memory ingest" if state == "warn" else None
-    if old:
-        state, fix = "warn", "; ".join([UPDATE_SESSIONS, *([fix] if fix else [])])
-    return Row(MODULE, "ingest", state, "; ".join([*too_old, *parts]) or NONE_HERE, fix)
+        faults.append(_Fault("A request to read sessions has waited too long, as no ingest "
+                             "has taken it up",
+                             "Start an ingest, which takes up the waiting request",
+                             INGEST_COMMAND))
+    detail = "; ".join([*too_old, *parts]) or NONE_HERE
+    if not faults:
+        return Row(MODULE, "ingest", "ok", detail)
+    return _faults_row("ingest", "warn", detail, faults,
+                       "Some sessions may be missing from memory, for the reasons the detail "
+                       "gives")
 
 
 #: The fix for an archive folder that didn't answer, or was never listed whole.
-ANSWER_FIX = ("make it answer, or take it off sessions' config; its sessions then leave at "
-              "the next `moxi memory reindex`")
+ANSWER_FIX = ("Make each archive folder the detail names answer, or take it off sessions' "
+              f"config, and its sessions leave at the next {REINDEX}")
 #: The fix for a live root that didn't answer: it can't be taken off sessions' config.
-LIVE_FIX = ("a live root answers again once a session lands there; to stop reading that "
-            "harness, take it out of memory's `harnesses`")
+LIVE_FIX = ("A live folder answers again once a session lands there. To stop reading its "
+            "harness, take that harness out of memory's harnesses setting")
 #: The fix for an archive folder that lists nothing, though seen holding something.
-EMPTIED_FIX = ("an archive folder emptied on purpose: take it off sessions' config, and its "
-               "sessions leave at the next `moxi memory reindex`, unless old sessions are off")
+EMPTIED_FIX = ("Make each archive folder the detail names list its sessions again. One "
+               "emptied on purpose comes off sessions' config, and its sessions leave at the "
+               f"next {REINDEX}, unless old sessions are off")
 #: The fix for a folder walked before that sessions' config no longer names.
-REMOVED_FIX = "put it back in sessions' config, or let them go"
+REMOVED_FIX = ("Put each folder the detail names back in sessions' config, or let its "
+               "sessions go")
 
 
 def _roots_row(harnesses) -> Row:
@@ -347,20 +492,59 @@ def _roots_row(harnesses) -> Row:
                           for h, recs in sorted(records.items()) for r in recs)
         return Row(MODULE, "folders", "ok",
                    f"{_plural(count, 'folder')} answered the last run ({named})")
-    fixes = []
-    stuck = [r for recs in records.values() for r in recs
-             if r.in_config and (not r.answered or (r.is_archive and not r.listed_whole)
+    every = [r for recs in records.values() for r in recs]
+    emptied = [r for r in every
+               if r.in_config and r.is_archive and not r.answered and r.why == roots.EMPTY]
+    unlisted = [r for r in every if r.in_config and r.run_at is None]
+    stuck = [r for r in every
+             if r.in_config and r.run_at is not None and (not r.answered or (r.is_archive and not r.listed_whole)
                                  or r.missed_rebuild_at is not None)]
-    if any(r.held_in == "archive" for r in stuck):
-        fixes.append(ANSWER_FIX)
-    if any(r.held_in == "live" for r in stuck):
-        fixes.append(LIVE_FIX)
-    if any(r.in_config and r.is_archive and not r.answered and r.why == roots.EMPTY
-           for recs in records.values() for r in recs):
-        fixes.append(EMPTIED_FIX)
-    if any(not r.in_config for recs in records.values() for r in recs):
-        fixes.append(f"for a folder no longer named: {REMOVED_FIX}")
-    return Row(MODULE, "folders", "warn", "; ".join(lines), "; ".join(fixes) or None)
+    archive = [r for r in stuck if r.held_in == "archive" and r not in emptied]
+    live = [r for r in stuck if r.held_in == "live"]
+    other = [r for r in stuck if r.held_in not in ("archive", "live")]
+    removed = [r for r in every if not r.in_config]
+    faults = []
+    if unlisted:
+        faults.append(_Fault(_count(len(unlisted),
+                                    "No walk has listed a sessions folder yet, so its sessions "
+                                    "are not in the index yet",
+                                    "No walk has listed some sessions folders yet, so their "
+                                    "sessions are not in the index yet"),
+                             INGEST_WORDS, INGEST_COMMAND))
+    if archive:
+        faults.append(_Fault(_count(len(archive),
+                                    "An archive folder was not read whole on the last run, so "
+                                    "its sessions may be out of date",
+                                    "Some archive folders were not read whole on the last run, "
+                                    "so their sessions may be out of date"), ANSWER_FIX))
+    if live:
+        faults.append(_Fault(_count(len(live),
+                                    "A live sessions folder did not answer the last run, so "
+                                    "its newest sessions may be missing",
+                                    "Some live sessions folders did not answer the last run, "
+                                    "so their newest sessions may be missing"), LIVE_FIX))
+    if other:
+        faults.append(_Fault(_count(len(other),
+                                    "A sessions folder did not answer the last run, so its "
+                                    "sessions may be out of date",
+                                    "Some sessions folders did not answer the last run, so "
+                                    "their sessions may be out of date")))
+    if emptied:
+        faults.append(_Fault(_count(len(emptied),
+                                    "An archive folder lists nothing, though it held sessions "
+                                    "before",
+                                    "Some archive folders list nothing, though they held "
+                                    "sessions before"), EMPTIED_FIX))
+    if removed:
+        faults.append(_Fault(_count(len(removed),
+                                    "A folder read before is no longer named in sessions' "
+                                    "config, so its sessions may leave",
+                                    "Some folders read before are no longer named in "
+                                    "sessions' config, so their sessions may leave"),
+                             REMOVED_FIX))
+    return _faults_row("folders", "warn", "; ".join(lines), faults,
+                       "Some sessions folders were not read as set, for the reasons the "
+                       "detail gives")
 
 
 def _waiting(now: float | None = None) -> tuple[list[str], bool]:
@@ -389,6 +573,10 @@ def _waiting(now: float | None = None) -> tuple[list[str], bool]:
 
 # -- sets -------------------------------------------------------------------------------
 
+SECRETS_COMMAND = ("moxi", "doctor", "secrets")
+SECRETS_WORDS = "See what secrets' own checks find"
+
+
 def _sets(config) -> Row:
     import moxi_secrets
 
@@ -398,16 +586,31 @@ def _sets(config) -> Row:
     unknown = [s for s in sets if s not in moxi_secrets.SETS]
     if unknown:
         # Remove one unknown name; with no known name left, go back to the default sets.
-        fix = ("moxi config unset memory redact.sets" if len(unknown) == len(sets) else
-               f"moxi config set memory redact.sets --remove {unknown[0]}")
+        if len(unknown) == len(sets):
+            words = "Go back to memory's default redaction sets"
+            command = ["moxi", "config", "unset", "memory", "redact.sets"]
+        else:
+            words = ("Take the unknown set out of memory's redaction sets" if len(unknown) == 1
+                     else "Take the first unknown set out of memory's redaction sets, then "
+                          "each other the detail names the same way")
+            command = ["moxi", "config", "set", "memory", "redact.sets", "--remove",
+                       unknown[0]]
         known = ", ".join(moxi_secrets.SETS)
         return Row(MODULE, "sets", "fail", f"secrets has no set {', '.join(unknown)}; "
-                   f"every ingest stops on it. Secrets' sets: {known}", fix)
+                   f"every ingest stops on it. Secrets' sets: {known}",
+                   problem=_count(len(unknown),
+                                  "Memory names a redaction set secrets does not have, so "
+                                  "every ingest stops",
+                                  "Memory names redaction sets secrets does not have, so "
+                                  "every ingest stops"),
+                   fix_words=words, fix_command=command)
     try:
         moxi_secrets.redact("memory doctor", sets)
     except moxi_secrets.SetUnavailable as exc:
         return Row(MODULE, "sets", "fail", f"a redaction set can't run: {exc}; every "
-                   "ingest stops on it", "moxi doctor secrets")
+                   "ingest stops on it",
+                   problem="A redaction set cannot run, so every ingest stops",
+                   fix_words=SECRETS_WORDS, fix_command=list(SECRETS_COMMAND))
     return Row(MODULE, "sets", "ok", f"{', '.join(sets)} load in secrets")
 
 
@@ -436,43 +639,128 @@ def _export(config) -> Row:
         moxi_secrets.redact("memory doctor", sets)
     except moxi_secrets.SetUnavailable as exc:
         return Row(MODULE, "export", "fail", f"an export set can't run: {exc}; every "
-                   "export stops on it", "moxi doctor secrets")
+                   "export stops on it",
+                   problem="A redaction set of the export cannot run, so every export stops",
+                   fix_words=SECRETS_WORDS, fix_command=list(SECRETS_COMMAND))
     repo = links.repo()
     problems, parts = [], []
+    kinds: dict[str, int] = {}
+
+    def found_one(kind: str, line: str) -> None:
+        problems.append(line)
+        kinds[kind] = kinds.get(kind, 0) + 1
+
     for root, out_dir in sorted(dirs.items()):
         place = os.path.realpath(os.path.expanduser(out_dir))
         parts.append(f"{root} to {out_dir}")
         if not os.path.isdir(place):
-            problems.append(f"{out_dir} isn't there: clone the project's private export "
-                            "repo there")
+            found_one(_EXPORT_MISSING, f"{out_dir} isn't there: clone the project's private "
+                                       "export repo there")
             continue
         try:
             real_root = export.project_root(root)  # a linked worktree's main, as export's
         except export.Refused as exc:
-            problems.append(str(exc))
+            found_one(_EXPORT_PROJECT, str(exc))
             continue
         own, unread = export._own_checkout(place, real_root)
         if own:
-            problems.append(export._own_checkout_refusal(out_dir))
+            found_one(_EXPORT_OWN, export._own_checkout_refusal(out_dir))
         elif repo.ready and (problem := _clone_problem(out_dir, place)) is not None:
-            problems.append(problem)
+            found_one(*problem)
         else:
             reader = repo.api.reads_anonymously if repo.ready else None
             found = export._push_place(place, real_root, unread=unread, reader=reader)
-            problems += [line for line in (found.refused, found.held, *found.unread) if line]
+            for kind, line in ((_EXPORT_REFUSED, found.refused), (_EXPORT_HELD, found.held),
+                               *((_EXPORT_UNREAD, one) for one in found.unread)):
+                if line:
+                    found_one(kind, line)
     text = f"{_plural(len(dirs), 'project')} ({'; '.join(parts)}), redacted with " \
            f"{', '.join(sets)}"
     if not repo.ready:
-        problems.append(f"repo isn't linked ({repo.reason}): an export writes its files "
-                        f"and you commit and push them ({export.REPO_INSTALL})")
+        found_one(_EXPORT_NO_REPO, f"repo isn't linked ({repo.reason}): an export writes its "
+                                   f"files and you commit and push them ({export.REPO_INSTALL})")
     if problems:
-        return Row(MODULE, "export", "warn", f"{text}; " + "; ".join(problems))
+        faults = [_export_fault(kind, n) for kind, n in kinds.items()]
+        return _faults_row("export", "warn", f"{text}; " + "; ".join(problems), faults,
+                           "Some exports cannot go as set, for the reasons the detail gives")
     return Row(MODULE, "export", "ok", text + "; each pushed through repo's committer")
 
 
-def _clone_problem(out_dir: str, place: str) -> str | None:
+#: The kinds of fault the export row tells apart, in the order it finds them.
+_EXPORT_MISSING = "missing"
+_EXPORT_PROJECT = "project"
+_EXPORT_OWN = "own"
+_EXPORT_NO_CLONE = "no clone"
+_EXPORT_GIT_UNSURE = "git unsure"
+_EXPORT_REFUSED = "refused"
+_EXPORT_HELD = "held"
+_EXPORT_UNREAD = "unread"
+_EXPORT_NO_REPO = "no repo"
+#: The command that installs repo beside memory, `export.REPO_INSTALL`.
+REPO_INSTALL_COMMAND = ("moxi", "install", "memory", "--with", "repo")
+
+
+def _export_fault(kind: str, n: int) -> _Fault:
+    """The export row's fault of `kind`, found for `n` projects."""
+    if kind == _EXPORT_MISSING:
+        return _Fault(_count(n, "An export folder is not there, so its project's sessions "
+                                "are not exported",
+                             "Some export folders are not there, so their projects' "
+                             "sessions are not exported"),
+                      "Clone each project's private export repo into the export folder the "
+                      "detail names for it")
+    if kind == _EXPORT_PROJECT:
+        return _Fault(_count(n, "A project of the export settings cannot be exported, as "
+                                "the detail says",
+                             "Some projects of the export settings cannot be exported, as "
+                             "the detail says"))
+    if kind == _EXPORT_OWN:
+        return _Fault(_count(n, "An export folder is in its project's own repo, so its "
+                                "export is refused",
+                             "Some export folders are in their project's own repo, so "
+                             "their exports are refused"),
+                      "Clone the project's private export repo into a folder of its own, "
+                      "and name that folder in memory's export.dirs")
+    if kind == _EXPORT_NO_CLONE:
+        return _Fault(_count(n, "An export folder is not a git clone with a remote to push "
+                                "to, so its export cannot be pushed",
+                             "Some export folders are not git clones with a remote to push "
+                             "to, so their exports cannot be pushed"),
+                      "Make each export folder the detail names a clone of the project's "
+                      "private export repo")
+    if kind == _EXPORT_GIT_UNSURE:
+        return _Fault(_count(n, "Git cannot say whether an export folder can be pushed "
+                                "from, so its export may not be pushed",
+                             "Git cannot say whether some export folders can be pushed "
+                             "from, so their exports may not be pushed"))
+    if kind == _EXPORT_REFUSED:
+        return _Fault(_count(n, "An export folder pushes to a public repo or the project's "
+                                "own, so its export is refused",
+                             "Some export folders push to a public repo or the project's "
+                             "own, so their exports are refused"),
+                      "Point origin of each export folder the detail names at a private "
+                      "export repo of its own")
+    if kind == _EXPORT_HELD:
+        return _Fault(_count(n, "Where an export folder pushes to could not be checked, so "
+                                "its export was not pushed",
+                             "Where some export folders push to could not be checked, so "
+                             "their exports were not pushed"))
+    if kind == _EXPORT_UNREAD:
+        return _Fault(_count(n, "Git could not say where an export pushes to, so whether "
+                                "that is safe is unknown",
+                             "Git could not say where some exports push to, so whether "
+                             "that is safe is unknown"),
+                      _count(n, "Check that origin of the export folder the detail names "
+                                "is not the project's own repo before you push",
+                             "Check that origin of each export folder the detail names "
+                             "is not the project's own repo before you push"))
+    return _Fault("Repo is not linked, so an export writes its files and you commit and "
+                  "push them", "Install repo beside memory", REPO_INSTALL_COMMAND)
+
+
+def _clone_problem(out_dir: str, place: str) -> tuple[str, str] | None:
     """Why export folder `out_dir`, resolved to `place`, is no git clone an export can push
-    from, or what git couldn't say about it; None when it is one."""
+    from, or what git couldn't say about it, each with its kind; None when it is one."""
     import os
 
     from moxi import git
@@ -481,23 +769,25 @@ def _clone_problem(out_dir: str, place: str) -> str | None:
 
     top = export.git_top(place)
     if not top.ok and top.state != git.NO_REPO:
-        return (f"git can't say whether {out_dir} is the top of a git clone "
-                f"({export._words(top)})")
+        return _EXPORT_GIT_UNSURE, (f"git can't say whether {out_dir} is the top of a git "
+                                    f"clone ({export._words(top)})")
     if not top.ok or os.path.realpath(top.line) != place:
-        return f"{out_dir} isn't the top of a git clone"
+        return _EXPORT_NO_CLONE, f"{out_dir} isn't the top of a git clone"
     origin = git.run(place, "remote", "get-url", export.REMOTE)
     if origin.ok and origin.out.strip():
         return None
     if origin.ok or origin.code == 2:  # git's exit for a remote that isn't there
-        return f"{out_dir} has no {export.REMOTE} remote to push to"
-    return (f"git can't say whether {out_dir} has an {export.REMOTE} remote "
-            f"({export._words(origin)})")
+        return _EXPORT_NO_CLONE, f"{out_dir} has no {export.REMOTE} remote to push to"
+    return _EXPORT_GIT_UNSURE, (f"git can't say whether {out_dir} has an {export.REMOTE} "
+                                f"remote ({export._words(origin)})")
 
 
 # -- start ------------------------------------------------------------------------------
 
-ON_LIST = "moxi config set turns start.order --add memory"
-REINSTALL = "moxi install memory"
+ON_LIST_COMMAND = ("moxi", "config", "set", "turns", "start.order", "--add", "memory")
+ON_LIST = " ".join(ON_LIST_COMMAND)
+REINSTALL = " ".join(UPDATE_MEMORY_COMMAND)
+REINSTALL_WORDS = "Install memory again"
 #: The turns interface that asks unlisted start rows.
 UNLISTED_START_INTERFACE = 20
 #: turns' reason for a module with a start row that its list leaves out.
@@ -524,7 +814,10 @@ def _start(harnesses) -> Row:
             broken.append(f"{target}: {exc}")
     if broken:
         return Row(MODULE, "start", "fail", "listener rows don't import: "
-                   + "; ".join(broken), f"reinstall memory: {REINSTALL}")
+                   + "; ".join(broken),
+                   problem="Memory's start hooks cannot be loaded, so it adds nothing when "
+                           "a session starts",
+                   fix_words=REINSTALL_WORDS, fix_command=list(UPDATE_MEMORY_COMMAND))
     turns = modules.load("turns")
     asks_unlisted = UNLISTED_START_INTERFACE in turns.interfaces
     skipped, is_off_list = [], False
@@ -546,11 +839,18 @@ def _start(harnesses) -> Row:
                 skipped.append(f"{harness} ({why})")
     if skipped:
         words = ", ".join(skipped)
-        fix = REINSTALL if any(known in words for known in MENDED_BY_INSTALL) else None
-        if fix is None and is_off_list and not asks_unlisted:
-            fix = ON_LIST
+        fix_words, command = None, None
+        if any(known in words for known in MENDED_BY_INSTALL):
+            fix_words, command = REINSTALL_WORDS, list(UPDATE_MEMORY_COMMAND)
+        elif is_off_list and not asks_unlisted:
+            fix_words, command = "Add memory to turns' start order", list(ON_LIST_COMMAND)
         return Row(MODULE, "start", "warn", "turns skips memory, so it adds no start line "
-                   f"or lists for {words}", fix)
+                   f"or lists for {words}",
+                   problem=_count(len(skipped), "Turns skips memory when a harness's session "
+                                                "starts, so memory adds nothing there",
+                                  "Turns skips memory when some harnesses' sessions start, "
+                                  "so memory adds nothing there"),
+                   fix_words=fix_words, fix_command=command)
     place = (f"; {MODULE} is not on turns' start.order, which only sets their place"
              if is_off_list else "")
     return Row(MODULE, "start", "ok", "turns asks memory at each start for its start line "
@@ -572,7 +872,9 @@ def _sessions() -> Row:
     try:
         conn = state.connect(timeout=2.0, create=False)
     except (StoreError, state.Late, sqlite3.DatabaseError) as exc:
-        return Row(MODULE, "sessions", "warn", f"the session table can't be opened: {exc}")
+        return Row(MODULE, "sessions", "warn", f"the session table can't be opened: {exc}",
+                   problem="Memory's session table cannot be opened, so which sessions it "
+                           "knows is unknown")
     try:
         total, with_identity, settled = conn.execute(
             "SELECT count(*), count(identity), coalesce(sum(settled), 0) FROM sessions"
@@ -580,7 +882,9 @@ def _sessions() -> Row:
         kinds = conn.execute("SELECT coalesce(kind, 'none'), count(*) FROM sessions "
                              "GROUP BY 1 ORDER BY 1").fetchall()
     except sqlite3.DatabaseError as exc:
-        return Row(MODULE, "sessions", "warn", f"the session table can't be read: {exc}")
+        return Row(MODULE, "sessions", "warn", f"the session table can't be read: {exc}",
+                   problem="Memory's session table cannot be read, so which sessions it "
+                           "knows is unknown")
     finally:
         conn.close()
     by_kind = ", ".join(f"{kind} {n}" for kind, n in kinds) or "none"
@@ -602,14 +906,14 @@ def _links() -> list[Row]:
 
     parts = []
     absent = []
-    state = "ok"
+    failing = []
     for name, link in (("comms", links.comms()), ("launcher", links.launcher()),
                        ("notes", links.notes())):
         if link.ready:
             parts.append(f"{name} loads")
         elif link.state == links.FAILING:
             parts.append(f"{name} fails to load ({link.reason}): {_WITHOUT[name]}")
-            state = "warn"
+            failing.append(name)
         elif links.NO_INTERFACE in link.reason:
             parts.append(f"{name} not linked ({link.reason}): {_WITHOUT[name]}")
         else:
@@ -617,7 +921,15 @@ def _links() -> list[Row]:
             absent.append(Row(MODULE, f"{name} link", "off",
                               f"{name} not linked ({link.reason}): {_WITHOUT[name]}",
                               needs=name))
-    found = [Row(MODULE, "links", state, "; ".join(parts))] if parts else []
+    if failing:
+        faults = [_Fault(f"{name.capitalize()} is installed but does not load, so memory "
+                         "works without it", f"See why {name} does not load",
+                         ("moxi", "doctor", name)) for name in failing]
+        found = [_faults_row("links", "warn", "; ".join(parts), faults,
+                             "Some modules memory links to do not load, so memory works "
+                             "without them")]
+    else:
+        found = [Row(MODULE, "links", "ok", "; ".join(parts))] if parts else []
     return found + absent
 
 
@@ -627,10 +939,17 @@ def _retention(harnesses) -> Row:
     from moxi_sessions import api
 
     items = [item for item in api.retention() if item.harness in harnesses]
-    warn = any(item.warn for item in items)
-    return Row(MODULE, "retention", "warn" if warn else "ok",
-               "; ".join(item.brief for item in items) or NONE_HERE,
-               "moxi doctor sessions" if warn else None)
+    warned = [item for item in items if item.warn]
+    detail = "; ".join(item.brief for item in items) or NONE_HERE
+    if not warned:
+        return Row(MODULE, "retention", "ok", detail)
+    return Row(MODULE, "retention", "warn", detail,
+               problem=_count(len(warned), "A harness may delete its transcripts, and a "
+                                           "rebuild of the index then drops those sessions",
+                              "Some harnesses may delete their transcripts, and a rebuild of "
+                              "the index then drops their sessions"),
+               fix_words="See what sessions' own checks find",
+               fix_command=["moxi", "doctor", "sessions"])
 
 
 # -- the chat recall ----------------------------------------------------------------------
@@ -652,7 +971,8 @@ def _recall(config) -> list[Row]:
     if skip is not None:
         return [Row(MODULE, "recall", "warn",
                     f"the chat recall is on, but none can start: {skip.reason}"
-                    f"{f' ({skip.detail})' if skip.detail else ''}")]
+                    f"{f' ({skip.detail})' if skip.detail else ''}",
+                    problem="The chat recall is on, but none can start, as the detail says")]
     return [Row(MODULE, "recall", "ok",
                 f"the chat recall is on, as the launcher's {recall_chat.PRESET} child preset")]
 

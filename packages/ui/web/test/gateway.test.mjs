@@ -4,7 +4,7 @@ import test from "node:test";
 import { MAY_HAVE_ACTED, NOT_SENT, SIGNED_OUT } from "../src/confirm-model.ts";
 import {
   bandText, committed, deskLines, deskOutcome, endingReach, gatewayConfirm, gatewayInfo, LAPSED, LAPSED_LINE,
-  prepared, REASON_LINES, reachOf, spans,
+  LAST_ANSWERED, lastAnswered, offlineLines, prepared, REASON_LINES, reachOf, spans,
 } from "../src/gateway-model.ts";
 import { noRawTimes, timesFor } from "../src/times.ts";
 
@@ -85,12 +85,37 @@ test("the band: nothing answered, or the computer answered without Moxi, or Moxi
   }
   for (const status of [200, 202, 303, 403, 404, 500]) assert.equal(reachOf(status, false), "up", String(status));
   const at = new Date("2026-01-02T09:05:00Z");
-  assert.match(bandText("away", "box.example.com", null, SHOWN), /^Can't reach the computer \(box\.example\.com\)\. It may be asleep or off/);
-  assert.match(bandText("down", "box.example.com", null, SHOWN), /Moxi isn't running or the gateway is off\.$/);
-  const shown = bandText("away", "h", at, SHOWN);
-  assert.match(shown, /Moxi last answered at .*2:35 PM/);
+  const now = { now: at.getTime() / 1000 };
+  const near = (when, options) => SHOWN.near(when, { ...options, ...now });
+  const times = { ...SHOWN, near };
+  assert.deepEqual(offlineLines("away", "box.example.com"), [
+    { weight: "heavy", text: "Can't reach the computer." },
+    { weight: "plain", text: "box.example.com may be asleep or off, or the connection to it may be off on this phone or on the computer." },
+  ]);
+  assert.deepEqual(offlineLines("down", "box.example.com"), [
+    { weight: "heavy", text: "The computer answered, but Moxi didn't." },
+    { weight: "plain", text: "Moxi isn't running on box.example.com, or its phone access is off." },
+  ]);
+  // When Moxi last answered is the page's one fact, in the zone and clock given, with
+  // today and yesterday in words, and nothing when it isn't known.
+  assert.equal(LAST_ANSWERED, "Moxi last answered");
+  assert.equal(lastAnswered(at, times), "today 2:35 PM");
+  const dayBack = new Date(at.getTime() - 24 * 60 * 60 * 1000);
+  assert.equal(lastAnswered(dayBack, times), "yesterday 2:35 PM");
+  assert.equal(lastAnswered(null, times), null);
+  // No provider is named.
+  for (const reach of ["away", "down"]) {
+    for (const line of offlineLines(reach, "box.tail1234.ts.net")) assert.doesNotMatch(line.text, /Tailscale/);
+    assert.doesNotMatch(bandText(reach, "box.tail1234.ts.net", at, times), /Tailscale/);
+  }
+  // The band says the same in one line, the fact as a sentence.
+  const shown = bandText("away", "h", at, times);
+  assert.equal(shown, "Can't reach the computer. h may be asleep or off, or the connection to it may be off on this phone "
+    + "or on the computer. Moxi last answered today 2:35 PM.");
   noRawTimes(shown, "12-hour");
-  assert.equal(bandText("up", "h", at, SHOWN), "");
+  assert.equal(bandText("down", "h", null, times), "The computer answered, but Moxi didn't. Moxi isn't running on h, or its phone access is off.");
+  assert.deepEqual(offlineLines("up", "h"), []);
+  assert.equal(bandText("up", "h", at, times), "");
 });
 
 test("the push stream's end tells the band whether the computer answered", () => {

@@ -87,7 +87,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import (answering, builds, checking, ci, closing, cloud_check, corrections,
+from . import (answering, build_place, builds, checking, ci, closing, cloud_check, corrections,
                decisions, drift, findings, finish_actions, flows, holds, leads, log, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
@@ -1099,6 +1099,7 @@ ACT_WORDS: dict[str, str] = {
     "build.level": "level set",
     "drive.did": "driver acted", "drive.ended": "queue job ended",
     "step.claimed": "step claimed", "step.worker": "step worker set",
+    "build.placed": "build placed",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
     "check.sending": "check being sent to a cloud session",
@@ -1114,6 +1115,10 @@ ACT_WORDS: dict[str, str] = {
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
     "finish.done": "landed", "finish.kept": "left at finish",
+    "finished.asked": "finished line asked for",
+    "finished.began": "finished lines first listed",
+    "finished.line": "finished line recorded",
+    "install.checked": "install checked",
     "lock.cleared": "finish lock cleared",
     "build.dropped": "dropped", "round.dropped": "round dropped",
     "thread.decided": "thread decided", "repair": "record repaired",
@@ -1279,6 +1284,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "later.waits": None,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
+    "build.placed": steps.COMMISSION,
     "build.handed_in": steps.VERIFY_BUILD,
     "build.level": steps.COMMISSION,
     "drive.did": None, "drive.ended": None,
@@ -1299,6 +1305,10 @@ EVENT_STEPS: dict[str, str | None] = {
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
+    "finished.asked": None,
+    "finished.began": None,
+    "finished.line": None,
+    "install.checked": None,
     "ruling.tagged": None,
     "queue.join": steps.FINISH, "queue.urgent": steps.FINISH,
     "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
@@ -1416,7 +1426,8 @@ def _facts(part_: Part, column: str, stage: str | None,
                   ["head", data.get("head")], ["idle", data.get("idle")],
                   ["shares", ", ".join(f"{one['round']} {one['stage']}"
                                        for one in data.get("shares", ())) or None],
-                  ["problem", (data.get("problem") or {}).get("reason")]]
+                  ["problem", (data.get("problem") or {}).get("reason")],
+                  ["placed", build_place.placed_words(build_place.placed_of(state, stage))]]
     elif column == steps.FINISH and stage is not None:
         facts += [["still off", ", ".join(still_off(state, stage)) or None]]
     return [{"key": key, "value": _fact_word(value)} for key, value in facts

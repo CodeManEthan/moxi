@@ -209,7 +209,7 @@ def test_the_page_declares_ten_reads_and_one_gateway_read():
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -257,7 +257,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
     assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-                                           21, 22})
+                                           21, 22, 23})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -280,7 +280,7 @@ def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     assert set(attrs) == {"harness", "session", "agent"}
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
-                                           "antigravity", "pi", "copilot"],
+                                           "antigravity", "pi", "copilot", "chat"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -338,7 +338,7 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     assert body["harness_names"] == {
         "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
         "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity", "pi": "Pi",
-        "copilot": "Copilot CLI"}
+        "copilot": "Copilot CLI", "chat": "Chat"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"

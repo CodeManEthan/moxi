@@ -655,6 +655,38 @@ def test_with_no_full_ref_the_sweep_lists_only_ref_s_prefix(pushed, repo, bare,
     assert "refs/heads/ci-full/stale" in remote_refs(repo, bare)
 
 
+@pytest.mark.parametrize("extra", [
+    "[sweep]\narmed = true\n",
+    "[sweep]\narmed = false\nrefs_armed = true\n",
+    "[sweep]\narmed = false\n",
+], ids=["refs key off", "sweep off", "both off"])
+def test_an_account_asked_to_remove_with_a_key_off_removes_nothing(
+        pushed, repo, bare, configure, extra):
+    configure(extra=extra)
+    stale_and_owned(repo)
+
+    found = ci_refs.account(settings.load(), removing=True)
+
+    assert sorted((one.ref, one.fate) for one in found.refs) == [
+        ("ci/a/b", ci_refs.WOULD_GO), ("ci/main", ci_refs.KEPT),
+        ("ci/stale", ci_refs.WOULD_GO), ("ci/work", ci_refs.KEPT)]
+    assert len(remote_refs(repo, bare)) == 5
+
+
+def test_an_account_asked_to_remove_with_both_keys_on_removes_the_stale_refs(
+        pushed, repo, bare, configure):
+    configure(extra=ARMED)
+    stale_and_owned(repo)
+
+    found = ci_refs.account(settings.load(), removing=True)
+
+    assert sorted((one.ref, one.fate) for one in found.refs) == [
+        ("ci/a/b", ci_refs.REMOVED), ("ci/main", ci_refs.KEPT),
+        ("ci/stale", ci_refs.REMOVED), ("ci/work", ci_refs.KEPT)]
+    assert remote_refs(repo, bare) == ["refs/heads/ci/main", "refs/heads/ci/work",
+                                       "refs/heads/other"]
+
+
 def test_an_unreachable_remote_is_named_and_not_swept(pushed, repo, tmp_path, capsys):
     repo.git("remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
 
