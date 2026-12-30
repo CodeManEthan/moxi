@@ -1190,6 +1190,12 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     if carry is None and record is None and was is not None and was.kind == INSTALL:
         from . import install_steps
         carry = install_steps.carry(was)
+    if was is not None and was.kind == INSTALL:
+        # Closing an install step may leave the round ready: the project's first use
+        # of finished lines is taken first, so the round is not filed with those that
+        # were ready before it.
+        from . import finished
+        finished.first_use_by_act(home, slug, by=by, state=before)
     host = places.host()
 
     def entry(view):

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A mark of a round's install step, a round's drop, a build's drop, a stage taken out
+  of the plan and a design's verdict take the project's first use of finished lines
+  before they write, as a finish and the install sweep do, so a round one of them
+  leaves ready is listed and not filed as historical. The ready-stage notice prints the
+  commission `moxi rounds next` prints, and it and every refusal that prints a
+  commission add `--finished-line TEXT` where the typed first commission would be
+  refused without it.
 - A round has a finished line: one sentence, at most 320 characters, on what the
   operator can use once its work has landed and is installed, or `quiet`. It comes from
   `--finished-line TEXT` on `moxi rounds commission`, from

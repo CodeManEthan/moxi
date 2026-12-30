@@ -165,6 +165,13 @@ def typed_unmet(state: states.State, given: str | None, again: str) -> Unmet | N
         f"{again} {OPTION} {TEXT_WORD}")
 
 
+def typed_option(state: states.State) -> str:
+    """The finished line's option as a commission printed for a person to type carries
+    it: ` --finished-line TEXT` while the typed command would refuse the round
+    `state` is of without it (`typed_unmet`), else nothing."""
+    return "" if typed_unmet(state, None, "") is None else f" {OPTION} {TEXT_WORD}"
+
+
 def at_commission(state: states.State, *, given: str | None, by: str,
                   self_start: bool = False) -> list[write.Entry]:
     """The `finished.line` a commission of the round `state` is of appends: the option
@@ -402,6 +409,27 @@ def first_use(home, *, by: str) -> None:
         raise
     except Exception:  # noqa: BLE001 -- the first use is taken again by the next caller
         pass
+
+
+def first_use_by_act(home, slug: str, *, by: str, state: states.State | None = None,
+                     wait_s: float = write.WAIT_S) -> None:
+    """`first_use` for an act that may leave the round `slug` of the project `home`
+    ready (a hand mark of an install step, a drop of the round or of a build, a stage
+    leaving the plan), taken before the act writes, so the round is not filed with
+    those that were ready before it. A round with no landing of its own is made ready
+    by no such act, and its project's first use is left for a later one. `state` is
+    the round's log as the act read it already; else it is read here. A log that
+    can't be read is left to the act's own refusal."""
+    if state is None:
+        try:
+            state = write.look(write.Where(home.project, home.rounds_dir, slug),
+                               wait_s=wait_s).state
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- the act itself refuses what can't be read
+            return
+    if _landed(state):
+        first_use(home, by=by)
 
 
 # -- the list ----------------------------------------------------------------------------
@@ -753,8 +781,10 @@ def backfill(name: str, text: str, *, record: str, by: str, settings=None,
 __all__ = ["EVENT", "KEY", "QUIET", "MOST", "OPTION", "TEXT_WORD", "SOURCES",
            "COMMISSION", "FINISHED", "DESIGN", "BACKFILL", "problem", "checked",
            "recorded", "missing_recorded", "designed", "first_commission",
-           "typed_unmet", "at_commission", "write_line", "ASKED", "BEGAN", "ASK_KEY",
+           "typed_unmet", "typed_option", "at_commission", "write_line", "ASKED",
+           "BEGAN", "ASK_KEY",
            "DESCRIPTION", "PART_OF", "Ready", "ready", "pre_upgrade", "asked", "needs_line", "owes_ask",
-           "item", "began_item", "historical_of", "began", "first_use", "Line", "Listed",
+           "item", "began_item", "historical_of", "began", "first_use",
+           "first_use_by_act", "Line", "Listed",
            "of_summaries", "listed", "listed_as_text", "pending", "request_text", "ask",
            "ask_owed", "backfill"]

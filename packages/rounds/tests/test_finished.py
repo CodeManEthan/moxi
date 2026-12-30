@@ -222,6 +222,27 @@ def test_checked_refuses_with_the_fix_given():
     assert finished.checked("  quiet ", "the fix") == "quiet"
 
 
+def test_a_refusal_that_prints_a_commission_names_the_option_until_a_line_is_there(
+        fix_dir):
+    from moxi_rounds import finishing
+    from moxi_rounds.errors import Refused
+
+    log.append(log.round_log(fix_dir), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+
+    def printed() -> str:
+        with pytest.raises(Refused, match="has no build in") as refused:
+            finishing.finish(FIX, "B1", by="coder")
+        [unmet] = refused.value.unmet
+        return unmet.fix
+
+    assert printed().startswith(f"moxi rounds commission {FIX} B1 --builder NAME --kind "
+                                "KIND --finished-line TEXT")
+    finished.write_line(FIX, "quiet", by="lead")
+    assert finished.OPTION not in printed()
+
+
 def test_next_names_the_option_until_a_line_is_there(fix_dir, capsys):
     capsys.readouterr()
     assert main(["next", FIX]) == 0

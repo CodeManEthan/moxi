@@ -102,7 +102,7 @@ from __future__ import annotations
 import os
 import shlex
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
@@ -297,10 +297,12 @@ def printed_kind(state, *, settings, stage: str | None = None,
 
 def with_kind(command: str, state, *, settings, stage: str | None = None,
               repo: str | None = None, env=None) -> str:
-    """`command` followed by the kind words `printed_kind` gives, and the kinds
-    sentence on the same line when there is one."""
-    return _beside(command, printed_kind(
-        state, settings=settings, stage=stage, repo=repo, env=env))
+    """`command` followed by the kind words `printed_kind` gives, the finished line's
+    option while the typed command would refuse without it (`finished.typed_option`),
+    and the kinds sentence on the same line when there is one."""
+    told = printed_kind(state, settings=settings, stage=stage, repo=repo, env=env)
+    return _beside(command, replace(told, words=f"{told.words}"
+                                    f"{finished.typed_option(state)}"))
 
 
 def _configured_kinds(settings) -> dict[str, kind_guards.Kind] | None:
