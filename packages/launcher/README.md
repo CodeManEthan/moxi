@@ -899,8 +899,8 @@ default, there is no line.
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
 launch would set, starting nothing. For a launch that sets `start_text_off` (Start texts
-left out, below) it prints a `start text off:` line, unless every text the launch names
-stays.
+left out, below), or in a project that leaves a package out, it prints a `start text
+off:` line, unless every text the launch names stays.
 
 It then prints what the agent would read at its start, counted by turns before the
 launch: turns asks each installed package what it would give (its start preview, the
@@ -935,7 +935,9 @@ launch and picks no handoff; `run`, the page's preview and a relaunch never coun
 
 The launcher's own share is the seat text its launch carries (Claude Code's and Pi's
 system prompt file, the instructions file over ACP, under turns' OpenCode host and behind
-comms' terminal wrapper), a Codex session's block and instructions under turns' host, an
+comms' terminal wrapper, and a Codex seat's instructions under turns' host, which are
+never cut), a Codex session's block under turns' host (with its instructions where the
+launch could not give them to the host), an
 ACP session's launch lines, the handoff lines, its helpers' `parent_instructions` and
 lines, and the `moxi-handoff` skill where it is placed for the tool. Before the launch the
 session id isn't known, so a text that holds it counts one of a UUID's length.
@@ -1131,8 +1133,43 @@ A line shows only when it has a value. Claude Code gets all of it as an appended
 prompt file (`<runs>/<request id>.prompt.md`). The session id and the start posture
 close the file because they change from one launch of a seat to the next: everything
 before them is the same each time, so Claude's prompt cache reuses it instead of writing
-it again. A Codex seat under turns gets the same lines in its start context, with the
-launch lines ahead of the instructions, since turns cuts a long answer from its end.
+it again.
+
+**A Codex seat's instructions.** Under turns' Codex host a Codex seat gets the identity
+block and the launch lines in its start context, and its instructions as the thread's
+developer instructions. The launcher writes the instructions to a run file
+(`<runs>/<request id>.codex.md`, for its owner only) and names it on the host's line with
+`--instructions-file`, so they no longer share the start context's room and are not cut
+there. A launch with a comms name gives the file to comms' wrapper
+(`moxi comms codex --instructions-file F`), which puts comms' own text first and the
+seat's after it. The host gives the developer instructions when it starts, resumes or
+forks a thread. This holds for every Codex seat under the host, with or without a comms
+name. `presets check` no longer warns such a seat at 4,500 characters.
+
+The instructions are read once, when the launch is composed: at a launch, a relaunch and
+a resume. Edits to `instructions_file` take effect at the next launch, relaunch or
+resume. When you type `/clear` in the window, Codex opens a fresh thread and the host
+returns the saved seat instructions through the new thread's start hook. Codex can
+show a preview of a long hook response and save its full text to a file.
+
+With a comms whose Codex wrapper takes no instructions file, a launch with a comms name
+is as it was: the start context carries the block, the launch lines and then the
+instructions, the launch lines ahead since turns cuts a long answer from its end, and
+`presets check` warns past 4,500 characters. A session launched before this version
+keeps getting its instructions from the start context until it is launched again.
+Without turns' host a Codex launch carries no instructions, as before, and says so.
+
+When turns' Codex host starts, resumes or forks a thread with launch instructions,
+it uses those instructions in place of `developer_instructions` from your Codex
+config for that session. Launch instructions can come from a comms name, a seat's
+instructions file or the fleet lead's text. The host leaves your config file as saved.
+For instructions across projects, put your guidance in `AGENTS.md` in your Codex home.
+
+In a live check, Codex 0.172.0 kept 7,432 characters of developer instructions
+through a compaction.
+
+Not established: the maximum length Codex takes as developer instructions. The
+launcher checks no limit.
 
 A launch with a stable prefix (`stable_prefix`, set on the queue's headless Claude runs)
 keeps the system prompt file byte for byte the same for every launch of one preset, so
@@ -1493,27 +1530,39 @@ program on the start list still runs; only its text stays out. The others share 
   program as `run:<path>`. An installed module that isn't on that list can be named too.
 - The nearest list counts whole, as every list does. The launch above goes without
   memory's text only, so notes' text is back.
-- An empty list, `start_text_off = []`, says that nothing is off: a seat or project preset
-  that holds it gets every start text, whatever `[defaults]` names. It is the one row a
-  preset may hold empty. The preset sheet keeps it as it is, and writes it when you empty
+- An empty list, `start_text_off = []`, says that the launch leaves nothing out: a seat or
+  project preset that holds it gets every start text its project doesn't leave out,
+  whatever `[defaults]` names. It is the one row a preset may hold empty. The preset sheet keeps it as it is, and writes it when you empty
   the row where `[defaults]` gives it a list; emptying any other list clears the row.
 - `launcher` is refused (`launcher-start-text`): its text says who the agent is and what it
   was started for, and nothing else does.
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
   takes that session's list.
+- A launch in a project also goes without the packages the project leaves out (projects'
+  `packages.left_out_by_project`, which you change and an agent can't). The launch's own
+  list only adds to it: nothing a launch or its preset says brings one back. Each launch,
+  queued run, child, resume and relaunch reads the project's list as it is at that
+  moment. `launcher` in a project's list is passed over, and the launch goes on. With a
+  projects too old to say, or none, the project leaves nothing out; when projects' config
+  can't be read, it leaves nothing out either, and the launch warns with the reason.
 - An agent without comms' text isn't told that other agents' messages are information, not
   orders. Leave `machines` on for an agent that should know your machines and how to run
   a check on one.
 
 The row needs no module and is stamped on every harness, under turns'
-`START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
-launch runs the tool by itself, so that no start text reaches it:
+`START_TEXT_OFF_ENV` (interface 15), with the names the project leaves out. `moxi launcher
+preview` says what is off, the project's names after its key, or that the launch runs the
+tool by itself, so that no start text reaches it; and, in one line, a `launcher` its
+project's list names:
 
     start text off: memory, notes
+    start text off: notes; from project kestrel: machines
     start text off: nothing to take away here
+    project kestrel leaves out launcher, which is passed over: its text tells the agent who it is and what it was started for
 
 Its start count (A launch, above) shows each text the list names as `off`, with what the
-agent misses, and leaves it out of the total.
+agent misses, and leaves it out of the total. On the page, a text the project leaves out
+has no switch, and its row says "left out by project" with the project's key.
 
 What can't be left out never stops a launch; the launch and its preview warn instead: of a
 turns too old to know the list (every start text stays), of a comms too old to leave its
@@ -2679,6 +2728,32 @@ record, in its slot, or the lowest free one when someone outside the session's o
 launches has taken it. It refuses when the slot already runs the relaunched session, and
 when the session itself is still live. A run left at the exit dialog (`exit-pending`) can
 be repaired too, once a person has answered the dialog and the session has exited.
+
+**Previous.** `moxi launcher previous` prints the session id this session replaced, for
+the session it is run in (found as `relaunch --self` finds its caller, and refused in the
+same words when the launcher did not launch it). It reads the launch log and writes
+nothing; it needs turns to find the caller, and no slot.
+
+    moxi launcher previous [--json]
+
+The launcher records which session id was current each time a ready names a new id.
+After a `/clear` or `/resume` inside the session, `previous` gives the id the current one
+took over from. If this launch started with a relaunch and is still on its first id,
+the command gives the last recorded id of the launch it replaced. That answer is
+available after old relaunch runs have left the log (`records.keep_days`).
+
+`--json` prints `outcome` (`found` or `none`), `session_id` (null for none), `how`
+(`earlier-id` or `relaunch`), `request_id` (the launch that held the answer), `reason`
+and `current_session_id`. An empty answer exits 0 and prints a line starting
+`no previous session`. The reason is null when the log records a start that replaced
+nothing, including the start of a launch made by `moxi launcher resume` or
+`moxi launcher fork`. It is `order-unknown` when the log cannot identify the
+predecessor.
+
+A launch already running at install answers `order-unknown` until its id has changed
+twice. The first ready after install establishes an id to compare the next change with.
+If the recorder misses a ready during an endpoint overlap, the next event can name a
+predecessor one step out of date.
 
 **Exit-session** exits one launched session, once it is quiet: `moxi launcher
 exit-session SESSION_ID|REQUEST_ID`. Anyone with a shell may run it. Both `show` and
@@ -3887,22 +3962,33 @@ queued by you, the pull or a chain) and that ends `done` is read at the next tic
 are the two jobs the tick adds itself, the early job and the check job, at any end:
 `done`, `failed` or `removed`. A reading asks rounds once (its read API interface 12,
 `check_due`) whether the stage's check is due: the check step ready in `moxi rounds next`,
-no run of any result at the tip, no ticket in the check line naming the stage, no worker
-record on the step, and, where the project's check table sets `wait_for_verdict`, a
+no run of any result at the tip, no whole check of the stage running or waiting anywhere
+rounds can see (below), no worker record on the step, and, where the project's check table sets `wait_for_verdict`, a
 verification that counts at the tip (`check-waits-verdict` otherwise, with `early` true
 where the table's `precheck_before_verdict` names parts). It then writes one of:
 
 - the check job, `moxi rounds check ROUND B<n> --if-due`, when the check is due, no job
-  not ended carries the stage's check step (`job-checks-stage`), and no check job was
+  not ended arranges it (below), and no check job was
   queued at the tip before (`check-queued-at-tip`): at most one check job per tip;
 - the early job, `moxi rounds check ROUND B<n> --if-due --early`, when a `build`-step
   job ended, the check waits for the verdict with `early` true, no job not ended carries
   the stage's check step and no early job was queued at the tip before. It runs only the
   early parts of the pre-check and never the check, and exits 0 when they pass;
+- nothing yet, held, while another whole check of the stage at its tip runs or waits:
+  rounds says one waits in the machine's check line or holds a place of its lock
+  (`check-in-line`), was placed on a lane (`check-on-lane`), is asked, being sent or sent
+  in a cloud session with no recorded end (`check-in-cloud`, for up to the project's
+  `cloud_check.wait_s`), or drives the build (`check-driven`); or a job not ended carries
+  the stage's check step (`job-checks-stage`) or runs `moxi rounds check ROUND B<n>`
+  without `--early` (`job-runs-check`, read from its command, round step or not). The job
+  keeps its mark with no try counted, gets one `check-held` event for each reason, which
+  `queue show` lists, and is read again no sooner than a minute later. So the check that
+  isn't queued is not forgotten: once the other ends with no result (cut, given up,
+  unfinished, its job ended or removed), the next reading finds the check due and queues
+  it; once it ends with a result, rounds' answer says so and nothing is queued;
 - nothing, with the reason: rounds' own (`build-ended`, `check-passed-at-tip`,
-  `check-failed-at-tip`, `check-not-ready`, `check-in-line`, `check-step-owned`,
-  `check-waits-verdict`), or the queue's `job-checks-stage`, `check-queued-at-tip` or
-  `no-worktree`;
+  `check-failed-at-tip`, `check-not-ready`, `check-step-owned`,
+  `check-waits-verdict`), or the queue's `check-queued-at-tip` or `no-worktree`;
 - nothing yet, when the reading failed to read: rounds is not installed or lacks
   interface 12 (`no-rounds`), raised (`rounds-refused`), or read no tip where a job or a
   notice needs the tip's key (`no-tip`). The job keeps its mark and is read again no
@@ -3919,7 +4005,12 @@ verdict that comes to count with no job ending (a finding marked fixed by hand) 
 the stage's next job end. Either job runs in the stage's worktree, with the round step
 `{round, stage, step: "check"}`, `--one-per folder`, `--notify` the round's lead with
 `--notify-on failed`, in a chain of its own; after an urgent job's end it is urgent too
-and runs with `--first`. The ended job's chain ends and is told as it would be without it.
+and runs with `--first`. The check job, which runs with `--if-due`, is a check Moxi started
+by itself: where its place would be this machine it takes none while another whole check,
+of any build, holds a place of rounds' check lock, and says so in its waiting line; it
+keeps its ticket and its turn, and checks you or an agent ask for start as they would
+without it (see rounds' README, The machine's check lock). The ended job's chain ends and
+is told as it would be without it.
 The ended job gets one event: `check-queued`, naming the job added (with `early` true for
 the early job), or `check-not-queued` with its reason, which `queue show` lists; a job
 added also leaves a `check-key` event that keeps the tip's key while the ended job is
@@ -6163,6 +6254,7 @@ line saying it couldn't be read.
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
 | `moxi launcher relaunch --stop RUN [--json]` | stop an armed relaunch run |
 | `moxi launcher relaunch --from-record RUN [--json]` | start again the session a failed relaunch exited |
+| `moxi launcher previous [--json]` | the session id this session replaced, when the launch log can identify it |
 | `moxi launcher exit-session SESSION_ID\|REQUEST_ID [--dry-run] [--json]` | exit a launched session |
 | `moxi launcher exits [--limit N] [--before TIME] [--json]` | the exit log, newest first |
 | `moxi launcher sessions [--limit N] [--before TIME] [--json]` | past launches, and which can be resumed |
@@ -6204,7 +6296,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; under its Codex host a Codex seat's identity block in its start context and its instructions as the thread's developer instructions; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm`, `recycle_on_expiry` and `handoff_before_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | the three rows are unavailable; no session reads as kept warm |
@@ -6224,7 +6316,13 @@ On Claude Code, Pi, hosted OpenCode, and ACP, the launcher puts fleet's full tex
 before the seat's own instructions. It reads the installed modules at launch,
 relaunch and resume. The text stays with the seat across clears and compactions.
 
-Codex under turns' host and installs with an older fleet use fleet's start row.
+Codex under turns' host gets fleet's full text the same way, first in the thread's
+developer instructions (see "A Codex seat's instructions"). The list of modules is the
+one read at launch, relaunch or resume, where fleet's start row read it again at every
+clear. In the live check, Codex kept the full text through a compaction.
+
+A Codex launch with a comms name whose comms wrapper takes no instructions file, and
+installs with an older fleet, use fleet's start row.
 If neither channel is available, the launcher warns. `moxi fleet show` prints the
 current text. `start_text_off = ["fleet"]` turns off fleet's start row. To turn off
 delivery with the seat's own instructions, turn off `lead_fleet`.

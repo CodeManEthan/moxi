@@ -432,10 +432,12 @@ def held_lock():
 
 
 def test_the_launcher_declares_the_queue_timer_with_its_switch_and_stop():
-    assert module.ANNOUNCES == 3
+    assert module.ANNOUNCES == 6
     assert module.TIMERS["queue"] == {
         "command": "moxi-launcher-queue", "every": "1m", "switch": "queue.enabled",
-        "stop": "process", "doc": "run the next queued jobs that have room"}
+        "stop": "process", "doc": "run the next queued jobs that have room",
+        "title": "Run queue",
+        "purpose": "Starts the next queued jobs that have room, once a minute."}
 
 
 def test_a_tick_finding_the_lock_held_does_nothing(usage, brief, tmp_path):

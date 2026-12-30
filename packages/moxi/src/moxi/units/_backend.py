@@ -493,6 +493,10 @@ class Backend(Protocol):
     #: `"none"` (skipped; the daemon binds its own). `plan` probes for IPv6 loopback only
     #: on `"units"` and `"job"`.
     sockets: str
+    # Optional, and so not a member here: `loads_kept`, True where `apply` is given every
+    # `keep`, to load a current unit the supervisor has not loaded (launchd, which loads a
+    # plist only when told to). A backend without it (systemd, Task Scheduler) is given a
+    # `keep` only with `restart=True`.
 
     # -- writing ---------------------------------------------------------------------------
 
@@ -570,8 +574,10 @@ class Backend(Protocol):
         and `io.delete` and running every verb through `io.fence`.
 
         `changes` holds only `add`, `change` and `remove`, plus `keep` (which the backend
-        acts on only with `restart=True`: a running daemon whose entry says `upgrade =
-        "restart"` is restarted). A change's `entry` and `enabled` say how to start it; its
+        acts on with `restart=True`: a running daemon whose entry says `upgrade =
+        "restart"` is restarted; and, where `loads_kept` is true, without it: a unit
+        declared enabled that its supervisor has not loaded, and does not hold disabled,
+        is loaded again from its current file, with a line that says so). A change's `entry` and `enabled` say how to start it; its
         `enabled_before` is what the written unit said. Each failed step calls
         `io.fail(change, ran)` and the backend goes on with the next unit. A unit whose
         `enabled` is False is written and never enabled or started; a change whose

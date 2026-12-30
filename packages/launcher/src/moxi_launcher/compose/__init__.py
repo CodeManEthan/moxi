@@ -85,7 +85,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     `steered_by = director` gets that row's warning (`common.steering_warning`); one that
     chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
     (`common.tools_warning`). A fleet lead gets its text with the seat's instructions
-    where the composer carries them separately from the start text."""
+    where the composer carries them separately from the start text. A Codex host
+    launch's instructions file holds the seat's instructions alone, so it does not count
+    as a file that carries the writing rules: the seat listener's row gives those."""
     harness = values.get("harness") or "claude"
     fleet_warning = None
     if values.get("lead_fleet") is True:
@@ -113,7 +115,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             composition, warnings=(*composition.warnings, warning))
     if ctx.writing_main is not None:
         carries_file = (composition.prompt_file is not None
-                        or composition.instructions_file is not None)
+                        or (composition.instructions_file is not None
+                            and not composition.values.get(common.INSTRUCTIONS_HOSTED)))
         given = carries_file and ctx.writing_body is not None
         composition = dataclasses.replace(
             composition, expects_writing_main=given,
@@ -141,6 +144,8 @@ def _carries_fleet_instructions(harness: str, values: Mapping[str, object],
                                          turns="turns" in ctx.modules,
                                          host_available=bool(ctx.host))
         return hosted
+    if harness == codex.HARNESS:
+        return codex.carries_instructions(values, ctx)
     return harness in ADDITIONS
 
 
@@ -451,6 +456,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
                                        and presets.comms_codex_resume()),
+                   comms_codex_instructions=(codex_comms
+                                             and presets.comms_codex_instructions()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
                    comms_steered_by=(presets.comms_steered_by(comms_api) if comms
@@ -565,8 +572,12 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
     composes again with `seat`, the seat that names it, as the resume of the copy.
 
-    A launch whose `start_text_off` names a text that can't be left out carries a warning
-    for it (`start_text.warnings`), last.
+    The names the launch's project leaves out (`start_text.project_off`), as the
+    resolution carries them or else read now, as a replay has them, go in the values under
+    `start_text.PROJECT_ROW`, in place of any the stored values hold. A launch whose
+    `start_text_off` names a text that can't be left out carries a warning for it
+    (`start_text.warnings`), last, after the line that says the project's list can't be
+    read.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -595,6 +606,10 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["needs_guards"] = True
     if getattr(resolved, "mode_from_defaults", False):
         values[presets.MODE_FROM_DEFAULTS] = True
+    project_off = _project_off(resolved)
+    values.pop(start_text.PROJECT_ROW, None)
+    if project_off.names or project_off.passed:
+        values[start_text.PROJECT_ROW] = [*project_off.names, *project_off.passed]
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
                  by=getattr(request, "actor", None),
@@ -620,10 +635,20 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
             and composition.mode == "host":
         composition = _codex_writing_start(composition, ctx, env)
     told = (*_writing_warnings(composition, ctx),
+            *((project_off.warning,) if project_off.warning else ()),
             *start_text.warnings(composition.values, env=env))
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _project_off(resolved) -> start_text.ProjectOff:
+    """What the launch's project leaves out: as the resolution carries it, else read now
+    for its project key (`start_text.project_off`), as a resume or a relaunch has it."""
+    found = getattr(resolved, "project_off", None)
+    if isinstance(found, start_text.ProjectOff):
+        return found
+    return start_text.project_off(getattr(resolved, "project_key", None))
 
 
 def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:

@@ -39,6 +39,8 @@ has sent the answer, ``IpcHookServer`` once the ping says it holds it
 (``RECEIVED_METHOD``), so an answer that never reached the ping leaves the mark. The
 first SessionStart of a thread the host's clear opened is asked as ``clear``, whatever
 Codex says, and raises no Ready, since the clear raised it (``start_raised``).
+The window's own clear opens a thread without the host's instructions. Its SessionStart
+gets the saved seat instructions as start context when the launcher supplied them.
 
 A subagent's hooks run turns' commands too. Its input carries the root thread's
 ``session_id`` and the subagent's own ``agent_id`` (absent, not null, on the main loop),
@@ -124,7 +126,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import codex_shell, hooktimes, protocol
+from . import codex_protocol, codex_shell, hooktimes, protocol
 from .codex_env import HOST_ENV, IPC_HOST_ENV
 
 log = logging.getLogger("moxi.turns.codex.hooks")
@@ -585,12 +587,17 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
     which of their starts are the session's), `ready_at_load` (False when the host's
     load raised no Ready, so a start's or resume's SessionStart raises it), and Codex's
     `start_source`, `start_raised`, `start_answered`, `guards_ready`, `mcp_ready`,
-    `on_compacted`, `place_prompt` and `prompt_seen`."""
+    `on_compacted`, `place_prompt`, `prompt_seen` and `window_clear_instructions`."""
     event = frame.get("event")
     if event not in EVENT_NAMES:
         return HookAnswer({"ok": False, "error": f"unknown hook event {event!r}"})
     session_id = frame.get("session_id")
     if session_id != harness.session_id:
+        context = getattr(harness, "window_clear_instructions", None)
+        if (context and event == "SessionStart" and session_id
+                and frame.get("source") == codex_protocol.SOURCE_CLEAR
+                and not frame.get("agent_id")):
+            return HookAnswer({"ok": True, "context": context})
         harness.foreign_hook(event, session_id)
         return HookAnswer({"ok": True})
     endpoint = harness.endpoint

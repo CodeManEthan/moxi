@@ -79,6 +79,46 @@ def test_codexs_weekly_reset_of_2026_12_15_after_a_long_gap_is_recorded():
         97.0, 0.0, after.observed_at)
 
 
+def codex_reset_of_2026_12_29():
+    """The weekly reset of 2026-12-29 7:48 PM as it came in: the 0% answer stored from two
+    sources milliseconds apart, a stale reading of the old percent and reset time some
+    seconds later, and the next 0% readings, one with a reset time a few seconds on."""
+    old = utc("2027-01-02T03:10:00")
+    new = utc("2027-01-05T19:48:00")
+    seen = utc("2026-12-29T19:48:00")
+    return old, [
+        codex(91, seen - 600, old),
+        codex(0, seen, new),
+        codex(0, seen + 0.003, new, source="app-server"),
+        codex(0, seen + 0.016, new, source="app-server"),
+        codex(91, seen + 25, old, source="app-server"),
+        codex(0, seen + 26, new),
+        codex(0, seen + 26.01, new, source="app-server"),
+        codex(91, seen + 50, old + 4, source="app-server"),
+        codex(0, seen + 51, new),
+    ]
+
+
+def test_one_early_reset_stored_from_two_sources_and_read_stale_again_is_recorded_once():
+    old, found = codex_reset_of_2026_12_29()
+    put(*found[:4], now=found[3].observed_at)
+    for reading in found[4:]:                         # each as its own write
+        put(reading, now=reading.observed_at)
+    assert [(r.observed_at, r.before_percent, r.scheduled_reset_at) for r in resets()] == [
+        (found[1].observed_at, 91.0, old)]
+
+
+def test_a_later_early_reset_of_the_window_is_recorded_again():
+    old, found = codex_reset_of_2026_12_29()
+    put(*found, now=found[-1].observed_at)
+    later = utc("2027-01-04T12:00:00")
+    put(codex(40, later, found[1].resets_at), codex(0, later + HOUR, later + 8 * DAY),
+        codex(30, later, later + DAY, account="codex-other"),
+        codex(0, later + HOUR, later + 8 * DAY, account="codex-other"), now=later + HOUR)
+    assert [(r.usage_account_id, r.scheduled_reset_at) for r in resets()] == [
+        ("codex-main", old), ("codex-main", found[1].resets_at), ("codex-other", later + DAY)]
+
+
 def test_claudes_99_to_0_with_one_reset_time_is_recorded():
     reset = utc("2026-12-20T18:00:00")
     put(claude(99, reset - 2 * DAY, reset), claude(0, reset - DAY, reset), now=reset - DAY)
@@ -281,6 +321,21 @@ def test_each_recorded_reset_fires_once_to_the_rows_recipients(monkeypatch):
                                  limits.iso(base + 2 * HOUR)]
     assert "weekly window reset early" in firings[0]["text"]
     assert "from 90% used" in firings[0]["text"]
+
+
+def test_one_early_reset_read_from_two_sources_and_stale_again_is_told_once(monkeypatch):
+    configured(ROW)
+    teller = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: teller)
+    _old, found = codex_reset_of_2026_12_29()
+    put(found[0], now=found[0].observed_at)
+    notices.run(now=found[0].observed_at)
+    for reading in found[1:]:
+        put(reading, now=reading.observed_at)
+        notices.run(now=reading.observed_at)
+    assert len(teller.calls) == 1
+    assert [firing["key"][-1] for firing in notices.read_record()["firings"]] == [
+        limits.iso(found[1].observed_at)]
 
 
 def test_a_row_with_an_account_tells_only_that_accounts_resets(monkeypatch):

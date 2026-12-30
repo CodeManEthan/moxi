@@ -36,10 +36,10 @@ log, and nothing here undoes the finish or the drop it follows.
 branches under each template's prefix, `ref`'s and `full_ref`'s, in one listing (`git
 ls-remote --heads <remote> 'refs/heads/<prefix>*' ...`). A ref the keep rule keeps is
 named with why; any other is a candidate, which a run with `remove` removes as `remove`
-does. The sweep's command asks for that only while `sweep.armed` and `sweep.refs_armed`
-are both true: no default lets a sweep delete a ref on a remote, and the removal at a
-build's own end reads neither key. It reaches the network, so it runs only when asked
-for by name.
+does. It removes only while `sweep.armed` and `sweep.refs_armed` are both true, read
+from the settings it is given whatever its caller asks: no default lets a sweep delete a
+ref on a remote, and the removal at a build's own end reads neither key. It reaches the
+network, so it runs only when asked for by name.
 """
 
 from __future__ import annotations
@@ -310,10 +310,16 @@ class Account:
                 "unlisted": list(self.unlisted)}
 
 
+#: The keys `account` needs true, every one, before it removes a ref.
+_REMOVES_WITH = ("sweep.armed", "sweep.refs_armed")
+
+
 def account(settings, *, removing: bool) -> Account:
     """The account of every project whose `ci` names a `ref`, over the prefix of each
-    template it names; with `removing`, each candidate is removed as `remove` removes
-    one."""
+    template it names; with `removing`, while `sweep.armed` and `sweep.refs_armed` are
+    both true in `settings`, each candidate is removed as `remove` removes one. While
+    either is false each candidate would go and nothing is removed."""
+    removing = removing and all(bool(settings[key]) for key in _REMOVES_WITH)
     refs, unlisted = [], []
     for repo, table in settings["projects"].items():
         if not isinstance(table, Mapping) or "ci" not in table:

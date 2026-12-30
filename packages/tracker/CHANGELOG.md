@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With turns installed, a session launched with tracker access on gets one start
+  line that says to read `moxi tracker now` for your place, driving and sleep. Every
+  other session gets none. The first install in a home adds `tracker` to the end of
+  a turns start list you set, once, and says how to take it off.
 - Add `moxi tracker notify` for a switched-on agent to be told once, through
   comms, when you leave or arrive at a place, start driving or wake up. Each ask
   waits up to 72 hours and ends once, at a change later than the ask or when

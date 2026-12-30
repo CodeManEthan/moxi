@@ -56,6 +56,16 @@ machines = ["moxi-machines>=0.1.1,<0.2"]
 # through moxi.modules.load("cloud", interface=3), and refuses before it pushes where an
 # older cloud is installed.
 cloud = ["moxi-cloud>=0.1,<0.2"]
+# usage: with it, a project whose cloud_build.week_stop is above 0 has the week of its
+# cloud_build.account read before a build is placed in the cloud, through
+# moxi.modules.load("usage", interface=12), the first to give room's usage_account;
+# without it, or with an older usage, such a build is placed here. With it, a build's
+# commission also saves the repo's usual usage ranges as its guess, its landing or drop
+# closes its group with the runs made for it and saves its result, and `moxi rounds
+# show` prints an open build's usual usage to a person, through
+# moxi.modules.load("usage", interface=24); without it, or with an older one, nothing
+# is saved or printed and every write goes through as it does without it.
+usage = ["moxi-usage>=0.2.3,<0.3"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.10,<0.3"]
 # connector: with it, rounds serves `open_questions`, and the connector's startup tool
@@ -83,12 +93,6 @@ sessions = ["moxi-sessions>=0.2.13,<0.3"]
 # and `next` says the queue was not read. Without the launcher a waiting check stays
 # in the count, the pass has no jobs to read, and `next` lists no queue jobs.
 launcher = ["moxi-launcher>=0.1.6,<0.2"]
-# usage: with it, a build's commission saves the repo's usual usage ranges as its guess,
-# its landing or drop closes its group with the runs made for it and saves its result,
-# and `moxi rounds show` prints an open build's usual usage to a person. rounds reaches
-# it only through moxi.modules.load("usage", interface=24); without it, or with an older
-# one, nothing is saved or printed and every write goes through as it does without it.
-usage = ["moxi-usage>=0.2.3,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

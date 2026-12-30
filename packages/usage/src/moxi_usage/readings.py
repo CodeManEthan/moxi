@@ -62,7 +62,11 @@ against the newest earlier reading of its account window, in the same transactio
 the earlier one is at `RESET_FROM_PERCENT` used or more, the new one at `RESET_TO_PERCENT`
 or less, and the new one was observed before the earlier one's reset time, the window was
 reset ahead of schedule, and a row goes into `unscheduled_resets`: the account window,
-both readings' times and percents, and the reset time passed over. A reading with no
+both readings' times and percents, and the reset time passed over. A window has one
+row for each reset time passed over: a reading that would record a reset time within
+`RESET_SAME_SECONDS` of one its window already has records nothing, so the same answer
+stored from two sources, or a stale reading of the old percent and reset time that comes
+in after the reset, gives no second row and no second notice. A reading with no
 percent, or an earlier one with no reset time, decides nothing, and so does an
 unattributed reading. Readings already stored are never checked again. The rows are
 pruned with the readings, and `unattribute_span` removes those observed inside the span
@@ -381,6 +385,9 @@ SPANS_STEP = 8
 RESET_FROM_PERCENT = 5.0
 #: ... and its later reading at this percent or less.
 RESET_TO_PERCENT = 1.0
+#: Two unscheduled resets of an account window whose passed-over reset times are this
+#: many seconds apart or less are one reset, recorded once.
+RESET_SAME_SECONDS = 60.0
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",
             "observed_at", "source", "session_id", "plan_type", "extra", "seen_at",
@@ -993,6 +1000,13 @@ def _note_unscheduled_reset(conn: sqlite3.Connection, reading: Reading) -> None:
     before_percent, scheduled, before_at = row
     if (_finite(before_percent) is None or before_percent < RESET_FROM_PERCENT
             or _finite(scheduled) is None or reading.observed_at >= scheduled):
+        return
+    if conn.execute(
+            "SELECT 1 FROM unscheduled_resets WHERE usage_account_id = ? AND harness = ? "
+            "AND limit_id = ? AND window_minutes IS ? "
+            "AND abs(scheduled_reset_at - ?) <= ? LIMIT 1",
+            (reading.usage_account_id, reading.harness, reading.limit_id,
+             reading.window_minutes, scheduled, RESET_SAME_SECONDS)).fetchone():
         return
     conn.execute(
         f"INSERT OR IGNORE INTO unscheduled_resets ({', '.join(UnscheduledReset._fields)}) "

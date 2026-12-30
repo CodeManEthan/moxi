@@ -44,6 +44,16 @@ OPTIONAL = {
              "its cloud_check.start names. Without it, or with one that doesn't offer "
              "interface 3, a waiting check of such a project refuses before it pushes "
              "anything; every other check runs as it does without it.",
+    "usage": "Reads the week of usage of the account a project's cloud_build.account "
+             "names, where its cloud_build.week_stop is above 0, for moxi rounds place, "
+             "which previews where a build of the project would be placed; nothing routes "
+             "a build by it yet. Without it, or with one that doesn't offer interface 12, "
+             "the preview says such a project's builds would be placed here, and why. "
+             "Saves the usual usage ranges of a build's repo as its guess at its "
+             "commission, closes its group with the runs made for it at its landing or "
+             "drop and saves what it used, and moxi rounds show prints an open build's "
+             "usual usage to a person, never to a launched agent. Without it nothing is "
+             "saved or printed.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "
@@ -65,11 +75,6 @@ OPTIONAL = {
                 "queue's jobs. Without it claims record no launch id, a waiting check "
                 "stays in the queue's command count, and moxi rounds next says the "
                 "queue was not read.",
-    "usage": "Saves the usual usage ranges of a build's repo as its guess at its "
-             "commission, closes its group with the runs made for it at its landing or "
-             "drop and saves what it used, and moxi rounds show prints an open build's "
-             "usual usage to a person, never to a launched agent. Without it nothing is "
-             "saved or printed.",
 }
 GATED = {}
 #: The install lists the watched-paths guard, which defaults to off.
