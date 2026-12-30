@@ -2144,7 +2144,11 @@ line, `(asked)` once asked. Without comms nothing is sent, and the list keeps it
 
 **Rounds ready before the first use.** The first time a project's list is read, or a
 finish or the install sweep runs there, the rounds ready then are recorded as
-historical, in one `finished.began` event of the project's own log. They are not
+historical, in one `finished.began` event of the project's own log. Every other act
+that can leave a round with a landing ready takes the first use before it writes too:
+a mark of an install step, a round's drop, a build's drop, a stage taken out of the
+plan, and a design's verdict, which can take one out; so the round it leaves ready is
+listed, not filed as historical. They are not
 listed and not asked for a line; `--historical` names them. `moxi rounds finished
 ROUND --backfill --line TEXT --record PTR` admits one, with the pointer that says why
 its line is owed, and is refused unless its landings and installs are on record; it is
@@ -3931,6 +3935,9 @@ If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 Where any line's kind is `KIND`, one line under the list names the configured kinds,
 each `name (level): doc`. Where a round has a kind and that kind's guards pass, its
 line names the kind, and adds `--unblocks REF` when the kind names what it unblocks.
+Each line's command is the one `moxi rounds next` prints for the stage, so it adds
+`--finished-line TEXT` where the typed first commission would be refused without it;
+not for a round whose line is on record or that was commissioned before.
 
 `moxi rounds list` shows every such stage on its round's line, with how long it has
 been ready (`B4 ready since DATE (8 days), not started`), from the record of the last

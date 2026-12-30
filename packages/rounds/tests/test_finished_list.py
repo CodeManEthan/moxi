@@ -4,6 +4,7 @@ request for a missing sentence, historical rounds and their admission."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,8 @@ from test_finish import (POINTER, ROUND, _make_ready, configure, of_type,  # noq
                          ready, repo)
 from test_install_step import marked_of, write_record
 
-from moxi_rounds import dropping, finished, finishing, install_steps, log, switches, telling
+from moxi_rounds import (dropping, finished, finishing, install_steps, log, opening, ruling,
+                         switches, telling, verdicts)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -317,3 +319,135 @@ def test_the_list_takes_its_options_only_where_they_mean_something(capsys):
                  ["finished", ROUND, "--line", SAYS, "--json"],
                  ["finished", ROUND, "--line", SAYS, "--record", POINTER]):
         assert main(argv) != 0, argv
+
+
+# -- an act other than a finish that leaves a round ready ---------------------------------
+
+OLDER = "proj-a/older"
+
+
+def hand_round(tmp_path, slug: str, *stage_ids: str, flow: str = "fix") -> Path:
+    """A round of `proj-a` written by hand, with `stage_ids` declared, no finish having
+    run in its project since the upgrade: returns its log."""
+    opening.open_round(f"proj-a/{slug}", description="a placeholder round", by="planner",
+                       flow=flow)
+    path = log.round_log(tmp_path / "notes" / "rounds" / slug)
+    for one in stage_ids:
+        log.append(path, "stage.declared",
+                   {"id": one, "repo": "proj-a", "branch": one.lower(), "after": []},
+                   by="planner")
+    return path
+
+
+def commission_by_hand(path: Path, stage: str) -> None:
+    log.append(path, "build.commissioned",
+               {"stage": stage, "repo": "proj-a", "branch": stage.lower(),
+                "base": "a" * 40, "target": "main", "builder": "coder"}, by="planner")
+
+
+def land_by_hand(path: Path, stage: str) -> None:
+    commission_by_hand(path, stage)
+    for one in finished_by_merge(stage):
+        log.append(path, one["type"], {k: v for k, v in one.items() if k != "type"},
+                   by="coder")
+
+
+@pytest.fixture
+def older(tmp_path, add_project):
+    """`proj-a` with `older`, a round that was ready before the project's first use."""
+    add_project("proj-a", notes_root=tmp_path / "notes")
+    land_by_hand(hand_round(tmp_path, "older", "B1"), "B1")
+    return tmp_path
+
+
+def first_use_on_record(tmp_path) -> list[dict]:
+    rounds_dir = tmp_path / "notes" / "rounds"
+    return [one for one in log.read(log.project_log(rounds_dir))
+            if one["type"] == finished.BEGAN]
+
+
+def listed_after(capsys, older) -> dict:
+    """The list once the act ran: `ROUND` with the ready rounds, `OLDER` historical."""
+    found = json.loads(listed(capsys, "--json"))
+    assert found["historical"] == [OLDER]
+    return found
+
+
+def test_a_hand_mark_of_the_last_install_step_takes_the_first_use_before_it(
+        older, capsys):
+    path = hand_round(older, "a-round", "B1")
+    land_by_hand(path, "B1")
+    log.append(path, switches.RECORDED,
+               {"id": "N1", "how": "deploy it", "needs": "director", "kind": "install",
+                "stage": "B1", "what": "deploy it", "landing": LANDING, "repo": "proj-a",
+                "manual": True}, by="coder")
+    assert finished.ready(states.fold(log.read_round(path))) is None
+
+    switches.mark(ROUND, "N1", by="lead", record=POINTER)
+
+    assert first_use_on_record(older)
+    found = listed_after(capsys, older)
+    assert [one["round"] for one in found["lines"]] == [ROUND]
+
+
+def test_a_rounds_drop_takes_the_first_use_before_it(older, capsys):
+    path = hand_round(older, "a-round", "B1", "B2")
+    land_by_hand(path, "B1")
+    assert finished.ready(states.fold(log.read_round(path))) is None
+
+    dropping.drop(ROUND, by="operator", record=POINTER, run_by="planner")
+
+    assert first_use_on_record(older)
+    found = listed_after(capsys, older)
+    assert [(one["round"], one["dropped"]) for one in found["lines"]] == [(ROUND, True)]
+
+
+def test_a_stage_leaving_the_plan_takes_the_first_use_before_it(older, capsys):
+    path = hand_round(older, "a-round", "B1", "B2")
+    land_by_hand(path, "B1")
+    assert finished.ready(states.fold(log.read_round(path))) is None
+
+    ruling.rule(ROUND, item="unstage:B2", record=POINTER, by="planner")
+
+    assert first_use_on_record(older)
+    found = listed_after(capsys, older)
+    assert [(one["round"], one["dropped"]) for one in found["lines"]] == [(ROUND, False)]
+
+
+def test_a_builds_drop_takes_the_first_use_before_it(older, capsys):
+    path = hand_round(older, "a-round", "B1", "B2")
+    land_by_hand(path, "B1")
+    commission_by_hand(path, "B2")
+
+    dropping.drop_build(ROUND, "B2", by="operator", record=POINTER, run_by="planner")
+
+    # A dropped build holds its stage, so the drop leaves the round as it was; what
+    # later leaves it ready finds the first use taken with only `older` in it.
+    [began] = first_use_on_record(older)
+    assert began["historical"] == ["older"]
+    assert finished.ready(states.fold(log.read_round(path))) is None
+    ruling.rule(ROUND, item="unstage:B2", record=POINTER, by="planner")
+    found = listed_after(capsys, older)
+    assert [one["round"] for one in found["lines"]] == [ROUND]
+
+
+def test_a_designs_verdict_takes_the_first_use_before_it(older, capsys):
+    import design_kit
+    from test_verdict import fold as freeze_design
+    from test_verdict import report, stage
+
+    path = hand_round(older, "a-round", flow="full")
+    round_dir = path.parent
+    freeze_design(round_dir, stage("B1"), stage("B2"))
+    land_by_hand(path, "B1")
+    # The round's done-when line, on record since the first version, stays.
+    freeze_design(round_dir, design_kit.ROUND_LINE + "\n" + stage("B1"))
+    assert finished.ready(states.fold(log.read_round(path))) is None
+
+    done = verdicts.record(ROUND, report(round_dir, design=2), by="critic")
+
+    assert [one["id"] for one in done.event["applied"]] == ["B2"]
+    assert first_use_on_record(older)
+    found = listed_after(capsys, older)
+    assert [one["round"] for one in found["lines"]] == [ROUND]
+

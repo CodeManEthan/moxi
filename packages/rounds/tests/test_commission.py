@@ -14,7 +14,7 @@ from moxi import files
 from moxi_dev.testing import toml_string
 from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
-from moxi_rounds import (by_branch, commissioning, freezing, log, marking, on_hold,
+from moxi_rounds import (by_branch, commissioning, finished, freezing, log, marking, on_hold,
                          opening, places, steps, write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
@@ -960,7 +960,8 @@ def test_declaring_while_the_repo_has_an_unbuilt_stage_names_that_stage(repo, op
                                    "finished build")
     assert unmet.fix == commissioning.with_kind(
         f"moxi rounds commission {ROUND} B1 --builder coder",
-        states.State(), settings=own.load())
+        states.fold(log.read_round(path)), settings=own.load())
+    assert finished.OPTION not in unmet.fix
 
 
 def test_declaring_a_second_stage_in_a_repo_with_a_build_is_refused(repo, opened):
