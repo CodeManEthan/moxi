@@ -37,6 +37,11 @@ pulled paths, each with the content of the newest commit fetched, and nothing el
    setting of the user's or the system's is changed. The clone is removed through each
    path's long form (`\\\\?\\` there), and a pull names every pulled file it can't then
    open, with the reason, instead of leaving it out silently.
+   Before every checkout the clone's own `.git/info/attributes` holds `NO_CONVERSION`,
+   which ranks above the repo's `.gitattributes` and every git setting, so a pulled file
+   holds the commit's bytes whatever the line-end settings say (`core.autocrlf=true` is
+   Git for Windows' default). A clone whose file didn't hold it yet has its work tree
+   emptied first, so the checkout writes each file again.
 6. When the remote refuses git, it prints `attach: <owner/name> (past sessions)` and,
    on the next line, that the repo is to be attached and not cloned, and the command
    run again; it exits 3.
@@ -85,6 +90,8 @@ ARCHIVES_KEY = "claude.archives"
 URL = "https://github.com/{repo}.git"
 #: What every git of the command gets on Windows, where a path may pass 260 characters.
 LONG_PATHS = ("-c", "core.longpaths=true")
+#: The clone's own attributes: no line-end conversion, no ident, filter or encoding.
+NO_CONVERSION = "* -text -ident -filter -working-tree-encoding\n"
 #: The longest path Windows opens while long paths aren't switched on for programs.
 WINDOWS_PATH_LIMIT = 260
 #: The words of git's error text that say the remote refused it (git runs in the C
@@ -450,8 +457,29 @@ def fetch(clone: Path) -> str:
                    timeout_s=git.LOCAL_TIMEOUT_S).strip()
 
 
+def hold_bytes(clone: Path) -> None:
+    """Have git leave every file of the clone as the commit holds it: write
+    `NO_CONVERSION` into the clone's `.git/info/attributes`. When the file didn't hold it
+    yet, first empty the work tree, so the next checkout writes each file again and none
+    keeps the line ends an earlier checkout gave it."""
+    from moxi import files
+
+    attributes = Path(long_form(clone / ".git" / "info" / "attributes"))
+    try:
+        if attributes.read_bytes() == NO_CONVERSION.encode("ascii"):
+            return
+    except OSError:
+        pass
+    for entry in Path(long_form(clone)).iterdir():
+        if entry.name != ".git":
+            _remove(entry)
+    files.atomic_write(attributes, NO_CONVERSION)
+
+
 def place(clone: Path, commit: str, pulled: Iterable[Pulled]) -> None:
-    """Set the sparse checkout to `pulled`, check `commit` out with force, and clean."""
+    """Set the sparse checkout to `pulled`, check `commit` out with force, and clean;
+    each file with the commit's bytes."""
+    hold_bytes(clone)
     run_git(clone, ["sparse-checkout", "set", "--no-cone", "--stdin"], step="sparse-checkout",
             timeout_s=PART_TIMEOUT_S, stdin_data=patterns(pulled).encode("utf-8"))
     run_git(clone, ["checkout", "-q", "--force", "--detach", commit], step="checkout",

@@ -39,11 +39,17 @@ def sid(n: int) -> str:
     return f"{n:08x}-0000-4000-8000-{n:012x}"
 
 
+#: The attributes of the made-up repo's own work tree: git keeps each file's bytes.
+SAME_BYTES = "* -text -ident -filter -working-tree-encoding\n"
+
+
 def git_cmd(cwd, *args, stdin=None) -> str:
+    """Run the tests' own git, whose line ends stay as written whatever the machine's
+    config says."""
     done = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c",
-         "init.defaultBranch=main", "-c", "core.longpaths=true", "-C", os.fspath(cwd),
-         *args],
+         "init.defaultBranch=main", "-c", "core.longpaths=true", "-c",
+         "core.autocrlf=false", "-C", os.fspath(cwd), *args],
         input=stdin, capture_output=True, check=False)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     return done.stdout.decode("utf-8", "replace")
@@ -59,6 +65,8 @@ class Repo:
         self.rows: dict[str, dict] = {}
         self.src.mkdir()
         git_cmd(self.src, "init", "-q")
+        (self.src / ".git" / "info").mkdir(exist_ok=True)
+        (self.src / ".git" / "info" / "attributes").write_bytes(SAME_BYTES.encode("ascii"))
         git_cmd(base, "init", "-q", "--bare", os.fspath(self.bare))
         git_cmd(self.bare, "config", "uploadpack.allowFilter", "true")
         git_cmd(self.bare, "config", "uploadpack.allowAnySHA1InWant", "true")
@@ -93,8 +101,8 @@ class Repo:
 
     def commit(self) -> str:
         lines = sorted(self.rows.values(), key=lambda r: r["path"])
-        (self.src / "sessions.jsonl").write_text(
-            "".join(json.dumps(r) + "\n" for r in lines), encoding="utf-8")
+        (self.src / "sessions.jsonl").write_bytes(
+            "".join(json.dumps(r) + "\n" for r in lines).encode("utf-8"))
         git_cmd(self.src, "add", "-A")
         git_cmd(self.src, "commit", "-q", "--allow-empty", "-m", "x")
         git_cmd(self.src, "push", "-q", "-f", os.fspath(self.bare), "HEAD:main")
@@ -396,17 +404,19 @@ def test_a_second_run_waits_for_the_lock_then_names_its_holder(made, monkeypatch
     lock_file = Path(os.fspath(clone()) + ".lock")
     holder = subprocess.Popen(
         [sys.executable, "-P", "-c",
-         "import sys; from moxi import files\n"
+         "import os, sys; from moxi import files\n"
          f"with files.lock({os.fspath(lock_file)!r}):\n"
-         "    print('held', flush=True); sys.stdin.readline()"],
+         "    print('held', os.getpid(), flush=True); sys.stdin.readline()"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
-        assert holder.stdout.readline().strip() == "held"
+        # A venv's python on Windows is a launcher: the lock's holder is its child.
+        said, holder_pid = holder.stdout.readline().split()
+        assert said == "held"
         monkeypatch.setattr(past_sessions, "LOCK_WAIT_S", 0.3)
         with pytest.raises(past_sessions.Refused) as refused:
             past_sessions.list_sessions(now=NOW)
         assert refused.value.code == 75
-        assert f"pid {holder.pid}" in str(refused.value)
+        assert f"pid {holder_pid}" in str(refused.value)
     finally:
         holder.stdin.close()
         holder.wait(timeout=30)
@@ -656,6 +666,83 @@ def test_an_id_is_refused_with_its_reason_and_nothing_is_pulled(made, monkeypatc
 def test_ids_and_all_together_are_refused(made, capsys):
     assert cli.main(["past-sessions", "--all", sid(1)]) == 1
     assert "not both" in capsys.readouterr().err
+
+
+def _text_sessions(made) -> list[str]:
+    """Two sessions whose files are text: one with LF line ends, one with CRLF."""
+    ids = []
+    for n, end in ((1, b"\n"), (2, b"\r\n")):
+        session_id = made.add(n, changed=NOW - 3600 * n, beside=1)
+        row = made.rows[session_id]
+        made.write(row["path"], transcript(session_id, "text").replace(b"\n", end))
+        beside = row["path"][:-len(".jsonl")]
+        made.write(f"{beside}/tool-results/r0.txt", b"one" + end + b"two" + end)
+        made.write(f"{beside}/subagents/agent-0.jsonl", b'{"a": 1}' + end)
+        ids.append(session_id)
+    return ids
+
+
+def _autocrlf(monkeypatch, tmp_path) -> None:
+    """Have every git the command meets read `core.autocrlf=true`, as Git for Windows'
+    own config gives it."""
+    config_file = tmp_path / "autocrlf.gitconfig"
+    config_file.write_bytes(b"[core]\n\tautocrlf = true\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.fspath(config_file))
+
+
+def test_pulled_text_holds_the_commit_s_bytes_with_autocrlf_on(made, monkeypatch, tmp_path,
+                                                                capsys):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    ids = _text_sessions(made)
+    commit = made.commit()
+    _autocrlf(monkeypatch, tmp_path)
+    assert cli.main(["past-sessions", *ids]) == 0
+    assert sorted(pulled_ids()) == sorted(ids)
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+    assert cli.main(["past-sessions"]) == 0
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+    capsys.readouterr()
+
+
+def test_pulled_text_holds_the_commit_s_bytes_under_the_repo_s_own_eol(made, monkeypatch,
+                                                                       capsys):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    ids = _text_sessions(made)
+    made.write(".gitattributes", b"*.jsonl text eol=crlf\n*.txt text eol=crlf\n")
+    commit = made.commit()
+    assert cli.main(["past-sessions", *ids]) == 0
+    assert held(clone()) == wanted(made.tree(commit), past_sessions.read_pulled(clone()))
+    capsys.readouterr()
+
+
+#: A file time well before the index is written, so git trusts the index's sizes and times.
+OLD_STAMP = 1_600_000_000
+
+
+def test_an_older_clone_s_converted_files_get_the_commit_s_bytes_back(made, monkeypatch,
+                                                                       tmp_path, capsys):
+    """A clone checked out before its attributes were written, with line ends converted
+    and git's index taking the converted files as clean."""
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    ids = _text_sessions(made)
+    commit = made.commit()
+    _autocrlf(monkeypatch, tmp_path)
+    with monkeypatch.context() as older:
+        older.setattr(past_sessions, "hold_bytes", lambda own: None)
+        assert cli.main(["past-sessions", *ids]) == 0
+    own = clone()
+    assert held(own) != wanted(made.tree(commit), past_sessions.read_pulled(own))
+    for top, dirs, names in os.walk(own):
+        if Path(top) == own:
+            dirs.remove(".git")
+        for name in names:
+            os.utime(Path(top, name), (OLD_STAMP, OLD_STAMP))
+    subprocess.run(past_sessions.git_argv(own, ["update-index", "-q", "--refresh"],
+                                          step="refresh"),
+                   env=past_sessions._git_env(), capture_output=True, check=False)
+    assert cli.main(["past-sessions"]) == 0
+    assert held(own) == wanted(made.tree(commit), past_sessions.read_pulled(own))
+    capsys.readouterr()
 
 
 def test_left_out_files_are_not_pulled_and_are_named(made, monkeypatch, capsys):
