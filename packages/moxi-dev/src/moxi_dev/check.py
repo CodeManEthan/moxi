@@ -96,9 +96,17 @@ package name stops it there, before any step runs. Then, in order:
    The default scoped check also picks test files of dependents whose suites are outside
    the pick above. It looks for imports, distribution names and matching `touches`
    marks (`moxi_dev.readers`). From a test helper it follows the imported names
-   and the code that runs on import. The finder skips `conftest.py`. The merge queue's
-   wider check covers the core's dependents, the tests of the core and moxi-dev,
-   other packages' browser tests, and reads the source does not show.
+   and the code that runs on import. The finder skips `conftest.py`. It then picks
+   other packages' browser test files that draw a member's declared words the change
+   changes, whatever the packages depend on (`moxi_dev.page_readers`): a change to a
+   member's `module.py`, or to a file it takes a value from, is read against the fork
+   commit as the declarations it changes (`DAEMONS` `title`); a package draws one when
+   a shipped source of its reads the core's declarations and names the declaration
+   and its key, and there its browser test files that name the member, or hold a text
+   the change took out or put in, are picked. Such a package's files run with their
+   browser tests, as its suite would. The merge queue's wider check covers the core's
+   dependents, the tests of the core and moxi-dev, the rest of other packages' browser
+   tests, and reads the source does not show.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package. A path under `packages/` outside every
@@ -323,7 +331,10 @@ package. It runs no lock check, static step, stamp or test.
 line and runs no check steps. `packages` gives the picked packages' folders under
 `packages/` in workspace order, the list the workflows use for their jobs.
 `readers` gives the added files, each with its `package`, package-relative `file`, and
-`reads` listing the touched `package` and the kind of read (`via`). With
+`reads` listing the touched `package` and the kind of read (`via`): `import`,
+`distribution`, `touches`, or `words <NAME> <key>` for a declaration it draws. Each added
+file is also said on stderr, on a line of its own:
+`moxi-dev check: pick: <package>/<file> reads <package> via <via>, ...`. With
 `--with-dependents`, `readers` is empty and `packages` holds the wider pick. It exits 0,
 or 2 with the reason on stderr and nothing on stdout when the workspace or the base
 can't be read.
@@ -366,8 +377,8 @@ from moxi import config, git, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, readers, reads, refs,
-               ruff_check, scope, stamp, starts, temp, times)
+from . import (durations, gitcalls, lint, machine_text, naming, page_readers, passes, pronouns,
+               readers, reads, refs, ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -1457,7 +1468,8 @@ class _Steps:
                    if package.dir not in self.standing or package.dir in self.listing]
         added: dict[str, list[readers.File]] = {}
         if self.add_readers and self.changed:
-            for one in readers.pick(root, self.packages, chosen, self.changed):
+            for one in page_readers.every(root, self.packages, chosen, self.changed,
+                                          base=self.base):
                 added.setdefault(one.package, []).append(one)
         passed = self.suites(running, venv, suite_env, added=added)
         failed = {name for name, suite_ok, _ in (*result.suites, *result.reader_suites)
@@ -1535,7 +1547,9 @@ class _Steps:
         # Each package's (passed, tests); passed None: it ran nothing.
         runs: dict[str, tuple[bool | None, dict | None]] = {}
         result.timed = 0
-        browsers = self.browsers(chosen, venv, suite_env)
+        drawing = [package for package in self.packages
+                   if any(_is_browser_file(package, one.file) for one in added.get(package.dir, ()))]
+        browsers = self.browsers([*chosen, *drawing], venv, suite_env)
         for package in (*chosen, *(p for p in self.packages if p.dir in added)):
             reader_files = added.get(package.dir, ())
             where = work / f"{package.dir}.durations.json"
@@ -1548,10 +1562,15 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
-            if reader_files:
+            # Reader files run without their browser tests, but for a package whose
+            # picked files draw a changed page or declaration: they run as its suite
+            # would, browser tests included where Chromium starts.
+            is_drawing = package in drawing and package.dir not in self.result.no_browser
+            if reader_files and not is_drawing:
                 args, extra = ("-m", _READER_MARKS), {LEAVE_OUT_ENV: "browser"}
             command = suite_command(
-                package, venv, self.workers if reader_files else self.suite_workers(package),
+                package, venv,
+                self.workers if reader_files and not is_drawing else self.suite_workers(package),
                 suite_env,
                 browser_args=args,
                 browser_env=extra,
@@ -1901,6 +1920,14 @@ class _Steps:
         return ok
 
 
+def _is_browser_file(package: Package, file: str) -> bool:
+    """Whether the test file `file`, a path under `package`, holds a browser test."""
+    try:
+        return bool(_BROWSER_MARK.search((package.path / file).read_bytes()))
+    except OSError:
+        return False
+
+
 def browser_plans(chosen: Sequence[Package], venv: Path, suite_env: Mapping[str, str],
                   probe: Probe, verb: str
                   ) -> tuple[dict[str, tuple[Sequence[str], Mapping[str, str]]], list[str]]:
@@ -2053,7 +2080,12 @@ def print_pick(root: Path, base: str, *, with_dependents: bool = False,
     left_out = set(ignore)
     paths = [path for path in changed if path not in left_out]
     chosen = pick(members, paths, with_dependents=with_dependents)
-    added = () if with_dependents else readers.pick(root, members, chosen, paths)
+    added = () if with_dependents else page_readers.every(root, members, chosen, paths,
+                                                          base=base)
+    for file in added:
+        why = ", ".join(f"{reason.package} via {reason.via}" for reason in file.reads)
+        print(f"moxi-dev check: pick: {file.package}/{file.file} reads {why}",
+              file=sys.stderr, flush=True)
     shown = {"packages": [package.dir for package in chosen],
              "readers": [asdict(file) for file in added]}
     if ignore:
