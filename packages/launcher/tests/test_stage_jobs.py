@@ -201,8 +201,9 @@ def test_a_read_from_inside_rounds_own_read_block_reads_rounds_again_safely():
         assert levels_by_id() == {"tied": None, "own": None}
 
 
-ROUND_LINE = ("Brief for round moxi/example, stage B3, role check; lead lead-a; "
-              "round folder /home/you/notes/moxi/example.\nCheck it.\n")
+LINE_ROUND = "proj/example"
+ROUND_LINE = (f"Brief for round {LINE_ROUND}, stage B3, role check; lead lead-a; "
+              "round folder /home/you/notes/proj/example.\nCheck it.\n")
 
 
 def test_each_job_gives_its_agent_run_ids_oldest_first():
@@ -222,7 +223,7 @@ def test_a_job_tied_by_rounds_brief_line_alone_is_read_with_its_round_and_stage(
     rows = {row["job_id"]: row for row in api.stage_jobs(SINCE)}
     lined = rows["lined"]
     assert (lined["round"], lined["stage"], lined["step"]) == (None, None, None)
-    assert (lined["brief_round"], lined["brief_stage"]) == ("moxi/example", "B3")
+    assert (lined["brief_round"], lined["brief_stage"]) == ("proj/example", "B3")
     assert lined["run_ids"] == ["r1"]
     assert (rows["stepped"]["round"], rows["stepped"]["brief_round"]) == (
         "moxi/example", None)

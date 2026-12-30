@@ -11,7 +11,8 @@ from moxi_launcher import queue_store, rotation, round_step, store, usage_client
 from test_tick import (  # noqa: F401 -- the fixtures are used by name
     CALLER_HOMES, Composing, Watching, add, brief, end_row, find, quiet, run_tick)
 
-ROUND_LINE = ("Brief for round p/r, stage B3, role check; lead lead-a; "
+ROUND = "p/r"
+ROUND_LINE = (f"Brief for round {ROUND}, stage B3, role check; lead lead-a; "
               "round folder /home/you/notes/p/r.\n")
 GROUP = "p/r:B3"
 
