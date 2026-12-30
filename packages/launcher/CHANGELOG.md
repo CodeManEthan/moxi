@@ -23,6 +23,13 @@
   `moxi rounds check ROUND B<n>`. The reading waits, says why in a `check-held` event,
   and is read again each minute; once that check ends with no result (cut, given up,
   unfinished, its job ended or removed) the check is queued then.
+- The doctor's catalog warning now says only that there's nothing to do when a flag
+  the catalog lists is gone or takes another value shape, and mentions an unknown
+  flag only when the harness has one.
+- The doctor now explains every launcher problem in a plain sentence, with the remedy
+  in words and a command you can copy when it can be run on its own. The Modules page
+  shows the launcher's short line, and each of its four timers has a name and says
+  what it is for.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.
