@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 15: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 16: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -12,6 +12,8 @@ Interface 13 is interface 12 plus a send-only name's message that takes replies:
 what a send that asks to steer is told: `Recipient.steers`, and `steered_by`, `lead` and
 `takes_steer` on `Agent` and `RosterRow`.
 Interface 15 is interface 14 plus `steer=` on every call that takes `interrupt=`.
+Interface 16 is interface 15 plus the chat's activity, `chat_activity()`, and where a
+process stands, `session_place()`.
 A module for which comms is optional loads the interface it needs to tell an older
 comms without it.
 
@@ -240,6 +242,21 @@ every other refusal and comms' `unknown` end the send.
   last day's mail, and reads nothing addressed only to other names. A caller that counts
   a reply as someone's answer checks its `attribution` and keeps its `message_id`.
 
+**The chat's activity (interface 16).**
+
+* `chat_activity(ids=())` reads the connector's record of its chats (`ChatActivity`): the
+  time of the read and its last sequence number, the names a chat app acts as
+  (`identities`), the calls of its four tools in flight (`live`), each identity's latest
+  completed call and latest receipt, and the receipts of the message ids asked for. A
+  receipt (`ChatReceipt`) says a message's text was handed to the chat, by a tool's answer
+  that was written or a ring that carried it and was accepted (`RECEIPT_BY`); a message
+  cleared, only counted by a ring, pushed or in a digest still open has none. A call whose
+  process ended in it reads as ended when it started. It writes nothing and asks no
+  daemon.
+* `session_place()` says where this process stands: inside a live session
+  (`SESSION_INSIDE`), where comms can't tell (`SESSION_UNPLACED`), or None outside every
+  session, where a send under a send-only name goes.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -329,6 +346,7 @@ import math
 import os
 import sqlite3
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -336,6 +354,7 @@ from types import SimpleNamespace
 from moxi import modules as _modules
 
 from .. import cache as _cache
+from .. import chat_activity as _chat_activity
 from .. import chat_address as _chat_address
 from .. import checks as _checks
 from .. import delivered as _delivered
@@ -378,8 +397,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 15).
-INTERFACE = 15
+#: The newest interface this module is (it offers 2 through 16).
+INTERFACE = 16
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -1624,6 +1643,69 @@ def ring_chat(*, by: str, what: str, identity: str | None = None) -> Ringing:
     return _ring.ring_chat(by=by, what=what, identity=identity)
 
 
+# --------------------------------------------------------------------------- the chat's activity
+
+#: What carried a receipt's text (`ChatReceipt.by`): a tool's answer, or an accepted ring.
+RECEIPT_BY = (_chat_activity.BY_ANSWER, _chat_activity.BY_RING)
+
+ChatCall = _chat_activity.Call
+ChatReceipt = _chat_activity.Receipt
+
+
+@dataclass(frozen=True)
+class ChatActivity:
+    """The connector's record of its chats, as one read saw it (interface 16).
+
+    `now` is the time of the read and `seq` the record's last sequence number;
+    `identities` the names a chat app acts as (the connector's names, then the app names
+    it can act for). `live` holds the calls in flight; `completed` each identity's latest
+    completed call, its `start`, `end` and `seq`; `latest` each identity's latest receipt;
+    `receipts` the kept receipts that name one of the ids asked for, oldest first. A
+    `ChatReceipt` says the text of the messages `ids` was handed to `identity`'s chat at
+    `at`, the record's event `seq`, `by` a tool's answer or an accepted ring. Times are Unix
+    seconds; a later event has a higher `seq`, even in the same second."""
+
+    now: float
+    seq: int
+    identities: tuple[str, ...]
+    live: tuple[ChatCall, ...]
+    completed: Mapping[str, ChatCall]
+    latest: Mapping[str, ChatReceipt]
+    receipts: tuple[ChatReceipt, ...]
+
+
+def chat_activity(ids=()) -> ChatActivity:
+    """The connector's record of its chats' calls and of the mail they were handed
+    (interface 16): which calls are in flight, each identity's latest completed call and
+    latest receipt, and the receipts of the message ids `ids`. A call of every one of the
+    connector's four tools counts, a refused one too; a call whose process ended in it
+    reads as ended when it started. A receipt is written only when a tool's answer that
+    carried a message's text was written, or a ring that carried it was accepted: a
+    cleared message, one a ring only counted, a push and a message still in an open digest
+    have none. Writes nothing and asks no daemon; raises `OSError` when the record can't
+    be read and `ConfigError` when comms' config can't."""
+    names = tuple(_config.load().connector.name_set)
+    snap = _chat_activity.read(ids)
+    return ChatActivity(now=snap.now, seq=snap.seq, identities=names, live=snap.live,
+                        completed=snap.completed, latest=snap.latest,
+                        receipts=snap.receipts)
+
+
+#: Where `session_place` finds this process: inside a live session, or where comms
+#: can't tell.
+SESSION_INSIDE = _reserved_mod.INSIDE
+SESSION_UNPLACED = _reserved_mod.UNPLACED
+
+
+def session_place() -> str | None:
+    """Where this process stands against the live sessions (interface 16), as comms'
+    daemon judges a sender under a send-only name: `SESSION_INSIDE` a live session,
+    `SESSION_UNPLACED` when its ancestry can't be read far enough to tell, or None
+    outside every session, where such a send goes. Reads the claim files only, so it
+    answers with the daemon down."""
+    return _reserved_mod.session_place()
+
+
 def record_dir() -> Path:
     """The directory that holds the box's record file (`[local] record`, else comms.db
     under comms' state directory)."""
@@ -1681,4 +1763,12 @@ __all__ = [
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
     "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
     "operator_words", "OperatorWords",
+    "ChatActivity",
+    "ChatCall",
+    "ChatReceipt",
+    "RECEIPT_BY",
+    "SESSION_INSIDE",
+    "SESSION_UNPLACED",
+    "chat_activity",
+    "session_place",
 ]

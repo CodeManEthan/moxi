@@ -290,3 +290,77 @@ def test_every_tool_call_is_recorded_refused_ones_too(rig, front):
     assert snap.live == ()
     assert snap.completed[ME].tool == "send_and_wait"
     assert snap.seq == 6
+
+
+# --------------------------------------------------------------------------- the API
+
+def test_chat_activity_names_the_app_identities_and_the_receipts_asked_for(monkeypatch):
+    from moxi_comms import api
+    from moxi_comms import config as config_mod
+
+    clock = Clock()
+    request = activity.call_started(ME, "send", clock=clock)
+    activity.received(ME, "d1", ["1", "2"], by=activity.BY_ANSWER, clock=clock)
+    activity.received(OTHER, "d2", ["3"], by=activity.BY_RING, clock=clock)
+    got = api.chat_activity(["2"])
+    assert got.identities == tuple(config_mod.load().connector.name_set)
+    assert ME in got.identities
+    assert [(c.identity, c.request) for c in got.live] == [(ME, request)]
+    assert [(r.identity, r.ids, r.seq) for r in got.receipts] == [(ME, ("1", "2"), 2)]
+    assert {k: v.ids for k, v in got.latest.items()} == {ME: ("1", "2"), OTHER: ("3",)}
+    assert got.completed == {} and got.seq == 3 and got.now > 0
+    assert api.RECEIPT_BY == ("answer", "ring")
+    activity.call_ended(request, clock=clock)
+    done = api.chat_activity().completed[ME]
+    assert (done.start, done.end, done.seq) == (T0, T0, 4)
+    assert isinstance(done, api.ChatCall)
+
+
+def test_session_place_is_where_the_daemon_would_place_a_send(monkeypatch):
+    from moxi_comms import api, reserved
+
+    for place in (reserved.INSIDE, reserved.UNPLACED, None):
+        monkeypatch.setattr(reserved, "session_place", lambda proc=None, place=place: place)
+        assert api.session_place() == place
+    assert (api.SESSION_INSIDE, api.SESSION_UNPLACED) == ("inside", "unplaced")
+
+
+def test_a_completed_call_goes_to_the_providers_callback_and_its_failure_changes_nothing(
+        rig, front, monkeypatch, caplog):
+    api = _host()
+    from conftest import wait_until
+    from moxi_comms import asks
+    from moxi_comms.connector import build
+    from moxi_comms.paths import comms_db
+
+    _kit, _tools, link = front
+    got = []
+    hooks = {"completed": got.append}
+    monkeypatch.setattr(asks, "active",
+                        lambda env=None: type("P", (), {"completed": staticmethod(
+                            lambda call: hooks["completed"](call))})())
+    comms, provider = build(api, make_link=lambda identity, operator: link,
+                            record=rig.record)
+    by_name = {t.name: t for t in provider.tools}
+
+    def fails(_call):
+        raise RuntimeError("down")
+
+    async def go():
+        await provider.start({"MOXI_COMMS_HOME": str(Path(comms_db()).parents[1])})
+        ctx = api.Ctx(grant_id="g1", grant_label="phone", request_id="r1")
+        first = await by_name["agents"].call({}, ctx)
+        assert wait_until(lambda: len(got) == 1)
+        hooks["completed"] = fails
+        second = await by_name["agents"].call({}, ctx)
+        await provider.stop()
+        return first, second
+
+    first, second = asyncio.run(go())
+    [call] = got
+    done = activity.read(env=comms.env)
+    assert set(call) == {"identity", "tool", "request", "start", "end", "seq"}
+    assert (call["identity"], call["tool"]) == (ME, "agents")
+    assert call["seq"] < done.completed[ME].seq
+    assert wait_until(lambda: "the asks provider's completed failed" in caplog.text)
+    assert first.structured == second.structured and not second.is_error
