@@ -191,10 +191,14 @@ def test_a_parked_question_opens_from_the_foot_and_is_unparked(shell, ui_page, u
     # Wheel down to the foot before clicking. Firefox can drop the click after
     # Playwright's automatic scroll to this offscreen button.
     expect(parked).to_be_visible()
+    expect(parked).not_to_be_in_viewport()
     viewport = ui_page.viewport_size
     ui_page.mouse.move(viewport["width"] / 2, viewport["height"] / 2)
-    # The foot is the page's last line: a wheel of several screens leaves the page at its end.
-    ui_page.mouse.wheel(0, 4 * viewport["height"])
+    # Firefox moves by at most about a screen per wheel event. Reach the rounds
+    # controls first, then wheel from there to the foot.
+    ui_page.mouse.wheel(0, viewport["height"])
+    expect(panel.get_by_role("button", name="Collapse all")).to_be_in_viewport()
+    ui_page.mouse.wheel(0, viewport["height"])
     expect(parked).to_be_in_viewport(ratio=1)
     ui_press(parked)
     expect(parked).to_have_attribute("aria-expanded", "true")

@@ -284,22 +284,26 @@ def test_the_project_picker_narrows_the_rows_and_leaves_the_strip_and_the_foot(
     expect(parked).to_be_visible()
 
 
-def test_expand_all_below_the_fold_is_wheeled_into_view_before_it_is_pressed(shell, times_page):
-    page = times_page(shell, viewport={"width": 1280, "height": 420})
+def test_expand_all_below_the_fold_is_wheeled_into_view_before_it_is_pressed(
+        ui_shells, ui_shell_options, times_page):
+    # One round puts the control below the fold and within a single wheel step.
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed_small(page_kit.shell_home(own) / "notes")
+    page = times_page(own, viewport={"width": 1280, "height": 420})
     panel = panel_of(page)
     expand = panel.get_by_role("button", name="Expand all")
+    row = panel.locator(f'[data-round-btn="{NEST}"]')
     expect(expand).to_be_visible()
+    expect(panel.locator("[data-line=reading]")).to_have_count(0)
+    expect(row).to_have_attribute("aria-expanded", "false")
     expect(expand).not_to_be_in_viewport()
     viewport = page.viewport_size
     page.mouse.move(viewport["width"] / 2, viewport["height"] / 2)
-    for _ in range(8):
-        box = expand.bounding_box()
-        if box and 0 <= box["y"] and box["y"] + box["height"] <= viewport["height"]:
-            break
-        page.mouse.wheel(0, viewport["height"])
+    page.mouse.wheel(0, viewport["height"])
     expect(expand).to_be_in_viewport()
     expand.click()
-    expect(panel.locator(f'[data-round-btn="{BUSY}"]')).to_have_attribute("aria-expanded", "true")
+    expect(row).to_have_attribute("aria-expanded", "true")
 
 
 # --- the time parts ---------------------------------------------------------------------
