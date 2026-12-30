@@ -30,8 +30,16 @@ SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
 }
 SETTINGS = "settings.toml"
+#: Run at every install, upgrade and `--setup-only`: the first install in a home puts
+#: tracker at the end of a turns start list the person set.
+SETUP = "moxi_tracker.setup:setup"
+#: The marker that the first install's start-list step has run in this home: nothing
+#: else holds what it says, so it is kept and can't be rebuilt.
 STORES = {
     "reports": {"root": "data", "path": "reports.db", "kind": "sqlite", "private": True,
                 "retention": "keep", "rebuildable": False, "lazy": True},
+    "start-list": {"root": "state", "path": "start-list.json", "kind": "file",
+                   "private": False, "retention": "keep", "rebuildable": False,
+                   "lazy": True},
 }
 SUMMARY = "A private store on your computer for phone reports about your place, driving and sleep"

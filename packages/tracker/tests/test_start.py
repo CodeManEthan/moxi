@@ -4,6 +4,7 @@ other session, and the row turns asks."""
 from __future__ import annotations
 
 import importlib
+import types
 
 import pytest
 
@@ -66,3 +67,36 @@ def test_the_row_is_registered_with_turns_and_answers_a_start():
     assert turns_listeners.ask(registry, event({"MOXI_TRACKER_ACCESS": "on"}),
                                10.0) == start.LINE
     assert not turns_listeners.ask(registry, event({}), 10.0)
+
+
+def request(env):
+    return moxi_turns.PreviewRequest("claude", ".", env=env)
+
+
+def test_the_preview_gives_the_line_answer_gives():
+    on = {"MOXI_TRACKER_ACCESS": "on"}
+    [part] = start.preview(request(on))
+    assert isinstance(part, moxi_turns.StartPart)
+    assert part.text == start.answer(event(on)) == start.LINE
+    assert (part.kind, part.route, part.kept) == ("text", "start-list", False)
+    assert part.if_off == start.IF_OFF
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"MOXI_TRACKER_ACCESS": "off"},
+    {"MOXI_LAUNCHER_QUEUE_RUN": "job", "MOXI_TRACKER_ACCESS": "on"},
+])
+def test_a_session_with_no_line_has_no_preview(env):
+    assert start.preview(request(env)) is None
+
+
+def test_without_turns_at_its_interface_the_preview_gives_none(monkeypatch):
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        types.SimpleNamespace(ok=False) if name == "turns" else real(name, **kw)))
+    assert start.preview(request({"MOXI_TRACKER_ACCESS": "on"})) is None
+
+
+def test_the_preview_is_registered_for_turns_start_count():
+    [entry] = modules.extensions("moxi.turns.start_previews", module="tracker")
+    assert entry.target == "moxi_tracker.start:preview"
