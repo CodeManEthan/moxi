@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The background-shell reminder's mark has a shorter name, so on Windows a deep state
+  folder no longer puts its path past 260 characters, where the mark could not be
+  written and the reminder came at every background shell.
 - The doctor's project sentence now matches how many rows name the missing project:
   one row is one, and more are some.
 - The doctor now says what is wrong with each failing or warning Services row in one
