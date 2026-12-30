@@ -12,10 +12,11 @@ import time
 import types
 
 import pytest
+from moxi import proc
 from moxi.terminal import pasted_line
 from moxi_dev.testing import timed_slack
 
-from fake_tailscale import HOST, status
+from fake_tailscale import HOST, FakeTailscale, status
 from moxi_tunnel import acts, doctor, record
 from moxi_tunnel import tailscale as ts_
 from moxi_tunnel.doctor import TAILSCALE_ROWS
@@ -39,11 +40,23 @@ def line(*words: str) -> str:
     return pasted_line(list(words))
 
 
+def path_binary(fake: FakeTailscale) -> str:
+    """Use the PATH lookup's spelling, which can take the suffix from PATHEXT."""
+    binary = shutil.which("tailscale")
+    assert binary is not None and fake.script.samefile(binary)
+    return binary
+
+
 #: What a row behind a read the deadline cut says: no remedy.
 RAN_OUT = ("Not checked, as the doctor's time ran out before this check", None, None)
-#: What the row that owns a hung `tailscale` read says.
-HUNG = ("Tailscale did not answer in time, so the doctor stopped asking it",
-        "See whether Tailscale answers when asked by hand", line("tailscale", "status"))
+#: A path in a remedy keeps its space and backslash, whether part of a name or a separator.
+ODD = "a dir\\b" if sys.platform != "win32" else "a dir"
+
+
+def hung(binary: str) -> tuple:
+    """What the row that owns a hung `tailscale` read says."""
+    return ("Tailscale did not answer in time, so the doctor stopped asking it",
+            "See whether Tailscale answers when asked by hand", line(binary, "status"))
 
 
 def behind_hung(row: str) -> tuple:
@@ -142,7 +155,7 @@ def test_a_public_target_checks_funnel_and_shields(alpha, tailscale, yes):
     assert said(got["shields up"]) == (
         "Tailscale's shields are up, so Funnel can't take connections",
         "Lower the shields, which lets other devices on the tailnet, and Funnel, connect to "
-        "this machine", line("tailscale", "set", "--shields-up=false"))
+        "this machine", line(path_binary(tailscale), "set", "--shields-up=false"))
     assert got["Funnel allowed"].state == "fail"
     assert said(got["Funnel allowed"]) == (
         "This machine may not use Funnel, which a recorded Funnel address needs",
@@ -188,7 +201,7 @@ def test_logged_out_and_no_https_are_failures_with_their_fixes(alpha, tailscale,
     assert said(got["logged in"]) == (
         "Tailscale is not logged in and running, so tunnel can't serve through it",
         "Bring Tailscale up, which logs this machine in to your tailnet and connects it",
-        line("tailscale", "up"))
+        line(path_binary(tailscale), "up"))
     assert got["HTTPS certificates"].state == "fail"
     assert "MagicDNS is off" in got["HTTPS certificates"].detail
     https = ("The tailnet gives this machine no HTTPS certificates, which tunnel's "
@@ -210,19 +223,104 @@ def test_another_operator_is_a_failure_and_no_operator_key_skips_the_row(alpha, 
     tailscale.edit(lambda s: s["prefs"].update(OperatorUser="someone-else"))
     row = by_name(quick())["may change serve config"]
     user = ts_._this_user()
+    binary = path_binary(tailscale)
     gives = "which lets that user change Tailscale's settings and what it serves without root"
     problem = ("This user is not Tailscale's operator, so tunnel can't change what Tailscale "
                "serves")
     assert row.state == "fail"
+    assert said(row) == (problem, f"Make {user} Tailscale's operator, {gives}. "
+                                  "The current operator, someone-else, loses that role", None)
+    tailscale.edit(lambda s: s["prefs"].update(OperatorUser=""))
+    row = by_name(quick())["may change serve config"]
+    assert row.state == "fail"
     assert said(row) == (problem, f"Make {user} Tailscale's operator, {gives}",
-                         line("sudo", "tailscale", "set", f"--operator={user}"))
+                         line("sudo", binary, "set", f"--operator={user}"))
     # With no user's name to give, the command stays in the words with its variable.
     monkeypatch.setattr(ts_, "_this_user", lambda: None)
+    monkeypatch.setenv("USER", "test-operator")
     row = by_name(quick())["may change serve config"]
-    assert said(row) == (problem, "Make this user Tailscale's operator with sudo tailscale "
-                                  f"set --operator=$USER, {gives}", None)
+    command = f"{line('sudo', binary, 'set')} --operator=$USER"
+    assert said(row) == (problem, f"Make this user Tailscale's operator with {command}, "
+                                  f"{gives}", None)
+    _run_fix(command, sudo=True)
+    assert tailscale.calls[-1] == ["set", "--operator=test-operator"]
     tailscale.edit(lambda s: s["prefs"].pop("OperatorUser"))
     assert by_name(quick())["may change serve config"].state == "off"
+
+
+def _run_fix(command: str, *, sudo: bool = False) -> None:
+    """Paste the command into the shell. A stand-in for sudo runs the fake without root."""
+    if sys.platform == "win32":
+        argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+    else:
+        if sudo:
+            command = 'sudo() { "$@"; }\n' + command
+        argv = ["/bin/sh", "-c", command]
+    got = proc.run(argv, timeout_s=10)
+    assert got.returncode == 0, got.stderr
+
+
+@pytest.mark.parametrize("source", ["setting", "platform"])
+def test_tailscale_remedies_run_the_program_tunnel_read(alpha, yes, config_file, tmp_path,
+                                                       monkeypatch, source):
+    fake = FakeTailscale(tmp_path / ODD)
+    binary = str(fake.script)
+    if source == "setting":
+        config_file("tunnel", f"[tailscale]\nbinary = '{binary}'\n")
+    else:
+        monkeypatch.setattr(ts_, "shutil", types.SimpleNamespace(which=lambda _: None))
+        monkeypatch.setattr(ts_, "PLATFORM_PATHS", {sys.platform: binary})
+    monkeypatch.setattr(ts_, "_is_root", lambda: False)
+    acts.add("alpha/connector", ask=yes)
+    fake.edit(lambda s: s["status"].update(BackendState="NeedsLogin"))
+    fake.edit(lambda s: s["prefs"].update(ShieldsUp=True, OperatorUser=""))
+    got = by_name(quick())
+    commands = {
+        "logged in": ["up"],
+        "shields up": ["set", "--shields-up=false"],
+    }
+    for name, args in commands.items():
+        command = got[name].fix_command
+        assert command == line(binary, *args)
+        assert got[name].state == "fail"
+        _run_fix(command)
+        assert fake.calls[-1] == args
+    if OPERATOR:
+        args = ["set", f"--operator={ts_._this_user()}"]
+        command = got[OPERATOR_ROW].fix_command
+        assert command == line("sudo", binary, *args)
+        assert got[OPERATOR_ROW].state == "fail"
+        _run_fix(command, sudo=True)
+        assert fake.calls[-1] == args
+
+    fake.edit(lambda s: s.update(hang=["version"]))
+    row = by_name(quick(read_wait=HUNG_READ_S))["tailscale CLI"]
+    assert row.state == "fail" and said(row) == hung(binary)
+    _run_fix(row.fix_command)
+    assert fake.calls[-1] == ["status"]
+
+    fake.edit(lambda s: s.update(hang=[]))
+    fake.fail("status", "failed to connect to local tailscaled\n")
+    row = by_name(quick())["logged in"]
+    up = line(binary, "up")
+    assert row.state == "fail" and row.fix_command is None
+    assert row.fix_words == (f"Start Tailscale, then run {up}, which logs this machine in to "
+                             "your tailnet and connects it")
+    _run_fix(up)
+    assert fake.calls[-1] == ["up"]
+
+
+def test_an_unrecognized_entry_check_gives_the_generic_sentence(alpha, tailscale, yes,
+                                                                 monkeypatch):
+    acts.add("alpha/gateway", ask=yes)
+    entry = record.read().entries["alpha/gateway"]
+    state = acts.EntryState("alpha/gateway", "unrecognized", entry, "unknown check",
+                            "inspect the address")
+    monkeypatch.setattr(acts, "_state", lambda *_: state)
+    row = by_name(quick())["alpha/gateway"]
+    assert row.state == "fail"
+    assert said(row) == ("This address is not as tunnel recorded it", None, None)
+    assert row.fix == "inspect the address"
 
 
 def test_an_entry_that_changed_by_hand_is_a_failure_naming_the_way_out(alpha, tailscale,
@@ -343,8 +441,8 @@ def test_a_read_that_fails_at_once_fails_its_row_and_the_others_go_on(alpha, tai
     assert "failed to connect to local tailscaled" in got["logged in"].detail
     assert said(got["logged in"]) == (
         "Tailscale could not say whether it is logged in and running",
-        "Start Tailscale, then run tailscale up, which logs this machine in to your tailnet "
-        "and connects it", None)
+        f"Start Tailscale, then run {line(path_binary(tailscale), 'up')}, which logs this "
+        "machine in to your tailnet and connects it", None)
     assert got["HTTPS certificates"].state == "warn"
     assert got["tailscale CLI"].state == "ok"
     assert got["alpha/gateway"].state == "warn"
@@ -396,8 +494,9 @@ def _quick_with_tailscale_hung(alpha, tailscale, yes, monkeypatch, *,
     got = by_name(rows)
     assert got["tailscale CLI"].state == "fail"
     assert got["tailscale CLI"].detail == f"tailscale did not answer in {HUNG_READ_S:g} s"
-    assert said(got["tailscale CLI"]) == HUNG
-    assert got["tailscale CLI"].fix == f"{HUNG[1]}. Run: {HUNG[2]}"
+    remedy = hung(path_binary(tailscale))
+    assert said(got["tailscale CLI"]) == remedy
+    assert got["tailscale CLI"].fix == f"{remedy[1]}. Run: {remedy[2]}"
     for name in checked(("certificate renewal", "logged in", "HTTPS certificates",
                          "Funnel allowed", OPERATOR_ROW, "shields up", "alpha/connector")):
         assert (got[name].state, got[name].detail) == \
@@ -452,7 +551,7 @@ def test_a_hung_serve_status_fails_the_first_entry_and_skips_the_prefs(alpha, ta
     assert (got["logged in"].state, got["tailscale CLI"].state) == ("ok", "ok")
     assert got["alpha/connector"].state == "fail"
     assert got["alpha/connector"].detail == f"tailscale did not answer in {HUNG_READ_S:g} s"
-    assert said(got["alpha/connector"]) == HUNG
+    assert said(got["alpha/connector"]) == hung(path_binary(tailscale))
     assert got["alpha/gateway"].state == "warn"
     assert said(got["alpha/gateway"]) == (
         "Not checked, as Tailscale did not answer in time",
@@ -508,7 +607,7 @@ def _doctor_with_status_hung(alpha, tailscale, yes) -> float:
     got = by_name(doctor.rows())
     took = time.monotonic() - start
     assert got["logged in"].detail == "tailscale did not answer in 2 s"
-    assert said(got["logged in"]) == HUNG
+    assert said(got["logged in"]) == hung(path_binary(tailscale))
     return took
 
 
@@ -545,8 +644,6 @@ def test_a_recorded_cloudflare_target_turns_its_row_on(alpha, cf, tailscale, yes
 SET_ID = ("Set the id that cloudflared tunnel list shows, with moxi config set tunnel "
           "cloudflare.tunnel_id <id>")
 SET_CREDENTIALS = "moxi config set tunnel cloudflare.credentials <path>"
-#: A folder name with a space and a backslash, which a path in a remedy keeps whole.
-ODD = "a dir\\b" if sys.platform != "win32" else "a dir"
 
 
 def _cloudflare_row(alpha, yes, config_file, text: str):

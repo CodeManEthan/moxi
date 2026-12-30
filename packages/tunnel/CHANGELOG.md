@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Doctor remedies use the Tailscale executable tunnel found. If another user holds
+  the Tailscale operator role, the remedy explains who loses it and leaves the change
+  as instructions.
 - Every failing and warning doctor row opens with one plain sentence of what is wrong,
   or of what could not be checked and why, and gives its remedy as words with, where one
   command alone does it, that command apart. A row behind a Tailscale read that failed,

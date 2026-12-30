@@ -14,6 +14,7 @@ import moxi_tunnel
 from fake_tailscale import HOST
 from moxi import files, paths
 from moxi.terminal import pasted_line
+from moxi_dev.testing import short_dir
 from moxi_tunnel import acts, api, cloudflare, confirm as warn, declare, doctor, module
 from moxi_tunnel import record, uninstall
 from moxi_tunnel.errors import NotReady, Refused
@@ -128,29 +129,30 @@ def test_not_ready_holds_a_repairs_reapply_and_applies_nothing(beta, tailscale, 
 
 
 @UNIX_UPSTREAM
-def test_a_unix_entry_is_applied_matched_checked_and_answers(beta, tailscale, yes,
-                                                             tmp_path):
+def test_a_unix_entry_is_applied_matched_checked_and_answers(beta, tailscale, yes):
     got = acts.add(GW, ask=yes).address
     assert tailscale.changes() == [["serve", "--bg", "--yes", "--https=8461",
                                     f"unix:{SOCK}"]]
     assert (got.form, got.target, got.port, got.retired) == ("unix", SOCK, 8461, False)
     assert states() == {GW: "ok"} and acts.add(GW, ask=yes).address == got
-    path = str(tmp_path / "g.sock")
-    entries = {GW: replace(record.read().entries[GW], target=path)}
+    with short_dir("tn-") as sock_dir:
+        path = str(sock_dir / "g.sock")
+        entries = {GW: replace(record.read().entries[GW], target=path)}
 
-    def answers():
-        (row,) = doctor._answer_rows(entries, connect_wait=1, deadline=1e18, budget=1,
-                                     clock=lambda: 0)
-        return row
-    assert answers().state == "warn" and path in answers().detail
-    row = answers()
-    assert (row.problem, row.fix_words, row.fix_command) == (
-        "Nothing answers on the socket this address forwards to",
-        "See why beta is not serving it", pasted_line(["moxi", "doctor", "beta"]))
-    with socket.socket(socket.AF_UNIX) as sock:
-        sock.bind(path)
-        sock.listen()
-        assert answers().state == "ok"
+        def answers():
+            (row,) = doctor._answer_rows(entries, connect_wait=1, deadline=1e18, budget=1,
+                                         clock=lambda: 0)
+            return row
+
+        assert answers().state == "warn" and path in answers().detail
+        row = answers()
+        assert (row.problem, row.fix_words, row.fix_command) == (
+            "Nothing answers on the socket this address forwards to",
+            "See why beta is not serving it", pasted_line(["moxi", "doctor", "beta"]))
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(path)
+            sock.listen()
+            assert answers().state == "ok"
 
 
 @UNIX_UPSTREAM

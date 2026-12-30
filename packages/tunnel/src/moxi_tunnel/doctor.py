@@ -39,6 +39,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 
 from . import acts, api, cloudflare as cf_, declare, record, settings
 from . import tailscale as ts_
@@ -62,7 +63,6 @@ TAILSCALE_ROWS = ("tailscale CLI", "certificate renewal", "logged in", "HTTPS ce
                   "Funnel allowed", "may change serve config", "shields up")
 
 _NO_ANSWER = "tailscale did not answer"
-_TRY = ["tailscale", "status"]
 _NO_RECORD = "not checked: the record can't be read"
 #: The sentence of a row the doctor's deadline cut before it was checked.
 _RAN_OUT = "Not checked, as the doctor's time ran out before this check"
@@ -74,11 +74,11 @@ def _ran_out(budget: float) -> str:
     return f"the doctor's {budget:g} s ran out"
 
 
-def _hung() -> dict:
+def _hung(binary: str) -> dict:
     """The sentence and remedy of the row that owns a `tailscale` read that timed out."""
     return dict(problem="Tailscale did not answer in time, so the doctor stopped asking it",
                 fix_words="See whether Tailscale answers when asked by hand",
-                fix_command=list(_TRY))
+                fix_command=[binary, "status"])
 
 
 @dataclass
@@ -110,6 +110,13 @@ class _Reads:
         self.named = False
         #: The row that owns the read that timed out, once one has.
         self.hung_row: str | None = None
+
+    @property
+    def binary(self) -> str:
+        """The program used for the reads, once the CLI has been found."""
+        binary = self.ts.binary()
+        assert binary is not None
+        return binary
 
     def read(self, name: str, fn: Callable[[], object]) -> _Read:
         if self.stopped is not None:
@@ -403,7 +410,7 @@ def _tailscale_rows(reads: _Reads, *, public: bool) -> list[Row]:
                            fix_words=update))
         else:
             out.append(Row(MODULE, "tailscale CLI", "ok",
-                           f"tailscale {text} at {reads.ts.binary()}"))
+                           f"tailscale {text} at {reads.binary}"))
         if number is not None and number >= RENEWAL_VERSION:
             out.append(Row(MODULE, "certificate renewal", "ok",
                            "tailscaled renews its certificates in the background"))
@@ -427,12 +434,13 @@ def _tailscale_rows(reads: _Reads, *, public: bool) -> list[Row]:
 
     # logged in, HTTPS certificates, Funnel allowed: tailscale status
     if status.kind == "ok":
-        out += _status_rows(reads.ts, status.value, public=public)
+        out += _status_rows(reads, status.value, public=public)
     else:
+        up = pasted_line([reads.binary, "up"])
         out.append(_owner("logged in", status, reads,
                           problem="Tailscale could not say whether it is logged in and "
                                   "running",
-                          fix_words="Start Tailscale, then run tailscale up, which logs this "
+                          fix_words=f"Start Tailscale, then run {up}, which logs this "
                                     "machine in to your tailnet and connects it"))
         out.append(_behind("HTTPS certificates", status, "tailscale status", reads,
                            "status"))
@@ -472,7 +480,7 @@ def _owner(name: str, got: _Read, reads: _Reads, *, problem: str, fix_words: str
     """The row a read belongs to: `fail` when the read failed or timed out, `warn` when
     it was skipped. `problem` and `fix_words` are the failed read's."""
     if got.kind == "timeout":
-        return Row(MODULE, name, "fail", got.text, **_hung())
+        return Row(MODULE, name, "fail", got.text, **_hung(reads.binary))
     if got.kind == "error":
         return Row(MODULE, name, "fail", f"tailscale could not be read: {got.text}",
                    problem=problem, fix_words=fix_words)
@@ -496,7 +504,8 @@ def _behind(name: str, got: _Read, what: str, reads: _Reads, read: str) -> Row:
     return Row(MODULE, name, "warn", f"not checked: {got.text}", **_skipped(got, reads))
 
 
-def _status_rows(ts: ts_.Tailscale, status: object, *, public: bool) -> list[Row]:
+def _status_rows(reads: _Reads, status: object, *, public: bool) -> list[Row]:
+    ts = reads.ts
     status = status if isinstance(status, dict) else {}
     out = []
     state = status.get("BackendState")
@@ -509,7 +518,7 @@ def _status_rows(ts: ts_.Tailscale, status: object, *, public: bool) -> list[Row
                                "serve through it",
                        fix_words="Bring Tailscale up, which logs this machine in to your "
                                  "tailnet and connects it",
-                       fix_command=["tailscale", "up"]))
+                       fix_command=[reads.binary, "up"]))
     tailnet = status.get("CurrentTailnet")
     magic = isinstance(tailnet, dict) and tailnet.get("MagicDNSEnabled") is True
     domains = [d for d in status.get("CertDomains") or [] if isinstance(d, str)]
@@ -564,25 +573,27 @@ def _prefs_rows(prefs: _Read | None, reads: _Reads, *, public: bool) -> list[Row
         if prefs.kind == "timeout":
             # The first row that reads the prefs owns the read that timed out.
             out.append(_behind(name, prefs, "tailscale debug prefs", reads, "prefs")
-                       if owned else Row(MODULE, name, "fail", prefs.text, **_hung()))
+                       if owned else Row(MODULE, name, "fail", prefs.text,
+                                         **_hung(reads.binary)))
             owned = True
             continue
         value = prefs.value if prefs.kind == "ok" else None
         if name == "may change serve config":
-            out.append(_operator_row(value))
+            out.append(_operator_row(value, reads.binary))
         else:
-            out.append(_shields_row(value))
+            out.append(_shields_row(value, reads.binary))
     return out
 
 
-def _operator_row(prefs: object) -> Row:
+def _operator_row(prefs: object, binary: str) -> Row:
     name = "may change serve config"
     if not isinstance(prefs, dict) or "OperatorUser" not in prefs:
         return Row(MODULE, name, "off", "tailscale debug prefs does not say who may")
     if ts_._is_root():
         return Row(MODULE, name, "ok", "tunnel runs as root")
     user = ts_._this_user()
-    if prefs.get("OperatorUser") == user:
+    operator = prefs["OperatorUser"]
+    if operator == user:
         return Row(MODULE, name, "ok", f"{user} is Tailscale's operator")
     detail = (f"{user or 'this user'} is not Tailscale's operator, so it may not change "
               "the serve config")
@@ -590,16 +601,21 @@ def _operator_row(prefs: object) -> Row:
                "Tailscale serves")
     gives = ("which lets that user change Tailscale's settings and what it serves without "
              "root")
+    if operator:
+        return Row(MODULE, name, "fail", detail, problem=problem,
+                   fix_words=f"Make {user or 'this user'} Tailscale's operator, {gives}. "
+                             f"The current operator, {operator}, loses that role")
     if user:
         return Row(MODULE, name, "fail", detail, problem=problem,
                    fix_words=f"Make {user} Tailscale's operator, {gives}",
-                   fix_command=["sudo", "tailscale", "set", f"--operator={user}"])
+                   fix_command=["sudo", binary, "set", f"--operator={user}"])
+    sudo = pasted_line(["sudo", binary, "set"])
     return Row(MODULE, name, "fail", detail, problem=problem,
-               fix_words=f"Make this user Tailscale's operator with sudo tailscale set "
+               fix_words=f"Make this user Tailscale's operator with {sudo} "
                          f"--operator=$USER, {gives}")
 
 
-def _shields_row(prefs: object) -> Row:
+def _shields_row(prefs: object, binary: str) -> Row:
     name = "shields up"
     if not isinstance(prefs, dict) or "ShieldsUp" not in prefs:
         return Row(MODULE, name, "off", "tailscale debug prefs does not say")
@@ -608,7 +624,7 @@ def _shields_row(prefs: object) -> Row:
                    problem="Tailscale's shields are up, so Funnel can't take connections",
                    fix_words="Lower the shields, which lets other devices on the "
                              "tailnet, and Funnel, connect to this machine",
-                   fix_command=["tailscale", "set", "--shields-up=false"])
+                   fix_command=[binary, "set", "--shields-up=false"])
     return Row(MODULE, name, "ok", "shields are down")
 
 
@@ -698,7 +714,7 @@ def _tailscale_live(entry: Entry, reads: _Reads | None, *, owner: bool, name: st
         if got.kind == "ok":
             continue
         if got.kind == "timeout" and what == "tailscale serve status" and owner:
-            raise _NotChecked(Row(MODULE, name, "fail", got.text, **_hung()))
+            raise _NotChecked(Row(MODULE, name, "fail", got.text, **_hung(reads.binary)))
         raise _NotChecked(_behind(name, got, what, reads, read))
     try:
         host = reads.ts.host()
