@@ -504,7 +504,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.24'
+const MOD_VERSION = '0.3.25'
 const PREVIOUS = 'previous'
 const RELAUNCH = 'relaunch'
 const RELAUNCH_PROBE_MS = 3000
