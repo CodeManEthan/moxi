@@ -113,7 +113,9 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `--ui-shot-dark-widths` (1280 unless given;
     empty for none) it does the same in a context with the dark colour scheme, band shown
     and hidden. Each shot needs two consecutive takes with identical PNG bytes, settling
-    the page before each take. Four takes without a match fail the test without
+    the page before each take and then writing its times of day, its lengths and
+    pytest's temp root in one fixed form (`moxi_ui.testing.browser.FixedText`), so two
+    runs of one commit draw the same text. Four takes without a match fail the test without
     publishing the page's pictures. A shot equal to one already kept is listed as
     `same_as`. It records what the clipped-text check finds at each shot
     (`read_clipped`) without failing the test. The PNGs, named from `shot_stem`, and
@@ -1092,7 +1094,7 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
     for `pytest_runtest_teardown` to move into `shots_dir`; returns its record."""
     from moxi.files import atomic_write
 
-    from .browser import _open_page, settled, shoot_page, shot_height, shot_stem
+    from .browser import FixedText, _open_page, settled, shoot_page, shot_height, shot_stem
 
     stem = shot_stem(name)
     staged = request.node.stash.setdefault(_STAGED, [])
@@ -1101,6 +1103,7 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
     stage_dir = tmp_path_factory.mktemp("ui-shots")
     open_context = request.getfixturevalue("ui_contexts")
     clock_at = int(time.time())
+    fixed = FixedText(temp_dirs=(str(tmp_path_factory.getbasetemp()),))
     kept: dict[str, str] = {}
     shots: list[dict[str, Any]] = []
     clipped: list[dict[str, Any]] = []
@@ -1119,7 +1122,8 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         _open_page(page, module, route)
         settled(page)
         taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
-                                  kept=kept, again=theme == "light", require_stable=True)
+                                  kept=kept, again=theme == "light", require_stable=True,
+                                  fixed_text=fixed)
         shots += taken
         clipped += found
     record = {"page": name, "stem": stem, "module": module, "route": route,

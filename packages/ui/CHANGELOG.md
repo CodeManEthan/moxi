@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ui_render` shoots a render test's page with fixed text, pytest's temp root as the
+  run's temp folder, so two shot runs of one commit give the same pictures.
 - `moxi ui shots --fixed-text`, and the test kit's `shoot_page(fixed_text=FixedText(...))`,
   write each well-formed time of day (`00:00 AM`, `00:00`), length (`00m`, `00h 00m`,
   `0000.0 ms`) and the run's temp folder in one fixed form just before each take, through
