@@ -26,14 +26,19 @@ it (`gather`): the launch of each session that claimed the build, gave a verdict
 or ended a driven step of it, from the round's log; and each agent run of each queue job
 the launcher ties to the build by its round step or by rounds' brief line (the launcher's
 `stage_jobs` at interface 19). A run with no label gets the build's, under the part its
-step gives (`<role>/<step>`, as the launcher labels a round step's run; a claim in the
-builder's role is the `build` step's). Then its result is saved, with the number of
+step gives (`<role>/<step>`, as the launcher labels a round step's run), read first from
+the step it ran (a `drive.ended`, its queue job's round step) and only then from a
+verdict's step or a claim's role; a claim in the builder's role, which builds, fixes and
+merges, gives the role alone, so a fix or a merge run is never labelled building. Then its result is saved, with the number of
 cloud checks rounds sent for it (`check.sent` that started a session or may have). The
 close and the result are two calls; `close` makes whichever is not on record, so a call
 that failed is made again the next time it runs.
 
-A build is saved incomplete (`missing_runs`) for each claim in its log by a session
-that was not a queue run (one with no launch id), each run usage has no record of, and
+A build is saved incomplete (`missing_runs`) once where its builder's run is no counted
+queue run: none of its runs holds a building label afterwards (built in the cloud or by
+hand, its build job removed, or only runs in the builder's role whose step the log can't
+tell). It is also saved incomplete for each claim in its log by a session that was not
+a queue run (one with no launch id), each run usage has no record of, and
 once more when the queue's jobs can't be read: the launcher is not installed or is
 older, or the build was commissioned longer ago than the queue keeps ended jobs (its
 `queue.keep_days`, `KEEP_DAYS` where it can't be read). A queue job that runs a command
@@ -76,7 +81,7 @@ from datetime import datetime
 
 from moxi import modules
 
-from . import flows, log, queue_read
+from . import flows, log, queue_read, usual_time
 from . import state as states
 from .errors import UnfencedTest
 
@@ -104,6 +109,10 @@ _ROUND_DROPPED = "round.dropped"
 #: The records whose `launch` names a run made for the build.
 _LAUNCHES = ("build.claimed", "verdict.recorded", "drive.ended")
 _CLAIM = "build.claimed"
+_DRIVEN = "drive.ended"
+#: How sure a source is of a run's part, surest first: the step it ran (a driven step's
+#: end or its queue job's round step), a verdict's step, a claim's role, a brief line.
+_BY_STEP, _BY_VERDICT, _BY_ROLE, _BY_LINE = range(4)
 #: The outcomes of a cloud check's send that started a session or may have.
 _SENT = ("started", "unclear")
 _KEEP_KEY = "queue.keep_days"
@@ -295,18 +304,25 @@ def step_part(step, steps) -> str:
 
 
 def _role_part(role, steps) -> str:
-    """The part of a claim in `role`: its step's, the first step of the flow the role
-    works, `build` for the builder's role."""
+    """The part of a claim in `role`: the first step of the flow the role works; the
+    role alone for the builder's role (`usual_time.builder_role`), whose runs build, fix
+    and merge, since a claim does not say which of them its run did."""
     if not isinstance(role, str) or not role:
         return OTHER
-    entry = flows.entry_of(steps, "build")
-    builder = entry.get("by") if entry is not None else None
-    if role == (builder if isinstance(builder, str) and builder else "builder"):
-        return step_part("build", steps)
+    if role == usual_time.builder_role(steps):
+        return role
     for one in steps:
         if one.get("by") == role and isinstance(one.get("step"), str):
             return f"{role}/{one['step']}"
     return role
+
+
+def _held_part(held) -> str | None:
+    """The part of the label `label_run` answered, None where it gave none."""
+    part = getattr(held, "part", None)
+    if part is None and isinstance(held, tuple) and len(held) == 2:
+        part = held[1]
+    return part if isinstance(part, str) else None
 
 
 def _launch(event: Mapping) -> str | None:
@@ -343,9 +359,23 @@ def jobs_of(name: str, span: Span, *, launcher) -> tuple[dict, ...] | None:
 def gather(name: str, span: Span, steps, *, usage, launcher,
            now: float | None = None) -> int:
     """Label each agent run made for `span`'s build that has no label, and return how
-    many of its runs make it incomplete (`missing_runs`)."""
-    runs: dict[str, str] = {}
+    many of its runs make it incomplete (`missing_runs`).
+
+    A run's part comes from the step it ran, a `drive.ended` or its queue job's round
+    step, before what a claim or a verdict says of it: a fix or a merge run that claims
+    in the builder's role keeps its own part. The build counts its builder's run only
+    where one of its runs holds a building label (`BUILDING`) afterwards: the launcher's
+    at the run's start, or one given here from a `build` step. Where none does (built in
+    the cloud or by hand, its build job removed, or a run in the builder's role whose
+    step the log can't tell), the builder's run is one run missing."""
+    runs: dict[str, tuple[int, str]] = {}
     missing = 0
+
+    def add(run: str, rank: int, part: str) -> None:
+        held = runs.get(run)
+        if held is None or rank < held[0]:
+            runs[run] = (rank, part)
+
     for event in span.events:
         kind = event.get("type")
         if kind not in _LAUNCHES:
@@ -354,23 +384,29 @@ def gather(name: str, span: Span, steps, *, usage, launcher,
         if launch is None:
             missing += kind == _CLAIM
             continue
-        part = (_role_part(event.get("role"), steps) if kind == _CLAIM
-                else step_part(event.get("step"), steps))
-        runs.setdefault(launch, part)
+        if kind == _CLAIM:
+            add(launch, _BY_ROLE, _role_part(event.get("role"), steps))
+        else:
+            add(launch, _BY_STEP if kind == _DRIVEN else _BY_VERDICT,
+                step_part(event.get("step"), steps))
     at = time.time() if now is None else now
     jobs = jobs_of(name, span, launcher=launcher)
     if jobs is None or span.opened_at < at - keep_days() * _DAY_S:
         missing += 1
     for job in jobs or ():
-        part = step_part(job.get("step"), steps) if job.get("step") else OTHER
+        step = job.get("step")
+        rank, part = (_BY_STEP, step_part(step, steps)) if step else (_BY_LINE, OTHER)
         for run in job.get("run_ids") or ():
             if isinstance(run, str) and run.strip():
-                runs.setdefault(run.strip(), part)
+                add(run.strip(), rank, part)
     label = group(name, span.stage)
-    for run, part in runs.items():
-        if usage.label_run(run, label, part) is None:
-            missing += 1
-    return missing
+    built = False
+    for run, (_rank, part) in runs.items():
+        held = usage.label_run(run, label, part)
+        missing += held is None
+        # A building run usage has no record of is missing already, and once only.
+        built = built or (part if held is None else _held_part(held)) in BUILDING
+    return missing + (not built)
 
 
 def close(name: str, span: Span, steps, *, usage, launcher=None,
