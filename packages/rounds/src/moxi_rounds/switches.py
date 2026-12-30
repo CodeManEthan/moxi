@@ -64,6 +64,12 @@ and `moxi rounds switch` do not record that kind. `moxi rounds installed` marks 
 done when this environment's finished record carries its landing, and so does
 `mark ... --done`. `--record` marks one not read, for a landing installed elsewhere.
 
+**An ended round.** A closed or dropped round still takes an answer and a mark for
+a switch of its landed work (`takes_settling`, `of_landed_work`): an install step, an
+open switch whose stage has a landing on record, or an open switch with no stage that
+is due once the round has one. Neither reopens the round or admits another switch. A
+switch whose stage never landed, or that left the plan, takes neither there.
+
 **Marks.** `mark(...)` closes a step with one `switch.marked` event. A keyed switch is
 read on the machine the mark runs on (`read_key`): a key that reads other than its
 shipped default is on, and the event records the value and the host. When the read
@@ -1006,15 +1012,32 @@ def install_entry(state: states.State, *, stage: str, landing: str, repo: str,
     return write.Entry(RECORDED, fields)
 
 
-def _takes_mark(name: str, switch_id: str):
-    """The gate that `switch_id` of the round `name` may be marked: the round takes new
-    work, or the switch is an install step, which a dropped or closed round still owes
-    for its landed work. Marking one there reopens nothing."""
-    work = ending.takes_new_work(name, "a mark")
+def of_landed_work(state: states.State, one: Switch) -> bool:
+    """Whether `one` is a switch of the round's landed work: an install step; one whose
+    stage has a landing on record (`finished.landed_stages`); or one with no stage that
+    is due (`is_due`) once the round has a landing."""
+    if one.kind == INSTALL:
+        return True
+    from . import finished
+
+    landed = finished.landed_stages(state)
+    if one.stage is not None:
+        return one.stage in landed
+    return bool(landed) and is_due(state, one)
+
+
+def takes_settling(name: str, switch_id: str, what: str):
+    """The gate that the round `name` takes `what`, a mark or an answer, for its switch
+    `switch_id`: the round takes new work; or the switch is an install step, which a
+    dropped or closed round still owes; or it is an open switch of the round's landed
+    work (`of_landed_work`). Settling one there reopens nothing and admits nothing
+    else: every other switch, and every new one, is refused there as before."""
+    work = ending.takes_new_work(name, what)
 
     def gate(view):
         one = find(view.state, switch_id)
-        if one is not None and one.kind == INSTALL:
+        if one is not None and (one.kind == INSTALL or (
+                one.is_open and of_landed_work(view.state, one))):
             return None
         return work(view)
     return gate
@@ -1256,8 +1279,8 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
 
     An install step with no pointer is read with `install_steps.carry` unless `carry`
     is that read already. Raises `BadArgument` for an id that can't be one, `NoRound`
-    for a round never opened, and `Refused` when the round has ended (an install step
-    excepted), it holds no
+    for a round never opened, and `Refused` when the round has ended (an install step,
+    or an open switch of its landed work, excepted), it holds no
     such switch, the switch has no step, or the step can't be shown done. A switch
     closed already is returned with `found` set, and nothing is written."""
     if ID.fullmatch(switch_id or "") is None:
@@ -1303,7 +1326,7 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,
-            gates=[_takes_mark(name, switch_id), can_be_marked],
+            gates=[takes_settling(name, switch_id, "a mark"), can_be_marked],
             event=marked, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
@@ -1387,6 +1410,7 @@ __all__ = [
     "operator_owned",
     "Obligation",
     "obligation",
+    "of_landed_work",
     "of_round",
     "of_stage",
     "open_of",
@@ -1409,5 +1433,6 @@ __all__ = [
     "step_how",
     "steps_of",
     "Switch",
+    "takes_settling",
     "Written",
 ]
