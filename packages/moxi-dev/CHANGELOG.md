@@ -17,6 +17,19 @@
   out, and whether every xdist worker collected the same. It is written at the cut and
   again at the run's end; a write at the cut the system refuses passes, as xdist's
   workers replace the same file at once.
+- `moxi-dev shots --at base` shoots a named page with the test the tip's index names
+  for it, where the base holds that test, so a page several packages' render tests
+  shoot is taken at the base as at the tip. It was shot by its own package's tests.
+- The scoped check adds other packages' browser test files that draw a change, with no
+  dependency between the packages, and runs them with their browser tests: those that
+  show a module's changed declared words (the text with a space in it of a `module.py`,
+  or of a file it takes a value from, where a package's page draws that declaration),
+  and those that name a changed page source's `moxi-<package>-` tags or events, or a
+  changed page server's routes. `--pick` says each added file and why on stderr.
+- The check fails, by name, on a browser test file that reads the change and that
+  `main`'s tip holds while the tree lacks it or holds an older form of it, with the way
+  on: merge `main`, then check again. A tip that can't be read is said and fails
+  nothing.
 - `moxi-dev shots` names a package whose changed test file holds a `render` mark, as
   a changed page path does, so a new or changed render test is shot.
 - The check's durations records are bounded: each write keeps the newest 50 by their

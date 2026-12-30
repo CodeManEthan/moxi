@@ -89,7 +89,7 @@ def other(round_dir, kind) -> str:
     keys = {"step": ['verdict = "publishable"', 'pass = "full"', 'stage = "B1"',
                      f'head = "{"0" * 40}"', 'step = "a-step"'],
             "majors": ['stages = ["B1"]'], "retro": []}[kind]
-    path = round_dir / f"{kind}.md"
+    path = round_dir / f"{kind}-report.md"
     path.write_text("```toml rounds\n" + "\n".join(
         [f'kind = "{kind}"', 'by = "critic"', 'model = "a-model"', *keys]) + "\n```\n",
         encoding="utf-8")
@@ -308,7 +308,7 @@ def test_a_retrospective_is_recorded_with_who_wrote_it_and_the_report(round_dir)
     event = events(round_dir)[-1]
     assert {key: event[key] for key in ("type", "kind", "by", "model", "report")} == {
         "type": "verdict.recorded", "kind": "retro", "by": "critic", "model": "a-model",
-        "report": "retro.md"}
+        "report": "retro-report.md"}
     assert "verdict" not in event and "pass" not in event
     assert folded(round_dir).verdicts[-1].kind == "retro"
 

@@ -65,6 +65,7 @@ launched.
                       [--max-budget-usd N] [--hand-in-root DIR] [--stop-at-commit]
                       [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
+                      [--counts-for BUILD]
                       [--again JOB] [--handoff-of JOB] [--declaration ID]
                       [--no-reuse | --base FILE]
                       [--urgent] [--level LEVEL [--rank N]] [--json]
@@ -2317,6 +2318,11 @@ def setting_flags() -> tuple[SettingFlag, ...]:
                     "state, a CI run) and then ends, with any further work in a job "
                     "queued --after it; it counts against queue.watchers_max while that "
                     "is above 0, and holds no folder place without --one-per"}, bool),
+        SettingFlag("--counts-for", "counts_for", {
+            "metavar": "BUILD",
+            "help": "the build, as ROUND:STAGE, that usage counts its runs to, for a job "
+                    "no round step or rounds brief line ties; it sets their label and "
+                    "nothing else"}),
         SettingFlag("--base", "base_brief_file", {
             "metavar": "FILE",
             "help": "fork the base built from this base brief, shared with every job of "

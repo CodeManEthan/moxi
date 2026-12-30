@@ -376,17 +376,51 @@ suites, the check prints why each file was added and runs the files in one sessi
 package. The summary shows those sessions under `readers:`. These sessions earn
 no whole-package pass or commit duration record.
 
+Two kinds of change reach another package's browser tests with no dependency between
+the packages, and the scoped check adds those browser test files too, whatever the
+packages depend on (`moxi_dev.page_readers`), and runs them with their browser tests:
+
+- A module's declared words. A change to a package's `module.py`, or to a file it takes
+  a value from (a module it imports, a file it names beside it), is read against the
+  fork commit as the declarations it changes, each a name and the key whose value
+  changed (`DAEMONS` `title`). Only text with a space in it counts as words: a name, a
+  path, a command or a number is none. A package draws a declaration when one of its
+  shipped source files reads the core's declarations (`moxi.modules` or `moxi.units`)
+  and names the declaration and its key. Its browser test files that hold a text the
+  change took out or put in are added; for words the check can't read, those that
+  name the changed package.
+- A changed page, component or form. A changed file of a package's page sources
+  (`web/src`) is read as the `moxi-<package>-` tags and events it defines, before and
+  after the change; a file that defines none (a model, a view) as those of the page
+  files that import it. A change to its page server (`page.py`, `pagehandlers.py`) is
+  read as the routes under `/m/<package>` its changed lines name, or the whole route
+  when they name none. Every other package's browser test file that names one, itself
+  or through a test helper it imports, is added. Built files are not read: a bundle
+  holds every name of the page.
+
+A browser test file that reads the change can have come to `main` after the branch
+left it. After the suites the check names each one `main`'s tip (the tip of `--base`,
+or `--target`) holds while the tree lacks it, or holds as the fork commit had it while
+`main` holds it changed, read from that commit, and fails: `moxi-dev check: main holds
+<package>/<file>, which reads ..., and this tree lacks it; merge main, then check
+again`, with `behind:` on the summary line. No test runs out of another tree. Where
+the tip can't be read here (a cloud checkout without it), a line says so and nothing
+fails for it.
+
 The merge queue's wider check covers the core's dependents, tests of the core and
-moxi-dev, browser tests in other packages, and reads the test source does not show.
-A change to moxi-dev itself adds no reader files.
+moxi-dev, the rest of other packages' browser tests, and reads the test source does
+not show. A change to moxi-dev itself adds no reader files.
 
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
 workspace and the changed paths as the check does. It prints one JSON line and runs
 no check steps. `packages` lists the picked folders under `packages/` in workspace order.
 `readers` lists added files with their `package` and package-relative `file`. Each
 `reads` entry names the touched `package` and how the file reads it under `via`
-(`import`, `distribution`, or `touches`). With `--with-dependents`, `packages` includes
-the dependents and `readers` is empty. It exits 0, or 2 with the reason on stderr and
+(`import`, `distribution`, `touches`, `words <NAME> <key>` or `page <name>`). Each added
+file is said on stderr as well, a line each: `moxi-dev check: pick: <package>/<file>
+reads <package> via <via>, ...`, and so is each browser test file `main` holds that the
+tree lacks, as the check says it, with no change to the exit code. With
+`--with-dependents`, `packages` includes the dependents and `readers` is empty. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages. Its `check.yml` reads it
@@ -652,7 +686,10 @@ commits from `--since` to HEAD change and finds the pages:
   of the other modules' render tests, in the band's order, up to `--max-pages` pages; the
   rest are listed under `left_out`;
 - each page of `--pages` is shot by its package's render tests; one no module or test
-  shoots is listed under `missing`.
+  shoots is listed under `missing`. With `--at base`, a page the tip's set shot is shot
+  by the test the tip's index names for it (its record's `test`), where the base holds
+  that test; the tip's index is the `index.json` in the folder above `--out`, where
+  `moxi rounds render` keeps the tip's set.
 
 Each package's run is `pytest -m render --ui-shots DIR` in its own directory, in the
 check's environment, so its conftest and the test kit's fence hold. Only pages of modules

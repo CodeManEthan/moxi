@@ -13,6 +13,13 @@
   `relaunch --self --dry-run` with no `--handoff` says whether the session can relaunch
   itself and whether a run is open. The handoff skill tells the agent what to do when the
   person typed `/relaunch`.
+- A queued run's usage record carries its build: the round and stage from the job's
+  round step or the line rounds writes at the top of a brief, and the run's part in it.
+  `queue add --counts-for ROUND:STAGE` names the build of a job nothing else ties.
+  A job removed while running ends its run's usage record, so its tokens are counted.
+  The launcher's read of a stage's jobs gives each job's agent run ids and the round and
+  stage of a job tied by its brief's line alone (interface 19). With an older usage the
+  runs are recorded as before, with no build.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no

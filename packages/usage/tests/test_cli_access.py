@@ -180,6 +180,7 @@ NEVER_FORMS = [
     (["points"], "points"),
     (["points", "group", "example/round:B1"], "points group"),
     (["points", "jobs"], "points jobs"),
+    (["points", "record", "example"], "points record"),
     (["daily"], "daily"),
     (["monthly"], "monthly"),
     (["sessions"], "sessions"),
