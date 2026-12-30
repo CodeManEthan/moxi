@@ -3,11 +3,13 @@ and no answer path through comms."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -376,7 +378,7 @@ def test_an_opencode_acp_session_takes_mail(rig, tmp_path):
     rig.shim(name="lead", scope="proj-a")
     reads = []
 
-    def read_opencode(env, cwd):
+    def read_opencode(env, cwd, *, agent_version=None):
         reads.append(cwd)
         return str(tmp_path / "opencode.db"), {"agent": "build",
                                                "model": "opencode/big-pickle"}, None
@@ -388,7 +390,7 @@ def test_an_opencode_acp_session_takes_mail(rig, tmp_path):
         report = adapter.session_report(register=True)
         assert report["cache_source"] == str(tmp_path / "opencode.db")
         assert report["agent_model"]["agent"] == "build"
-        assert "cache_store" not in report
+        assert report["cache_store"] is None
         assert wait_until(lambda: WORKER in rig.daemon.bindings)
         code, out = rig.cli(["send", "--posture", "none", WORKER, "hello opencode"],
                             name="lead", scope="proj-a")
@@ -447,7 +449,9 @@ def test_opencode_2_is_asked_its_version_only_and_names_its_store(tmp_path, monk
 
 
 @pytest.mark.parametrize("answer", [(1, ""), (0, ""), (0, "no number\n"),
-                                    (0, "opencode v3.0.0\n"), (0, "0.9.1\n")])
+                                    (0, "opencode v3.0.0\n"), (0, "0.9.1\n"),
+                                    (0, "update 2.8.1 available\n"),
+                                    (0, "1.19.6\nopencode v2.7.0\n")])
 def test_a_version_that_cant_be_read_as_1_or_2_asks_nothing_more(tmp_path, monkeypatch,
                                                                 answer):
     import moxi_turns
@@ -460,9 +464,163 @@ def test_a_version_that_cant_be_read_as_1_or_2_asks_nothing_more(tmp_path, monke
         asked.append(list(args))
         return answer if args == ["--version"] else (0, "")
 
-    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (None, None,
-                                                                            None)
+    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (
+        None, None, cache.UNKNOWN_OPENCODE)
     assert asked == [["--version"]]
+
+
+def opencode_commands(monkeypatch, command, answers):
+    """turns' ACP host starts `command` for OpenCode; `answers` is what each OpenCode
+    command prints, by its first word (a command it doesn't name fails). The reader
+    `opencode_evidence` over that, and the commands it ran."""
+    import moxi_turns
+
+    monkeypatch.setattr(moxi_turns, "acp_command", lambda profile, env: command,
+                        raising=False)
+    asked = []
+
+    def run(binary, args, *, env, cwd, timeout_s):
+        asked.append((binary, " ".join(args)))
+        answer = answers.get(args[0], (1, ""))
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    return functools.partial(acp.opencode_evidence, run=run), asked
+
+
+def opencode_session(version):
+    """The ACP host's OpenCode session, its `session` answer naming the version the agent
+    reported (none for None)."""
+    session = _session(harness="opencode")
+    session.info = {} if version is None else {"agent_version": version}
+    return session
+
+
+def send_to_worker(rig, text):
+    code, out = rig.cli(["send", "--posture", "none", WORKER, text],
+                        name="lead", scope="proj-a")
+    return code, out
+
+
+def posted(rig):
+    return rig.record.history(rig.names_channel)
+
+
+#: What OpenCode 1 answers `db path` and `debug config` with, and a `--version` that
+#: hangs (its time ran out), fails or prints a notice above the version.
+OPENCODE_1_READS = {"db": (0, "/data/opencode.db\n"),
+                    "debug": (0, json.dumps({"model": "a/b", "agent": {}}))}
+BAD_VERSION = {"hangs": (-2, ""), "fails": (1, ""),
+               "notice": (0, "update 2.8.1 available\n")}
+
+
+@pytest.mark.parametrize("printed", sorted(BAD_VERSION))
+def test_an_opencode_1_agent_takes_mail_whatever_its_command_prints(rig, tmp_path,
+                                                                   monkeypatch, printed):
+    """The agent's own version decides: `--version` is never asked, and OpenCode 1's
+    evidence is read and its mail goes, as before."""
+    from test_cache_clock import OcDb
+
+    cache_api()
+    db = OcDb(tmp_path / "opencode" / "opencode.db")
+    db.session("acp-ses-1", model=("anthropic", "claude-A"))
+    db.request("acp-ses-1", time.time() - 60, "anthropic", "claude-A")
+    rig.shim(name="lead", scope="proj-a")
+    read, asked = opencode_commands(monkeypatch, ("/opt/opencode", "acp"), {
+        "db": (0, f"{db.path}\n"), "debug": (0, json.dumps({"agent": {}})),
+        "--version": BAD_VERSION[printed]})
+    adapter = _launch_adapter(rig, tmp_path, harness="opencode", read_opencode=read,
+                              session=opencode_session("1.19.6"))
+    try:
+        assert asked == [("/opt/opencode", "db path"), ("/opt/opencode", "debug config")]
+        assert wait_until(lambda: WORKER in rig.daemon.bindings)
+        assert wait_until(
+            lambda: rig.daemon.bindings[WORKER].cache_source == str(db.path))
+        assert rig.daemon._read(rig.daemon.bindings[WORKER]).kind == cache.WARM
+        code, out = send_to_worker(rig, "hello opencode 1")
+        assert code == moxi_exit.OK, out
+        assert wait_until(lambda: len(adapter.fake.delivered) == 1)
+    finally:
+        adapter.stop()
+        adapter.fake.gone("the test ended")
+
+
+@pytest.mark.parametrize("printed", ["1.19.6\n", "update 2.8.1 available\n1.19.6\n"])
+def test_with_no_version_from_the_agent_a_line_that_is_a_version_counts(
+        tmp_path, monkeypatch, printed):
+    read, asked = opencode_commands(monkeypatch, ("/opt/opencode", "acp"),
+                                    {**OPENCODE_1_READS, "--version": (0, printed)})
+    source, model, store = read({"PATH": ""}, str(tmp_path))
+    assert (source, store) == ("/data/opencode.db", None) and model["agent"] == "build"
+    assert [args for _, args in asked] == ["--version", "db path", "debug config"]
+
+
+def test_an_opencode_2_agent_is_asked_nothing_though_its_command_says_1(
+        rig, tmp_path, monkeypatch):
+    monkeypatch.delattr(cache_api(), "STORES", raising=False)
+    rig.shim(name="lead", scope="proj-a")
+    read, asked = opencode_commands(monkeypatch, ("/opt/opencode", "acp"),
+                                    {**OPENCODE_1_READS, "--version": (0, "1.19.6\n")})
+    adapter = _launch_adapter(rig, tmp_path, harness="opencode", read_opencode=read,
+                              session=opencode_session("2.7.0"))
+    try:
+        assert asked == [], "neither db path nor debug config, nor --version"
+        assert wait_until(lambda: WORKER in rig.daemon.bindings)
+        assert wait_until(lambda: rig.daemon.bindings[WORKER].named_store == "opencode-2")
+        code, out = send_to_worker(rig, "hello opencode 2")
+        assert code == moxi_exit.OK, out
+        assert wait_until(lambda: len(adapter.fake.delivered) == 1)
+    finally:
+        adapter.stop()
+        adapter.fake.gone("the test ended")
+
+
+#: The words a refused send to an OpenCode comms couldn't tell says.
+CANT_TELL = ("Nothing was sent: comms could not read worker@proj-a's cache (comms "
+             "couldn't tell which OpenCode this is: its version read as neither 1.x nor "
+             "2.x).")
+
+
+@pytest.mark.parametrize("case", ["wrapper", "two-majors", "agent-says-3"])
+def test_an_opencode_comms_cant_tell_is_asked_nothing_and_its_mail_refused(
+        rig, tmp_path, monkeypatch, case):
+    """A wrapper's first word is another program, whose own `--version` says nothing of
+    OpenCode; an output with two majors tells nothing; an agent's 3.x is neither."""
+    cache_api()
+    rig.shim(name="lead", scope="proj-a")
+    command = (("node", "path/to/wrapper.js", "acp") if case == "wrapper"
+               else ("/opt/opencode", "acp"))
+    printed = (0, "1.19.6\n2.7.0\n") if case == "two-majors" else (0, "22.1.0\n")
+    read, asked = opencode_commands(monkeypatch, command,
+                                    {**OPENCODE_1_READS, "--version": printed})
+    adapter = _launch_adapter(rig, tmp_path, harness="opencode", read_opencode=read,
+                              session=opencode_session("3.0.0" if case == "agent-says-3"
+                                                       else None))
+    try:
+        assert [args for _, args in asked] == (["--version"] if case == "two-majors"
+                                               else [])
+        assert wait_until(lambda: WORKER in rig.daemon.bindings)
+        assert wait_until(lambda: rig.daemon.bindings[WORKER].named_store
+                          == cache.UNKNOWN_OPENCODE)
+        before = len(posted(rig))
+        code, out = send_to_worker(rig, "is anyone there")
+        assert code == moxi_exit.TEMPFAIL, out
+        assert out.splitlines()[0] == CANT_TELL
+        assert len(posted(rig)) == before, "the refusal writes no message"
+        assert adapter.fake.delivered == []
+    finally:
+        adapter.stop()
+        adapter.fake.gone("the test ended")
+
+
+@pytest.mark.parametrize("command", ["opencode", "/usr/local/bin/opencode",
+                                     "C:\\Tools\\OpenCode.cmd", "opencode.exe"])
+def test_opencode_itself_is_asked_its_version(tmp_path, monkeypatch, command):
+    read, asked = opencode_commands(monkeypatch, (command, "acp"),
+                                    {"--version": (0, "opencode v2.7.0\n")})
+    assert read({"PATH": ""}, str(tmp_path)) == (None, None, acp.OPENCODE_2_STORE)
+    assert asked == [(command, "--version")]
 
 
 def test_an_opencode_2_acp_session_takes_mail_with_cache_installed(rig, tmp_path,
@@ -472,7 +630,8 @@ def test_an_opencode_2_acp_session_takes_mail_with_cache_installed(rig, tmp_path
     monkeypatch.delattr(cache_api(), "STORES", raising=False)
     rig.shim(name="lead", scope="proj-a")
     adapter = _launch_adapter(rig, tmp_path, harness="opencode",
-                              read_opencode=lambda env, cwd: (None, None, "opencode-2"))
+                              read_opencode=lambda env, cwd, **_: (None, None,
+                                                                   "opencode-2"))
     try:
         report = adapter.session_report(register=True)
         assert report["cache_store"] == "opencode-2" and "cache_source" not in report

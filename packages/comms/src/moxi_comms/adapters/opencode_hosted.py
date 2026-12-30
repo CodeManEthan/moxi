@@ -11,10 +11,11 @@ What differs from Codex's adapter is data:
     takes `cache_source` and `agent_model` from that answer. Before the session is
     found, or when the host read neither, the report carries neither, and the daemon
     reads what needed it as `unknown`;
-  * the kind of store the session is kept in is the host's word too: the report carries
-    `cache_store` as the `session` answer names it (`opencode-2` on OpenCode 2), and
-    nothing when it names none, as OpenCode 1's host and a host older than the key do.
-    The daemon compares it with the stores cache can read;
+  * the kind of store the session is kept in is the host's word too: once there is a
+    session, the report carries `cache_store` as the `session` answer names it
+    (`opencode-2` on OpenCode 2), and null when it names none, as OpenCode 1's host and a
+    host older than the key do. The daemon replaces the store and the database together
+    from it and compares the store with the stores cache can read;
   * on Windows the host is found under its console-script launcher (`by_launcher`).
 
 A window's `/new` reaches the hosted body as turns' `Ready(clear)`, which adopts the
@@ -155,15 +156,17 @@ class OpenCodeHostedAdapter(HostedAdapter):
         return self._host_report(refresh=False)[0]
 
     def session_report(self, *, register: bool) -> dict:
-        """The hosted body's report, with the host's cache source and agent model, and
-        the store it named when it named one. Each `register` asks the turns session for
-        its answer again, so a reconnect never carries an older read."""
+        """The hosted body's report, with the host's cache source and agent model, and,
+        once there is a session, the store it named (null for none), so the daemon
+        replaces the store and the database together from one answer. Each `register`
+        asks the turns session for its answer again, so a reconnect never carries an
+        older read; where that call fails, the session's last answer stands."""
         if register:
             self._host_report(refresh=True)
         report = super().session_report(register=register)
         _, model, store = self._host_report(refresh=False)
         report["agent_model"] = model
-        if store:
+        if self.session is not None:
             report["cache_store"] = store
         return report
 

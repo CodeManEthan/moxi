@@ -852,6 +852,8 @@ class Endpoint:
         `cache_source`, `agent_model` and `cache_store` are the host's report on its prompt
         cache (the OpenCode host's all three, the Codex host's the first), each only when
         it has one: `cache_store` names the kind of store the session is kept in.
+        `agent_version` is the version the agent itself reported, on an ACP host whose
+        agent reported one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message. `window` and
         `guards` are the harness's `has_window` and `held_guards`, each only when known."""
@@ -876,7 +878,7 @@ class Endpoint:
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
-            for key in ("agent_model", "cache_source", "cache_store"):
+            for key in ("agent_model", "agent_version", "cache_source", "cache_store"):
                 value = getattr(self.harness, key, None)
                 if value is not None:
                     answer[key] = value
