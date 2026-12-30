@@ -1127,13 +1127,13 @@ def test_an_earlier_run_s_refusals_in_the_same_row_count_and_its_older_ones_don_
             waits.run()
         waits.on_sleep = lambda _n: None
 
-    waits.cloud.answers = [lambda: answer(status=429, refused="busy")] * 99
+    waits.cloud.answers = [lambda: answer(status=429, retry_after_s=250, refused="busy")] * 99
     cut_at(5)
     waits.passed[0] += 100
     began = waits.passed[0]
     with pytest.raises(cloud_send.NoResult):
         waits.run()
-    assert waits.passed[0] - began == 600  # 400 of the row had passed
+    assert waits.passed[0] - began == 650  # 350 of the row had passed
 
     waits.passed[0] += 5000
     cut_at(1)
@@ -1216,7 +1216,7 @@ def test_an_old_refusal_never_ends_a_fresh_one_s_tries(waits):
     waits.cloud.answers = [answer(status=401, refused="a bad token")]
     with pytest.raises(Refused):
         waits.run()
-    waits.cloud.answers = [lambda: answer(status=429, refused="busy")] * 99
+    waits.cloud.answers = [lambda: answer(status=429, retry_after_s=250, refused="busy")] * 99
     waits.passed[0] += 5000
 
     with pytest.raises(cloud_send.NoResult):
