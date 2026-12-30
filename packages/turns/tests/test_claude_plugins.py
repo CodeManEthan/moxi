@@ -16,7 +16,10 @@ import pytest
 import moxi_turns
 
 CLAUDE_DIR = Path(moxi_turns.__file__).parent / "claude"
-PLUGINS = ("moxi-turns", "moxi-turns-gate")
+PLUGINS = ("moxi-turns", "moxi-turns-gate", "moxi-turns-previous")
+#: Each plugin's hooks module.
+MODULES = {"moxi-turns": "register.ts", "moxi-turns-gate": "register.ts",
+           "moxi-turns-previous": "register.tsx"}
 
 needs_claude = pytest.mark.skipif(shutil.which("claude") is None, reason="Claude Code is not on PATH")
 
@@ -32,12 +35,13 @@ def test_the_local_marketplace_lists_both_plugins_by_relative_path():
     doc = json.loads((CLAUDE_DIR / ".claude-plugin" / "marketplace.json").read_text())
     assert doc["name"] == "moxi-turns"
     assert [(p["name"], p["source"]) for p in doc["plugins"]] == [
-        ("moxi-turns", "./moxi-turns"), ("moxi-turns-gate", "./moxi-turns-gate")]
+        ("moxi-turns", "./moxi-turns"), ("moxi-turns-gate", "./moxi-turns-gate"),
+        ("moxi-turns-previous", "./moxi-turns-previous")]
     for name in PLUGINS:
         manifest = json.loads((CLAUDE_DIR / name / ".claude-plugin" / "plugin.json").read_text())
         assert manifest["name"] == name
         hooks = json.loads((CLAUDE_DIR / name / "hooks" / "hooks.json").read_text())
-        assert hooks == {"modules": ["./register.ts"]}
+        assert hooks == {"modules": [f"./{MODULES[name]}"]}
 
 
 def test_the_runner_reports_the_version_its_manifest_names():
@@ -71,6 +75,32 @@ def test_the_runner_names_no_event_an_older_claude_code_lacks():
     for name in ("session.state", "tool.run", "session.stop"):
         assert f"on('{name}'" not in source and f'on("{name}"' not in source
     assert "on('session.*', { status: ['busy', 'waiting', 'idle'] }" in source
+
+
+def test_only_the_previous_plugin_names_a_pane_event():
+    """A Claude Code older than panes refuses a whole module that names `ui.render`, so
+    the runner and the gate name no `ui.` event and load there as before; `/previous`'s
+    plugin, loaded only on a Claude Code with panes, is the one that draws a pane."""
+    import re
+
+    for name in ("moxi-turns", "moxi-turns-gate"):
+        source = (CLAUDE_DIR / name / "hooks" / MODULES[name]).read_text()
+        assert not re.search(r"""on\(\s*['"]ui\.""", source), name
+    manifest = json.loads((CLAUDE_DIR / "moxi-turns-previous" / ".claude-plugin"
+                           / "plugin.json").read_text())
+    assert manifest["dependencies"] == ["moxi-turns"]
+
+
+def test_the_wheel_keeps_every_plugin_but_their_tests():
+    """The wheel holds the package's `claude/` folder whole but each plugin's tests, so an
+    installed turns carries all three plugins."""
+    import tomllib
+
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    wheel = project["tool"]["hatch"]["build"]["targets"]["wheel"]
+    assert wheel["packages"] == ["src/moxi_turns"]
+    assert wheel["exclude"] == ["src/moxi_turns/claude/*/tests"]
+    assert "only-include" not in wheel and "include" not in wheel
 
 
 def test_endpoint_json_is_never_tracked():

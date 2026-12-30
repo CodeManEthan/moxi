@@ -83,7 +83,8 @@ def test_the_volatile_paths_are_each_plugins_loader_files_and_endpoint_json(clau
     assert claude_setup.volatile_paths() == (
         "moxi-turns/endpoint.json", "moxi-turns/tsconfig.json",
         "moxi-turns/.claude-plugin/types", "moxi-turns-gate/tsconfig.json",
-        "moxi-turns-gate/.claude-plugin/types")
+        "moxi-turns-gate/.claude-plugin/types", "moxi-turns-previous/tsconfig.json",
+        "moxi-turns-previous/.claude-plugin/types")
 
 
 def test_endpoint_json_names_this_env_script(placed):
@@ -118,6 +119,30 @@ def test_claude_plugin_dirs_returns_both_dirs_and_writes_nothing(turns_env, clau
                               (claude_root / "moxi-turns-gate").resolve())
     assert sorted(claude_root.rglob("*")) == before
     assert not claude_setup.placed_root().exists()
+
+
+@pytest.mark.parametrize(("version", "loaded"), [
+    ("2.1.351", True), ("2.1.350", False), ("unknown", False)])
+def test_claude_plugin_dirs_adds_the_previous_plugin_for_a_claude_code_with_panes(
+        turns_env, claude_root, monkeypatch, version, loaded):
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+    both = ((claude_root / "moxi-turns").resolve(), (claude_root / "moxi-turns-gate").resolve())
+    previous = (claude_root / "moxi-turns-previous").resolve()
+    claude = shutil.which("claude")
+    assert claude_setup.claude_plugin_dirs(claude) == ((*both, previous) if loaded else both)
+    assert claude_setup.claude_plugin_dirs() == both, "no program named: the two"
+
+
+def test_claude_plugin_dirs_on_a_copy_without_the_previous_plugin_loads_the_two(
+        turns_env, claude_root, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.358")
+    shutil.rmtree(claude_root / "moxi-turns-previous")
+    assert claude_setup.claude_plugin_dirs(shutil.which("claude")) == (
+        (claude_root / "moxi-turns").resolve(), (claude_root / "moxi-turns-gate").resolve())
+
+
+def test_claude_has_panes_is_false_for_a_program_that_cant_run(tmp_path):
+    assert claude_setup.claude_has_panes(str(tmp_path / "no-such-claude")) is False
 
 
 def _temps(placed: Path) -> list[str]:
@@ -279,13 +304,46 @@ def test_setup_moves_a_marketplace_added_from_a_package_dir(turns_env, claude_ro
     _install_runner_at(fake_claude, "user")
     assert claude_setup.setup() == 0, capsys.readouterr()
     placed = claude_setup.placed_root().resolve()
-    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    calls = [line for line in _log(fake_claude) if "--json" not in line and line != "--version"]
     assert calls == ["plugin marketplace remove moxi-turns",
                      f"plugin marketplace add {placed}",
                      "plugin install moxi-turns@moxi-turns",
                      "plugin install moxi-turns-gate@moxi-turns"]
     assert f"turns: moved the marketplace moxi-turns from {old} to {placed}" \
         in capsys.readouterr().out
+
+
+def test_setup_installs_the_previous_plugin_only_on_a_claude_code_with_panes(
+        turns_env, claude_root, fake_claude, monkeypatch, capsys):
+    assert claude_setup.setup() == 0
+    log = _log(fake_claude)
+    assert "plugin install moxi-turns@moxi-turns" in log
+    assert "plugin install moxi-turns-gate@moxi-turns" in log
+    assert not [line for line in log if "moxi-turns-previous" in line]
+    assert ("turns: skipped moxi-turns-previous@moxi-turns: this Claude Code has no panes "
+            "(they need 2.1.351), so /previous is left out") in capsys.readouterr().out
+    for version in ("unknown", ""):
+        monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+        (fake_claude / "log").unlink()
+        assert claude_setup.setup() == 0
+        assert not [line for line in _log(fake_claude) if "moxi-turns-previous" in line]
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.351")
+    (fake_claude / "log").unlink()
+    assert claude_setup.setup() == 0
+    calls = [line for line in _log(fake_claude) if "--json" not in line and line != "--version"]
+    placed = claude_setup.placed_root().resolve()
+    assert calls == [f"plugin marketplace add {placed}",
+                     "plugin install moxi-turns@moxi-turns",
+                     "plugin install moxi-turns-gate@moxi-turns",
+                     "plugin install moxi-turns-previous@moxi-turns"]
+
+
+@pytest.mark.parametrize(("text", "has"), [
+    ("2.1.351 (Claude Code)", True), ("2.1.358 (Claude Code)", True), ("2.10.0", True),
+    ("3.0.0", True), ("2.1.350 (Claude Code)", False), ("2.1.296 (Claude Code)", False),
+    ("2.1 (Claude Code)", False), ("Claude Code", False), ("", False), (None, False)])
+def test_the_version_rule_counts_one_that_cant_be_read_as_older(text, has):
+    assert claude_setup.has_panes(text) is has
 
 
 def test_setup_updates_a_plugin_installed_at_another_version(turns_env, claude_root,
@@ -302,7 +360,7 @@ def test_setup_updates_a_plugin_installed_at_another_version(turns_env, claude_r
     (fake_claude / "log").unlink()
     capsys.readouterr()
     assert claude_setup.setup() == 0
-    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    calls = [line for line in _log(fake_claude) if "--json" not in line and line != "--version"]
     assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
     out = capsys.readouterr().out
     assert "turns: updated moxi-turns@moxi-turns from 0.0.9 to 0.1.0" in out
@@ -312,7 +370,7 @@ def test_setup_updates_a_plugin_installed_at_another_version(turns_env, claude_r
          {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": "0.1.0"}]))
     (fake_claude / "log").unlink()
     assert claude_setup.setup() == 0
-    assert [line for line in _log(fake_claude) if "--json" not in line] == []
+    assert [line for line in _log(fake_claude) if "--json" not in line and line != "--version"] == []
 
 
 def test_install_plugins_updates_a_user_cache_holding_the_previous_runner_version(
@@ -328,7 +386,7 @@ def test_install_plugins_updates_a_user_cache_holding_the_previous_runner_versio
         {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": gate_version},
     ]))
     lines = claude_setup.install_plugins(claude_root)
-    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    calls = [line for line in _log(fake_claude) if "--json" not in line and line != "--version"]
     assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
     assert f"updated moxi-turns@moxi-turns from 0.3.4 to {runner_version}" in lines
     assert "moxi-turns-gate@moxi-turns is already installed" in lines
@@ -350,7 +408,7 @@ def test_setup_refreshes_a_user_cache_holding_the_previous_runner_version(
     (fake_claude / "log").unlink()
     capsys.readouterr()
     lines = claude_setup.install_plugins()
-    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    calls = [line for line in _log(fake_claude) if "--json" not in line and line != "--version"]
     assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
     assert any("from 0.3.6 to 0.3.7" in line for line in lines)
 
@@ -664,6 +722,9 @@ def test_rows_name_the_plugins_endpoint_json_and_the_version(turns_env, placed,
     rows = _rows()
     assert rows["claude plugin moxi-turns"].state == "ok"
     assert rows["claude plugin moxi-turns-gate"].state == "ok"
+    previous = rows["claude plugin moxi-turns-previous"]
+    assert previous.state == "ok"
+    assert previous.detail.endswith("; loaded only on Claude Code 2.1.351 or newer")
     row = rows["claude endpoint.json"]
     # No user-scope install reads it, so a missing file only warns.
     assert row.state == "warn" and "missing" in row.detail
@@ -747,7 +808,7 @@ def test_a_missing_endpoint_json_warns_when_the_plugin_list_fails(turns_env, cla
 
 
 CLAUDE_ROWS = ("claude plugin moxi-turns", "claude plugin moxi-turns-gate",
-               claude_setup.PLACED_ROW, claude_setup.ENDPOINT_ROW)
+               "claude plugin moxi-turns-previous", claude_setup.PLACED_ROW, claude_setup.ENDPOINT_ROW)
 
 
 @pytest.mark.parametrize("left", [False, True], ids=["nothing placed", "left from before"])
@@ -783,7 +844,7 @@ def test_with_no_placed_copy_no_row_fails(turns_env, claude_root, fake_claude):
     assert claude_setup.installed() is True
     rows = _rows()
     assert [r.name for r in rows.values() if r.state == "fail"] == []
-    for plugin in ("moxi-turns", "moxi-turns-gate"):
+    for plugin in ("moxi-turns", "moxi-turns-gate", "moxi-turns-previous"):
         assert str(claude_root.resolve() / plugin) in rows[f"claude plugin {plugin}"].detail
     row = rows["claude placed copy"]
     assert (row.state, row.detail, row.fix) == (
