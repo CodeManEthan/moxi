@@ -426,7 +426,8 @@ def real_usage(monkeypatch):
     """usage itself, loaded as rounds loads it, with the account `backup` (Claude) in its
     config, cloud stood in as installed, and every way usage reads an account made to
     fail the test: its pull of a harness's reading, its harness commands, and any
-    process started. Returns the store's path and the reads tried, which stay none."""
+    process started. Returns the store's path, the reads tried, which stay none, and
+    usage's readings module."""
     import subprocess
 
     from moxi import modules
@@ -435,8 +436,8 @@ def real_usage(monkeypatch):
     found = modules.load("usage", interface=build_place.USAGE_INTERFACE)
     if not found.ok:
         pytest.skip(f"usage can't be loaded here: {found.reason or found.state}")
-    from moxi_usage import limits, readings
-
+    limits = pytest.importorskip("moxi_usage.limits")
+    readings = pytest.importorskip("moxi_usage.readings")
     config = Layout("usage").config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('[[usage_account]]\nid = "backup"\nname = "Backup"\n'
@@ -461,16 +462,15 @@ def real_usage(monkeypatch):
     monkeypatch.setattr(limits, "_run_command_readers", no_read)
     monkeypatch.setattr(limits, "_puller", no_read)
     monkeypatch.setattr(subprocess, "Popen", no_read)
-    return SimpleNamespace(store=readings.path(), tried=tried)
+    return SimpleNamespace(store=readings.path(), tried=tried, readings=readings)
 
 
 @pytest.mark.parametrize(("store", "reason"), [("none", "unread"), ("old", "stale")])
 def test_place_with_real_usage_reads_no_account_and_writes_nothing_to_the_round(
         round_dir, capsys, write_config, real_usage, store, reason):
-    from moxi_usage import readings
-
     from moxi_rounds.cli import main
 
+    readings = real_usage.readings
     write_config('[projects.proj-a]\n'
                  'cloud_build = { start = "build", week_stop = 75, account = "backup" }\n')
     if store == "old":
