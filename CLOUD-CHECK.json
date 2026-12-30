@@ -1,0 +1,17 @@
+{
+  "tip": "020e986638902a104ceba8e7a60ee1582afa45c3",
+  "base": "528b4448517233be1ae582cd3d25fff466313f71",
+  "command": "uv run --locked moxi-dev check --base 528b4448517233be1ae582cd3d25fff466313f71",
+  "exit": 0,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 46
+  },
+  "duration_s": 1577,
+  "notes": "All static steps and turns suite (8099 passed, 46 skipped) plus 16 reader suites passed, browser tests included. Sandbox git is 2.43.0 (git-core PPA blocked); Playwright chromium-1248 symlinked to preinstalled 1243."
+}
