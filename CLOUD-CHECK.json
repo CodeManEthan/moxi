@@ -1,0 +1,25 @@
+{
+  "tip": "4dfc1082684c2aa4e81fdbca91eb67f41a3f8630",
+  "base": "bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "command": "uv run --locked moxi-dev check --base bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_browser_home_menu_agents.py::test_a_logged_agent_opens_the_newest_launch_it_can_run_again_without_posting"
+  ],
+  "flaky": [
+    "packages/launcher/tests/test_browser_project_facts.py::test_a_launch_started_and_ended_reaches_the_page_on_the_running_topic"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2484,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_menu_agents.py::test_a_logged_agent_opens_the_newest_launch_it_can_run_again_without_posting": ">       expect(piece.locator(\"[data-again] [data-runs]\")).to_have_text(\"claude · sonnet\")\nE       AssertionError: Locator expected to have text 'claude · sonnet'\nE       Actual value: None\nE       Error: element(s) not found \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-again] [data-runs]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-again] [data-runs]\")\ntests/test_browser_home_menu_agents.py:206: AssertionError",
+    "packages/launcher/tests/test_browser_project_facts.py::test_a_launch_started_and_ended_reaches_the_page_on_the_running_topic": "        launches.start(\"kestrel-web\", \"builder-2\", target=\"slot\", slot=\"2\")\n        expect(line_two(kestrel)).to_have_text(\"1 running\", timeout=WAIT_S * 1000)\n        launches.end()\n>       expect(line_two(kestrel)).to_be_hidden(timeout=WAIT_S * 1000)\nE       AssertionError: Locator expected to be hidden\nE       Actual value: visible \nE       Call log:\nE         - Expect \"to_be_hidden\" locator(\"#moxi-panel > moxi-projects-page\").locator(\"moxi-ui-row[data-key=\\\"kestrel-web\\\"]\").locator(\"[data-line=\\\"status\\\"]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-projects-page\").locator(\"moxi-ui-row[data-key=\\\"kestrel-web\\\"]\").locator(\"[data-line=\\\"status\\\"]\")\nE           43 × locator resolved to <span data-line=\"status\">…</span>\nE              - unexpected value \"visible\"\nE       \nE       Aria snapshot:\nE       - text: 1 running"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked); Chromium 1243 symlinked as 1248. Launcher suite: 2 failed, 15548 passed, 10 skipped; home-menu-agents test failed again alone, project-facts test passed alone. Readers (turns, cache, comms, usage, rounds, memory, fleet, browsers) passed."
+}
