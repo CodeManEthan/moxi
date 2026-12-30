@@ -73,6 +73,21 @@ def test_the_skill_gives_both_reasons_to_recycle_with_the_same_steps():
     assert section.count("moxi launcher relaunch --self --handoff <file>") == 1
 
 
+def test_the_skill_says_what_to_do_when_the_person_typed_relaunch():
+    text = skill_text()
+    front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+    assert "the person typed /relaunch" in front
+    section = text.split("## Recycling yourself", 1)[1]
+    reasons = section.split("1. Reach a pause point", 1)[0]
+    assert "Moxi says the person typed /relaunch. Recycle now, at the end of a task too" in (
+        " ".join(reasons.split()))
+    # The prompt the person's /relaunch hands the agent: write nothing twice.
+    assert "write nothing twice" in " ".join(reasons.split())
+    assert "takes the request back" in " ".join(reasons.split())
+    assert "For the first two, recycle only when you are mid-work" in " ".join(
+        reasons.split())
+
+
 def test_the_skill_gives_each_reason_a_session_has_no_handoff_dir():
     text = skill_text()
     section = text.split("## Where it goes", 1)[1].split("## The file name", 1)[0]

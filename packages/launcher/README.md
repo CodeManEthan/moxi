@@ -2491,6 +2491,30 @@ it never calls off the next relaunch. The note of a relaunch that gave up waitin
 (`expired`) waits the same way, with its own words. An agent that gets one message after
 another may have to ask more than once.
 
+**When the person types `/relaunch`.** In a Claude Code session whose turns has the
+command, the person can hurry the restart. turns keeps the person's ask (only `/relaunch`
+typed at the session's terminal makes one; it ends at their next line of their own, a new
+session id or an hour), and the job reads it at each read of its wait and again right
+before it answers the exit dialog. While it stands the run doesn't wait for the person
+to be away: neither a client's use of the pane nor a turn no delivery opened holds it,
+nor an old session's longer window of either. Everything else still holds it: an open
+turn (the restart comes once the turn is over), a subagent at work, a draft in the prompt
+box, the pane in copy mode, a read that failed, an update being written, and turns' pace.
+An ask that ended in between counts no more, and an older turns gives no ask, so the run
+waits as before. The run records `asked` when it reads an ask and `ask-ended` when a later
+read finds it gone, and `relaunch --status` says "asked for by the person" beside what the
+run waits on. Nothing of the launcher makes an ask: no command, flag, environment variable
+or file. A program that fakes one gains only this: a relaunch armed with its handoff
+doesn't wait for a person at the terminal.
+
+    moxi launcher relaunch --self --dry-run --json
+
+The command asks this first, with no handoff. It answers only whether the session can
+relaunch itself and whether a run of its launch is open (`outcome` `dry-run`, a boolean
+`run_open` and the open run's `run_id`), or refuses with the reason (`not-slot`: a relaunch
+needs a slot; `no-self-recycle`: the launch isn't set to `recycle_at_limit = relaunch`),
+writing nothing. It checks no handoff and no subagents: the arm does.
+
 Two gaps are left, both when the session's turns endpoint is replaced while the turn the
 agent asked in is still open. If that turn ends before the new endpoint is up, the next turn
 is taken for the one the agent asked in and doesn't call the relaunch off. If the new
@@ -6052,6 +6076,7 @@ line saying it couldn't be read.
 | `moxi launcher signins [--harness H]... [--json]` | whether each harness is installed and signed in, read with its status command |
 | `moxi launcher serve` | internal: the far side of a launch or a read another machine asks over ssh |
 | `moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]` | arm a relaunch of this session, with its handoff |
+| `moxi launcher relaunch --self --dry-run [--json]` | whether this session can relaunch itself, and whether a run is open |
 | `moxi launcher relaunch SESSION_ID \| IDENTITY [--handoff FILE] [--dry-run] [--json]` | relaunch a session you direct, with a handoff for its new session |
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
 | `moxi launcher relaunch --stop RUN [--json]` | stop an armed relaunch run |
