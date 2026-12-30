@@ -36,14 +36,13 @@ const mod = (name, title, url = `/m/${name}/page.js`) => ({ name, page: { title,
  * a page's own) and `navigate()` push and draw; popstate goes through `onPopstate`; a
  * modules or session event asks `refresh` with the panel's signature.
  */
-function shell(start = SETTINGS, history = []) {
+function shell(start = SETTINGS, history = [], { gateway = false, modules = [mod("alpha", "Alpha")] } = {}) {
   const steps = new Steps(history[0] ?? start);
   for (const path of history.slice(1)) steps.pushState(null, "", path);
   if (history.length > 0) steps.pushState(null, "", start);
-  let modules = [mod("alpha", "Alpha")];
   const sig = () => {
     const at = where(steps.path.split(/[?#]/)[0]);
-    return panelSignature(at, modules, at !== null, at !== null);
+    return panelSignature(at, modules, at !== null, at !== null, gateway);
   };
   const gate = new Gate(steps, () => steps.path);
   const panel = { at: null, draws: 0, shown: "" };
@@ -99,6 +98,26 @@ test("with no hold, a modules event that changes the panel draws it, and a sessi
   assert.equal(s.panel.draws, 3);
   s.sessionEvent(false);
   assert.equal(s.panel.draws, 3);
+});
+
+test("a change in phone availability redraws Sessions on the phone and keeps the desk panel", () => {
+  const sessions = { ...mod("sessions", "Sessions"), hasPhonePage: true };
+  const modules = [sessions];
+  const phone = shell("/m/sessions/", [], { gateway: true, modules });
+  const desk = shell("/m/sessions/", [], { modules });
+  const deskSignature = desk.panel.shown;
+
+  const unavailable = [{ ...sessions, hasPhonePage: false }];
+  phone.modulesEvent(unavailable);
+  desk.modulesEvent(unavailable);
+  assert.equal(phone.panel.draws, 2);
+  assert.equal(desk.panel.draws, 1);
+  assert.equal(desk.panel.shown, deskSignature);
+
+  phone.modulesEvent(modules);
+  desk.modulesEvent(modules);
+  assert.equal(phone.panel.draws, 3);
+  assert.equal(desk.panel.draws, 1);
 });
 
 test("a modules event after the page writes its own address, with no hold, does not draw", () => {

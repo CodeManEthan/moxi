@@ -316,16 +316,17 @@ export function settingsShown(gateway: boolean, at: { module: string; route: str
 
 /**
  * What the panel at `at` is, for telling whether an event changed it: its module, the
- * page's name and the module's page facts, whether the phone reads it among them, not the
- * full path, so an address a page writes for itself is still the panel placed.
+ * page's name and the module's page facts. On the gateway this includes whether the
+ * phone reads it. An address a page writes for itself keeps the panel placed.
  */
 export function panelSignature(at: { module: string; route: string } | null, modules: PanelModule[],
-                               installed: boolean, known: boolean): string {
+                               installed: boolean, known: boolean, gateway = false): string {
   if (at === null) return "none";
   const item = modules.find((mod) => mod.name === at.module);
-  return JSON.stringify([at.module, pageName(at, modules), installed, known, item?.page?.url ?? "",
-                         item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? "",
-                         item?.hasPhonePage ?? false]);
+  const facts = [at.module, pageName(at, modules), installed, known, item?.page?.url ?? "",
+                 item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? ""];
+  if (gateway) facts.push(item?.hasPhonePage ?? false);
+  return JSON.stringify(facts);
 }
 
 /** Where the focus is when Tab is pressed with the band open: the page-name button,
@@ -1177,7 +1178,7 @@ export function boot(deps: ShellDeps): void {
   const signature = (): string => {
     const at = where(location.pathname);
     return panelSignature(at, deps.modules(), at !== null && deps.installed(at.module),
-                          at !== null && deps.known(at.module));
+                          at !== null && deps.known(at.module), deps.gateway);
   };
 
   const say = (title: string, ...lines: string[]): void => {

@@ -1071,6 +1071,10 @@ a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or 
 role as an overlay. An ellipsis or line clamp that hides a quarter of its text or less
 passes (`ellipsis_share`).
 
+When you name a module, the width and clipped-text checks and `ui_render` fail if the
+shell shows the desk line in place of its page. Pass `allow_desk_line=True` to check or
+shoot that line on purpose.
+
 A render test is a module's look at one of its pages over long, real-looking data, marked
 `render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In
 every test run it runs the clipped-text check on that page. With `--ui-shots DIR` it shoots

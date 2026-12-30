@@ -574,7 +574,7 @@ def test_the_desk_line_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on_p
     page = ui_contexts(desk_shell, viewport={"width": 390, "height": 844}).pages[0]
     page.goto(desk_shell.url + "/m/usage/")
     expect(page.locator("#moxi-panel [data-line=desk]")).to_have_text(USAGE_LINE)
-    ui_render(page, module="usage")
+    ui_render(page, module="usage", allow_desk_line=True)
 
 
 def phone_named(name: str):

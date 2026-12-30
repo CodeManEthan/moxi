@@ -88,21 +88,23 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     colour (waiting up to `token_ms`, 20 s by default, for a part drawn from data), and
     requests only under `/m/<module>/`.
 `ui_width_check`
-    `check(page, *, module=None, name="page", attrs=None, route="", width=360)`: the
-    document has no horizontal scroll at 360 CSS px, with the module's panel open or its
-    component placed (see `moxi_ui.testing.browser.check_width`).
+    `check(page, *, module=None, name="page", attrs=None, route="", width=360, height=800,
+    allow_desk_line=False)`: the document has no horizontal scroll at 360 CSS px, with
+    the module's panel open or its component placed (see `moxi_ui.testing.browser.check_width`).
 `ui_clip_check`
     `check(page, *, module=None, route="", widths=CLIP_WIDTHS, height=900,
-    toggle_band=True, ellipsis_share=ELLIPSIS_SHARE)`: no text or control is cut off by
-    the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's band of pages hidden,
-    shown, hidden again and shown again; a deliberate overlay covering content is no cut
-    (see `moxi_ui.testing.browser.check_clipped`).
+    toggle_band=True, ellipsis_share=ELLIPSIS_SHARE, allow_desk_line=False)`: no text or
+    control is cut off by the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's
+    band of pages hidden, shown, hidden again and shown again; a deliberate overlay covering
+    content is no cut (see `moxi_ui.testing.browser.check_clipped`).
 `ui_render`
-    `render(page, *, module, route="")`: a render test's look at `module`'s page at
-    `route`, named `<module>` or `<module>:<route>`, in a test marked `render` (a test
-    that takes it unmarked fails). `page` is a page a `ui_contexts` context opened, over
-    the data the test seeded. Without `--ui-shots` it runs the clipped-text check on it
-    (`check_clipped`) and returns what that read. With `--ui-shots DIR` it shoots the
+    `render(page, *, module, route="", allow_desk_line=False)`: a render test's look at
+    `module`'s page at `route`, named `<module>` or `<module>:<route>`, in a test marked
+    `render` (a test that takes it unmarked fails). `page` is a page a `ui_contexts`
+    context opened, over the data the test seeded. Pass `allow_desk_line=True` to render
+    the shell's desk line when it stands in for the module's page. Without `--ui-shots`
+    it runs the clipped-text check on it (`check_clipped`) and returns what that read.
+    With `--ui-shots DIR` it shoots the
     page instead, unless `--ui-shot-pages` names others, when the test is skipped. For
     each of `--ui-shot-widths` (390, 1280, 1440 and 1920 unless given) it opens a context
     on the page's shell at device pixel ratio 1, its viewport `shot_height` high (844
@@ -1067,13 +1069,13 @@ def ui_render(request: pytest.FixtureRequest,
 
     config = request.config
 
-    def render(page: Any, *, module: str, route: str = "") -> Any:
+    def render(page: Any, *, module: str, route: str = "", allow_desk_line: bool = False) -> Any:
         if request.node.get_closest_marker("render") is None:
             raise AssertionError("a test that takes ui_render is marked render "
                                  "(pytest.mark.render), so a shot run finds it")
         shots_dir = config.stash.get(_SHOTS_DIR, None)
         if shots_dir is None:
-            return check_clipped(page, module=module, route=route)
+            return check_clipped(page, module=module, route=route, allow_desk_line=allow_desk_line)
         name = f"{module}:{route}" if route else module
         pages = config.stash[_SHOT_PAGES]
         if pages and name not in pages:
@@ -1081,13 +1083,15 @@ def ui_render(request: pytest.FixtureRequest,
         shell = _SHELL_OF.get(page.context)
         if shell is None:
             raise AssertionError("ui_render takes a page a ui_contexts context opened")
-        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route)
+        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route,
+                      allow_desk_line=allow_desk_line)
 
     return render
 
 
 def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
-           shell: Any, shots_dir: Path, name: str, module: str, route: str) -> dict[str, Any]:
+           shell: Any, shots_dir: Path, name: str, module: str, route: str, *,
+           allow_desk_line: bool) -> dict[str, Any]:
     """`ui_render`'s shots of the page `name` on `shell`, staged under pytest's temp root
     for `pytest_runtest_teardown` to move into `shots_dir`; returns its record."""
     from moxi.files import atomic_write
@@ -1116,7 +1120,7 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         context.clock.set_fixed_time(clock_at)
         page = context.pages[0]
         _open_settled(page, LANDING_PATH)
-        _open_page(page, module, route)
+        _open_page(page, module, route, allow_desk_line=allow_desk_line)
         settled(page)
         taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
                                   kept=kept, again=theme == "light", require_stable=True)

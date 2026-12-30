@@ -1614,6 +1614,25 @@ def test_read_clipped_names_each_read_by_the_band_the_page_shows_once_a_width_ha
     assert len(read) == (8 if toggle_band else 2)
 
 
+@pytest.mark.parametrize("name", ["check_width", "check_clipped", "read_clipped"])
+def test_module_layout_checks_accept_the_desk_line_only_on_request(name):
+    from moxi_ui.testing import browser
+
+    page = Mock()
+    page.locator("#moxi-panel > .moxi-desk").count.return_value = 1
+    seen = {"scroll": 390, "width": 390, "body": 390, "wide": [], "found": []}
+    page.evaluate.side_effect = lambda script, *args: None if script == browser._READING else seen
+    options = {} if name == "check_width" else {"widths": (390,), "toggle_band": False}
+    check = getattr(browser, name)
+
+    with pytest.raises(AssertionError, match="fixture's page opens at the desk"):
+        check(page, module="fixture", **options)
+    page.wait_for_function.assert_not_called()
+
+    assert check(page, module="fixture", allow_desk_line=True, **options)
+    page.wait_for_function.assert_not_called()
+
+
 #: In the page: the box `[left, top, right, bottom]` of the pixels that differ between two
 #: PNGs given in base64, null when none does, or their two sizes when those differ.
 _JS_DIFFERING = """async (pngs) => {

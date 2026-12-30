@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, panelSignature, phoneFoot, phoneNameOf, settingsShown, signInPath, signOutLine, topName, where } from "../src/shell.ts";
+import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, phoneFoot, phoneNameOf, settingsShown, signInPath, signOutLine, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", windowed: false });
@@ -121,14 +121,6 @@ test("on the phone a placed page that isn't the phone's gets the desk line, and 
   assert.equal(atDeskOnly(true, { name: "notes", page: null, refused: null, hasPhonePage: false }), false);
   for (const item of fullInstall()) assert.equal(atDeskOnly(false, item), false);
   assert.equal(deskLine("Usage"), "Usage opens at the desk, on the computer's Moxi page.");
-});
-
-test("a module's row that comes to say its page is the phone's, or no longer, changes the panel", () => {
-  const at = { module: "sessions", route: "" };
-  const [, sessions] = fullInstall();
-  const before = panelSignature(at, [sessions], true, true);
-  assert.notEqual(panelSignature(at, [{ ...sessions, hasPhonePage: false }], true, true), before);
-  assert.equal(panelSignature(at, [{ ...sessions }], true, true), before);
 });
 
 test("the current entry: the module's page, and on the shell's own routes Home or Modules only", () => {
