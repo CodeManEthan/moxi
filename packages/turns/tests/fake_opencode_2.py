@@ -243,7 +243,8 @@ class FakeOpenCode2:
                          "state": {"status": "active"}}]
         self.shells: dict = {}             # id -> Shell.Info
         self.settled: list = []            # (reason, ask id, answer) of each ask answered
-        self.openapi_answer = None         # (status, raw) in place of the description
+        self.openapi_answer = None         # (status, raw) in place of the description;
+        #                                    a None status answers nothing
         self.hide_active = False           # the active list names no session
         self.mute = False                  # events are kept, not sent
         self.broken: set = set()           # "METHOD /route" that answer 500
@@ -253,6 +254,8 @@ class FakeOpenCode2:
         #: does it and closes the connection with no answer, "hold" waits for `let_go`
         #: before it is handled, and "pass" is no fault.
         self.faults: dict = {}
+        #: The page of `GET /api/session` when no `limit` is named; 2.7.0's is 50.
+        self.sessions_limit = 50
         self.holding = threading.Event()   # a held request waits
         self._go = threading.Event()
         self._fail_next: dict = {}         # session -> how many executions fail
@@ -651,6 +654,9 @@ class FakeOpenCode2:
         if method == "GET" and path == "/openapi.json":
             if self.openapi_answer is not None:
                 status, text = self.openapi_answer
+                if status is None:
+                    h.close_connection = True       # no answer
+                    return None
                 return self.reply_raw(h, status, text)
             return self.reply_raw(h, 200, json.dumps(openapi(self.missing)),
                                   "application/json")
@@ -765,6 +771,8 @@ class FakeOpenCode2:
             session = self.make_session(parent=(body or {}).get("parentID"))
             return self.reply(h, 200, {"data": self.info(session)})
         if segs == ["api", "session"] and method == "GET":
+            if "limit" not in query and self.sessions_limit:
+                query = dict(query, limit=[str(self.sessions_limit)])
             parent = (query.get("parentID") or [None])[0]
             with self.lock:
                 found = [self.info(s) for s in self.store.values()

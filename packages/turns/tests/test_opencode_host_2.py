@@ -8,10 +8,12 @@ import os
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 import pytest
 
 import fake_opencode
+import fake_opencode_2
 from conftest import end_endpoint, opener
 from fake_opencode_2 import FakeOpenCode2, mint, openapi
 from moxi_dev.testing import PROC_WAIT_S
@@ -38,6 +40,7 @@ class InProc2:
                                   store=self.world.store, missing=self.world.missing,
                                   auto=self.world.auto).start()
         self.fake.openapi_answer = self.world.openapi_answer
+        self.fake.broken |= set(self.world.broken)
         self.world.servers.append(self)
         return self
 
@@ -56,7 +59,7 @@ class InProc2:
         self.dead = True
         self.fake.stop()
 
-    def stop(self, grace=0):
+    def stop(self, grace=0, *, wait=False):
         if self.fake is not None and not self.dead:
             self.fake.stop()
         self.dead = True
@@ -69,6 +72,7 @@ class World2:
         self.missing: tuple = ()
         self.auto = True
         self.openapi_answer = None
+        self.broken: set = set()
         self.argvs: list = []
         self.envs: list = []
 
@@ -969,6 +973,42 @@ def test_a_post_the_lost_server_had_delivered_unseen_reads_lost(host2):
     assert prompts(world.fake) == []           # it went in once: never posted again
 
 
+@pytest.mark.parametrize("fault", ["version", "openapi-500", "openapi-lost"])
+def test_a_restart_that_cant_read_the_version_or_the_description_once_comes_back(
+        turns_env, tmp_path, fault):
+    world = World2()
+    reads = []
+
+    def version(_binary):
+        reads.append(len(world.servers))
+        return None if fault == "version" and len(reads) == 2 else "opencode v2.7.0"
+
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=version)
+    s = opencode._run(h)
+    try:
+        sid = h.session_id
+        if fault == "openapi-500":
+            world.openapi_answer = (500, "busy")
+        elif fault == "openapi-lost":
+            world.openapi_answer = (None, None)
+        world.servers[-1].kill()
+        wanted = 2 if fault == "version" else 3
+        if fault != "version":
+            assert until(lambda: len(world.servers) == 2)
+            world.openapi_answer = None
+            assert until(lambda: world.servers[1].dead)   # it went, never used
+        assert until(lambda: len(world.servers) == wanted and h._ready)
+        if fault == "version":
+            assert reads[1] == 1                          # no server on the unread one
+        assert not h.endpoint.is_gone and h.session_id == sid
+        assert s.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+    finally:
+        end_endpoint(h.endpoint)
+
+
 # -- every step reads its answer, and "don't know" is never "no" -----------------------
 
 PROMPT = "POST /api/session/{sessionID}/prompt"
@@ -1403,3 +1443,223 @@ def test_a_turn_the_reading_shows_ended_takes_no_mail(host2, monkeypatch):
         assert d.wait_ended(5).outcome == "answer"
     finally:
         handler.close()
+
+
+# -- a turn whose execution ended is ended first, and only then is mail posted ----------
+
+REMINDER = "reminder: answer your mail"
+
+
+def _walk(s, mail: list):
+    """A stop handler that, like comms, answers with a reminder once at the end of any
+    turn but the mail's own (its id first in `mail`, once known), since the mail is
+    owed from the moment it was handed in; the turns it was asked for are recorded."""
+    asked = []
+
+    def on_stop(facts):
+        asked.append(facts.turn_id)
+        if mail and facts.turn_id != mail[0] and asked.count(facts.turn_id) == 1:
+            return REMINDER
+        return None
+
+    return s.handle_stops(on_stop), asked
+
+
+def _ends(events, count: int) -> list:
+    from moxi_turns.results import TurnEnded
+
+    found = []
+    deadline = time.monotonic() + PROC_WAIT_S
+    while len(found) < count and time.monotonic() < deadline:
+        event = events.get(timeout=max(0.01, deadline - time.monotonic()))
+        if isinstance(event, TurnEnded):
+            found.append((event.turn_id, event.outcome))
+    return found
+
+
+@pytest.mark.parametrize("by", ["stream", "reconcile"])
+def test_an_esc_with_mail_on_its_way_ends_the_typed_turn_aborted_with_no_reminder(
+        host2, monkeypatch, by):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    events = watching(s)
+    mail: list = []
+    handler, asked = _walk(s, mail)
+    try:
+        d = mail_in_turn(s, h, world, monkeypatch)
+        mid = prompts(world.fake)[0]["id"]
+        mail.append(mid)
+        if by == "reconcile":
+            world.fake.mute = True
+        world.fake.interrupt(sid)                   # Esc: the mail stays in the inbox
+        if by == "reconcile":
+            assert until(lambda: "session.execution.interrupted"
+                         in world.fake.kinds(sid))
+            world.fake.mute = False
+            world.fake.drop_clients()
+        started = d.wait_started(5)
+        assert isinstance(started, Started) and started.turn_id == mid
+        world.fake.release()
+        assert d.wait_ended(5).outcome == "answer"
+        [(person, first), (own, last)] = _ends(events, 2)
+        # The reading's idle message carries `interrupted` and no reason: `error`.
+        ended = "aborted" if by == "stream" else "error"
+        assert (first, own, last) == (ended, mid, "answer") and person != mid
+    finally:
+        handler.close()
+    assert asked == [mid]                           # never for the typed turn
+    assert [p["text"] for p in prompts(world.fake)] == ["mail", "mail"]
+    assert ran(world.fake, sid, mid) == 1
+    assert not s.facts().turn_open
+
+
+def test_an_ordinary_end_with_mail_on_its_way_ends_the_typed_turn_with_no_reminder(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    events = watching(s)
+    mail: list = []
+    handler, asked = _walk(s, mail)
+    try:
+        world.fake.fault(PROMPT, "hold")
+        real = h.http.request
+        typed = []
+
+        def request(method, path, body=None, timeout=None):
+            if method == "POST" and path.endswith("/prompt") and not typed:
+                typed.append(world.fake.type_prompt(sid, "long answer"))
+                assert until(lambda: s.facts().turn_open)
+            return real(method, path, body, timeout)
+
+        monkeypatch.setattr(h.http, "request", request)
+        d = s.deliver("mail")
+        assert world.fake.holding.wait(5)           # the mail is on its way
+        with h._lock:
+            mail.append(h._post.mid)
+        world.fake.release()                        # the typed turn ends by itself
+        [(person, outcome)] = _ends(events, 1)
+        assert outcome == "answer" and person != mail[0]
+        world.fake.let_go()
+        started = d.wait_started(5)
+        assert isinstance(started, Started) and started.turn_id == mail[0]
+        world.fake.release()
+        assert d.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+    assert asked == [mail[0]]                       # never for the typed turn
+    # The sweep after the end may find the mail waiting and post it again once.
+    assert {p["text"] for p in prompts(world.fake)} == {"mail"}
+    assert ran(world.fake, sid, mail[0]) == 1
+
+
+def test_a_turn_ended_with_no_mail_on_its_way_gets_the_reminder_once_there(host2):
+    s, h, world = host2(auto=False)
+    events = watching(s)
+    mail = ["msg_none"]
+    handler, asked = _walk(s, mail)
+    try:
+        world.fake.type_prompt(h.session_id, "typed")
+        assert until(lambda: s.facts().turn_open)
+        world.fake.auto = True
+        world.fake.release()
+        [(person, outcome)] = _ends(events, 1)
+    finally:
+        handler.close()
+    assert asked == [person, person]                # the reminder held it once
+    assert [p["text"] for p in prompts(world.fake)] == [REMINDER]
+    assert outcome == "answer"
+
+
+# -- a subagent the stream missed, the shells of the session, the host's stop -------------
+
+def test_a_subagent_started_while_the_stream_was_cut_has_its_ask_answered(host2):
+    s, h, world = host2(asks="reject")
+    world.fake.sessions_limit = 1               # every page of children is read
+    world.fake.mute = True
+    first = world.fake.child(h.session_id)
+    second = world.fake.child(h.session_id)
+    grandchild = world.fake.child(second)
+    asked = [world.fake.ask(first), world.fake.ask(grandchild)]
+    time.sleep(0.2)
+    assert world.fake.settled == []
+    world.fake.mute = False
+    world.fake.drop_clients()
+    assert sorted(a[1] for a in until(lambda: len(world.fake.settled) == 2
+                                      and world.fake.settled)) == sorted(asked)
+    assert h.owns_session(grandchild)
+
+
+def test_the_shells_are_the_sessions_own_and_not_those_left_by_new(host2, monkeypatch):
+    s, h, world = host2()
+    h.window = Window()
+    old = h.session_id
+    left = world.fake.shell(old)                # still running when the person moves
+    new = world.fake.make_session()["id"]       # `/new`
+    assert until(lambda: h.session_id == new)
+    assert until(lambda: left in h._old_shells)
+    own = world.fake.shell(new)
+    read = []
+    real = h.http.json
+
+    def json_(method, path, body=None, timeout=None):
+        read.append(path)
+        return real(method, path, body, timeout)
+
+    monkeypatch.setattr(h.http, "json", json_)
+    agents = h.agents()
+    assert agents.complete
+    assert [a.id for a in agents.entries if a.kind == "shell"] == [own]
+    [shells] = [p for p in read if p.startswith("/api/shell")]
+    assert shells == "/api/shell?location%5Bdirectory%5D=" + quote(
+        fake_opencode_2.WORK_DIR, safe="")
+
+
+def test_the_host_stopping_waits_at_most_its_two_seconds_for_a_sweep_under_way(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    mail_in_turn(s, h, world, monkeypatch)
+    world.fake.fault(INBOX, "hold")             # the sweep after Esc waits
+    world.fake.interrupt(h.session_id)
+    assert world.fake.holding.wait(5)
+    began = time.monotonic()
+    try:
+        h.close()
+        took = time.monotonic() - began
+    finally:
+        world.fake.let_go()
+    assert took < opencode.CLOSE_WAIT + 1.5, took
+
+
+@pytest.mark.parametrize("fault", [INBOX, DELETE])
+def test_a_start_whose_inbox_cant_be_read_or_cleaned_opens_no_session(turns_env, tmp_path,
+                                                                    fault):
+    world = World2()
+    world.broken.add(fault)
+    seed = FakeOpenCode2(store=world.store)
+    sid = seed.make_session()["id"]
+    left = mint_marked_id()
+    world.store[sid]["inbox"].append(seed._item(sid, left, "user", "queue", "old mail"))
+    h = harness2(tmp_path, world, resume=sid)
+    with pytest.raises(opencode.OpenCodeOffline):
+        opencode._run(h)
+    assert not h.started.is_set() and h.window is None
+    assert left not in [m["id"] for m in world.store[sid]["messages"]]
+
+
+def test_an_empty_page_of_messages_is_the_sessions_beginning(tmp_path):
+    # 2.7.0 gives a `next` on a short session's first page; the page behind it is
+    # empty, and an id not found by then is shown to be absent, whatever cursor it gives.
+    pages = [{"data": [{"id": "msg_b", "type": "user", "time": {"created": 2}}],
+              "cursor": {"next": "c1"}},
+             {"data": [], "cursor": {"next": "c2"}}]
+    asked = []
+
+    class Pages:
+        def json(self, method, path, body=None, timeout=None):
+            asked.append(path)
+            return 200, pages[len(asked) - 1]
+
+    h = harness2(tmp_path, World2())
+    h._pick_wire("/x/opencode")
+    messages, shown = h._messages_2(Pages(), "ses_1", want=("msg_a",), since=1)
+    assert shown and [m["id"] for m in messages] == ["msg_b"] and len(asked) == 2

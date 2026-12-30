@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -100,6 +101,36 @@ def test_an_unreadable_version_is_refused_with_what_it_printed(text, said):
     assert str(refused.value) == f"/path/opencode didn't say its version; {said}. {WAY_ON}"
 
 
+@pytest.mark.parametrize(("done", "said"), [
+    (subprocess.CompletedProcess([], 3, b"", b"Error: no such module\nat load\n"),
+     "it exited 3 and printed:\n  Error: no such module\n  at load"),
+    (subprocess.CompletedProcess([], 1, b"", b""), "it exited 1 and printed nothing"),
+    (subprocess.CompletedProcess([], 2, b"usage\n" + b"x" * 300 + b"\n", b"bad\n"),
+     "it exited 2 and printed:\n  usage\n  " + "x" * 200 + "\n  bad"),
+    (subprocess.TimeoutExpired("opencode", 10), "it did not end within 10 s"),
+    (FileNotFoundError("no such file"), "it could not be started (no such file)"),
+], ids=["stderr", "nothing", "cut", "timed-out", "not-started"])
+def test_a_version_that_fails_is_refused_with_what_it_printed_and_its_exit(
+        turns_env, tmp_path, monkeypatch, done, said):
+    from moxi import proc as moxi_proc
+
+    def run(argv, **_kwargs):
+        assert argv[1:] == ["--version"]
+        if isinstance(done, BaseException):
+            raise done
+        return done
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    world = World(tmp_path)
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory)
+    with pytest.raises(opencode.OpenCodeRefused) as refused:
+        opencode._run(h)
+    assert str(refused.value) == f"/x/opencode didn't say its version; {said}. {WAY_ON}"
+    assert world.made == 0
+    assert opencode.version_text("/x/opencode") is None      # the doctor row's reader
+
+
 @pytest.mark.parametrize("text", ["opencode v3.0.0", None])
 def test_a_refused_version_starts_no_server(turns_env, tmp_path, text):
     world = World(tmp_path)
@@ -186,6 +217,24 @@ def test_the_server_keeps_its_last_lines_with_the_password_masked(tmp_path):
     assert all("pw-" not in line for line in seen)
     logged = (tmp_path / "s.log").read_text()
     assert "pw-" not in logged and "line 29 *** ***" in logged
+
+
+def test_the_basic_token_and_a_password_cut_by_a_lines_end_are_masked(tmp_path):
+    import base64
+
+    env = dict(os.environ, OPENCODE_SERVER_PASSWORD="pw-secret-1")
+    token = base64.b64encode(b"opencode:pw-secret-1").decode()
+    script = (f"print('authorization: Basic {token}')\n"
+              "print('cut pw-sec')\nprint('ret-1 there', flush=True)\n")
+    seen = []
+    server = opencode_server.Server("/x/opencode", env=env, cwd=str(tmp_path),
+                                    on_line=seen.append,
+                                    argv=[sys.executable, "-c", script]).start()
+    assert server.wait_listening(PROC_WAIT_S) is None
+    text = "\n".join(server.last_lines)
+    assert token not in text and "pw-sec" not in text and "ret-1" not in text
+    assert "authorization: Basic ***" in text and "cut *** there" in text
+    assert all(token not in line for line in seen)
 
 
 def test_a_later_page_of_messages_carries_its_cursor_alone_quoted():

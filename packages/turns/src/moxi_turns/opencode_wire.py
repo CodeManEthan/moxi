@@ -378,8 +378,19 @@ class Wire2(Wire1):
         return f"/api/session/{sid}/message?order=desc&limit={limit}"
 
     @staticmethod
-    def children(sid: str) -> str:
+    def children(sid: str, *, cursor: str | None = None) -> str:
+        """A session's child sessions, a page at a time; a later page by its cursor,
+        which carries the filter (the filter beside it is ignored by 2.7.0)."""
+        if cursor:
+            return f"/api/session?parentID={sid}&cursor={quote(cursor, safe='')}"
         return f"/api/session?parentID={sid}"
+
+    @staticmethod
+    def shells_of(work_dir: str | None) -> str:
+        """The running shells of a folder, the server's default one for None."""
+        if not work_dir:
+            return "/api/shell"
+        return f"/api/shell?{quote('location[directory]')}={quote(work_dir, safe='')}"
 
     @staticmethod
     def inbox(sid: str) -> str:

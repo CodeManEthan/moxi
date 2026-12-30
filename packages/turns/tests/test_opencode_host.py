@@ -78,7 +78,7 @@ class InProc:
         self.dead = True
         self.fake.stop()
 
-    def stop(self, grace=0):
+    def stop(self, grace=0, *, wait=False):
         if self.fake is not None and not self.dead:
             self.fake.stop()
         self.dead = True
@@ -850,6 +850,29 @@ def test_a_dead_server_ends_its_turn_error_and_comes_back_on_the_same_session(ho
     world.auto = True
     world.fake.auto = True
     assert s.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+def test_a_restart_whose_version_read_fails_once_tries_again(turns_env, tmp_path):
+    world = World(tmp_path)
+    reads = []
+
+    def version(_binary):
+        reads.append(len(world.servers))
+        return None if len(reads) == 2 else "1.19.6"
+
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=version)
+    s = opencode._run(h)
+    try:
+        world.servers[-1].kill()
+        assert until(lambda: len(world.servers) == 2 and h._ready)
+        assert len(reads) >= 3 and reads[1] == 1      # no server started on the unread one
+        assert not h.endpoint.is_gone
+        assert s.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+    finally:
+        end_endpoint(h.endpoint)
 
 
 def test_a_post_a_dead_server_took_unseen_goes_in_again_on_the_new_server(host):
