@@ -5,8 +5,8 @@ module when it starts, and imports the function from `moxi_rounds.listener` in i
 thread at its first ask.
 
 Two rows. `ready` (a session's start, resume, clear or compaction) starts the sweep of
-leftover folders in a detached process of its own when the machine's settings ask for it,
-and returns at once, so a session's start waits on nothing. Without turns nothing calls
+leftover folders in a detached process of its own unless the machine's settings switch it
+off, and returns at once, so a session's start waits on nothing. Without turns nothing calls
 it, and the sweep still runs by hand and in the doctor's dry run. `start` answers a lead's
 or the queue tender's start, resume or clear with a few lines of its rounds
 (`start_lines`); turns asks it only while `rounds` is on turns' `start.order`, which the

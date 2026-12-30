@@ -155,7 +155,7 @@ def test_stored_readings_are_not_replayed_and_a_step_eight_store_opens_at_nine()
     put(codex(2, base + 2 * HOUR, base + 7 * DAY), now=base + 2 * HOUR)
     conn = readings.open_store()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10 == len(readings.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11 == len(readings.STEPS)
         assert conn.execute("SELECT * FROM readings ORDER BY id").fetchall()[:2] == rows_before
     finally:
         conn.close()
@@ -177,7 +177,7 @@ def test_the_direct_answer_table_migrates_a_version_nine_store_without_replaying
 
     conn = readings.open_store()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
         assert conn.execute("SELECT * FROM readings ORDER BY id").fetchall() == before_readings
         assert conn.execute("SELECT * FROM unscheduled_resets").fetchall() == before_resets
         assert conn.execute("SELECT * FROM claude_answers").fetchall() == []

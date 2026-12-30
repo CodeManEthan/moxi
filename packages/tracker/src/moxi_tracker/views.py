@@ -8,7 +8,8 @@ from dataclasses import asdict
 from moxi import times
 
 from . import answers
-from .reports import Place, StoredReport, distance_m
+from .keys import Key
+from .reports import FACTS, Place, StoredReport, distance_m
 
 
 def fact_view(name: str, fact: answers.Fact | None, places: dict[str, Place], *,
@@ -47,7 +48,10 @@ def fact_line(name: str, data: dict) -> str:
         return "unknown"
     if isinstance(value, bool):
         value = "yes" if value else "no"
-    if data.get("kind") == "elsewhere" and "nearest_place" in data:
+    address = data.get("address")
+    if address is not None and address["text"] is not None:
+        value += ": " + address_words(address)
+    elif data.get("kind") == "elsewhere" and "nearest_place" in data:
         value += f", {data['distance_m']} m from {data['nearest_place']}"
     if data.get("registered") is False:
         value += " (not in your places)"
@@ -61,11 +65,74 @@ def fact_line(name: str, data: dict) -> str:
     return f"{value}, since {times.moment(data['since'])} ({confirmation} {age} ago)"
 
 
+def address_words(address: dict) -> str:
+    text, name = address["text"], address["name"]
+    if address["word"] == "at":
+        return f"at {name}, {text}"
+    if address["word"] == "near":
+        distance = f" ({address['distance_m']} m)" if "distance_m" in address else ""
+        return f"{text}, near {name}{distance}"
+    if address["word"] == "several":
+        return f"{text}, one of several places there"
+    return text
+
+
+def address_line(data: dict) -> str | None:
+    """The line under a place that says where its address came from, or why it has none."""
+    address = data.get("address")
+    if address is not None:
+        source = f"looked up {times.duration(address['age_s'])} ago; {address['credit']}"
+        if address["text"] is None:
+            return f"no address: the map has none here ({source})"
+        return f"address {source}"
+    if "no_address" in data:
+        return f"no address: {data['no_address']}"
+    return None
+
+
+def stop_lines(data: dict) -> list[str]:
+    """The lines under a stay elsewhere in history, for each stop in it."""
+    lines = []
+    for stop in data.get("stops", ()):
+        span = f"stop {times.moment(stop['since'])} to {times.moment(stop['until'])}"
+        address = stop.get("address")
+        if address is not None and address["text"] is not None:
+            lines.append(f"{span}: {address_words(address)}")
+        else:
+            lines.append(span)
+        lines.append(f"  {address_line(stop)}")
+    return lines
+
+
+def lookup_view(answer, *, coordinates: bool) -> dict:
+    found = answer.found
+    data = {"id": answer.answer_id, "looked_up": answer.looked_up, "provider": answer.provider,
+            "address": found.address, "name": found.name, "relation": found.relation,
+            "kind": found.kind, "distance_m": found.distance_m, "accuracy_m": answer.accuracy_m,
+            "credit": found.credit}
+    if coordinates:
+        data.update(answer.position._asdict())
+    return data
+
+
+def lookup_line(data: dict) -> str:
+    words = data["address"] or "no address"
+    if data["name"] is not None:
+        words = f"{data['name']}, {words}"
+    elif data["relation"] is not None:
+        words += ", one of several places there"
+    position = f" ({data['lat']:g}, {data['lon']:g})" if "lat" in data else ""
+    return (f"{data['id']}  {times.moment(data['looked_up'])}  {words}{position}  "
+            f"{data['credit']}")
+
+
 def report_view(stored: StoredReport, *, coordinates: bool) -> dict:
     fields = {name: value for name, value in asdict(stored.report).items()
               if value is not None and (coordinates or name not in ("lat", "lon"))}
+    counts = {} if stored.counts is None else {
+        "counts_for": [fact for fact in FACTS if fact in stored.counts]}
     return {"id": stored.report_id, "sender": stored.sender, "arrived": stored.arrived,
-            "too_far_ahead": stored.too_far_ahead, **fields}
+            "too_far_ahead": stored.too_far_ahead, **counts, **fields}
 
 
 def report_line(data: dict) -> str:
@@ -85,6 +152,8 @@ def report_line(data: dict) -> str:
     if data["too_far_ahead"]:
         fields.append("too far ahead on arrival")
     detail = ", ".join(fields) or "no readings"
+    if "counts_for" in data:
+        detail += f"; counts for {', '.join(data['counts_for']) or 'nothing'}"
     return f"{data['id']}  {report_at}  {data['sender']} (received {arrived})  {detail}"
 
 
@@ -101,6 +170,18 @@ def place_line(data: dict) -> str:
         return f"{name} (events only)"
     position = f", {data['lat']:g}, {data['lon']:g}" if "lat" in data else ""
     return f"{name} ({radius_m:g} m radius{position})"
+
+
+def key_view(key: Key) -> dict:
+    return {"name": key.name, "gives": list(key.gives), "made": key.made,
+            "last_report": key.last_report}
+
+
+def key_line(data: dict) -> str:
+    gives = ", ".join(data["gives"]) or "nothing"
+    last = ("no report yet" if data["last_report"] is None
+            else f"last report {times.moment(data['last_report'])}")
+    return f"{data['name']}  gives {gives}  added {times.moment(data['made'])}  {last}"
 
 
 def show(data, lines, *, as_json: bool) -> int:

@@ -54,7 +54,7 @@ from pathlib import Path
 from moxi import harnesses as harness_table, harnessfile
 from moxi.paths import claude_home
 
-from moxi_loadout import takes
+from moxi_loadout import hook_files, takes
 
 #: The harnesses loadout writes for, in its table's order.
 HARNESSES = tuple(takes.ROWS)
@@ -203,6 +203,8 @@ def entry_files(harness: str, env: Mapping[str, str] | None = None) -> list[Path
         found.append(claude_json(env))
     elif harness == "codex":
         found += [home_dir / rules_file().relative_to(codex_home()), home_dir / "config.toml"]
+    elif harness == "grok":
+        found.append(home_dir / hook_files.GROK_FILE)
     return found
 
 

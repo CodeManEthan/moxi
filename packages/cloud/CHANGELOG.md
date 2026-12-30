@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Each warning and failure of `moxi doctor cloud` now says what is wrong in one
+  sentence. Its remedy is given as words and, where one command is safe to run alone,
+  that command, quoted for this system's shell, so a folder with a space or a backslash
+  stays one word. A fix loadout's push state or a settings error gives stays whole beside
+  the sentence. The module gains its short line.
 - The notes watcher registers a pre-push gate through each watched clone's local Git
   config or hooks directory. The `notes watcher` row warns when Git skips the gate, the
   gate is disabled, or registration fails. Manual pushes through the gate are checked for

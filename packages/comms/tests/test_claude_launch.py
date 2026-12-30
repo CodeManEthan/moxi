@@ -172,6 +172,7 @@ def test_on_windows_a_refused_bind_starts_nothing_and_a_freed_name_binds_at_the_
     from conftest import ADDITIONS_COMMS_ONLY_PATCH
 
     from moxi_comms import listener
+    from moxi_comms.adapters import respawn
 
     sid = "5e55a1d0-0000-4000-8000-0000000000f5"
     env_out, release = tmp_path / "claude-env.json", tmp_path / "release"
@@ -242,6 +243,10 @@ def test_on_windows_a_refused_bind_starts_nothing_and_a_freed_name_binds_at_the_
         assert wait_until(lambda: binding(rig) is not None,
                           timeout=PROC_WAIT_S), "the next prompt bound the freed name"
         assert binding(rig).session_id == sid
+        # The new adapter binds, then leaves its note at its word: the prompt that says
+        # it waits for the note, not for the binding.
+        assert wait_until(lambda: (session.sessions_dir() / sid / respawn.NOTE).exists(),
+                          timeout=PROC_WAIT_S), "the new adapter leaves the note"
         said = prompt(env)
         assert f"A new one has bound {NAME} again" in said
 

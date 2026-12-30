@@ -917,6 +917,9 @@ PICK_TABLE = [
     (["packages/moxi/src/moxi/x.py"], ["moxi"], closure_of(["moxi"])),
     (["packages/moxi-dev/src/moxi_dev/x.py"], ["moxi-dev"], EVERY),
     (["packages/ui/src/moxi_ui/web/build-stamp.txt"], [], closure_of(["ui"])),
+    (["packages/rounds/src/moxi_rounds/module.py"], ["rounds", "services"],
+     closure_of(["rounds", "services"])),
+    (["packages/rounds/src/moxi_rounds/x.py"], ["rounds"], closure_of(["rounds"])),
     (["README.md"], ["memory"], closure_of(["memory"])),
     ([".github/workflows/queue.yml"], ["moxi-dev"], ["moxi-dev"]),
     (["packages/memory/src/moxi_memory/x.py", "packages/launcher/src/moxi_launcher/x.py",
@@ -949,6 +952,18 @@ def test_the_real_workspace_picks_by_both_rules(paths, touched, wide):
         packages, touched)
     assert [p.dir for p in check.pick(packages, paths, with_dependents=True)] == _cell(
         packages, wide)
+
+
+def test_every_module_announcement_picks_the_declaration_readers_by_both_rules():
+    packages = _real_workspace()
+    announced = sorted(path.relative_to(REPO).as_posix()
+                       for path in REPO.glob("packages/*/src/*/module.py"))
+    assert "packages/rounds/src/moxi_rounds/module.py" in announced
+    for path in announced:
+        for with_dependents in (False, True):
+            picked = [p.dir for p in check.pick(packages, [path],
+                                                with_dependents=with_dependents)]
+            assert {path.split("/")[1], *check.DECLARATION_READERS} <= set(picked), path
 
 
 def test_the_table_has_a_row_for_every_root_reader():

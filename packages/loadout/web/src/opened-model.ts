@@ -131,7 +131,7 @@ export function rowWords(row: ViewRow, home: string | null, { refused = false } 
     return { word: "not placed", where: target, why: "Nothing in its section can be placed now; Placed says why." };
   }
   switch (row.state) {
-    case "ok": return { word: "placed", where: standsAt(row, target), why: null };
+    case "ok": return { word: "placed", where: standsAt(row, target), why: row.reason || null };
     case "partly": return { word: stateWord(row), where: standsAt(row, target), why: row.reason || null };
     case "missing": return { word: "not placed", where: target, why: "Install places it here." };
     case "modified":

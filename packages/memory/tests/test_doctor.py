@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from moxi import modules
 from moxi.doctor import Row
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
@@ -263,13 +264,135 @@ def test_a_set_secrets_does_not_have_fails_the_sets_row():
     assert by_name()["sets"].fix == "moxi config unset memory redact.sets"
 
 
-def test_the_start_row_reads_turns_start_list():
+ASKED = "turns asks memory at each start for its start line and lists"
+OFF_LIST = "; memory is not on turns' start.order, which only sets their place"
+
+
+def with_plans(monkeypatch, plans, *, interfaces=frozenset({20})) -> None:
+    """Stands start plans the test writes in for turns': `plans` maps a harness to the
+    names of its plan's entries and its skipped pairs; a harness it leaves out has no
+    start, as turns says it."""
+    import types
+
+    import moxi_turns
+
+    def start_plan(harness):
+        if harness not in plans:
+            raise ValueError(f"harness {harness!r} has no start")
+        entries, skipped = plans[harness]
+        return types.SimpleNamespace(
+            entries=tuple(types.SimpleNamespace(name=name) for name in entries),
+            skipped=tuple(skipped))
+
+    monkeypatch.setattr(moxi_turns, "start_plan", start_plan)
+    turns = modules.Found(name="turns", state=modules.PRESENT, api=moxi_turns,
+                          interfaces=interfaces)
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        turns if name == "turns" else real(name, **kw)))
+
+
+def listener_rows() -> str:
+    from moxi_memory.listeners import LISTENERS
+
+    return f"; {len(LISTENERS)} listener rows import"
+
+
+def test_the_start_row_is_ok_on_turns_start_list():
     row = by_name()["start"]
     assert row.state == "ok", row.detail
+    assert row.detail == ASKED + listener_rows() and row.fix is None
+
+
+def test_the_start_row_is_quiet_for_memory_off_the_list():
     write_config("turns", '[start]\norder = ["comms"]\n')
     row = by_name()["start"]
-    assert row.state == "warn" and "claude" in row.detail
+    assert row.state == "ok", row.detail
+    assert row.detail in (ASKED + listener_rows(), ASKED + OFF_LIST + listener_rows())
+    assert row.fix is None and "--add" not in row.detail
+
+
+def test_the_start_row_is_quiet_where_the_plan_skips_memory_as_not_listed(monkeypatch):
+    not_listed = [("memory", "registers a start row but is not on start.order")]
+    with_plans(monkeypatch, {"claude": (["comms"], not_listed),
+                             "codex": (["comms"], not_listed)})
+    row = by_name()["start"]
+    assert row.state == "ok", row.detail
+    assert row.detail == ASKED + OFF_LIST + listener_rows() and row.fix is None
+
+
+@pytest.mark.parametrize("skipped", [
+    (),
+    (("memory", "registers a start row but is not on start.order"),),
+])
+def test_the_start_row_warns_for_unlisted_memory_on_older_turns(monkeypatch, skipped):
+    with_plans(monkeypatch, {"claude": (["comms"], skipped)}, interfaces=frozenset({19}))
+    row = by_name()["start"]
+    assert row.state == "warn" and "claude (" in row.detail
+    assert "not on start.order" in row.detail
     assert row.fix == "moxi config set turns start.order --add memory"
+
+
+def test_the_start_row_is_quiet_where_the_plan_holds_unlisted_memory_as_an_entry(
+        monkeypatch):
+    with_plans(monkeypatch, {"claude": (["comms", "memory"], []),
+                             "codex": (["comms", "memory"], [])})
+    row = by_name()["start"]
+    assert row.state == "ok", row.detail
+    assert row.detail == ASKED + listener_rows() and row.fix is None
+
+
+def test_the_start_row_warns_with_the_plans_reason_for_each_harness_it_skips(monkeypatch):
+    with_plans(monkeypatch, {
+        "claude": (["comms"], [("memory", "named in a setting that silences it")]),
+        "codex": (["comms", "memory"], [])})
+    row = by_name()["start"]
+    assert row.state == "warn"
+    assert row.detail == ("turns skips memory, so it adds no start line or lists for "
+                          "claude (named in a setting that silences it)")
+    assert row.fix is None
+
+
+@pytest.mark.parametrize(("is_broken", "why"), [
+    (True, "its listener registration does not load"),
+    (False, "registers no start row"),
+])
+def test_the_start_row_names_the_install_for_a_registration_turns_cannot_use(
+        monkeypatch, is_broken, why):
+    from types import SimpleNamespace
+
+    write_config("turns", '[start]\norder = ["memory"]\n')
+    registration = SimpleNamespace(LISTENERS=None if is_broken else ())
+    entry = SimpleNamespace(name="memory", load=lambda: registration)
+    extensions = modules.extensions
+    monkeypatch.setattr(modules, "extensions", lambda group, **kw: (
+        [entry] if group == "moxi.turns.listeners" else extensions(group, **kw)))
+    row = by_name()["start"]
+    assert row.state == "warn"
+    assert f"claude ({why}), codex ({why})" in row.detail
+    assert row.fix == "moxi install memory"
+
+
+def test_the_start_row_reads_past_a_not_listed_word_to_the_skip(monkeypatch):
+    with_plans(monkeypatch, {"claude": ([], [
+        ("memory", "registers a start row but is not on start.order"),
+        ("memory", "off for this launch")])})
+    row = by_name()["start"]
+    assert row.state == "warn" and "claude (off for this launch)" in row.detail
+    assert "not on start.order" not in row.detail
+
+
+def test_the_readme_names_start_left_out_as_the_way_to_turn_the_start_text_off():
+    from pathlib import Path
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(
+        encoding="utf-8")
+    said = " ".join(readme.split())
+    assert "moxi config set turns start.left_out --add memory" in said
+    assert "turns still asks memory at each start, so memory still records the session" in said
+    assert "take `memory` off turns' `start.order`" not in said
+    row = next(line for line in readme.splitlines() if line.startswith("| `start` |"))
+    assert "`start.left_out`" in row and "off the list" in row
 
 
 def link_rows():

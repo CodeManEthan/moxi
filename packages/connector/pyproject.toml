@@ -38,6 +38,9 @@ dependencies = ["moxi>=0.1.16,<0.2", "mcp>=2.3,<3", "uvicorn>=0.54,<1", "jsonsch
 tunnel = ["moxi-tunnel>=0.2.2,<0.3"]
 # Exact instruction delivery refuses unless every configured chat scan can complete.
 secrets = ["moxi-secrets[personal-data]>=0.1.2,<0.2"]
+# ui's page-server base and its job runner, which the connector's page reads are served on.
+# The connector reaches ui only through moxi.modules.load("ui", interface=5).
+ui = ["moxi-ui>=0.2.10,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -69,6 +72,7 @@ connector = "moxi_connector.module"
 # tests/test_join_chat_texts.py reads notes, rounds, comms and launcher's chat-facing words.
 # tests/test_facilitate.py checks comms, memory, notes, projects, rounds, sessions and usage
 # providers' schemas. tests/test_scrub.py checks that scrub preserves secrets' redaction.
+# tests/test_uipage_tunnel.py writes tunnel's record and reads it through ui's gateway too.
 dev = [
     "cryptography>=46",
     "moxi-cache",
@@ -81,6 +85,7 @@ dev = [
     "moxi-rounds",
     "moxi-secrets[personal-data,re2]",
     "moxi-sessions",
+    "moxi-tunnel",
     "moxi-ui[testing]",
     "moxi-usage",
     "playwright>=1.56,<2",

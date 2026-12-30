@@ -17,7 +17,17 @@ from moxi import modules
 
 import asgi_kit
 import moxi_ui.loopback
-from moxi_ui.loopback import api, check, headers, routes, runtime, serve, server, transport
+from moxi_ui.loopback import (
+    api,
+    check,
+    headers,
+    jobs,
+    routes,
+    runtime,
+    serve,
+    server,
+    transport,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +51,8 @@ SURFACE = {
     serve: {"serve"},
     headers: {"complete", "response_headers"},
 }
+# Modules the API reaches whole, under their own name: `api.jobs.Jobs`.
+WHOLE = {"jobs": jobs}
 
 
 # --- how a page module reaches it ---------------------------------------------------
@@ -58,7 +70,7 @@ def test_ui_offers_interface_4_and_names_its_new_api():
     from moxi_ui import api as ui_api
     from moxi_ui import module as ui_module
 
-    assert ui_module.INTERFACES == frozenset({1, 2, 3, 4})
+    assert ui_module.INTERFACES == frozenset({1, 2, 3, 4, 5})
     assert {"PERSON_ENV", "PERSON_HEADER", "loopback", "person"} <= set(ui_api.__all__)
     assert ui_api.PERSON_ENV == "MOXI_UI_PERSON"
     assert ui_api.PERSON_HEADER == "X-Moxi-Person"
@@ -123,7 +135,7 @@ def test_ui_requires_the_server_libraries_and_not_the_old_distribution():
 
 
 def test_the_api_holds_exactly_its_names():
-    expected = set().union(*SURFACE.values()) | {"gate_matrix"}
+    expected = set().union(*SURFACE.values()) | {"gate_matrix"} | set(WHOLE)
     assert set(api.__all__) == expected
     assert len(api.__all__) == len(expected)
 
@@ -135,9 +147,18 @@ def test_every_name_is_the_defining_files_own_object():
             assert name in home.__all__, f"{home.__name__} does not list {name}"
 
 
+def test_a_module_reached_whole_is_the_module_itself():
+    for name, home in WHOLE.items():
+        assert getattr(api, name) is home
+        assert home.__all__ == sorted(home.__all__)
+        assert all(hasattr(home, public) for public in home.__all__)
+
+
 def test_every_public_name_of_the_package_is_reachable_from_the_api():
     for info in pkgutil.iter_modules(moxi_ui.loopback.__path__):
         home = importlib.import_module(f"moxi_ui.loopback.{info.name}")
+        if home in WHOLE.values():
+            continue
         for name in getattr(home, "__all__", ()):
             assert name in api.__all__ and getattr(api, name) is getattr(home, name), \
                 f"{home.__name__} lists {name}, which the api does not reach"

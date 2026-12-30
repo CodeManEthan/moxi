@@ -58,15 +58,23 @@ export interface KeepWarmState {
   window: string | null;
 }
 
+/** Whether the launch took `handoff_before_expiry` on, and when the prompt whose mark
+ * stands went: null before a prompt and once new work has lifted the mark. */
+export interface HandoffPromptState {
+  on: boolean;
+  prompted_at: string | null;
+}
+
 /** A launched session's state, as `/api/state` and the topic `sessions` send it. `red`
  * says it needs a look, `word` is then `blocked` or `failed`. When the server couldn't
- * read one launch's state, `unreadable` says why and the three parts are null. */
+ * read one launch's state, `unreadable` says why and the four parts are null. */
 export interface SessionState {
   session_id: string;
   request_id: string;
   relaunch: RelaunchState | null;
   recycle: RecycleState | null;
   keep_warm: KeepWarmState | null;
+  handoff_before_expiry: HandoffPromptState | null;
   red: boolean;
   since: string | null;
   why: string | null;

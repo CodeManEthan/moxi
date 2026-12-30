@@ -326,15 +326,26 @@ def test_most_chars_is_a_real_starts_text_with_five_of_the_longest_sessions(comm
     assert all(p.most_chars >= len(p.text) for p in after)
 
 
-def test_most_chars_counts_the_join_when_the_list_exceeds_the_estimate(conn, shop):
-    from moxi_sessions import api as sessions
+def test_most_chars_counts_the_join_when_the_list_exceeds_the_estimate(monkeypatch, conn,
+                                                                       shop):
+    from moxi_memory import listing
 
+    lines = {}
     for sid, stamp in FIVE:
         rollout_id = f"rollout-{stamp}-{sid}"
         listed(conn, "codex", rollout_id, identity="planner", newest=at(stamp))
-        assert sessions.save_description("codex", rollout_id, LONGEST_LINE) is True
+        lines["codex", rollout_id] = LONGEST_LINE
+    asked = []
 
+    def given(keys, *, timeout_s):
+        # The rows' lines as the test gives them, whatever the read's bound leaves
+        # sessions on a loaded machine.
+        asked.extend(keys)
+        return {key: lines[key] for key in keys if key in lines}
+
+    monkeypatch.setattr(listing, "read_descriptions", given)
     parts = start_parts(request(shop, name="planner"), wait_s=TURNS_WAIT_S)
+    assert sorted(asked) == sorted(lines)
     _, listing_part = parts.answers["memory"].parts
     assert len(listing_part.text) > start_preview.most_list_chars("planner")
     [row] = [row for row in start_cost(parts).rows if row.name == "memory"]

@@ -443,6 +443,63 @@ def test_the_landed_branch_refusal_gives_a_way_that_commissions(repo, opened, tm
     assert len(events(path, "build.commissioned")) == 1
 
 
+@pytest.mark.parametrize("into", [None, "main", "trunk"])
+def test_a_repo_with_no_commit_is_refused_with_the_command_that_makes_one(
+        git_repo, tmp_path, write_config, capsys, into):
+    from moxi import cli
+
+    from moxi_rounds import fix_step
+
+    # A folder with a space in its name: the command quotes it.
+    root = tmp_path / "new repo"
+    root.mkdir()
+    fresh = type(git_repo)(root)
+    fresh.git("init", "-q", "-b", "main")
+    assert cli.main(["projects", "add", "proj-a", "--root", str(root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+    if into is not None:
+        write_config(f'[projects.proj-a]\ninto = "{into}"\n')
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="track")
+    path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+    log.append(path, "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    capsys.readouterr()
+
+    with pytest.raises(Refused) as caught:
+        commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    [unmet] = caught.value.unmet
+    assert "has no commit" in unmet.reason and "into" not in unmet.reason
+    assert unmet.fix == (f"git -C {fix_step.quoted(str(root))} commit --allow-empty "
+                         '-m "First commit"')
+    assert unmet.fix == commissioning.first_commit_line(root)
+    assert events(path, "build.commissioned") == []
+    assert fresh.git("for-each-ref") == ""
+    if into == "trunk":
+        return
+    # The command as written makes the commit, and the same commission then goes on.
+    fresh.git("commit", "-q", "--allow-empty", "-m", "First commit")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    assert fresh.rev("work") == fresh.rev("main")
+    assert Path(made.worktree).is_dir()
+
+
+def test_a_missing_target_in_a_repo_with_commits_keeps_the_advice_to_set_into(
+        repo, opened, write_config):
+    write_config('[projects.proj-a]\ninto = "trunk"\n')
+    opened()
+
+    with pytest.raises(Refused) as caught:
+        commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    [unmet] = caught.value.unmet
+    assert unmet.reason == "the target branch trunk of proj-a is not in the repo"
+    assert unmet.fix.startswith("set into in [projects.proj-a] of ")
+
+
 def test_a_detached_root_with_no_into_is_refused(repo, opened):
     opened()
     repo.git("switch", "-q", "--detach", "main")
