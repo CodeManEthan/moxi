@@ -1123,43 +1123,61 @@ def open_rounds(settings=None, *, start: bool = True,
     return found
 
 
-def _ended_key(state, seen, ended: Mapping) -> list | None:
-    """The key a queue job's end is recorded against: for a render the driver queued,
-    the key its own act queued at (`queued_key`), so a job queued for one tip never
-    spends a later one; else the key as `seen` reads it now."""
+#: Why the end of a render the driver queued is recorded against no key.
+_UNTOLD = "the tip the job was queued for is not told, so its end spends none"
+
+
+def _ended_key(state, seen, ended: Mapping) -> tuple[list | None, str | None]:
+    """The key a queue job's end is recorded against, and why there is none where the
+    job's own tip can't be told. For a render the driver queued, the key at the tip the
+    job itself was queued for, which its row gives (`tip`, the tip of the command the
+    pull queued), where the driver's act queued the step at exactly that key; a row
+    that gives no tip has no key, so the end spends no tip. A person's mark, and every
+    other step, take the key as `seen` reads it now."""
     build = builds.current(state, str(ended.get("stage") or ""))
     if build is None:
-        return None
+        return None, None
     step = str(ended.get("step") or "")
-    key = queued_key(state, build, step) if step == render_step.RENDER else None
-    if key is None:
-        key = key_of(state, seen, build, step)
-    return None if key is None else list(key)
+    if step == render_step.RENDER:
+        tip = ended.get("tip")
+        own = (build.stage, step, tip) if isinstance(tip, str) and tip else None
+        if own is not None and _driver_queued_at(state, build, own):
+            return list(own), None
+        if own is None and _drivers_mark(state, build, step):
+            return None, _UNTOLD
+    key = key_of(state, seen, build, step)
+    return (None if key is None else list(key)), None
 
 
-def queued_key(state, build, step: str) -> tuple | None:
-    """The key of the driver's newest act that queued `step` of `build` since the step
-    was last freed, None where it queued none or a person marked the step since: the
-    tip a job of that mark was queued for, since an open job holds the driver off
-    (`held_by`), so no second act of the step is written while it runs."""
+def _driver_queued_at(state, build, key: tuple) -> bool:
+    """Whether a `drive.did` of the driver queued `key` since its step was last freed."""
+    since = _freed_at(state, build, key[1])
+    return any(event.get("type") == DID and event.get("act") == QUEUED
+               and event.get("result") != REFUSED and tuple(event.get("key") or ()) == key
+               and event.get("n", 0) > since for event in state.history)
+
+
+def _drivers_mark(state, build, step: str) -> bool:
+    """Whether the driver's act, not a person's mark, queued `step` of `build` last since
+    the step was freed."""
     since = _freed_at(state, build, step)
     for event in reversed(state.history):
         if event.get("n", 0) <= since:
             break
         if (event.get("type") == step_workers.EVENT and event.get("stage") == build.stage
                 and event.get("step") == step and event.get("actor") != ACTOR):
-            return None
+            return False
         if (event.get("type") == DID and event.get("stage") == build.stage
                 and event.get("step") == step and event.get("act") == QUEUED
                 and event.get("result") != REFUSED):
-            written = tuple(event.get("key") or ())
-            return written if len(written) >= 3 else None
-    return None
+            return True
+    return False
 
 
 def record_ended(ended: Mapping, *, settings) -> bool:
-    """Write the `drive.ended` of one queue job's end, once per job and run, with the
-    tip read now and the run's `launch` where given. Gives whether one was written."""
+    """Write the `drive.ended` of one queue job's end, once per job and run, with its
+    key (`_ended_key`: a render the driver queued at the tip its row gives, else the tip
+    read now) and the run's `launch` where given. Gives whether one was written."""
     name = str(ended["round"])
     project, slug = folders.split(name)
     home = folders.home(project, settings)
@@ -1168,9 +1186,11 @@ def record_ended(ended: Mapping, *, settings) -> bool:
     if shown.state is None:
         return False
     seen = checking.seen_of(shown.state, shown.name, settings=settings, run_trial=False)
-    key = _ended_key(shown.state, seen, ended)
+    key, untold = _ended_key(shown.state, seen, ended)
     fields = {"stage": ended.get("stage"), "step": ended.get("step"), "job": job,
               "run": run, "state": ended.get("state"), "key": key}
+    if untold is not None:
+        fields["why"] = untold
     if ended.get("step") == render_step.RENDER and ended.get("state") in ("failed",
                                                                           "removed"):
         reason = _job_reason(job)
@@ -1700,7 +1720,6 @@ __all__ = [
     "pictures_line",
     "pictures_on",
     "pictures_said",
-    "queued_key",
     "queued_line",
     "record_ended",
     "render_command",

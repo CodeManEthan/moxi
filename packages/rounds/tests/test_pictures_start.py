@@ -215,8 +215,7 @@ def test_a_failed_job_shows_in_next_and_is_not_started_again_at_that_tip(
     launcher_in(monkeypatch, Launcher())
     handed_in(opened)
     driving.drive(ROUND, comms=FakeComms())
-    driving.record_ended({"round": ROUND, "stage": "B1", "step": "render", "job": "pics-1",
-                          "run": 1, "state": ended}, settings=own.load())
+    driving.record_ended(render_end("pics-1", ended, work.rev()), settings=own.load())
 
     one = pictures(driving.drive(ROUND, comms=FakeComms()))
 
@@ -251,23 +250,103 @@ def test_a_refused_mark_shows_in_next_and_is_not_tried_again_at_that_tip(
     assert "the step can't be marked now" in next_then()[0]
 
 
-@pytest.mark.parametrize("ended", ["failed", "removed"])
-def test_a_job_queued_for_one_tip_that_ends_after_the_branch_moved_spends_that_tip_alone(
+def render_end(job: str, state: str, tip: str | None) -> dict:
+    """A render job's end as the launcher hands it over, `tip` the tip its command was
+    queued for (None: a launcher that gives none)."""
+    row = {"round": ROUND, "stage": "B1", "step": "render", "job": job, "run": 1,
+           "state": state}
+    return row if tip is None else {**row, "tip": tip}
+
+
+def render_rows() -> list[dict]:
+    return [r for r in step_launch.queue_work() if r["step"] == "render"]
+
+
+@pytest.mark.parametrize("ended", ["done", "failed", "removed"])
+def test_a_job_queued_for_one_tip_whose_end_is_recorded_after_a_newer_mark_spends_its_own(
         opened, work, monkeypatch, ended):
+    """The job queued at tip one ends; before its end is recorded the branch moves and
+    the driver marks a render at tip two. The end spends tip one alone, and tip two's
+    render is still given to the queue, once."""
     launcher_in(monkeypatch, Launcher())
     handed_in(opened)
     driving.drive(ROUND, comms=FakeComms())
-    queued_at = work.rev()
+    tip_one = work.rev()
     work.commit("page.html", "<p>a page, again</p>")
     handed_in(opened)
+    two = pictures(driving.drive(ROUND, comms=FakeComms()))
+    tip_two = work.rev()
+    assert two.act == driving.QUEUED and two.key == ("B1", "render", tip_two)
 
-    driving.record_ended({"round": ROUND, "stage": "B1", "step": "render", "job": "pics-1",
-                          "run": 1, "state": ended}, settings=own.load())
-    one = pictures(driving.drive(ROUND, comms=FakeComms()))
+    driving.record_ended(render_end("pics-1", ended, tip_one), settings=own.load())
 
     [end] = events(opened, driving.ENDED)
-    assert end["key"] == ["B1", "render", queued_at]
-    assert one.act == driving.QUEUED and one.key == ("B1", "render", work.rev())
+    assert end["key"] == ["B1", "render", tip_one] and "why" not in end
+    state, build = _state_build(opened)
+    assert driving.spent_by(state, build, ("B1", "render", tip_one)) is not None
+    assert driving.queued_line(state, "B1", "render", tip_two) == {"driver": True}
+    [row] = render_rows()
+    assert row["tip"] == tip_two and row["command"][-1] == tip_two
+    again = pictures(driving.drive(ROUND, comms=FakeComms()))
+    assert again.act == driving.DECLINED and "the driver queued it" in again.why
+    assert len([d for d in events(opened, driving.DID) if d["key"][2] == tip_two]) == 1
+
+
+@pytest.mark.parametrize("first", ["one", "two"])
+def test_two_jobs_ends_recorded_in_either_order_each_spend_their_own_tip(
+        opened, work, monkeypatch, first):
+    launcher_in(monkeypatch, Launcher())
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    tip_one = work.rev()
+    work.commit("page.html", "<p>a page, again</p>")
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    tip_two = work.rev()
+    ends = {"one": render_end("pics-1", "failed", tip_one),
+            "two": render_end("pics-2", "done", tip_two)}
+
+    for name in (first, {"one": "two", "two": "one"}[first]):
+        driving.record_ended(ends[name], settings=own.load())
+
+    keyed = {end["job"]: end["key"] for end in events(opened, driving.ENDED)}
+    assert keyed == {"pics-1": ["B1", "render", tip_one],
+                     "pics-2": ["B1", "render", tip_two]}
+    assert not render_rows()
+
+
+def test_a_render_end_whose_tip_is_not_told_spends_no_tip_and_says_so(opened, work,
+                                                                    monkeypatch):
+    launcher_in(monkeypatch, Launcher())
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    tip_one = work.rev()
+    work.commit("page.html", "<p>a page, again</p>")
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    tip_two = work.rev()
+
+    driving.record_ended(render_end("pics-1", "failed", None), settings=own.load())
+
+    [end] = events(opened, driving.ENDED)
+    assert end["key"] is None and end["why"] == driving._UNTOLD
+    state, build = _state_build(opened)
+    assert driving.queued_line(state, "B1", "render", tip_two) == {"driver": True}
+    # Tip one stays spent by the driver's own act.
+    assert driving.spent_by(state, build, ("B1", "render", tip_one)) == \
+        "the driver queued it"
+
+
+def test_a_persons_render_end_takes_the_tip_read_at_the_end(opened, work, monkeypatch):
+    launcher_in(monkeypatch, Launcher())
+    step_workers.mark(ROUND, "render", stage="B1", queued=True, by="planner")
+    told = work.rev()
+    work.commit("page.html", "<p>a page, again</p>")
+
+    driving.record_ended(render_end("pics-1", "failed", told), settings=own.load())
+
+    [end] = events(opened, driving.ENDED)
+    assert end["key"] == ["B1", "render", work.rev()] and "why" not in end
 
 
 def test_a_failed_jobs_reason_shows_in_next(opened, work, monkeypatch):
@@ -279,8 +358,7 @@ def test_a_failed_jobs_reason_shows_in_next(opened, work, monkeypatch):
         reason="the command exited 2")]))
     handed_in(opened)
     driving.drive(ROUND, comms=FakeComms())
-    driving.record_ended({"round": ROUND, "stage": "B1", "step": "render", "job": "pics-1",
-                          "run": 1, "state": "failed"}, settings=own.load())
+    driving.record_ended(render_end("pics-1", "failed", work.rev()), settings=own.load())
 
     assert next_then()[0].startswith(f"the picture job pics-1 at {work.rev()[:7]} ended "
                                      "failed (the command exited 2), and is not started")

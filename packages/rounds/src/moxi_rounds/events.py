@@ -333,12 +333,14 @@ TYPES = _types(
               required=("row", "stage", "step", "act", "key", "result")),
     # A queue job that carried a step of an open build ended: the `stage`, `step`, `job`
     # and its `run`, the end `state` (`done`, `failed`, `removed`), the tip guard's
-    # `key` read when it ended (None where the tip could not be read), and the
-    # launcher's request id of the run that ended (`launch`) where the launcher gave it,
-    # and for a render job that ended `failed` or `removed` the launcher's reason, where
-    # its job rows carry one (`reason`).
+    # `key` (for a render the driver queued, at the tip the job was queued for, else read
+    # when it ended; None where the tip could not be read), why it has none where the
+    # job's own tip is not told (`why`), and the launcher's request id of the run that
+    # ended (`launch`) where the launcher gave it, and for a render job that ended
+    # `failed` or `removed` the launcher's reason, where its job rows carry one
+    # (`reason`).
     EventType("drive.ended",
-              ("stage", "step", "job", "run", "state", "key", "launch", "reason"),
+              ("stage", "step", "job", "run", "state", "key", "launch", "reason", "why"),
               required=("stage", "step", "job", "run", "state")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found

@@ -7,7 +7,9 @@ before the pull:
 
 1. `drive` hands rounds every marked job's end through `drive_due` (rounds' read API at
    `DRIVE_INTERFACE`): a row `{round, stage, step, job, state, run, launch, handoff,
-   started}`, `handoff` the run's hand-off file where it is there, and a `continuing` row
+   started, tip}`, `handoff` the run's hand-off file where it is there, `tip` the tip a
+   command job the pull made was queued for (the fifth part of its key, `queue.PULLED`;
+   None for any other job), and a `continuing` row
    with no hand-off and no start for each earlier run of the job, so that no earlier run's
    claim holds its round. It is called each tick, with no ends too: that is the sweep.
    Rounds answers each job `driven` or `put back` with why. A put-back keeps the mark and
@@ -76,7 +78,7 @@ def rows(job: queue_store.Job, mark: Mapping[str, Any], *,
 
     step = job.settings.get(round_step.ROUND_STEP) or {}
     base = {"round": step.get("round"), "stage": step.get("stage"), "step": step.get("step"),
-            "job": job.job_id}
+            "job": job.job_id, "tip": _queued_tip(job)}
     runs = list(job.runs)
     number = int(mark.get("run") or 1)
     found: list[dict[str, Any]] = []
@@ -91,6 +93,17 @@ def rows(job: queue_store.Job, mark: Mapping[str, Any], *,
                   "launch": mark.get("launch"), "handoff": handoff,
                   "started": mark.get("started")})
     return found
+
+
+def _queued_tip(job: queue_store.Job) -> str | None:
+    """The tip `job` was queued for: the fifth part of the key the pull keeps on a command
+    job it made (`queue.PULLED`, `round_pull.step_key`); None for any other job."""
+    from . import queue
+
+    kept = job.settings.get(queue.PULLED)
+    if isinstance(kept, list) and len(kept) == 5 and isinstance(kept[4], str) and kept[4]:
+        return kept[4]
+    return None
 
 
 def drive(conn, api: Any, why: str | None = None, *,

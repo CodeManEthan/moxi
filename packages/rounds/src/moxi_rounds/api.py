@@ -484,7 +484,10 @@ def drive_due(ended: Sequence[Mapping] = ()) -> list[dict]:
     """The driver's wake from the launcher's queue (interface 14). `ended` holds the
     queue jobs that ended since the last call, each `{"round", "stage", "step", "job",
     "state", "run", "launch", "handoff", "started"}`, `launch` the launcher's request id
-    of the run that ended: rounds writes each one's `drive.ended` (with `launch`), hands
+    of the run that ended, and from a newer launcher `tip`, the tip a command job was
+    queued for: rounds writes each one's `drive.ended` (with `launch`; a render the
+    driver queued is recorded against the tip its row gives, and against none where the
+    row gives none), hands
     in a build or fix job that ran from its `handoff` file, and drives its round; then
     it drives the other due rounds (the sweep's of every open round with a switch on
     included), up to `drive.per_tick` rounds in all.

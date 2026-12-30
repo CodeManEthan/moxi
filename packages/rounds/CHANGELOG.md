@@ -14,8 +14,10 @@
 - The driver's queued `moxi rounds render` is bound to the tip it was queued for (the
   verb's new `--tip SHA`), is given to the queue only while the newest hand-in there
   reads `state: done` and `render.start_at_hand_in` is on, and its job's end spends that
-  tip alone. `next` gives a failed picture job's reason and a refused mark's words, and
-  names the machine with the worktree where git here can't read the branch.
+  tip alone, read from the job's own row (the launcher's `tip`) whenever that end is
+  recorded; a row that gives no tip spends none, and its `drive.ended` says why. `next`
+  gives a failed picture job's reason and a refused mark's words, and names the machine
+  with the worktree where git here can't read the branch.
 
 - A picture set gives way to checks. `moxi rounds render` takes its ticket in the
   machine's check line at its build's urgency level, behind every check of that level

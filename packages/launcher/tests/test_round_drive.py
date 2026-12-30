@@ -557,6 +557,25 @@ def test_a_claimed_run_requeued_then_done_hands_over_the_earlier_run_as_continui
     assert [one.job.job_id for one in driven] == ["b"]
 
 
+@pytest.mark.parametrize(("pulled", "tip"), [
+    (["p/r", "B1", "render", None, "abc123"], "abc123"),
+    (["p/r", "B1", "build", "digest"], None),
+    (None, None),
+], ids=["command", "brief", "by-hand"])
+def test_each_end_row_carries_the_tip_its_job_was_queued_for(pulled, tip):
+    """A command job the pull made keeps its tip as the fifth part of its key; its end's
+    rows, an earlier run's included, carry it for rounds to record the end against."""
+    settings = {round_step.ROUND_STEP: {"round": "p/r", "stage": "B1", "step": "render"}}
+    if pulled is not None:
+        settings[queue.PULLED] = pulled
+    job = SimpleNamespace(job_id="pics-1", settings=settings,
+                          runs=[{"n": 1, "request_id": "r1"}, {"n": 2, "request_id": "r2"}])
+
+    rows = round_drive.rows(job, {"state": "failed", "run": 2, "launch": "r2"})
+
+    assert [row["tip"] for row in rows] == [tip, tip]
+
+
 def test_a_rounds_own_step_of_a_project_not_moxi_is_driven_with_no_stage(
         brief, tmp_path, rounds, driver, monkeypatch):
     rounds.round_dir = str(tmp_path / "round")

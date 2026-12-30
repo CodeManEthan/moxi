@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A round job's end handed to rounds (`drive_due`) carries `tip`, the tip a command job
+  the pull made was queued for, so rounds records the end against the job's own tip.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
