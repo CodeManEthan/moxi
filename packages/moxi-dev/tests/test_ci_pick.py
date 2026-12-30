@@ -73,13 +73,13 @@ def test_only_ui_s_webkit_browser_row_sets_its_workers_and_durations():
     assert "browser-other (ui, macos-latest, webkit)" in jobs(["ui"])["browser-other (*)"]
 
 
-def test_rounds_alone_runs_its_six_legs():
+def test_rounds_alone_runs_its_seven_legs_four_on_windows():
     assert jobs(["rounds"]) == {
         "browser (*)": ["browser (rounds, chromium)", "browser (rounds, firefox)",
                         "browser (every part)"],
         "scoped (*)": ["rounds"],
         "rounds-windows (*)": ["rounds-windows (first)", "rounds-windows (second)",
-                              "rounds-windows (rest)"],
+                              "rounds-windows (third)", "rounds-windows (rest)"],
         "rounds-macos (*)": ["rounds-macos (first)", "rounds-macos (second)",
                             "rounds-macos (rest)"],
     }

@@ -331,8 +331,8 @@ def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_
     assert {name: len(lines) for name, lines in full.items()} == {
         "linux": 1,
         "other": 1,
-        "rounds-windows": len(PICK.ROUNDS_LEGS),
-        "rounds-macos": len(PICK.ROUNDS_LEGS),
+        "rounds-windows": len(PICK.ROUNDS_LEGS["windows-latest"]),
+        "rounds-macos": len(PICK.ROUNDS_LEGS["macos-latest"]),
     }
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
@@ -434,9 +434,12 @@ def but_needs_and_if(block: str) -> str:
     return "\n".join(lines)
 
 
-#: ci.yml's rounds-windows limit and its `rest` leg's bound: the leg outgrew the hour
-#: that queue.yml's twin keeps.
-ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6840"}
+#: ci.yml's rounds-windows limit and the bound of its `third` and `rest` legs: they
+#: outgrew the hour that queue.yml's twin keeps.
+ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6000"}
+#: How long a slow Windows runner took before rounds' tests started: about 6 minutes
+#: in main's full run of 2026-12-29.
+ROUNDS_WINDOWS_SETUP_S = 360
 
 
 def but_comments(block: str) -> str:
@@ -447,12 +450,13 @@ def but_comments(block: str) -> str:
 
 def but_rest_s_room(block: str) -> str:
     """ci.yml's rounds-windows block as queue.yml's twin has it, its comments left out:
-    the hour's limit and the hour's bound for `rest` put back."""
+    the hour's limit and the hour's bound for `third` and `rest` put back."""
     out = but_comments(block)
     out = out.replace(f"    timeout-minutes: {ROUNDS_WINDOWS_ROOM['limit']}\n",
                       "    timeout-minutes: 60\n", 1)
-    return out.replace(f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"',
-                       'MOXI_TEST_SUITE_BOUND_S: "3240"', 1)
+    room = f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"'
+    assert out.count(room) == 2
+    return out.replace(room, 'MOXI_TEST_SUITE_BOUND_S: "3240"')
 
 
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
@@ -1856,9 +1860,9 @@ def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
     assert "${{ join(matrix.packages, ' --package ') }}" in group_step
     assert not ({"--leave-out", "--test-file", "--leave-out-test-file"}
                 & set(check_args(group_step)))
-    for job in ("rounds-windows", "rounds-macos"):
+    for system, job in PICK.ROUNDS_JOBS.items():
         assert f"    name: {job} (${{{{ matrix.leg }}}})" in ci[job]
-        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS)
+        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS[system])
         for args in rounds_args(job).values():
             assert args[:3] == ["--full", "--package", "rounds"]
 
@@ -1867,9 +1871,9 @@ def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs
     all_files = {path.name for path in (REPO / "packages" / "rounds" / "tests").glob(
         "test_*.py")}
     assert all_files
-    for job in ("rounds-windows", "rounds-macos"):
+    for system, job in PICK.ROUNDS_JOBS.items():
         by_leg = rounds_args(job)
-        legs = list(PICK.ROUNDS_LEGS)
+        legs = list(PICK.ROUNDS_LEGS[system])
         assert list(by_leg) == legs and "rest" in legs
         named: set[str] = set()
         for leg in legs:
@@ -1948,13 +1952,18 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
             assert bound is not None and int(bound.group(1)) <= limit
 
 
-def test_rounds_windows_rest_leg_has_room_past_the_hour_in_the_full_run_alone():
-    # The full run's `rest` leg was cut at the hour three times from 2026-12-22, its
-    # tests at 64 % after 50 minutes; with all of them and the setup it needs about 87.
+def test_rounds_windows_long_legs_have_room_past_the_hour_in_the_full_run_alone():
+    # The full run's `rest` leg outgrew the hour, and then its two hours: on a slow
+    # runner it was cut at 96 % of its tests, so `third` takes part of its files.
     ci, queue = jobs("ci.yml")["rounds-windows"], jobs("queue.yml")["rounds-windows"]
     assert setting(ci, "timeout-minutes") == ROUNDS_WINDOWS_ROOM["limit"]
     assert int(ROUNDS_WINDOWS_ROOM["limit"]) >= 110
     assert setting(queue, "timeout-minutes") == "60"
+    # A long leg's own bound ends its run with time to spare after a slow setup, so the
+    # check names what failed and the evidence step runs: with the bound at the limit
+    # less 6 minutes, pytest's late start put it past the job's limit, which cut the job.
+    assert int(ROUNDS_WINDOWS_ROOM["rest"]) + 2 * ROUNDS_WINDOWS_SETUP_S <= int(
+        ROUNDS_WINDOWS_ROOM["limit"]) * 60
     for name, block in (("ci.yml", ci), ("queue.yml", queue)):
         bounds = {}
         for step in steps(block):
@@ -1964,7 +1973,8 @@ def test_rounds_windows_rest_leg_has_room_past_the_hour_in_the_full_run_alone():
             if leg and bound:
                 bounds[leg.group(1)] = bound.group(1)
         rest = ROUNDS_WINDOWS_ROOM["rest"] if name == "ci.yml" else "3240"
-        assert bounds == {"first": "3240", "second": "3240", "rest": rest}, name
+        assert bounds == {"first": "3240", "second": "3240", "third": rest, "rest": rest}, \
+            name
 
 
 def test_the_linux_job_has_room_for_a_whole_run():
