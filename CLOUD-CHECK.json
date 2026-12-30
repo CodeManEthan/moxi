@@ -1,0 +1,19 @@
+{
+  "tip": "35f9caf0565977791c227dabcdb1ef27a05ef6e7",
+  "base": "de0848a2b0a40b49076b34d2586be879501f83b6",
+  "command": "uv run --locked moxi-dev check --base de0848a2b0a40b49076b34d2586be879501f83b6",
+  "exit": 0,
+  "packages": {
+    "turns": "passed",
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "comms": 76
+  },
+  "duration_s": 1638,
+  "notes": "All static steps and suites passed, browser tests included; git 2.43.0 (git-core PPA blocked), older than 2.54, so repo ran in fallback mode. Memory not capped (no systemd user manager)."
+}
