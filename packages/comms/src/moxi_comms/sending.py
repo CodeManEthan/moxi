@@ -2177,11 +2177,12 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
 def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
     """What runs once the message is posted: its questions recorded, the message marked as
     kept by the provider once it recorded any of them (`kept_asks`), and a reply from a
-    person or that carries a words line handed to the provider with the send's `cures`. A failure is said, never raised; one
-    that leaves a question unrecorded makes the send exit 1. A mark that can't be written
-    is logged and changes nothing else: comms then counts the ask as well. What the
-    provider answers about a reply is said as notes (`_reply_lines`), so every caller
-    that shows a send's notes shows it, and kept as the result's `reply_notes`."""
+    person or that carries a words line handed to the provider with the send's `cures`.
+    A failure is said, never raised; one that leaves a question unrecorded makes the send
+    exit 1. A mark that can't be written is logged and changes nothing else: comms then
+    counts the ask as well. What the provider answers about a reply is said as notes
+    (`_reply_lines`), so every caller that shows a send's notes shows it, and kept as
+    the result's `reply_notes`."""
     if plan.asks_provider is not None:
         try:
             answer = plan.asks_provider.record(plan.asks_plan, str(message_id))
