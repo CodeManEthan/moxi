@@ -1982,3 +1982,15 @@ def test_clear_meets_a_busy_session_and_refuses(host, monkeypatch):
     request, settled = _clear_request(h, monkeypatch)
     h._clear(request)
     assert settled == [Refused("busy-turn")]
+
+
+def test_a_reconcile_that_fails_stays_wanted(host, monkeypatch):
+    s, h, world = host()
+
+    def json(method, path, body=None, timeout=None):
+        raise opencode.NoAnswer("sent, and no answer came")
+
+    monkeypatch.setattr(h.http, "json", json)
+    with pytest.raises(opencode.OpenCodeOffline):
+        h.reconcile()
+    assert h._reconcile_wanted

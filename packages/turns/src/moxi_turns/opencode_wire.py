@@ -18,6 +18,7 @@ import re
 import string
 import time
 from dataclasses import dataclass
+from urllib.parse import quote
 
 #: The HTTP route a window looks at to learn whether its server still answers.
 HEALTH_1 = "/global/health"
@@ -369,9 +370,12 @@ class Wire2(Wire1):
 
     @staticmethod
     def messages(sid: str, *, limit: int = 100, cursor: str | None = None) -> str:
-        """A session's messages, newest first, `limit` at a time."""
-        tail = f"&cursor={cursor}" if cursor else ""
-        return f"/api/session/{sid}/message?order=desc&limit={limit}{tail}"
+        """A session's messages, newest first, `limit` at a time. A page after the first
+        is asked for by its cursor alone, which holds the order: 2.7.0 refuses a cursor
+        with `order`."""
+        if cursor:
+            return f"/api/session/{sid}/message?limit={limit}&cursor={quote(cursor, safe='')}"
+        return f"/api/session/{sid}/message?order=desc&limit={limit}"
 
     @staticmethod
     def children(sid: str) -> str:

@@ -967,3 +967,439 @@ def test_a_post_the_lost_server_had_delivered_unseen_reads_lost(host2):
     assert isinstance(lost, Lost) and "the opencode server exited" in lost.reason
     assert until(lambda: len(world.servers) == 2)
     assert prompts(world.fake) == []           # it went in once: never posted again
+
+
+# -- every step reads its answer, and "don't know" is never "no" -----------------------
+
+PROMPT = "POST /api/session/{sessionID}/prompt"
+DELETE = "DELETE /api/session/{sessionID}/inbox/{inboxID}"
+MESSAGES = "GET /api/session/{sessionID}/message"
+INBOX = "GET /api/session/{sessionID}/inbox"
+ACTIVE = "GET /api/session/active"
+
+
+def ran(fake, sid, mid):
+    """How often `mid` went into the session's transcript."""
+    return [m["id"] for m in fake.messages(sid)].count(mid)
+
+
+def answered_once(d, world, sid, mid):
+    """`d` starts as `mid`'s turn and ends with an answer, and its text ran once."""
+    started = d.wait_started(5)
+    assert isinstance(started, Started) and started.turn_id == mid
+    world.fake.auto = True
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    assert ran(world.fake, sid, mid) == 1
+    assert {p["id"] for p in prompts(world.fake)} == {mid}
+
+
+@pytest.mark.parametrize("kind", ["409", "500", "lose"])
+def test_a_repost_that_fails_is_tried_again_under_its_id_and_runs_once(
+        host2, monkeypatch, kind):
+    s, h, world = host2(auto=False)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.fault(PROMPT, kind)              # the sweep's repost
+    world.fake.interrupt(h.session_id)          # Esc: the mail stays in the inbox
+    answered_once(d, world, h.session_id, mid)
+
+
+def test_a_server_lost_between_the_delete_and_the_repost_runs_the_mail_once(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    sid = h.session_id
+    real = h.http.request
+
+    def request(method, path, body=None, timeout=None):
+        answer = real(method, path, body, timeout)
+        if method == "DELETE" and path.endswith(mid) and len(world.servers) == 1:
+            world.servers[-1].kill()
+        return answer
+
+    monkeypatch.setattr(h.http, "request", request)
+    world.fake.interrupt(sid)
+    assert until(lambda: len(world.servers) == 2)
+    answered_once(d, world, sid, mid)
+
+
+def test_a_delete_that_fails_once_leaves_the_item_and_the_next_reconcile_posts_it(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.fault(DELETE, "500")
+    world.fake.interrupt(h.session_id)
+    answered_once(d, world, h.session_id, mid)
+    assert deletes(world.fake) == [mid, mid]
+
+
+def test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.broken.add(DELETE)
+    world.fake.interrupt(sid)
+    assert until(lambda: len(deletes(world.fake)) >= 2)
+    with pytest.raises(TimeoutError):
+        d.wait_started(0.5)                     # still in the inbox: nothing is told
+    assert len(prompts(world.fake)) == 1        # and nothing posted again
+    world.fake.broken.clear()
+    world.fake.auto = True
+    world.fake.type_prompt(sid, "next")         # it runs with the next prompt, once
+    started = d.wait_started(5)
+    assert isinstance(started, Started) and started.turn_id == mid
+    assert d.wait_ended(5).outcome == "answer"
+    assert ran(world.fake, sid, mid) == 1
+
+
+def test_messages_unreadable_after_the_last_delete_wait_and_then_read_lost_once(host2):
+    s, h, world = host2()
+    sid = h.session_id
+    world.fake.fail_next(sid, times=2)
+    world.fake.fault(MESSAGES, "500", "500")
+    d = s.deliver("mail")
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "Agent not found" in lost.reason
+    mid = prompts(world.fake)[0]["id"]
+    assert world.fake.faults[MESSAGES] == []    # both unreadable reads came first
+    assert world.fake.inbox(sid) == [] and ran(world.fake, sid, mid) == 0
+    assert not s.facts().turn_open
+
+
+def test_an_expiry_whose_delete_fails_holds_new_posts_until_the_item_is_out(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.broken.add(DELETE)
+    h.on_expired(d.id)
+    assert until(lambda: len(deletes(world.fake)) >= 2)
+    assert [i["id"] for i in world.fake.inbox(sid)] == [mid]
+    with h._lock:
+        assert h._blocked_locked(sid)           # a post now would start it
+    world.fake.broken.clear()
+    assert until(lambda: world.fake.inbox(sid) == [])
+    assert until(lambda: not h._blocked_locked(sid))
+    world.fake.auto = True
+    world.fake.release()
+    assert until(lambda: not s.facts().turn_open)
+    assert ran(world.fake, sid, mid) == 0
+
+
+def test_new_with_a_failing_sweep_tells_lost_once_the_item_is_out(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    h.window = Window()
+    old = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.fault(DELETE, "500", "500")
+    world.fake.make_session()                   # `/new`, then its first prompt
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "taken out of the old session's inbox" in lost.reason
+    assert deletes(world.fake) == [mid, mid, mid]
+    assert world.fake.inbox(old) == []
+    world.fake.auto = True
+    world.fake.release()
+    assert until(lambda: not s.facts().turn_open)
+    assert ran(world.fake, old, mid) == 0
+
+
+def test_new_with_the_bound_of_deletes_spent_says_the_mail_may_still_run(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    h.window = Window()
+    d = mail_in_turn(s, h, world, monkeypatch)
+    world.fake.broken.add(DELETE)
+    world.fake.make_session()
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "may still run there" in lost.reason
+    world.fake.broken.clear()
+    world.fake.auto = True
+    world.fake.release()
+
+
+def test_mail_delivered_unseen_is_not_told_lost_while_the_messages_cant_be_read(
+        host2):
+    s, h, world = host2(auto=False)
+    h.window = Window()
+    old = h.session_id
+    world.fake.mute = True
+    d = s.deliver("mail")
+    assert until(lambda: prompts(world.fake))
+    mid = prompts(world.fake)[0]["id"]
+    assert until(lambda: ran(world.fake, old, mid) == 1)    # it went in, unseen
+    world.fake.mute = False
+    world.fake.fault(MESSAGES, "500")
+    world.fake.make_session()
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and lost.reason == "moved: it went into the old session"
+    world.fake.release()
+
+
+def test_a_second_page_of_messages_is_asked_for_by_its_cursor_alone(host2):
+    s, h, world = host2()
+    sid = h.session_id
+    first = mint("msg")
+    world.store[sid]["messages"] = [{"id": first, "time": {"created": 1}, "type": "user",
+                                     "text": "first"}] + [
+        {"id": mint("msg"), "time": {"created": 2 + n}, "type": "user", "text": "x"}
+        for n in range(150)]
+    assert h._found_2(h.http, sid, first, 0) is True
+    assert h._found_2(h.http, sid, mint("msg"), 0) is False
+    pages = [p for m, p, _ in world.fake.requests if "/message?" in p]
+    assert "order=desc" in pages[-3] and "cursor" not in pages[-3]
+    assert "cursor=" in pages[-2] and "order" not in pages[-2]
+
+
+def test_a_long_session_whose_server_is_lost_with_mail_in_the_inbox_answers_it_once(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    world.store[sid]["messages"] = [
+        {"id": mint("msg"), "time": {"created": time.time() * 1000 + 60_000},
+         "type": "user", "text": "x"} for _ in range(120)]
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.servers[-1].kill()
+    assert until(lambda: len(world.servers) == 2 and prompts(world.fake))
+    answered_once(d, world, sid, mid)
+    assert not h.trouble or "no longer on the server" not in h.trouble
+
+
+def test_one_failed_read_of_the_messages_at_a_reconcile_doesnt_end_the_session(host2):
+    s, h, world = host2()
+    world.fake.fault(MESSAGES, "500")
+    world.fake.drop_clients()
+    assert until(lambda: world.fake.faults[MESSAGES] == [])
+    d = s.deliver("after", only_if_idle=True)
+    assert d.wait_ended(10).outcome == "answer"
+
+
+def test_a_reading_overtaken_by_an_executions_end_leaves_the_session_idle(host2):
+    s, h, world = host2(auto=False)
+    first = s.deliver("first", only_if_idle=True)
+    assert isinstance(first.wait_started(5), Started)
+    world.fake.fault(MESSAGES, "hold")
+    with h._lock:
+        h._reconcile_wanted = True
+    assert world.fake.holding.wait(5)           # the active list said running
+    world.fake.release()
+    assert first.wait_ended(5).outcome == "answer"
+    world.fake.let_go()
+    world.fake.auto = True
+    d = s.deliver("only if idle", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+
+
+def test_a_reading_overtaken_by_a_turns_start_leaves_that_turn_open(host2):
+    s, h, world = host2(auto=False)
+    events = watching(s)
+    world.fake.fault(MESSAGES, "hold")
+    with h._lock:
+        h._reconcile_wanted = True
+    assert world.fake.holding.wait(5)           # the active list said idle
+    world.fake.type_prompt(h.session_id, "typed")
+    person = events.get(timeout=5)
+    world.fake.let_go()
+    time.sleep(0.5)
+    assert s.facts().turn_open
+    world.fake.release()
+    ended = events.get(timeout=5)
+    assert (ended.turn_id, ended.outcome) == (person.turn_id, "answer")
+
+
+def held_once(s):
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    return s.handle_stops(on_stop), seen
+
+
+def test_a_held_post_with_no_answer_that_never_went_in_drops_its_hold(
+        host2, monkeypatch):
+    s, h, world = host2()
+    real = h.http.request
+
+    def request(method, path, body=None, timeout=None):
+        if method == "POST" and (body or {}).get("text") == "hold text":
+            raise opencode.NoAnswer("sent, and no answer came")
+        return real(method, path, body, timeout)
+
+    monkeypatch.setattr(h.http, "request", request)
+    handler, _seen = held_once(s)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert d.wait_ended(5).outcome == "answer"
+        assert until(lambda: not s.facts().turn_open)
+        d2 = s.deliver("next", only_if_idle=True)
+        assert d2.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+
+
+def test_a_held_post_taken_out_in_the_window_ends_its_turn(host2):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        if len(seen) == 1:
+            world.fake.type_prompt(sid, "typed while the handler thinks")
+            assert until(lambda: "session.step.started" in world.fake.kinds(sid)[-3:])
+            return "hold text"
+        return None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert isinstance(d.wait_started(5), Started)
+        world.fake.release()
+        assert until(lambda: [i for i in world.fake.inbox(sid)
+                              if i["payload"]["text"] == "hold text"])
+        [held] = [i["id"] for i in world.fake.inbox(sid)]
+        world.fake.delete(sid, held)            # taken out in the window
+        world.fake.auto = True
+        world.fake.release()
+        assert d.wait_ended(5).outcome == "answer"
+        assert until(lambda: not s.facts().turn_open)
+        d2 = s.deliver("next", only_if_idle=True)
+        assert d2.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+
+
+def test_a_held_post_whose_repost_fails_drops_its_hold_and_the_turn_ends(host2):
+    s, h, world = host2()
+    sid = h.session_id
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        if len(seen) == 1:
+            world.fake.fail_next(sid)           # the held post waits in the inbox
+            world.fake.fault(PROMPT, "pass", "500")     # its repost fails
+            return "hold text"
+        return None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        # The turn's last execution, the one its held post was for, failed.
+        assert d.wait_ended(5).outcome == "error"
+        assert until(lambda: not s.facts().turn_open)
+        d2 = s.deliver("next", only_if_idle=True)
+        assert d2.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+    held = [p["id"] for p in prompts(world.fake) if p["text"] == "hold text"]
+    assert len(set(held)) == 1 and ran(world.fake, sid, held[0]) == 0
+
+
+def test_the_person_cancelling_a_reposted_item_loses_it_once(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.fail_next(sid)                   # the repost waits in the inbox
+    world.fake.fault(INBOX, "pass", "hold")     # and the next sweep waits
+    world.fake.interrupt(sid)
+    assert world.fake.holding.wait(5)
+    assert [i["id"] for i in world.fake.inbox(sid)] == [mid]
+    world.fake.delete(sid, mid)                 # in the window
+    world.fake.let_go()
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "in the window" in lost.reason
+    assert ran(world.fake, sid, mid) == 0
+
+
+def test_a_reconcile_that_fails_after_the_stream_opened_is_run_again(host2):
+    s, h, world = host2()
+    world.fake.fault(ACTIVE, "500")             # the reconcile's read, after the stream
+    world.fake.drop_clients()
+    assert until(lambda: world.fake.faults[ACTIVE] == [] and h._ready)
+    d = s.deliver("after", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+
+
+def test_a_post_answered_500_after_it_went_in_runs_once_under_one_id(host2):
+    s, h, world = host2()
+    sid = h.session_id
+    world.fake.fault(PROMPT, "take-500")
+    d = s.deliver("mail")
+    assert d.wait_ended(10).outcome == "answer"
+    [mid] = {p["id"] for p in prompts(world.fake)}
+    assert ran(world.fake, sid, mid) == 1
+
+
+def test_a_post_answered_429_is_tried_again_under_the_same_id(host2):
+    s, h, world = host2()
+    world.fake.fault(PROMPT, "429")
+    d = s.deliver("mail")
+    assert d.wait_ended(10).outcome == "answer"
+    ids = [p["id"] for p in prompts(world.fake)]
+    assert len(ids) == 2 and len(set(ids)) == 1
+
+
+def test_mail_moved_while_its_post_is_on_the_way_is_told_where_it_went(host2):
+    s, h, world = host2(auto=False)
+    h.window = Window()
+    old = h.session_id
+    world.fake.fault(PROMPT, "hold")
+    d = s.deliver("mail")
+    assert world.fake.holding.wait(5)
+    world.fake.make_session()                   # `/new` while the post is on its way
+    time.sleep(0.3)
+    world.fake.let_go()
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost)
+    mid = prompts(world.fake)[0]["id"]
+    world.fake.release()
+    assert until(lambda: "session.execution.started" not in world.fake.kinds(old)
+                 or len([k for k in world.fake.kinds(old)
+                         if k.startswith("session.execution.")]) >= 2)
+    if ran(world.fake, old, mid):
+        assert lost.reason == "moved: it went into the old session"
+    else:
+        assert lost.reason == "moved: taken out of the old session's inbox"
+
+
+def test_a_turn_the_reading_shows_ended_takes_no_mail(host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    events = watching(s)
+
+    def on_stop(facts):
+        time.sleep(0.3)                         # a slow stop handler
+        return None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = mail_in_turn(s, h, world, monkeypatch)
+        mid = prompts(world.fake)[0]["id"]
+        world.fake.mute = True
+        world.fake.interrupt(h.session_id)
+        assert until(lambda: "session.execution.interrupted"
+                     in world.fake.kinds(h.session_id))
+        world.fake.mute = False
+        world.fake.drop_clients()
+        person = events.get(timeout=5)          # held while the post was out
+        assert opener(person) is None
+        ended = events.get(timeout=5)
+        # Ended from the reading, whose idle message doesn't say whose interrupt it was.
+        assert (ended.turn_id, ended.outcome) == (person.turn_id, "error")
+        started = d.wait_started(5)
+        assert isinstance(started, Started) and started.turn_id == mid
+        world.fake.auto = True
+        world.fake.release()
+        assert d.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()

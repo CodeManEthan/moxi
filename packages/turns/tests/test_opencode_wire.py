@@ -186,3 +186,9 @@ def test_the_server_keeps_its_last_lines_with_the_password_masked(tmp_path):
     assert all("pw-" not in line for line in seen)
     logged = (tmp_path / "s.log").read_text()
     assert "pw-" not in logged and "line 29 *** ***" in logged
+
+
+def test_a_later_page_of_messages_carries_its_cursor_alone_quoted():
+    assert Wire2.messages("ses_1") == "/api/session/ses_1/message?order=desc&limit=100"
+    assert Wire2.messages("ses_1", cursor="a+b/c=") == (
+        "/api/session/ses_1/message?limit=100&cursor=a%2Bb%2Fc%3D")
