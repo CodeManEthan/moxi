@@ -198,6 +198,16 @@ as `setup` and 500. `band_unless`, a list of module names, takes the page out of
 while any of those modules is installed: another page then shows what it shows, and its
 address still opens it. turns' `Live sessions` names sessions this way.
 
+`phone_needs`, a list of module names, says the page is one a paired phone reads, once its
+module has reviewed what the page's routes mark: the list names the modules beside its own
+that its phone screen is made of, their reads and their acts, and an empty list names none.
+A page without it, or with a value that is not a list of module names, stays off the
+phone. The Modules page's value works out two facts on each module's row from it:
+`has_phone_page`, when the page is placed and the gateway reaches a read that is no stream
+of its module and of every module the list names, and `has_phone_acts`, when it has that
+and one of those modules has an act the gateway reaches. ui's own page says `[]`: Home and
+the Modules page read only what the gateway carries.
+
 ## A module on Home
 
 Home, at `/m/ui/`, shows one main piece and a row per module with something to report.

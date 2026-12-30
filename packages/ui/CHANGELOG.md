@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- For module authors: a page component may carry `phone_needs`, the modules beside its own
+  that its phone screen is made of; a list, even an empty one, says the page is a paired
+  phone's. The Modules page's value gives each module's row `has_phone_page` and
+  `has_phone_acts`, worked out from it and from what the gateway reaches, and ui's own
+  page says `[]`.
 - Explain UI doctor warnings and failures in plain language, with a copyable command
   when it can run on its own. Describe the browser shell in Services.
 - Record the take count in the screenshot index when a shot needs more than two.
