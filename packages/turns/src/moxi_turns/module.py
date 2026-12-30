@@ -94,6 +94,8 @@ INTERNAL_ENV = {
                              "judges a call",
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
                                  "launch, where the same hook asks the same",
+    "MOXI_TURNS_CODEX_WINDOW_CLEAR_FILE": "the seat instructions a Codex host gives "
+                                         "at a window clear",
     "MOXI_TURNS_GROK_HOST": "the mark the ACP host sets on a Grok launch, so turns' "
                             "user-level Grok guards hook lets a call run unless a guard's "
                             "own judge refuses it",
@@ -114,6 +116,8 @@ INTERNAL_ENV = {
 SESSION_ENV = {
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server of one Codex launch over ACP, stamped per "
                                  "launch",
+    "MOXI_TURNS_CODEX_WINDOW_CLEAR_FILE": "the seat instructions file of one windowed "
+                                         "launch, stamped per launch",
     "MOXI_TURNS_COMMANDS": "the session commands one launch grants, stamped per launch "
                            "and bound to its session id when it names one",
     "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude or Pi launch names, stamped "

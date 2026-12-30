@@ -1147,8 +1147,10 @@ forks a thread. This holds for every Codex seat under the host, with or without 
 name. `presets check` no longer warns such a seat at 4,500 characters.
 
 The instructions are read once, when the launch is composed: at a launch, a relaunch and
-a resume. A change to a seat's `instructions_file` shows at the next of those, where the
-start context used to read the file again at every start and clear.
+a resume. Edits to `instructions_file` take effect at the next launch, relaunch or
+resume. When you type `/clear` in the window, Codex opens a fresh thread and the host
+returns the saved seat instructions through the new thread's start hook. Codex can
+show a preview of a long hook response and save its full text to a file.
 
 With a comms whose Codex wrapper takes no instructions file, a launch with a comms name
 is as it was: the start context carries the block, the launch lines and then the
@@ -1157,10 +1159,14 @@ instructions, the launch lines ahead since turns cuts a long answer from its end
 keeps getting its instructions from the start context until it is launched again.
 Without turns' host a Codex launch carries no instructions, as before, and says so.
 
-In a live check, Codex 0.172.0 read all 7,432 characters of a fleet lead's developer
-instructions, including comms' text, and kept them through a compaction. On a launch
-without a comms name, the host's developer instructions replaced the
-`developer_instructions` set in Codex's config.
+When turns' Codex host starts, resumes or forks a thread with launch instructions,
+it uses those instructions in place of `developer_instructions` from your Codex
+config for that session. Launch instructions can come from a comms name, a seat's
+instructions file or the fleet lead's text. The host leaves your config file as saved.
+For instructions across projects, put your guidance in `AGENTS.md` in your Codex home.
+
+In a live check, Codex 0.172.0 kept 7,432 characters of developer instructions
+through a compaction.
 
 Not established: the maximum length Codex takes as developer instructions. The
 launcher checks no limit.

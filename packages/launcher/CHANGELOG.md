@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A windowed Codex launch gives its saved seat instructions in the new thread's start
+  context after `/clear`.
+- Turns' Codex host uses launch instructions in place of the Codex config's
+  `developer_instructions` when it starts, resumes or forks a thread.
 - Under turns' Codex host, a Codex seat's instructions now travel as the thread's
   developer instructions instead of in its start context, so they are no longer cut
   there. This holds for every Codex seat, with or without a comms name; one with a

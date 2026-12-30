@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- For a Codex window opened by the launcher with seat instructions, `/clear` gives
+  those instructions in the new thread's start context.
 - Guard judges can use `read_only_command` to recognize commands that only read the
   paths they name and `connected_tool` to read the server and tool name of an MCP call.
 - A guard may say `cloud_carried = False` (interface 19): `cloud_guards` then leaves it

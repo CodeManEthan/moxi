@@ -65,9 +65,12 @@ text before your seat's own instructions. It builds the text at each launch, rel
 and resume. The text stays with the seat across a clear or compaction. Run
 `moxi fleet show` to see modules installed since the last launch.
 
-Codex under turns' host currently gets its lead text in fleet's start row. A later
-launcher and comms release will carry the full text in the thread's developer
-instructions. Older versions use the start row.
+For Codex under turns' host, the launcher puts the full fleet text before the seat's
+own instructions and gives both to the host as developer instructions. If you
+type `/clear` in that launch's window, the host sends the saved fleet and seat
+text through the new thread's start hook. A named launch needs a comms wrapper
+that takes `--instructions-file` to use developer instructions. With an older
+wrapper, fleet uses its start row.
 
 Without the launcher, set `MOXI_FLEET_LEAD=1` in the environment you start the harness
 from to request fleet's start row. A launch that carries the lead's text with its own

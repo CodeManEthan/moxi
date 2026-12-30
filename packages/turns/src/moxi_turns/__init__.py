@@ -299,6 +299,7 @@ _RESULT_EXPORTS = (
 
 #: Each public name and the submodule that holds it.
 _WHERE = {
+    "CODEX_WINDOW_CLEAR_FILE_ENV": "codex_env",
     "acp_call_guards": "acp.profiles",
     "acp_command": "acp.profiles",
     "acp_profile": "acp.profiles",
@@ -363,6 +364,7 @@ _WHERE = {
 }
 
 __all__ = [
+    "CODEX_WINDOW_CLEAR_FILE_ENV",
     "acp_call_guards",
     "acp_command",
     "acp_profile",

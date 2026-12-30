@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from launcher_fake_harness import Harness
+from moxi import modules
 from moxi_dev.testing import toml_string
 from moxi_launcher import (api, compose, listen_codex, listeners, presets, start_count,
                            start_preview, store, targets)
@@ -26,6 +27,7 @@ OWN = "Read the team's notes first."
 #: A seat text several times the start context's whole room, with a line only its end holds.
 LONG = "".join(f"seat line {n}: keep this.\n" for n in range(1200)) + "THE LAST LINE"
 MARK = common.INSTRUCTIONS_HOSTED
+WINDOW_CLEAR = "MOXI_TURNS_CODEX_WINDOW_CLEAR_FILE"
 THREAD = "7c6d5e4f-3a2b-4c1d-9e8f-0a1b2c3d4e5f"
 
 
@@ -73,6 +75,7 @@ def test_a_headless_named_launch_passes_the_file_before_its_headless_words():
     assert argv[argv.index("--instructions-file") + 1] == RUN_FILE
     assert argv.index("--instructions-file") < argv.index("--headless")
     assert argv.count("--instructions-file") == 1
+    assert WINDOW_CLEAR not in got.env
 
 
 def test_a_windowless_unnamed_launch_passes_the_file_before_no_window(monkeypatch):
@@ -81,6 +84,13 @@ def test_a_windowless_unnamed_launch_passes_the_file_before_no_window(monkeypatc
     got = codex.compose(values(target="headless"), ctx(instructions=OWN, brief="go"))
     assert got.mode == "host"
     assert got.argv[-3:] == ("--instructions-file", RUN_FILE, "--no-window")
+    assert WINDOW_CLEAR not in got.env
+
+
+def test_another_launch_does_not_inherit_the_windows_clear_file():
+    got = codex.compose(values(), ctx())
+    env = common.child_env({WINDOW_CLEAR: RUN_FILE}, got, modules.session_env())
+    assert WINDOW_CLEAR not in env
 
 
 @pytest.mark.parametrize("text", [None, "", " \n "])
@@ -96,11 +106,12 @@ def test_a_named_launch_whose_comms_takes_no_file_is_as_it_was():
                         ctx(instructions=OWN, comms_codex_instructions=False))
     assert old.instructions_file is None and "--instructions-file" not in old.argv
     assert MARK not in old.values
+    assert WINDOW_CLEAR not in old.env
     new = codex.compose(values(identity="coder"), ctx(instructions=OWN))
     assert [word for word in new.argv if word not in ("--instructions-file", RUN_FILE)] == \
         list(old.argv)
     assert {k: v for k, v in new.values.items() if k != MARK} == dict(old.values)
-    assert new.env == old.env
+    assert {key: value for key, value in new.env.items() if key != WINDOW_CLEAR} == old.env
 
 
 def test_an_unnamed_launch_takes_the_file_whatever_comms_says():
@@ -227,6 +238,7 @@ def test_a_launch_carries_its_instructions_in_the_hosts_file_and_not_in_the_star
     assert launch.argv[at + 1] == launch.instructions_file.path
     assert launch.argv[0] == ("moxi-comms-fake" if typed else HOST)
     assert launch.values[MARK] is True
+    assert launch.env[WINDOW_CLEAR] == launch.instructions_file.path
     row = stored(launch)
     for source in ("startup", "resume", "clear", "compact"):
         text = start_row(row, source)

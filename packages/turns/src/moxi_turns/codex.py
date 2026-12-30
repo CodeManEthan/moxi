@@ -152,6 +152,7 @@ from moxi.paths import script
 from . import client as turns_client
 from . import codex_hooks
 from .codex_appserver import LIMITS_READ, LIMITS_READ_S, LIMITS_UPDATED
+from .codex_env import CODEX_WINDOW_CLEAR_FILE_ENV
 from .codex_mcp import STARTUP_STATUS, McpSettle, rendered
 from . import codex_protocol as proto
 from . import protocol
@@ -354,6 +355,13 @@ class CodexHarness(Harness):
         if env is not None:
             self.env.update({str(key): str(value) for key, value in env.items()})
         self.window_requested = window
+        clear_file = self.env.pop(CODEX_WINDOW_CLEAR_FILE_ENV, None)
+        self.window_clear_instructions: str | None = None
+        if window and instructions and clear_file:
+            try:
+                self.window_clear_instructions = Path(clear_file).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                log.warning("the window clear instructions can't be read: %s", exc)
         #: The folder Codex writes this session's rollout under; None when nothing places
         #: the Codex home.
         self.cache_source = _sessions_root(self.env)

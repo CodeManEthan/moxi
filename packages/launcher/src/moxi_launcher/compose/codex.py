@@ -49,8 +49,10 @@ composer puts them (fleet's text first, for a fleet lead) in the launch's run fi
 on the host's line. A launch with a comms name gives the file to comms' wrapper, which
 writes its own text first and this file's after it. The launch then records
 `instructions_hosted` (`common.INSTRUCTIONS_HOSTED`), and the `start` listener leaves
-the instructions out of its row for it. Where comms' wrapper takes no such file
-(`Context.comms_codex_instructions` false) a launch with a comms name passes none, and
+the instructions out of its row for it. A windowed launch also gives the host the
+seat's run file for the window's own clear, which opens a fresh thread. Where comms'
+wrapper takes no such file (`Context.comms_codex_instructions` false), a launch with
+a comms name passes none, and
 its instructions stay in the listener's row. Every compose records the value or takes it
 out of the values it was given, so a replay of a stored launch never keeps an earlier
 launch's: its instructions are always in exactly one of the two places. A launch with no
@@ -150,6 +152,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import harnesses as harness_table
+from moxi import modules
 
 from .. import catalog, codex_trust, skills
 from . import common
@@ -437,7 +440,7 @@ def _hosts_instructions(mode_: str, identity: str | None, ctx: Context) -> bool:
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
-    """Compose one Codex launch. Pure: reads only `values` and `ctx`."""
+    """Compose one Codex launch, reading turns' API for the window clear stamp."""
     values = common.with_defaults(HARNESS, values)
     mode_, warned = mode(values, ctx)
     warnings = list(warned)
@@ -566,6 +569,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded.pop(common.INSTRUCTIONS_HOSTED, None)
     if instructions_file is not None:
         recorded[common.INSTRUCTIONS_HOSTED] = True
+        if not (headless or windowless):
+            turns = modules.load("turns")
+            clear_file_env = getattr(turns.api, "CODEX_WINDOW_CLEAR_FILE_ENV", None)
+            if turns.ok and clear_file_env:
+                env[clear_file_env] = instructions_file.path
     if trust is not None:
         recorded[TRUST] = trust.recorded()
     if skills_hash is not None:

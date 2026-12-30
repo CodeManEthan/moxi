@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Document where a hosted Codex fleet lead gets its instructions.
 - Fleet offers the full lead text to the launcher on interface 2. The start row
   and its preview stay silent when the launcher's instructions carry the text.
 - fleet answers turns' start count (the group `moxi.turns.start_previews`, turns'
