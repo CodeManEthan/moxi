@@ -78,7 +78,7 @@ def test_no_answer_while_on_fails_the_process_and_hides_the_providers():
     rows = by_name(doctor.build(snap(answer=None, error="nothing serves the socket")))
     assert rows["process"].state == "fail"
     assert "nothing serves the socket" in rows["process"].detail
-    assert rows["process"].fix == "moxi install connector"
+    assert rows["process"].fix == "moxi connector enable"
     assert not {"providers", "mint gate", "comms identity"} & set(rows)
 
 

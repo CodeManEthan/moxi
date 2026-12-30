@@ -12,8 +12,14 @@ page the browser UI shell serves at the desk.
                       with its label, app, the name its client gave, kind, identity, when
                       made, last used and ended, by what, whether it is stale, and its
                       facilitate switch
+    POST /api/revoke  {grant, job}: revoke one sign-in or key
+    POST /api/check   {job}: the check `moxi connector check` runs
+    POST /api/shut-off {job}: revoke every sign-in and key, turn the switch off and take
+                      down tunnel's public address, each step reported
+    GET /api/status   ?job=: how a press's job stands (`uipageacts`)
 
-Every route is a read, none is the gateway's and none is confirmed. Every answer carries
+An act answers 202 with its status link, or 422 with ui's place line. None is the
+gateway's and none is confirmed: the step the page draws is the confirmation. Every answer carries
 `state` (`up` or `error`), `detail` (null when up) and `today`, the page server's date in
 the shown zone (`moxi.times`), `YYYY-MM-DD`. No answer holds a hash, secret, token, code or
 client id, and no route sets the switch on, adds a tunnel entry or makes a code or a key.
@@ -136,13 +142,50 @@ SIGNINS = {
     "ended": lb.Out("list", items=SIGNIN),
 }
 
+#: The press an act carries: 32 hex characters the page makes per press.
+JOB = lb.Field("string", max=32)
+#: A grant's id, as `/api/signins` gives it.
+GRANT = lb.Field("string", max=64)
+
+#: One step of an act's job: its name, `state` and failure `code`.
+STEP = lb.Out("table", items={
+    "step": lb.Out("string"),
+    "state": lb.Out("string"),
+    "code": _MAYBE,
+})
+
+#: How a press's job stands. `act` is null and `phase` `unknown` for a job this server
+#: doesn't hold.
+STATUS = {
+    **COMMON,
+    "job": lb.Out("string"),
+    "act": _MAYBE,
+    "phase": lb.Out("string"),
+    "outcome": _MAYBE,
+    "code": _MAYBE,
+    "refusal": _MAYBE,
+    "passed": lb.Out("bool", nullable=True),
+    "failed": _MAYBE,
+    "unsigned_status": lb.Out("int", nullable=True),
+    "steps": lb.Out("list", items=STEP),
+}
+_ACTS = "moxi_connector.uipageacts"
+
 PAGE = lb.Page(
     routes=(
+        lb.Route("/api/check", "act", f"{_ACTS}:check", body={"job": JOB}, returns={}),
         lb.Route("/api/door", "read", "moxi_connector.uipagehandlers:door", returns=DOOR),
+        lb.Route("/api/revoke", "act", f"{_ACTS}:revoke", body={"grant": GRANT, "job": JOB},
+                 returns={}),
+        lb.Route("/api/shut-off", "act", f"{_ACTS}:shut_off_route", body={"job": JOB},
+                 returns={}),
         lb.Route("/api/signins", "read", "moxi_connector.uipagehandlers:signins",
                  returns=SIGNINS),
+        lb.Route("/api/status", "read", f"{_ACTS}:status", query={"job": JOB},
+                 returns=STATUS),
     ),
 )
 
-__all__ = ["COMMON", "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "LAST_USE", "PAGE",
-           "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "TOOL", "UP"]
+__all__ = ["COMMON", "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "GRANT",
+           "JOB", "LAST_USE", "PAGE", "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "STATUS", "STEP",
+           "TOOL", "UP"]
