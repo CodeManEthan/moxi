@@ -832,7 +832,7 @@ export class ServicesPage extends LitElement {
       this.#sending = false;
       this.requestUpdate();
     }
-    const confirm = slotsConfirm(a, ends, this.#phone, named, row.title);
+    const confirm = slotsConfirm(a, ends, this.#phone, named);
     if (confirm !== null) this.#ask(row, a, confirm);
     else if (refused !== null) this.#told = { where: row.id, said: { tone: "error", lines: [refused] } };
     else await this.#send(row, a, {});
