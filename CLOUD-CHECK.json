@@ -1,0 +1,22 @@
+{
+  "tip": "c58393986cfe68744aac24a28360dd98e4df4995",
+  "base": "bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "command": "uv run --locked moxi-dev check --base \"bc7b1b1857862ac5aba9492e69a305f738f0fd41\"",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [
+    "tests/test_browser_home_menu_agents.py::test_a_run_again_address_replaces_the_card_of_the_address_left"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2105,
+  "failure_text": {
+    "tests/test_browser_home_menu_agents.py::test_a_run_again_address_replaces_the_card_of_the_address_left": "        page = ui_contexts(logged_shell).pages[0]\n        page.goto(AGAIN + \"archivist-first\")\n        piece = kit.home_prompt(page)\n        runs = piece.locator(\"[data-again] [data-runs]\")\n        expect(runs).to_have_text(\"claude \u00b7 opus\")\n        settled(page)\n    \n        pending = []\n>       page.route(\"**\" + RECENT + \"archivist-*&*\", pending.append)\n\ntests/test_browser_home_menu_agents.py:252: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n>           setattr(handler, IMPL_ATTR, wrapper)\nE           AttributeError: 'builtin_function_or_method' object has no attribute '_pw_impl_instance_'\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/playwright/_impl/_impl_to_api_mapping.py:158: AttributeError"
+  },
+  "notes": "launcher: 1 failed, 15551 passed, 10 skipped; the failure (page.route given list.append, a builtin Playwright can't wrap) failed again alone. Static steps all passed. git 2.43.0 (PPA blocked); Chromium 1243 linked as 1248."
+}
