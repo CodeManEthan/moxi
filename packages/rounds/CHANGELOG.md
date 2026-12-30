@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- rounds' link with projects is at interface 3. A project's add asks "Keep track of
+  this project's work with rounds?", yes suggested: yes puts its key in
+  `tracked_projects`, no takes it out, and an add with nobody to ask turns nothing on
+  and names the command. A removed project's key goes from the list; its own
+  `[projects.<key>]` table stays. The remove refusal is unchanged.
 - A new setting, `tracked_projects`, lists the projects tracked with rounds, empty as
   shipped: `moxi config set rounds tracked_projects --add KEY` adds one. A round opened
   with no `--flow` takes the project's own `flow`, else `track` while the project is in
