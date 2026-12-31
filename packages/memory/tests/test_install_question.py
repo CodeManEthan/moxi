@@ -41,6 +41,7 @@ AUTO_OFF = ("  memory    Claude Code's auto memory is off\n"
             "            turn it back on: moxi memory auto-memory enable\n")
 TIMER = "  memory    ingest.timer.enabled      Hourly catch-up read\n"
 EXTRAS = ("Not installed. Add one: moxi install NAME\n"
+          "  comms      Each agent's own recent sessions at its start\n"
           "  connector  Searching your past sessions in the Claude apps\n"
           "  launcher   Chat recall\n"
           "  notes      Your notes beside past sessions in a recall\n"

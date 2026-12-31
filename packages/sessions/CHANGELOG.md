@@ -138,6 +138,11 @@
   problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
   opened row shows the row's own message from the start, before the session's read answers
   and when it fails. The empty list is the kit's empty state.
+## 0.2.14 (2026-12-29)
+
+- Tests only: the test of a pull's environment leaves the core's own test-fence name
+  (`MOXI_REAL_PLACES`) out of the `MOXI_` names it compares, so it passes in a run against
+  the installed wheel. Nothing shipped changes.
 
 ## 0.2.13 (2026-12-24)
 

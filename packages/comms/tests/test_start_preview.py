@@ -20,6 +20,7 @@ import moxi_turns
 import pytest
 from conftest import write_config
 from moxi_dev.testing import timed_slack
+from needs_launcher import reads_saved_settings
 
 from moxi_comms import listener, start_preview
 from moxi_comms.adapters import acp, acp_wrapper, codex_wrapper, hosted_wrapper, session
@@ -219,6 +220,7 @@ def bound(bind_answered, harness: str, *, scope=None):
     ("gemini", "acp", None),
     ("aider", "terminal", None),
 ])
+@reads_saved_settings
 def test_each_harness_and_target_gets_the_parts_of_the_table(serving, harness, target,
                                                              routes):
     parts = preview(harness, target=target)
@@ -758,6 +760,7 @@ def claude_gives(mode: str | None, *flags) -> bool:
 @pytest.mark.parametrize("mode, given", [(None, True), ("default", True), ("plan", True),
                                          ("acceptEdits", False),
                                          ("bypassPermissions", False)])
+@reads_saved_settings
 def test_claude_codes_start_where_its_shell_sends_or_not_is_the_real_one(
         serving, bind_answered, accepts, mode, given):
     bound(bind_answered, "claude")
@@ -767,6 +770,7 @@ def test_claude_codes_start_where_its_shell_sends_or_not_is_the_real_one(
     assert ("tools" in kinds("claude", **settings)) is given
 
 
+@reads_saved_settings
 def test_claude_codes_launch_settings_rows_count(serving, accepts):
     asks = {"permissions": {"ask": ["Bash"]}}
     assert "tools" not in kinds("claude", **accepts)
@@ -780,12 +784,14 @@ def test_claude_codes_launch_settings_rows_count(serving, accepts):
                                 extra_flags=["--permission-mode", "acceptEdits"])
 
 
+@reads_saved_settings
 def test_an_empty_list_is_a_row_nobody_set(serving, accepts):
     empty = {"tools": [], "disallowed_tools": [], "extra_flags": []}
     assert "tools" not in kinds("claude", **accepts, **empty)
     assert "tools" not in kinds("pi", tools=[], exclude_tools=[], extra_flags=[])
 
 
+@reads_saved_settings
 def test_pis_rows_that_pick_its_tools_count(serving):
     assert "tools" not in kinds("pi")
     assert "tools" in kinds("pi", tools=["read"])
@@ -799,6 +805,7 @@ def test_pis_rows_that_pick_its_tools_count(serving):
     ("opencode", {"target": "slot", "permission": ["external_directory=allow"]}),
     ("pi", {}),
 ])
+@reads_saved_settings
 def test_comms_tools_true_gives_them_where_the_shell_sends(serving, harness, settings):
     assert "tools" not in kinds(harness, **settings)
     assert "tools" in kinds(harness, comms_tools=True, **settings)
@@ -838,6 +845,7 @@ def test_an_opencode_project_rule_is_what_its_wrapper_reads(serving, bind_answer
     ({"config": ["formatter=false"], "permission": ["external_directory=allow"]}, False),
     ({"permission": ['bash."*"=deny', "bash.git=allow"]}, True),
 ], ids=["ordinary-config-row", "outside-allowed", "nested-permission-patterns"])
+@reads_saved_settings
 def test_opencode_preview_reads_the_options_the_wrapper_reads(
         lookups, tmp_path, settings, given):
     composer = pytest.importorskip("moxi_launcher.compose.opencode")
@@ -871,6 +879,7 @@ def test_not_served_gives_no_tools_part_whatever_the_rows(rig, harness, settings
     ({}, True), ({"permission_mode": "bypassPermissions"}, False),
     ({"permission_mode": "bypassPermissions", "comms_tools": True}, True)])
 @pytest.mark.parametrize("enabled", [True, False])
+@reads_saved_settings
 def test_with_the_daemon_off_the_tools_part_needs_mcp_enabled_and_given(
         offline, settings, given, enabled):
     if not enabled:
