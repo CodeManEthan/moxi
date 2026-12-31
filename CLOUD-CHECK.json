@@ -1,0 +1,22 @@
+{
+  "tip": "8f00413d187006c60ffee1e21d06cc621eecacca",
+  "base": "f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "command": "uv run --locked moxi-dev check --base f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_opencode_host_2.py::test_a_fork_made_in_the_window_is_followed_and_takes_mail"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 48
+  },
+  "duration_s": 1135.3,
+  "failure_text": {
+    "packages/turns/tests/test_opencode_host_2.py::test_a_fork_made_in_the_window_is_followed_and_takes_mail": "    def test_a_fork_made_in_the_window_is_followed_and_takes_mail(host2):\n        s, h, world = host2()\n        h.window = Window()\n        source = h.session_id\n        fork = world.fake.make_session(forked_from=source)[\"id\"]\n        assert until(lambda: h.session_id == fork)\n        d = s.deliver(\"to the fork\", only_if_idle=True)\n        started = d.wait_started(5)\n>       assert isinstance(started, Started)\nE       AssertionError: assert False\nE        +  where False = isinstance(Refused(reason='stale-turn', delivery='4642a12d8e02-1', ref=None), Started)\n\ntests/test_opencode_host_2.py:739: AssertionError"
+  },
+  "notes": "turns suite: 1 failed of 8363, which passed its rerun alone (flaky); all static steps and reader suites passed. git 2.43.0 (git-core PPA blocked by proxy); memory not capped (no systemd user manager)."
+}
