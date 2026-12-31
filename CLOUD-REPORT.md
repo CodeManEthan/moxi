@@ -221,7 +221,7 @@ None: no setting, stamp, variable, config or migration. No switch.
     pushed): about 3 min;
   - `uv run` re-synced the workspace while a background run used it; later runs used
     `--no-sync`: no cost seen.
-- Times (UTC, 2026-12-31): first command 02:32:49; code pushed 02:47; last push LAST_PUSH.
+- Times (UTC, 2026-12-31): first command 02:32:49; code pushed 02:47; last push 03:55 (this fix of the report; the report itself 03:54).
   Test and check runs took about 75 min of wall time (turns whole 12 min, turns browser
   2.5 min, launcher whole 14.5 min, launcher browser 34 min, static check 3 min,
   targeted runs about 3 min, lint and names under 1 min).
