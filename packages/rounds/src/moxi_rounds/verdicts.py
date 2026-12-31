@@ -99,6 +99,12 @@ The scan compares `head` with its merge-base, or with the target's head when git
 none or several; a module's `settings.toml` the core's reader refuses at `head` is
 named in the refusal with the reader's words.
 
+**A build report's page look.** Where a look at the build's pages is owed at the head
+a publishable build report read (`page_look.owed`), the report is refused until it
+lists a `[[look]]` for a page it opened, and on a stage that names pages one under each
+name; the refusal says what changed, what to open and what to write. A `fold-first`
+report is taken without one. The event keeps the report's looks (`looks`).
+
 **Against the version it read.** A report names the frozen version its pass read, and
 its verdict is recorded for that version, whether or not a later one was frozen since
 and whatever the design's file holds now. So nothing that happens during a pass makes
@@ -157,7 +163,8 @@ from moxi import times
 
 from . import (acts, brake, builds, checking, decisions, done_when, ending, exists,
                findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, quiet, render_step,
+               folders, model_tiers, open_builds, page_look, places, questions, quiet,
+               render_step,
                report_block, stages, stepping, switch_scan, switches, tracing, versions,
                waits, write)
 from . import settings as own
@@ -462,6 +469,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 bases = git.merge_bases(block.head, now.status.target_before)
                 merge_base = bases[0] if len(bases) == 1 else None
                 if block.kind == report_block.BUILD:
+                    unmet += _look_unmet(state, build, block, git, name=name)
                     unmet += _scan_unmet(switch_scan.scan(
                         git, block.head, merge_base or now.status.target_before), block,
                         others=_others_open(state, stage))
@@ -486,6 +494,22 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     if noted:
         fields["flags"] = noted
     return fields
+
+
+def _look_unmet(state: states.State, build, block: report_block.ReportBlock, git: Git,
+                *, name: str) -> list[Unmet]:
+    """What refuses a publishable build report for want of a page look: a look owed at
+    its `head` (`page_look.owed`) that its `[[look]]` rows leave unanswered. A
+    `fold-first` report is taken without one."""
+    if block.verdict != report_block.PUBLISHABLE:
+        return []
+    owed = page_look.owed(state, build, git, head=block.head)
+    left = page_look.missing(owed, (one.page for one in block.looks))
+    if not left:
+        return []
+    return [Unmet(page_look.said(owed, left=left),
+                  f"add the [[look]] rows to the report and record it again: moxi rounds "
+                  f"verdict {name} <your report>")]
 
 
 def _set_unmet(state: states.State, build, block: report_block.ReportBlock, *,
