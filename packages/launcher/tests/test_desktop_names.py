@@ -208,11 +208,17 @@ def test_off_linux_no_call_is_made(manager, platform):
 
 
 def test_the_real_call_is_refused_in_a_test_run(monkeypatch):
+    from moxi import proc
+
+    def no_run(*args, **kwargs):
+        raise AssertionError("a real call to the user manager")
+
+    monkeypatch.setattr(proc, "run", no_run)
     with pytest.raises(desktop_names.RealCallRefused):
         desktop_names.default_runner()
+    # A launch with no stand-in, in a test of any package, has no answer.
     monkeypatch.setattr(desktop_names, "RUNNER", None)
-    with pytest.raises(desktop_names.RealCallRefused):
-        desktop_names.read(platform="linux")
+    assert desktop_names.read(platform="linux") is None
 
 
 # -- what wins ----------------------------------------------------------------------------
@@ -264,7 +270,7 @@ def test_the_launch_and_the_account_win_over_the_fresh_names(work, harness, rig,
     free(rig, 3)
     request = LaunchRequest(typed={"target": "slot", "slot": "3"}, cwd=str(work),
                             request_id="r1", session_id=SID, actor="ann")
-    base, _, _ = api._child_base(request, {"HOME": "/h", **OLD}, target="slot")
+    base, _ = api._child_base(request, {"HOME": "/h", **OLD}, target="slot")
     composition = api.preview(request)
     own = dataclasses.replace(
         composition, env={**composition.env, "KDE_SESSION_VERSION": "launch's"},
