@@ -39,7 +39,12 @@ test("an app is named by the connector's word, else its client's name, else an a
   assert.equal(appName("toString", null), AN_APP);
 });
 
-test("a sign-in is named by its label, else its app or key and the date it was made", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-10T15:00:00Z");
+
+test("a sign-in is named by its label, else its app or key and the date it was made", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const made = at("2026-11-05T09:00:00");
   assert.equal(signinName({ label: "laptop", app: "claude", kind: "sign-in", made }, UTC), "laptop");
   assert.equal(signinName({ label: null, app: "claude", kind: "sign-in", made }, UTC), "Claude, Nov 5");

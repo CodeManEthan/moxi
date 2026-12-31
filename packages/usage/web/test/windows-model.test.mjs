@@ -66,7 +66,12 @@ test("the heading names the weekdays and the reset time of the open period", () 
   assert.equal(windowsHeading(periods(), loud), "Weekly windows, SAT to FRI, cut at the 23:00 reset");
 });
 
-test("a bar is labelled by its first day and where it ends", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-16T12:00:00Z");
+
+test("a bar is labelled by its first day and where it ends", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const list = periods().periods;
   assert.deepEqual(periodLabels(list[0], UTC), ["Nov 14", "now"]);
   assert.deepEqual(periodLabels(list[1], UTC), ["Nov 7", "to 13"]);
@@ -95,7 +100,8 @@ test("the plan percent note says which periods have one", () => {
   assert.equal(percentNote(periods({}, () => ({ used_percent: 40 }))), null);
 });
 
-test("the bars run oldest left, stacked by harness, the window's own first", () => {
+test("the bars run oldest left, stacked by harness, the window's own first", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const model = windowBars(periods(), "cost", null, ROW, UTC);
   assert.deepEqual(model.series.map((one) => [one.key, one.label, one.shade]), [["claude", "Claude", 1], ["codex", "Codex", 2]]);
   assert.equal(model.bars.length, 13);
@@ -170,7 +176,8 @@ models.rows = [
   { ...dayRow(null, 5), model: "small", provenance: [] },
 ];
 
-test("the open period's inspector: its percent, like-with-like comparisons, models and dearest sessions", () => {
+test("the open period's inspector: its percent, like-with-like comparisons, models and dearest sessions", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const list = periods();
   const used = { now: 0, today: "2026-11-16", harness: "claude", limit_id: "plan", window_minutes: 10_080,
                  resets_at: ROW.resets_at, used_percent: 62, opened: list.periods[0].opened, readings: null,
@@ -195,7 +202,8 @@ test("the open period's inspector: its percent, like-with-like comparisons, mode
   assert.equal(model.sessionsAll, "42 Claude sessions, $4,178 in all.");
 });
 
-test("a closed period's inspector compares whole weeks and lists its sessions from the sessions read", () => {
+test("a closed period's inspector compares whole weeks and lists its sessions from the sessions read", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const list = periods({}, (k) => ({ used_percent: k === 1 ? 71 : k === 0 ? 62 : null }));
   const sessions = report([{ ...dayRow(null, 30), ...ref("b") }]);
   sessions.count = 7;
