@@ -1321,6 +1321,9 @@ def test_older_routes_read_the_transcript_and_kept_shells_without_changing_the_o
         body = read("/api/archived", "archived=1")
         assert body["count"] == 1 and body["rows"][0]["name"] == "A saved name"
         assert body["folders"][0]["state"] == "ready"
+        assert body["folders"][0]["count"] == 1
+        # A folder counts only the sessions the request's filters leave.
+        assert read("/api/archived", "archived=1&find=no-such-session")["folders"][0]["count"] == 0
         assert _older_tree(older) == before
 
         thread = read("/api/window", query + "&turns=1")

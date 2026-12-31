@@ -6,12 +6,13 @@ keep enough to reuse a read, including the rollouts a walk excludes from the ses
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass, fields, replace
+from dataclasses import astuple, dataclass, field, fields, replace
 from pathlib import Path
 
 from moxi import store
@@ -183,6 +184,8 @@ class Page:
     compressed: int = 0
     program: int = 0
     has_more: bool = False
+    # The main sessions of both kinds under the filters, by the folder that gives them.
+    held: Mapping[ArchiveKey, int] = field(default_factory=dict)
 
 
 _ARCHIVE_COLUMNS = (
@@ -406,7 +409,10 @@ def read_page(keys: Sequence[ArchiveKey], *, live: Set[tuple[str, str]],
                 SELECT COUNT(*) FILTER (WHERE kind = 'main' AND program = ?) AS count,
                     MIN(at) FILTER (WHERE kind = 'main' AND program = ?) AS oldest,
                     COUNT(*) FILTER (WHERE kind = 'compressed') AS compressed,
-                    COUNT(*) FILTER (WHERE kind = 'main' AND program) AS program
+                    COUNT(*) FILTER (WHERE kind = 'main' AND program) AS program,
+                    (SELECT json_group_array(json_array(harness, root, held)) FROM (
+                        SELECT harness, root, COUNT(*) AS held FROM eligible
+                        WHERE kind = 'main' GROUP BY harness, root)) AS held
                 FROM eligible
             ), shown AS (
                 SELECT * FROM eligible
@@ -418,10 +424,11 @@ def read_page(keys: Sequence[ArchiveKey], *, live: Set[tuple[str, str]],
             FROM stats LEFT JOIN shown ON TRUE
             ORDER BY shown.at DESC, shown.harness, shown.session_id
             """, (*params, program, program, program, limit + 1)).fetchall()
-        count, oldest, compressed, program_count = results[0][:4]
+        count, oldest, compressed, program_count, held_json = results[0][:5]
+        held = {ArchiveKey(harness, root): n for harness, root, n in json.loads(held_json or "[]")}
         rows = []
         spawned: dict[ArchiveKey, Counter[str]] = {}
-        for _, _, _, _, harness, root, *file_values in results[:limit]:
+        for _, _, _, _, _, harness, root, *file_values in results[:limit]:
             if harness is None:
                 break
             key = ArchiveKey(harness, root)
@@ -432,7 +439,7 @@ def read_page(keys: Sequence[ArchiveKey], *, live: Set[tuple[str, str]],
                 record = replace(record, subagents=spawned[key][record.session_id])
             rows.append(Session(key, record))
     return Page(states, tuple(rows), count, oldest, compressed, program_count,
-                has_more=len(results) > limit)
+                has_more=len(results) > limit, held=held)
 
 
 def sync_archives(keys: Sequence[ArchiveKey]) -> bool:

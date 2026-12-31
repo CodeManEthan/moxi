@@ -588,7 +588,8 @@ _ROW = {
 LIST_ROW = lb.Out("table", items={**_ROW, "typed": TYPED})
 _ROWS = lb.Out("list", items=LIST_ROW)
 
-#: The indexed older sessions for one request. Folder progress belongs to the local index.
+#: The indexed older sessions for one request. Folder progress belongs to the local index;
+#: a folder's `count` is the main sessions of both kinds it gives under the request's filters.
 ARCHIVED = {
     "count": _INT,
     "oldest": _MAYBE_FLOAT,
@@ -600,7 +601,7 @@ ARCHIVED = {
     "program": lb.Out("table", items={"count": _INT}),
     "folders": lb.Out("list", items=lb.Out("table", items={
         "root": _PATH, "harness": _TEXT, "state": _TEXT, "reason": _MAYBE_SAYS,
-        "read": _INT, "at": _MAYBE_FLOAT, "unreadable": _INT,
+        "read": _INT, "at": _MAYBE_FLOAT, "unreadable": _INT, "count": _INT,
     })),
     "typed_late": _BOOL,
 }
