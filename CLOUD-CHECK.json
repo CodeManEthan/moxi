@@ -1,0 +1,30 @@
+{
+  "tip": "d282015682ccb99c1f456ff7315b4569ff0a67ef",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0
+  },
+  "duration_s": 3695,
+  "notes": "BOUND 3600 s cut the check while the rounds suite ran (about 7% in), so no summary line was printed. Packages after rounds, if any, never ran and are not listed. The 7 suites that finished all passed with no failures. Static and web steps passed. git 2.43.0 (the PPA was blocked); Chromium 1243 was linked as 1248."
+}
