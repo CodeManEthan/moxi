@@ -154,3 +154,33 @@ test("no calendar without periods or days, or for a window shorter than a week",
   assert.equal(calendarModel(periods({ window_minutes: 300 }), daily, TODAY, UTC), null, "a 5-hour window has none");
   assert.equal(calendarModel(periods({ periods: [] }), daily, TODAY, UTC), null);
 });
+
+test("the months are named, not dated, on both sides of a new year", (t) => {
+  // 13 weekly periods whose newest opens the evening before `first`; the page's clock at
+  // `today`'s noon, since the formatter reads this year from it.
+  const heads = (first, today) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(`${today}T12:00:00Z`) });
+    const newest = Date.parse(`${first}T00:00:00Z`) / 1000 - 3600;
+    const shifted = periods({ periods: periods().periods.map((one, k) => ({
+      ...one, opened: iso(newest - k * WEEK_S), resets_at: iso(newest - (k - 1) * WEEK_S) })) });
+    const found = calendarModel(shifted, report([]), today, UTC).columns.map((column) => column.head);
+    t.mock.timers.reset();
+    for (const head of found) assert.ok(head === null || /^[A-Z][a-z]{2}$/.test(head), `a whole date: ${head}`);
+    found.forEach((head, k) => {
+      if (head === null) return;
+      for (let j = Math.max(0, k - HEAD_COLUMNS + 1); j < k; j++) assert.equal(found[j], null, `columns ${j} and ${k}`);
+    });
+    return found;
+  };
+  // The columns open Oct 3, 10, …, Dec 19 and Dec 26, which ends in the new year: its
+  // first day names it. Today is in the old year.
+  assert.deepEqual(heads("2026-12-26", "2026-12-27"),
+                   ["Oct", null, null, null, null, "Nov", null, null, null, "Dec", null, null, null]);
+  // The same weeks with today in the new year, and one more that opens in it.
+  assert.deepEqual(heads("2027-01-02", "2027-01-03"),
+                   ["Oct", null, null, null, "Nov", null, null, null, "Dec", null, null, null, "Jan"]);
+  // The weeks of the old year with today late in January; the first column, the last week
+  // of Oct, gives way to Nov.
+  assert.deepEqual(heads("2027-01-22", "2027-01-23"),
+                   [null, "Nov", null, null, null, "Dec", null, null, null, "Jan", null, null, null]);
+});
