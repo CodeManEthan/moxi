@@ -1,7 +1,8 @@
 """sessions' window block in a browser, placed as another module's page places it, through
 a real shell that starts sessions' real page server: the contract check, reading only
 sessions' own routes; the session's view; a subagent opened in the block itself, with
-Back; a Claude Code subagent named by the `agent` attribute; a session the page server
+Back; a Claude Code subagent named by the `agent` attribute, and a Codex one, a session of
+its own; `archived` on every read; a session the page server
 can't find, shown with sessions' line; the state the block tells its page; a moment, marked,
 scrolled to once and paged both ways up to 480 records a side; the link that opens
 sessions' page at the session's route; and the 360 px width check.
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from browser_seed import AGENT, SESSION, THREAD, TURNS, seed, shell_options
+from browser_seed import AGENT, CHILD_THREAD, SESSION, THREAD, TURNS, seed, shell_options
 from moxi_sessions.testing import ClaudeTranscript
 from moxi_sessions.testing.claude import START
 from test_browser_list import in_zone
@@ -103,6 +104,10 @@ def texts(block, role: str):
      f"/m/sessions/api/window?harness=claude&session={SESSION}&agent={AGENT}&with_state=1"),
     ({"harness": "codex", "session": THREAD},
      f"/m/sessions/api/subagents?harness=codex&session={THREAD}"),
+    ({"harness": "claude", "session": SESSION, "archived": "true"},
+     f"/m/sessions/api/window?harness=claude&session={SESSION}&archived=1&with_state=1"),
+    ({"harness": "claude", "session": SESSION, "archived": "true"},
+     f"/m/sessions/api/subagents?harness=claude&session={SESSION}&archived=1"),
 ])
 def test_the_block_keeps_the_contract(seeded, ui_contexts, ui_times, ui_component_check, attrs, route):
     page = ui_times.context().pages[0]
@@ -162,6 +167,34 @@ _JS_LISTEN = """() => {
 
 def said(page) -> list[dict]:
     return page.evaluate("() => window.__said")
+
+
+def test_the_agent_attribute_opens_a_codex_subagent_as_its_own_session(
+        seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "codex", "session": THREAD, "agent": CHILD_THREAD},
+                               keep=True).locator
+    view = block.locator('section[data-part="window"]')
+    expect(view).to_have_attribute("data-state", "up")
+    expect(view.locator('[data-field="session"]')).to_have_text(CHILD_THREAD)
+    expect(texts(block, "user")).to_have_text(["explore"])
+    expect(block.get_by_role("link", name="Open in Sessions")).to_have_attribute(
+        "href", f"/m/sessions/codex/{CHILD_THREAD}")
+    ui_times.check(page)
+
+
+def test_an_archived_block_reads_a_live_session_as_its_own(seeded, ui_contexts, ui_times,
+                                                          ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "claude", "session": SESSION, "archived": "true"},
+                               keep=True).locator
+    expect(texts(block, "user")).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
+    # A live folder answered, so the link names no archive.
+    expect(block.get_by_role("link", name="Open in Sessions")).to_have_attribute(
+        "href", f"/m/sessions/claude/{SESSION}")
+    ui_times.check(page)
 
 
 def test_a_session_the_page_server_cannot_find_shows_why(seeded, ui_contexts, ui_times, ui_component_check):

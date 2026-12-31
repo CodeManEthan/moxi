@@ -1,8 +1,12 @@
-// <moxi-sessions-window harness="..." session="..." agent="..." at="..." kind="...">: one
-// session's last turns, the block another module's page places with `place(host,
-// "sessions", "window", attrs)`. `harness` and `session` name the session; `agent` names a
-// Claude Code or Muse Code subagent under it. It reads them once, when it connects: a host
-// that wants another session places a new block.
+// <moxi-sessions-window harness="..." session="..." agent="..." at="..." kind="..."
+// archived="...">: one session's last turns, the block another module's page places with
+// `place(host, "sessions", "window", attrs)`. `harness` and `session` name the session;
+// `agent` names a subagent of it: for Claude Code, Muse Code and Copilot CLI it opens under
+// its session, and for every other harness, whose subagents are sessions of their own, it
+// opens as the session (`subagentTarget`). `archived="true"` looks in archive folders too
+// when no live folder has the session, for every read the block makes, and `Open in
+// Sessions` then names `?archived=1` when the answer came from one. It reads them once,
+// when it connects: a host that wants another session places a new block.
 //
 // With `at`, a moment in epoch seconds, it shows the records around it instead, counted as
 // records: the record of the moment (of `kind`, `user`, `assistant`, `tool` or `result`,
@@ -27,7 +31,7 @@ import { navigate } from "/m/ui/client.js";
 import { BASE, VIEW } from "./styles.ts";
 import { SessionView } from "./view.ts";
 import {
-  askMore, isHarness, isMomentKind, momentSides, REST_LINE, routeOf, stateSaid, UNDER_PARENT,
+  askMore, isHarness, isMomentKind, momentSides, openRoute, REST_LINE, stateSaid, subagentTarget,
 } from "./views.ts";
 import type { Ask, EntryView, MomentKind, StateSaid, Target } from "./views.ts";
 import type { WindowAnswer } from "./feed.ts";
@@ -68,10 +72,12 @@ export class SessionsWindow extends SessionView {
   #said: StateSaid | null = null;
   /** The block has yet to scroll to the record of the moment. */
   #scroll = false;
+  /** The block looks in archive folders too. */
+  #archived = false;
 
   /** What each of the block's reads asks besides the session. */
   #asked(): Ask {
-    return { withState: true };
+    return { withState: true, archived: this.#archived };
   }
 
   connectedCallback(): void {
@@ -84,11 +90,9 @@ export class SessionsWindow extends SessionView {
     this.#back = [];
     this.#said = null;
     this.#scroll = false;
+    this.#archived = this.getAttribute("archived") === "true";
     if (!isHarness(harness) || session === "") {
       this.#problem = "This block names no session it can read: it needs a harness and a session id.";
-      this.openSession(null);
-    } else if (agent !== null && agent !== "" && !UNDER_PARENT.includes(harness)) {
-      this.#problem = "Only a Claude Code or Muse Code subagent opens under its parent's session.";
       this.openSession(null);
     } else if (at === undefined) {
       this.#problem = "This block's at is not a moment: it is a time in epoch seconds, a number 0 or more.";
@@ -104,7 +108,8 @@ export class SessionsWindow extends SessionView {
         ask.kind = kind !== null && kind !== "" ? kind as MomentKind : null;
         this.#scroll = true;
       }
-      this.openSession({ harness, session, agent: agent !== null && agent !== "" ? agent : null }, ask);
+      this.openSession(agent !== null && agent !== "" ? subagentTarget(harness, session, agent)
+        : { harness, session, agent: null }, ask);
     }
   }
 
@@ -128,7 +133,7 @@ export class SessionsWindow extends SessionView {
     const offers = momentSides(answer, ask)[side];
     if (offers === null) return null;
     if (offers === "rest") {
-      const route = routeOf(target);
+      const route = openRoute(target, answer);
       return html`<a href=${`/m/sessions/${route}`} data-action="rest" data-side=${side} @click=${(event: Event) => {
         event.preventDefault();
         navigate("sessions", route);
@@ -174,7 +179,7 @@ export class SessionsWindow extends SessionView {
     const target = this.target;
     if (target === null) return nothing;
     if (this.sessionGone) return html`<p class="problem" data-line="gone">sessions is no longer installed.</p>`;
-    const route = routeOf(target);
+    const route = openRoute(target, this.windowFeed?.value ?? null);
     const actions = html`
       ${this.#back.length ? html`<button type="button" data-action="back" @click=${() => this.#return()}>Back</button>` : nothing}
       <a href=${`/m/sessions/${route}`} data-action="panel" @click=${(event: Event) => {
