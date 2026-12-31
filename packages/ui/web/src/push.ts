@@ -36,12 +36,14 @@ const PRUNE_MS = 5_000;
 
 /** How a stream ended. A status ending's `oldKey` is true when the refusal answered a
  * key that is no longer the stored one: another sign-in stored a new key while the
- * stream was being opened. */
+ * stream was being opened. On the phone its `ended` says whether the refusal ends the
+ * session (`endsSession`); at the desk it is absent and every 403 does. */
 export type Ending =
   | { kind: "closed" }
   | { kind: "network" }
   | { kind: "stalled" }
-  | { kind: "status"; status: number; error: string | null; retryAfter: number | null; oldKey?: boolean };
+  | { kind: "status"; status: number; error: string | null; retryAfter: number | null; oldKey?: boolean;
+      ended?: boolean };
 
 export interface StreamHandlers {
   event(name: string, raw: string): void;
@@ -274,7 +276,7 @@ export class Leader {
       this.reconcile();
       return;
     }
-    if (ending.kind === "status" && ending.status === 403) {
+    if (ending.kind === "status" && ending.status === 403 && ending.ended !== false) {
       this.out = true;
       this.hooks.signedOut();
       return;
@@ -394,8 +396,45 @@ export function isOldKey(sent: string, stored: string | null): boolean {
   return stored !== null && stored !== "" && stored !== sent;
 }
 
-/** An Opener that reads the push stream with fetch, sending the key `key()` gives. */
-export function fetchOpener(key: () => string | null): Opener {
+/** The header the gateway's refusal of a session carries, `Moxi-Refused: session`; the
+ * gateway takes it out of every other answer, so only that refusal has it. */
+export const REFUSED_HEADER = "Moxi-Refused";
+
+/** Whether `headers` carry the gateway's mark of a refused session. */
+export function refusalMarked(headers: { get(name: string): string | null }): boolean {
+  return (headers.get(REFUSED_HEADER) ?? "").trim().toLowerCase() === "session";
+}
+
+/** What one refusal says, for `endsSession`. */
+export interface Refusal {
+  status: number;
+  /** The answer had no body. */
+  empty: boolean;
+  /** It carries the gateway's mark (`refusalMarked`). */
+  marked: boolean;
+  /** The key the request was sent with; null for none. */
+  sent: string | null;
+  /** The key stored now. */
+  stored: string | null;
+}
+
+/**
+ * Whether an answer ends the browser's session: the one rule of `api`, `upload` and the
+ * push stream. A refusal of a key replaced since it was sent (`isOldKey`) says nothing of
+ * the session now. Otherwise, on the `phone`, only a 403 with the gateway's mark does: an
+ * unmarked 403 is one refused read, and the page stays. At the desk an empty 403 does.
+ * No key in this browser ends it too, before anything is sent; the callers say so
+ * themselves.
+ */
+export function endsSession(phone: boolean, answer: Refusal): boolean {
+  if (answer.status !== 403) return false;
+  if (answer.sent !== null && isOldKey(answer.sent, answer.stored)) return false;
+  return phone ? answer.marked : answer.empty;
+}
+
+/** An Opener that reads the push stream with fetch, sending the key `key()` gives. On the
+ * `phone` a status ending says whether it ends the session (`ended`). */
+export function fetchOpener(key: () => string | null, phone = false): Opener {
   return (topics, handlers) => {
     const abort = new AbortController();
     let closed = false;
@@ -414,7 +453,7 @@ export function fetchOpener(key: () => string | null): Opener {
     (async () => {
       const value = key();
       if (!value) {
-        finish({ kind: "status", status: 403, error: null, retryAfter: null });
+        finish({ kind: "status", status: 403, error: null, retryAfter: null, ...(phone ? { ended: true } : {}) });
         return;
       }
       let answer: Response;
@@ -439,9 +478,12 @@ export function fetchOpener(key: () => string | null): Opener {
           // An empty or non-JSON refusal names no reason.
         }
         const after = Number.parseInt(answer.headers.get("Retry-After") ?? "", 10);
+        const stored = key();
+        const ended = endsSession(true, { status: answer.status, empty: true, marked: refusalMarked(answer.headers),
+                                          sent: value, stored });
         finish({ kind: "status", status: answer.status, error,
                  retryAfter: Number.isFinite(after) && after >= 0 ? after : null,
-                 oldKey: isOldKey(value, key()) });
+                 oldKey: isOldKey(value, stored), ...(phone ? { ended } : {}) });
         return;
       }
       const parser = new SseParser();

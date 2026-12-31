@@ -171,8 +171,8 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
 
 def settings_file(harness: str) -> Path | None:
     """The file a harness's hooks and settings go in: Claude's `settings.json`, Codex's
-    `hooks.json`, OpenCode's `opencode.json`, Grok's `config.toml`; Pi's MCP-only file is
-    `mcp.json`."""
+    `hooks.json`, OpenCode's `opencode.json`, Grok's `config.toml`, Muse's `settings.json`.
+    Pi's MCP-only file is `mcp.json`."""
     row = takes.ROWS.get(harness)
     return None if row is None else home(harness) / row.settings_name
 

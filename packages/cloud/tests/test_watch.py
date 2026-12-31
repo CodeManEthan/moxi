@@ -335,11 +335,12 @@ def test_a_waiting_push_goes_without_the_change_that_has_not_settled(tmp_path, c
     write(clone, "two.md")
     clock.at += 61
     info = row(watch.one_pass(cwd=str(clone), settle=True), clone)
-    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+    # The push's own error first, so a push that failed says why.
+    assert "push_error" not in info, info["push_error"]
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}, info
     # A note whose earlier text has just been pushed waits from now on.
     assert {path: waits["since"] for path, waits in info["waiting"].items()} == {
         "notes/one.md": clock.at, "notes/two.md": clock.at}
-    assert "push_error" not in info
 
 
 def test_the_loop_pushes_again_with_no_new_change(tmp_path, loop):

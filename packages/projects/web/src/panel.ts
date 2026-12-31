@@ -25,7 +25,14 @@
 // previews questions before any of those requests. A warning, note or unasked question
 // keeps Edit open. The save stops at the first
 // refusal and says what was saved before it; a save that stopped sends only the rest next
-// time. With no answer, it says the project may have been saved. When the project changes
+// time. With no answer, it says the project may have been saved. Below the name stands the
+// packages list (`PackagesList`), every package that has a text at an agent's start, rounds
+// among them, ticked unless the project's list leaves it out, with its two lines: that it
+// counts from an agent's next start, and that an agent started without the launcher is still
+// told about all of them. A changed tick is saved last, with `/api/packages-set`: Save reads
+// the list again and writes it with only the ticks changed on this page changed in it, so
+// the names the page doesn't show, and one another page changed meanwhile, stay as they
+// are; a list it can't read again it doesn't write, and says so. When the project changes
 // elsewhere, a form the user hasn't changed starts again from it; one the user has
 // changed keeps those values and says so. The where note and a broken kind or contribution
 // show as in Add.
@@ -46,6 +53,8 @@ import {
   questionsRoute, saveSteps, setChanges, takenOff,
 } from "./panel-model.ts";
 import type { AddPanel, Asked, EditPanel, PanelSaid } from "./panel-model.ts";
+import { editList, NOT_READ_AGAIN, parseLeftOut } from "./packages-model.ts";
+import { PackagesList, PACKAGES_STYLES } from "./packages.ts";
 import { BASE } from "./styles.ts";
 import { actedOf, brokenLines, kindChoices, notAskedLine, startKind, warningLine } from "./views.ts";
 import { kindName } from "./words.ts";
@@ -58,6 +67,9 @@ const ARROW = html`<span class="v" aria-hidden="true">▾</span>`;
 /** The event the panel asks to be closed with; it carries no detail. */
 export const PANEL_CLOSE = "moxi-projects-panel-close";
 
+/** What a save names the packages list by, as it names each part saved. */
+const LIST_PART = "which packages its agents are told about";
+
 /** The panel's width, as Home's Options panel. */
 export const PANEL_WIDTH_PX = 400;
 
@@ -68,7 +80,7 @@ export type PanelAsk =
   | { mode: "edit"; key: string };
 
 // Home's Options panel, holding a form; no accent and no warning colour.
-const STYLES = [BASE, css`
+const STYLES = [BASE, PACKAGES_STYLES, css`
   :host { display: contents; }
   :host([hidden]) { display: none; }
   .panel { position: fixed; z-index: 5; top: 0; right: 0; bottom: 0; width: ${PANEL_WIDTH_PX}px; max-width: 100vw;
@@ -113,6 +125,7 @@ const STYLES = [BASE, css`
   .ag + input { margin-top: 4px; }
   p.ro { padding: 6px 0; overflow-wrap: anywhere; }
   p.ro + .hint { margin-top: 0; }
+  .pkp { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--moxi-border); }
 `];
 
 export class ProjectsPanel extends LitElement {
@@ -140,6 +153,7 @@ export class ProjectsPanel extends LitElement {
   /** Cancels the folder's read waiting to be sent. */
   #cancelFolder = (): void => {};
   #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
+  #packages = new PackagesList((route) => api("projects", route), () => this.requestUpdate());
   #reviewing = false;
   #note: string | null = null;
   #sending = false;
@@ -153,6 +167,8 @@ export class ProjectsPanel extends LitElement {
     if (ask.mode === "add") {
       this.#form = addPanel(ask);
       if (this.#form.folder !== "") this.#readFolder(this.#form.folder);
+    } else {
+      void this.#packages.read(ask.key);
     }
     void this.#readWhere();
   }
@@ -162,6 +178,7 @@ export class ProjectsPanel extends LitElement {
     this.#connected += 1;
     this.#cancelFolder();
     this.#preview.change(null);
+    this.#packages.stop();
   }
 
   protected firstUpdated(): void {
@@ -463,7 +480,8 @@ export class ProjectsPanel extends LitElement {
     if (answers === null || !this.isConnected || route !== this.#questionsRoute() || this.#edit === null) return;
     this.#edit = agentAdded(this.#edit);
     const steps = saveSteps(this.#edit, this.#facts());
-    if (steps.length === 0) return;
+    const list = this.#packages.changed() && this.#packages.value?.changeable === true;
+    if (steps.length === 0 && !list) return;
     this.#sending = true;
     this.#said = null;
     this.requestUpdate();
@@ -493,6 +511,7 @@ export class ProjectsPanel extends LitElement {
         if (acted.outcome === "unknown" || saved.length > 0) document.dispatchEvent(new Event(CHANGED));
         break;
       }
+      if (!stopped && list) stopped = await this.#saveList(saved, notices);
       if (!stopped) {
         document.dispatchEvent(new Event(CHANGED));
         if (notices.length > 0) this.#said = { outcome: "done", lines: notices };
@@ -503,6 +522,37 @@ export class ProjectsPanel extends LitElement {
       this.requestUpdate();
     }
   };
+
+  /** Saves the packages list, after what `saved` names: the list read again, with the
+   * ticks changed on this page applied to it; whether it stopped, with what it says. */
+  async #saveList(saved: string[], notices: string[]): Promise<boolean> {
+    const key = this.#edit?.base.key ?? (this.ask.mode === "edit" ? this.ask.key : "");
+    // Read again, so that only this page's changed ticks are written over the list as it
+    // stands now.
+    const leftOut = editList(await this.#packages.latest(key), this.#packages.value, this.#packages.ticks);
+    if (leftOut === null) {
+      this.#said = { outcome: "refused", lines: [partlySaved(saved, NOT_READ_AGAIN), ...notices] };
+      if (saved.length > 0) document.dispatchEvent(new Event(CHANGED));
+      return true;
+    }
+    let answer;
+    try {
+      answer = await api("projects", "api/packages-set", { key, left_out: leftOut });
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    const acted = actedOf(answer.status, answer.data, parseLeftOut);
+    if (acted.outcome === "done") {
+      saved.push(LIST_PART);
+      await this.#packages.read(key);
+      return false;
+    }
+    this.#said = acted.outcome === "refused"
+      ? { outcome: "refused", lines: [partlySaved(saved, acted.text), ...notices] }
+      : { outcome: "unknown", lines: [MAY_BE_SAVED, ...notices] };
+    if (acted.outcome === "unknown" || saved.length > 0) document.dispatchEvent(new Event(CHANGED));
+    return true;
+  }
 
   #editPart(form: EditPanel) {
     const busy = this.#sending;
@@ -536,12 +586,14 @@ export class ProjectsPanel extends LitElement {
           @input=${this.#editTyped("notesRoot")}>` : nothing}
         <p class="f">Name</p><p class="ro" data-line="key">${key}</p>
         <p class="hint" data-line="name">${NAME_STAYS}</p>
+        ${this.#packages.shown() || this.#packages.failed
+          ? html`<div class="pkp">${this.#packages.render({ disabled: busy, edit: true })}</div>` : nothing}
         ${form.stale ? html`<p class="hint note" data-line="stale" role="status">${CHANGED_SINCE}</p>` : nothing}
         ${this.#note !== null ? html`<p class="hint note" data-line="note">${this.#note}</p>` : nothing}
         ${this.#preview.fields.map((q) => this.#questionField(q, busy))}
         <div class="pbtns">
           <button type="button" class="lnk" data-action="cancel" @click=${() => this.#close()}>Cancel</button>
-          <button type="submit" class="btn" data-action="save" ?disabled=${busy || !editTouched(form, facts)}>Save</button>
+          <button type="submit" class="btn" data-action="save" ?disabled=${busy || !(editTouched(form, facts) || this.#packages.changed())}>Save</button>
         </div>
         ${said !== null ? html`<div class="said" data-line="said" data-outcome=${said.outcome} role="status">
           ${said.lines.map((line) => html`<p>${line}</p>`)}</div>` : nothing}

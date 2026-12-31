@@ -1080,9 +1080,14 @@ def check_line(run: dict) -> str:
 def _run_source(run: dict) -> str:
     """Where a run's account is, after its `check_line`: `output FILE` for a run here or
     on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
-    in a cloud session."""
+    in a cloud session, or `result 1a2b3c4d5e6f on BRANCH-p1 (part 1/2 of BRANCH)` for a
+    pair's, by the part whose result it is (`cloud_split.result_place`)."""
     if run.get("by") == checking.BY_CLOUD:
-        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+        from . import cloud_split
+
+        _file, branch, part = cloud_split.result_place(run)
+        of = "" if part is None else f" (part {part} of {run.get('branch')})"
+        return (f"result {str(run.get('result_commit'))[:12]} on {branch}{of} in a "
                 "cloud session")
     if run.get("by") == checking.BY_CI and run.get("output") is None:
         return "read from CI"
@@ -1387,6 +1392,8 @@ def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
         said.append(f"answer: {one['answered']}, read from the core at the install")
     elif one["answer_with"] is not None:
         said.append(f"answer: none yet: {one['answer_with']}")
+        if one.get("pick") is not None or one.get("needs") == switches.LEAD:
+            said.append(switches.pick_said(one))
     if one["mark"] is not None:
         said.append(_turned_line(one, format_times=format_times))
     if not is_open:

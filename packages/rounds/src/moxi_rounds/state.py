@@ -1334,6 +1334,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "check.requested": _kept,
     "check.sending": _kept,
     "check.sent": _kept,
+    "check.split-requested": _kept,
     "check.unfinished": _kept,
     "ci.read": _kept,
     "precheck.ran": _kept,

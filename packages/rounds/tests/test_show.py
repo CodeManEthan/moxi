@@ -929,7 +929,8 @@ def test_a_queue_file_that_cant_be_read_is_said_on_its_builds_and_the_rest_shows
     (line,) = [one for one in block_of(text, "B1") if one.startswith("    merge queue")]
     assert line.startswith("    merge queue: not read (")
     assert not any(one.startswith("    merge queue") for one in block_of(text, "B2"))
-    assert text.splitlines()[-1].startswith("  ")
+    assert [one for one in text.splitlines()
+            if not one.startswith("usual usage ")][-1].startswith("  ")
 
 
 def test_each_tied_launcher_job_says_the_level_the_launcher_walks_it_at(

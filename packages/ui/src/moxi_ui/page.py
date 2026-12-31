@@ -140,6 +140,7 @@ _COMPONENT = Out("table", items={
     "home_as": _STRING, "about": Out("list", nullable=True, items=Out("string")),
     "group": _STRING, "order": _INT, "panel": _STRING, "icon": _STRING, "pin_kind": _STRING,
     "band_unless": Out("list", nullable=True, items=Out("string")),
+    "phone_needs": Out("list", nullable=True, items=Out("string")),
     "attributes": Out("list", items=_ATTRIBUTE)})
 _MODULE = Out("table", items={
     "name": Out("string"), "state": Out("string"),
@@ -156,6 +157,8 @@ _MODULE = Out("table", items={
     "optional": Out("list", items=Out("table", items={
         "extra": Out("string"), "sentence": Out("string"), "installed": Out("bool")})),
     "has_settings": Out("bool"),
+    "has_phone_page": Out("bool"),
+    "has_phone_acts": Out("bool"),
 })
 
 #: The Modules page's value: `/m/ui/api/modules` and the topic `ui.modules`.

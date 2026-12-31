@@ -1515,8 +1515,8 @@ def test_an_unpin_answer_does_not_pull_the_focus_back_from_where_it_moved(shell,
     expect(heading).to_be_focused()
 
 
-def test_on_the_phone_home_has_no_sides_at_390_and_the_gateway_only_reads_pins(shell, desk, phone_gw,
-                                                                               ui_browser):
+def test_on_the_phone_home_has_no_sides_at_any_width_and_the_gateway_changes_no_pin(shell, desk, phone_gw,
+                                                                                    ui_browser):
     _add(shell, *_rounds(1))
     _home(desk, width=390)
     expect(desk.locator(".moxi-side")).to_have_count(0)
@@ -1525,6 +1525,8 @@ def test_on_the_phone_home_has_no_sides_at_390_and_the_gateway_only_reads_pins(s
     press(_button(desk, "Unpin Round 1"))
     expect(_button(desk, "Pin Round 1")).to_be_attached()
 
+    # On the phone no side panel is mounted, at a desk's width too: no Pinned section, no
+    # pin control, and nothing the phone does changes a pin.
     gateway, bridge = phone_gw
     _add(gateway, *_rounds(1, 2))
     browser = bridge.launch(ui_browser.browser_type)
@@ -1537,22 +1539,11 @@ def test_on_the_phone_home_has_no_sides_at_390_and_the_gateway_only_reads_pins(s
         page.goto(f"{ORIGIN}/m/ui/")
         expect(page.locator("moxi-ui-home")).to_be_attached()
         settled(page, wait_ms=_FIRST_PAGE_MS)
-        expect(_section(page)).to_be_visible()
-        _expect_order(page, ["r1", "r2"])
-        expect(_row(page, "r1").locator("moxi-fixture-rounds")).to_be_visible()
+        expect(page.locator("#moxi-shell")).not_to_have_attribute("data-panels", "")
+        expect(page.locator(".moxi-side")).to_have_count(0)
+        expect(page.locator(".moxi-pinned")).to_have_count(0)
         expect(page.get_by_role("button", name="Pin something")).to_have_count(0)
         expect(page.get_by_role("button", name=re.compile("^Unpin "))).to_have_count(0)
-        expect(page.locator(".moxi-pinned-row[aria-keyshortcuts]")).to_have_count(0)
-        _row(page, "r2").focus()
-        page.keyboard.press("Alt+ArrowUp")
-        box = _row(page, "r2").bounding_box()
-        assert box is not None
-        page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
-        page.mouse.down()
-        page.mouse.move(box["x"] + 20, box["y"] - 40, steps=8)
-        page.mouse.up()
-        page.wait_for_timeout(500)
-        _expect_order(page, ["r1", "r2"])
         assert _kept(gateway) == ["round:r1", "round:r2"], "the phone changes no pin"
     finally:
         browser.close()

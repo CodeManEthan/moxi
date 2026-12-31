@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When an older session's file is marked as not downloaded and cannot be read, the
+  Sessions page and `moxi sessions read` say how to make it available offline.
+- Serve older sessions from configured archive folders on opted-in Sessions page
+  requests, with filtering, prompt matches and paging from the local index. Open
+  their threads, subagents and recorded shells with a bounded wait on separate
+  readers.
 - Upload Claude's web data export as a zip or `conversations.json`. Each conversation
   appears under Chat in Sessions. The importer reports messages outside the newest
   branch. Interface 23 adds the chat harness, app-qualified chat ids and `ChatSession`
