@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A `moxi memory reindex` typed while another rebuild is going, or is asked for and
+  hasn't begun, no longer promises that it drops no session when the index was stored
+  under an older redact version. That rebuild runs after the other one, as an ordinary
+  rebuild, so it says so and that it then drops each session whose transcript is gone
+  (each newer one, with old sessions off). The command records the rebuild it asks for
+  before it starts the child, so one typed right after it finds it.
 - Memory indexes uploaded chats by default when sessions offers interface 23. Use
   `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
   gives app-qualified ids that `read_session` can open.

@@ -322,8 +322,11 @@ source it can't read to its end, keeps those rows redacted again and trimmed at 
 stored cuts, that a row of a source it reads to its end which the source no longer gives
 still leaves (unless its session has a source it can't read), and that a later
 `reindex` drops what a rebuild drops. While old sessions are to be taken out (Old sessions,
-below), it says that those go and which rows of a source it can't read stay. The version
-rebuild is described under Redaction.
+below), it says that those go and which rows of a source it can't read stay. Whether a
+rebuild is a version rebuild is decided when it runs, so a `reindex` typed while another
+rebuild is going, or is asked for and hasn't begun, makes none of those promises: it says
+that the other comes first, and that if this one runs after it, it drops what a rebuild
+drops. The version rebuild is described under Redaction.
 
 ### Old sessions
 
