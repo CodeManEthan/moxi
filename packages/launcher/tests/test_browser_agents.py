@@ -25,7 +25,8 @@ preset's line starts and edits its own: the preview the box sends has that prese
 project preset the row's name; Edit opens its sheet in one press; Run again opens the box
 on the launch that can run again and posts nothing. At 390 px every act can be pressed.
 With no agent, and with `/api/agents` failing, All agents opens and a helper and a project
-preset are made from it.
+preset are made from it. Of two launches through the setup a queue lane uses, All agents
+lists the one made by hand and leaves out the one the queue made.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_dev.testing import toml_string
-from moxi_launcher import presets
+from moxi_launcher import presets, waiter
 from test_browser_home_child_presets import CHILD, CHILD_PRESET
 from test_browser_start_cost import COUNT, TEXTS, _count, _row, _texts
 
@@ -1629,3 +1630,43 @@ def test_all_agents_with_every_kind_of_row_and_helper_with_none_and_unread_cuts_
     else:
         expect(view.locator("[data-no-agents]" if state == "none" else "[data-agents-unread]")).to_be_visible()
     ui_render(page, module="ui", route=STATES[state])
+
+
+#: A project preset a queue lane uses, and the lane.
+QUEUE_PRESETS = """\
+[project.dusk-queue]
+harness = "codex"
+cwd = {root}
+
+[rotation.dusk]
+harness = "codex"
+preset = "project.dusk-queue"
+max_running = 1
+"""
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_all_agents_with_a_launch_the_queue_made_beside_one_by_hand_lists_only_the_one_by_hand(
+        ui_shells, ui_shell_options, ui_contexts, ui_render):
+    shell = ui_shells(**ui_shell_options)
+    root = Path(shell.env["HOME"]) / "work" / "dusk"
+    root.mkdir(parents=True, exist_ok=True)
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(QUEUE_PRESETS.format(root=toml_string(root.as_posix())))
+    me = kit.actor(shell)
+    through = {"preset_kind": "project", "preset_name": "dusk-queue", "cwd": str(root), "by": me,
+               "harness": "codex", "target": "headless"}
+    kit.seed(shell, "by-the-queue", identity="dusk-queue-helper", values={waiter.QUEUED: True}, **through)
+    kit.seed(shell, "by-hand", identity="dusk-queue-lead", values={waiter.QUEUED: False}, **through)
+    route = "#agents?queued"
+    page = ui_contexts(shell).pages[0]
+    page.goto(f"/m/ui/{route}")
+    view = _agents(page).get_by_role("region", name="All agents")
+    expect(view).to_be_visible()
+    # The name launched by hand through the lane's setup is listed; the queue's is not.
+    expect(_agent_row(view, "dusk-queue-lead")).to_have_count(1)
+    expect(_agent_row(view, "dusk-queue-helper")).to_have_count(0)
+    expect(view.locator("tr[data-agent]")).to_have_count(1)
+    ui_render(page, module="ui", route=route)

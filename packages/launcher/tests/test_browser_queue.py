@@ -548,11 +548,26 @@ def test_each_lane_names_its_setup_and_edit_opens_that_setups_sheet(
     expect(sheet.locator('[data-row="listed"] select')).to_have_value("Not set")
 
 
+#: The address the lanes' picture is shot at: the launcher's Components on the Modules page,
+#: which a part past `components` leaves as it is, so the picture has a name of its own
+#: beside the sessions block's picture of the same page.
+LANES_ROUTE = "modules/launcher/components/lanes"
+
+
 @pytest.mark.render
 def test_the_queue_with_lanes_and_their_setups_renders_whole(ui_shells, ui_contexts, ui_render):
     shell = ui_shells()
     _write_presets(shell, LANES)
     page = ui_contexts(shell, viewport=DESK).pages[0]
-    card = _queue_card(page)
+    page.goto(f"/m/ui/{LANES_ROUTE}")
+    card = _module_block(page, "launcher", "queue").locator("moxi-launcher-queue")
+    expect(card).to_be_visible()
     expect(card.locator('[data-field="setup"]')).to_have_count(3)
-    ui_render(page, module="ui", route="modules/launcher/components")
+    expect(card.locator('li[data-entry="codex"] [data-field="setup-name"]')).to_have_text("project.codex-queue")
+    expect(card.locator('li[data-entry="plain"] [data-field="setup"]')).to_have_text("no setup")
+    # The block ends inside the tiles a shot keeps of this long page.
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+    box = card.bounding_box()
+    bottom = box["y"] + box["height"] + page.evaluate("() => window.scrollY")
+    assert bottom <= browser.SHOT_TILES * browser.shot_height(DESK["width"]), bottom
+    ui_render(page, module="ui", route=LANES_ROUTE)
