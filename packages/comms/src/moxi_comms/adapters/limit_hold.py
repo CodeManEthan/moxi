@@ -31,6 +31,8 @@ from .. import teller
 FIRST_S = 60.0
 #: The longest backoff step of a limit hold with no stated reset, in seconds.
 MAX_S = 1800.0
+#: What the notice says of the turn that armed the hold, unless the adapter says more.
+NO_REQUEST = "with no model request"
 
 
 def moment(epoch: float) -> str:
@@ -70,6 +72,8 @@ class LimitHold:
         self.step: float = first_s
         self.notified = False
         self.resets_at: float | None = None
+        #: What the notice says of the turn that armed it.
+        self.why = NO_REQUEST
         #: The turn the standing hold was armed for, so the same turn's second report
         #: does not arm it again.
         self.armed_turn_id: str | None = None
@@ -84,11 +88,12 @@ class LimitHold:
         return self.deadline is not None and self._clock() >= self.deadline
 
     def arm(self, *, error_kind, error, resets_at, turn_id=None,
-            tells: bool) -> None:
+            tells: bool, why: str = NO_REQUEST) -> None:
         """Arm the hold. A stated reset in the future is the deadline; a past one
         counts as none stated, as does none, and takes the backoff step. One turn arms
         it once: a turn whose end is reported twice, in either order, by its id. `tells`
-        says whether mail waits behind the hold, so the episode's notice goes now."""
+        says whether mail waits behind the hold, so the episode's notice goes now; `why`
+        is what the notice says of the turn's end."""
         if (self.deadline is not None and self.started is not None
                 and turn_id == self.armed_turn_id):
             return
@@ -100,6 +105,7 @@ class LimitHold:
             self.notified = False
         self.kind = error_kind
         self.words = error
+        self.why = why
         self.resets_at = resets_at if resets_at and resets_at > now_wall else None
         if self.resets_at is not None:
             self.deadline = self._clock() + (self.resets_at - now_wall)
@@ -145,8 +151,8 @@ class LimitHold:
                 if self.deadline is not None else self._wall()
             when = (f"no reset stated; it tries again at {moment(deadline_wall)}, "
                     f"backing off to every {self.max_s / 60:g} min")
-        text = (f"comms holds mail for {name}: its turn ended on {kind}{words} with no "  # noqa: MX7 -- `when` is already a times.moment reading
-                f"model request, and {when}. A successful request ends the hold sooner.")  # noqa: MX7 -- `when` is already a times.moment reading
+        text = (f"comms holds mail for {name}: its turn ended on {kind}{words} "  # noqa: MX7 -- `when` is already a times.moment reading
+                f"{self.why}, and {when}. A successful request ends the hold sooner.")  # noqa: MX7 -- `when` is already a times.moment reading
         self.log.info("%s", text)
         directors = tuple(self._directors() or ())
         key = ("limit-hold", str(name), str(int(self.started)))
@@ -165,4 +171,4 @@ class LimitHold:
         threading.Thread(target=tell, daemon=True, name="comms-limit-hold").start()
 
 
-__all__ = ["FIRST_S", "LimitHold", "MAX_S", "moment"]
+__all__ = ["FIRST_S", "LimitHold", "MAX_S", "NO_REQUEST", "moment"]

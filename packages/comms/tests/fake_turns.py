@@ -123,6 +123,9 @@ class TurnEnded:
     deliveries: tuple = ()
     command: str | None = None
     error: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -387,7 +390,11 @@ class FakeSession:
                                          tuple(refs)))
             return turn
 
-    def end_turn(self, outcome="answer", *, error=None) -> str:
+    def end_turn(self, outcome="answer", *, error=None, synthetic=False,
+                 error_kind=None, resets_at=None) -> str:
+        """End the running turn with `outcome`. `synthetic` marks an end the model made
+        no request for (a usage limit), with its `error_kind` and the `resets_at` the
+        harness stated, as turns' `TurnEnded` carries them."""
         with self._lock:
             turn, self.open_turn = self.open_turn, None
             refs = tuple(self.turn_deliveries.pop(turn, []))
@@ -396,7 +403,8 @@ class FakeSession:
                 if d is not None:
                     d.set(ended=Ended(turn, outcome, r.id, r.ref))
             self._events.put(TurnEnded(turn, self.session_id, self._turn_number, outcome,
-                                       refs, error=error))
+                                       refs, error=error, synthetic=synthetic,
+                                       error_kind=error_kind, resets_at=resets_at))
             if self.waiting:
                 self.start_turn(self.waiting.pop(0))
             return turn
