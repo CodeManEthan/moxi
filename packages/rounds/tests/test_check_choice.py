@@ -9,6 +9,7 @@ import functools
 import json
 import shlex
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -171,17 +172,34 @@ def test_a_place_lost_before_the_build_is_sent_leaves_no_ticket_of_the_gate(
     assert nothing_left() and quiet.live_tickets() == []
 
 
+class _Ahead:
+    """The `time` module as sending reads it, its monotonic clock `ahead_s` later."""
+
+    ahead_s = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead_s
+
+
 def test_a_silent_lane_holds_this_machine_back_until_its_time_is_up(
         build, places, monkeypatch):
     places.first.ssh = SILENT
-    monkeypatch.setattr(sending, "ANSWER_WAIT_S",
-                        1.0 - places.first.table["connect_timeout_s"])
+    # The lane's time runs out at its second poll, whatever the machine's load: the
+    # lane's clock is moved past its answer's time there, not waited out.
+    clock = _Ahead()
+    monkeypatch.setattr(sending, "time", clock)
     places.set('["first", "here"]')
     takes: list = []
     on_poll = check_line.own_lanes
 
     def seen(lock_path, own, lanes=None, **how):
         takes.append(check_line.ticket_at(own).fields[check_line.TAKES])
+        if len(takes) == 2:
+            clock.ahead_s = 2 * (places.first.table["connect_timeout_s"]
+                                 + sending.ANSWER_WAIT_S)
         return on_poll(lock_path, own, lanes, **how)
 
     monkeypatch.setattr(check_line, "own_lanes", seen)
