@@ -29,7 +29,7 @@ const place = (prefix, at, count) => (at < count ? `${prefix}:${at}` : null);
  * a newer `now`. `hold(path)` may return a promise the test resolves, or a status to fail with.
  */
 function server(sizes = {}, hold = () => null) {
-  const size = { recent: 40, day: 10, program: 0, earlier: 3, first: "r", ...sizes };
+  const size = { recent: 40, day: 10, program: 0, earlier: 3, first: "r", older: 0, olderProgram: 0, ...sizes };
   const asked = [];
   let lists = 0;
   const answer = (path) => {
@@ -52,6 +52,19 @@ function server(sizes = {}, hold = () => null) {
     const group = key("group");
     const before = key("before");
     const at = before === null ? 0 : Number(before.split(":")[1]);
+    if (url.pathname === "/api/archived") {
+      // The older sessions: `size.older` started in a terminal and `size.olderProgram` by a
+      // program, in one folder; none set up when both are 0.
+      const program = key("kind") === "program";
+      const [prefix, count] = program ? ["op", size.olderProgram] : ["o", size.older];
+      const all = size.older + size.olderProgram;
+      return {
+        count, oldest: NOW - 9e6, rows: rows(prefix, at, Math.min(at + 30, count)), before: place(prefix, at + 30, count),
+        compressed: 0, program: { count: size.olderProgram },
+        folders: all > 0 ? [{ root: "/mnt/old", harness: "claude", state: "ready", reason: null, read: 0, at: NOW,
+                              unreadable: 0, count: all }] : [],
+      };
+    }
     if (group === "earlier") {
       const day = `2026-10-${String(30 - at).padStart(2, "0")}`;
       const left = size.earlier - at - 1;
@@ -128,12 +141,14 @@ test("a late list or page draws its answer and gets exactly one extra list read"
     t.mock.timers.tick(999);
     await settle();
     assert.equal(fake.asked.length, before);
+    // The older sessions' group is asked after each list answer; the list is read once more.
+    const lists = () => fake.asked.slice(before).filter((path) => !path.startsWith("api/archived"));
     t.mock.timers.tick(1);
     await settle();
-    assert.deepEqual(fake.asked.slice(before), ["api/list"]);
+    assert.deepEqual(lists(), ["api/list"]);
     t.mock.timers.tick(5000);
     await settle();
-    assert.deepEqual(fake.asked.slice(before), ["api/list"]);
+    assert.deepEqual(lists(), ["api/list"]);
     list.close();
   }
 });
@@ -506,4 +521,93 @@ test("the saved scroll lands once, cut to the page's height, unless an act came 
 
   assert.equal(new SavedScroll(null).land(2000), null);
   assert.equal(new SavedScroll(300).land(2000), 300);
+});
+
+// -- the older sessions' group --------------------------------------------------------------------
+
+const older = (fake) => fake.asked.filter((path) => path.startsWith("api/archived"));
+
+test("the group is asked after the list's first answer, a find in the address too; a find set later asks both at once", async () => {
+  const gate = deferred();
+  const fake = server({ older: 3 }, (path) => (path.startsWith("api/list") && gate !== null ? gate.promise : null));
+  const { list } = reader(fake, "?find=chart");
+  await settle();
+  assert.deepEqual(fake.asked, ["api/list?find=chart"], "no ask of the group before the list's first answer");
+  gate.release();
+  await settle();
+  assert.deepEqual(fake.asked.slice(1), ["api/archived?archived=1&find=chart"]);
+  assert.equal(list.older.state.count, 3);
+  list.close();
+
+  const next = deferred();
+  const typed = server({ older: 3 }, (path) => (path === "api/list?find=atlas" ? next.promise : null));
+  const later = reader(typed).list;
+  await settle();
+  const before = typed.asked.length;
+  later.setFilters({ ...NO_FILTERS, find: "atlas" });
+  await settle();
+  assert.deepEqual(typed.asked.slice(before), ["api/list?find=atlas", "api/archived?archived=1&find=atlas"],
+                   "the group is asked while the list's read is held");
+  assert.equal(later.older.state.query.find, "atlas");
+  next.release();
+  await settle();
+  assert.deepEqual(older(typed).slice(-1), ["api/archived?archived=1&find=atlas"]);
+  later.close();
+});
+
+test("more=archived:2 and program=archived:1 open the group, read 30 more and its program line, then write the depth back", async () => {
+  const fake = server({ older: 70, olderProgram: 5 });
+  const { list, written } = reader(fake, "?more=archived:2&program=archived:1");
+  await settle();
+  const state = list.older.state;
+  assert.equal(state.open, true);
+  assert.equal(state.rows.length, 60);
+  assert.equal(state.program.open, true);
+  assert.equal(state.program.rows.length, 5);
+  assert.equal(list.restore, null);
+  assert.deepEqual(written, []);
+  list.showMoreOlder();
+  await settle();
+  assert.equal(list.older.state.rows.length, 70);
+  assert.deepEqual(written, ["?more=archived:3&program=archived:1"]);
+  list.close();
+});
+
+test("in a find the group stands open, so more=archived:1 is its first Show; the address holds it last", async () => {
+  const fake = server({ older: 70 });
+  const { list, written } = reader(fake, "?find=chart&more=recent:1,archived:1");
+  await settle();
+  assert.equal(list.older.state.rows.length, 60);
+  assert.equal(groupOf(list, "recent").pages, 1);
+  assert.deepEqual(older(fake), ["api/archived?archived=1&find=chart",
+                                 "api/archived?archived=1&before=o%3A30&find=chart"]);
+  list.showMoreOlder();
+  await settle();
+  assert.deepEqual(written, ["?find=chart&more=recent:1,archived:2"]);
+  list.close();
+});
+
+test("the group's reads count toward the restore's 40", async () => {
+  const fake = server({ older: 9000, earlier: 0, recent: 5 });
+  const { list } = reader(fake, "?more=archived:9999");
+  await settle();
+  assert.equal(older(fake).length, 1 + 40);
+  assert.equal(list.restore, null);
+  assert.equal(list.capped, true);
+  list.close();
+});
+
+test("a later list answer keeps the opened group and its rows", async () => {
+  const fake = server({ older: 70 });
+  const { list } = reader(fake);
+  await settle();
+  list.openOlder();
+  list.showMoreOlder();
+  await settle();
+  assert.equal(list.older.state.rows.length, 60);
+  list.readList();
+  await settle();
+  assert.equal(list.older.state.open, true);
+  assert.equal(list.older.state.rows.length, 60);
+  list.close();
 });

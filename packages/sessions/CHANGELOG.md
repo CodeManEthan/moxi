@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Sessions find looks through the older sessions too and shows their matches under
+  the group's heading, and the line that said it left them out is gone. The address
+  keeps how far the group was opened (`more=archived:N`, `program=archived:N`). A late
+  projects lookup of the older sessions no longer names an archive folder as slow.
 - The Sessions list ends in one closed group of the older sessions kept in the
   configured archive folders, with its count, `Show`, the sessions a program started
   and a line for each folder that is being read, isn't answering or couldn't be read

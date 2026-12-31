@@ -18,7 +18,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
 HINT = "Find by name, id, folder or your prompts"
 OLD_HINT = "Find a session by its name, id or folder"
-SCOPE = "Searches the sessions in this list, not archived ones"
 MARKUP = "Recheck checkout and RÉcho, then save <b> &amp; <script>plain text</script> with the notes."
 ROUTES = {
     "both": "?find=checkout",
@@ -87,8 +86,8 @@ def test_prompt_find_in_the_list(typed_shell, ui_contexts, ui_render, case):
     view = open_list(page, ROUTES[case])
     field = view.get_by_role("textbox", name="Find a session")
     expect(field).to_have_attribute("placeholder", OLD_HINT if case == "older" else HINT)
-    scope = view.get_by_text(SCOPE, exact=True)
-    expect(scope).to_have_count(0 if case in ("empty", "older") else 1)
+    # The find reaches the older sessions too: no line says it leaves them out.
+    expect(view.get_by_text(re.compile("not archived", re.IGNORECASE))).to_have_count(0)
     prompts = view.get_by_role("table", name="In your prompts", exact=True)
     expect(prompts).to_have_count(1 if case in ("both", "prompts") else 0)
     expect(view.get_by_text("ended, or started outside Moxi", exact=True)).to_have_count(1 if case == "empty" else 0)

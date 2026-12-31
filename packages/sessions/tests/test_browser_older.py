@@ -13,6 +13,7 @@ import pytest
 from playwright.sync_api import expect
 
 from test_browser_list import claude, env_of, group, open_list, row, sid
+from test_browser_typed import typed_shell  # noqa: F401 -- the shell with prompt matches, as a fixture
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
@@ -72,6 +73,16 @@ def _answers() -> dict[str, dict | None]:
 
 ANSWERS = _answers()
 ROUTES = {case: f"#older-{case}" for case in ANSWERS}
+TYPED_LINE = "Check the checkout notes from the spring sprint."
+#: The finds: matches in the list, in the prompts and in the group; and in the group alone.
+FINDS = {"find-all": "?find=checkout#older-find-all", "find-older": "?find=quartz#older-find-older"}
+OTHER = {
+    "find-all": answer([kept(ONE, count=2)], rows=[
+        older_row(1, time.time() - 41 * DAY_S, name="checkout of the old shop"),
+        older_row(2, time.time() - 42 * DAY_S, typed={"at": time.time() - 42 * DAY_S, "text": TYPED_LINE})]),
+    "find-older": answer([kept(ONE, count=1)], count=1, rows=[older_row(3, time.time() - 43 * DAY_S, name="quartz clock")]),
+    "deep": answer([kept(ONE, count=70)], count=70, before="p1"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -93,13 +104,16 @@ def stand_in(page, case: str, asked: list[str] | None = None) -> None:
     def fulfil(route):
         if asked is not None:
             asked.append(route.request.url)
-        value = ANSWERS[case]
+        value = {**ANSWERS, **OTHER}[case]
         if value is None:
             route.fulfill(status=404, json={"detail": "Not Found"})
             return
         if "kind=program" in route.request.url:
             value = {**value, "rows": [older_row(90 + n, time.time() - (50 + n) * DAY_S, by_program=True)
                                        for n in range(3)], "before": None}
+        elif "before=p1" in route.request.url and case == "deep":
+            value = {**value, "rows": [older_row(100 + n, time.time() - (80 + n) * DAY_S) for n in range(30)],
+                     "before": "p2"}
         elif "before=" in route.request.url:
             value = {**value, "rows": [older_row(70, time.time() - 300 * DAY_S)], "before": None}
         route.fulfill(status=200, json=value)
@@ -202,6 +216,7 @@ def test_the_group_is_asked_after_the_list_and_none_is_drawn_with_nothing_set_up
     with page.expect_response(ARCHIVED) as reply:
         view = open_list(page)
     # The real route: no folder is set up, so it names none and no group is drawn.
+    assert reply.value.status == 200, reply.value.text()
     assert reply.value.json()["folders"] == []
     assert "archived=1" in reply.value.url
     expect(row(view, "claude", sid(1))).to_be_visible()
@@ -230,3 +245,59 @@ def test_no_live_session_and_no_older_ones_keeps_the_empty_state(empty_shell, ui
         view = open_list(page)
     expect(view.locator('[data-line="empty"]')).to_be_visible()
     expect(group(view, "archived")).to_have_count(0)
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("case", FINDS)
+def test_a_find_looks_through_the_older_sessions_too(typed_shell, ui_contexts, ui_render, case):  # noqa: F811 -- the fixture
+    page = ui_contexts(typed_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    events: list[str] = []
+    page.on("request", lambda request: events.append(f"ask {request.url}") if "/api/" in request.url else None)
+    page.on("response", lambda response: events.append(f"answer {response.url}") if "/api/" in response.url else None)
+    view = open_list(page, FINDS[case])
+    older = group(view, "archived")
+    expect(older.locator('[data-line="label"]')).to_have_text(f"Older sessions, kept in {ONE}")
+    # A find opens the group without a press.
+    expect(older.locator('[data-action="older"]')).to_have_count(0)
+    if case == "find-all":
+        expect(view.get_by_role("table", name="Sessions found", exact=True)).to_be_visible()
+        expect(view.get_by_role("table", name="In your prompts", exact=True)).to_be_visible()
+        expect(older.locator("moxi-ui-row")).to_have_count(2)
+        expect(older.get_by_text(f"You typed: {TYPED_LINE}", exact=True)).to_be_visible()
+        expect(older.locator("b").first).to_have_text("checkout")
+    else:
+        expect(older.locator("moxi-ui-row")).to_have_count(1)
+        expect(view.get_by_text("No sessions match.", exact=True)).to_have_count(0)
+    # The group's first ask waits for the list's first answer, find in the address or not.
+    first_list = next(n for n, line in enumerate(events) if line.startswith("answer") and "/api/list" in line)
+    first_older = next(n for n, line in enumerate(events) if line.startswith("ask") and "/api/archived" in line)
+    assert first_list < first_older, events
+    assert "typed=1" in events[first_older]
+    assert not re.search(r"archiv", page_words(view), re.IGNORECASE)
+    ui_render(page, module="sessions", route=FINDS[case])
+
+
+@pytest.mark.parametrize("case", ["deep"])
+def test_the_address_holds_how_far_the_group_was_opened(older_shell, ui_contexts, case):
+    page = ui_contexts(older_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    view = open_list(page, "?more=archived:2")
+    older = group(view, "archived")
+    expect(older.locator("moxi-ui-row")).to_have_count(60)
+    expect(older.locator('[data-line="more"]')).to_contain_text("10 more")
+    older.locator('[data-action="more"]').click()
+    expect(page).to_have_url(re.compile(r"\?more=archived:3$"))
+
+
+@pytest.mark.parametrize("case", ["closed-one"])
+def test_a_later_read_of_the_list_keeps_the_group_open(older_shell, ui_contexts, case):
+    page = ui_contexts(older_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    view = open_list(page)
+    older = group(view, "archived")
+    older.locator('[data-action="older"]').click()
+    expect(older.locator("moxi-ui-row")).to_have_count(2)
+    expect(page).to_have_url(re.compile(r"\?more=archived:1$"))
+    with page.expect_response(ARCHIVED):
+        # The tab shown again reads the list, and the group after it.
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(older.locator("moxi-ui-row")).to_have_count(2)
+    expect(older.locator('[data-action="older"]')).to_have_count(0)
