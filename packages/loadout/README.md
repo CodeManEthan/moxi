@@ -65,16 +65,16 @@ and `moxi loadout status` says what has drifted.
    read by Antigravity as well. An agent wanted for both Muse and Antigravity in one
    project is Antigravity's: Muse drops a file with its `mainAgent` key, so Muse's row
    reads `off` and says why, and Muse gets its own file again once Antigravity no longer
-   wants it. Hooks read `off` for Antigravity.
+   wants it.
 4. It writes hooks, permission rules and MCP servers into each harness's own files,
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), Grok's `config.toml` and `hooks/moxi-loadout.json`, Muse's
-   `settings.json`, Antigravity's `mcp_config.json` and `antigravity-cli/settings.json`, and
-   Pi's `mcp.json`. Grok and Muse get hooks, permission rules and
-   MCP servers. Antigravity gets permission rules and MCP servers and shows `off` for
-   hooks. Pi gets MCP servers and shows `off` for hooks and permission rules.
+   `settings.json`, Antigravity's `hooks.json`, `mcp_config.json` and
+   `antigravity-cli/settings.json`, and Pi's `mcp.json`. Grok, Muse and Antigravity get
+   hooks, permission rules and MCP servers. Pi gets MCP servers and shows `off` for hooks
+   and permission rules.
    With turns
    installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
@@ -388,7 +388,7 @@ at 128 KiB, the runner refuses the call and asks you to send smaller pieces.
 also read `partly`: their hook calls have yet to be shown.
 
 If a guard crashes, the runner writes one line to stderr and lets the call go
-on in Muse or Grok, unless another part of the call was refused or limited.
+on in Muse, Grok or Antigravity, unless another part of the call was refused or limited.
 Grok records the line in the session's `updates.jsonl` and keeps it off screen.
 
 | Event | Best coverage through the runner in Grok 1.0.121 on Linux and macOS |
@@ -579,6 +579,77 @@ runner or table is gone. Use `moxi loadout disable hook:NAME@muse` or
 `moxi loadout disable permissions:NAME@muse` to remove a Muse placement.
 To recover a missing runner, restore the Loadout installation, then run
 `moxi loadout install` to rebuild missing entries and the table.
+
+**Antigravity's manifest hooks.** Loadout adds hooks to `~/.gemini/config/hooks.json`
+for all projects, under one hook name of its own, `moxi-loadout`. Your own hooks in that
+file stay as they are, and stay at uninstall; a file loadout made goes with its last hook.
+Each entry starts the runner alone, which hands your command agy's call in Claude's
+event, tool names and input fields, and writes agy's answer itself: agy drops a whole
+answer that holds one key it doesn't know. `PreToolUse` and `PostToolUse` get a matcher
+group whose matcher lists agy's own names, whole, for each call your matcher means, or
+`*`. `SessionStart` and `Stop` get a plain handler, since a matcher group there makes agy
+run no hook in the file. The timeout is always written, a second longer than the hook's;
+agy's own is 30 seconds. On Linux and macOS the entry is the runner's path and its
+arguments as quoted words. On Windows it is Muse's form, `cd /d <folder>&&.\moxi-loadout-hook.exe
+antigravity ...`, which cmd.exe runs.
+
+Every hook reads `partly` in Antigravity, and all of it was shown with agy 1.6.7 on
+Linux; on Windows each row says so too.
+
+| Event | Coverage through the runner in Antigravity 1.6.7 on Linux |
+|---|---|
+| `PreToolUse` | `partly`. Antigravity drops text a hook adds before a call, and a changed input is refused except a command's |
+| `PostToolUse` | `partly`. Antigravity takes only a replaced result after a call, so a block's reason and added text follow the tool's result, and nothing follows a failed call |
+| `SessionStart` | `partly`. Nothing at SessionStart stops an Antigravity session, and only added text reaches it |
+| `Stop` | `partly`. Antigravity drops text a Stop hook adds, and a block runs one more model call |
+| `UserPromptSubmit` | `off`. No run has shown Antigravity start a UserPromptSubmit hook |
+| `SessionEnd` | `off`. No run has shown Antigravity start a SessionEnd hook |
+
+Every other event reads `off`, and so does a matcher on `SessionStart`, since agy's input
+names no source. Before a call, exit 2, `deny`, `block`, `ask`, `defer` and
+`continue: false` all reach agy as its one answer that surely stops a call,
+`{"decision": "deny", "reason": ...}`. A changed `command` goes out as agy's `overwrite`
+of `CommandLine`. Any other changed input refuses the call, and so does an `ask` with a
+changed input. An `allow` gives agy no answer. After a call, a replaced result goes out as
+agy's `overwriteResult`; a block's reason, exit 2's stderr and added text go out there
+too, after the tool's own result. At `SessionStart`, added text and plain output become
+one `systemMessage` step in agy's `injectSteps`. At `Stop`, a block goes out as
+`{"decision": "continue", "reason": ...}`, which runs one more model call with its reason,
+and agy's `continuationActive` reaches your hook as `stop_hook_active`.
+
+| Antigravity tool | Claude name | Input mapping |
+|---|---|---|
+| `edit_file` | `Edit` | `Path` → `file_path`, `Replacement` → `new_string`, `Target` → `old_string` |
+| `invoke_subagent` | `Agent`, `Task` | `Prompt` → `prompt` |
+| `read_file` | `Read` | `Path` → `file_path` |
+| `run_command` | `Bash`, `PowerShell` | `CommandLine` → `command` |
+| `write_file` | `Write` | `Content` → `content`, `Path` → `file_path` |
+
+Other fields keep agy's names. Each part of an `edit_file` call's `Edits` list is sent as a
+separate edit, and one refusal blocks them all. Changing a Claude-only field such as
+`replace_all`, `description`, `run_in_background` or `timeout` refuses the call. A
+`search_web` call goes to a hook on `WebSearch` or `WebFetch`, with agy's query and one
+domain. An MCP call reaches the hook as `mcp__<ServerName>__<ToolName>` with `Arguments`
+as its input, and reads `partly` because the runner lacks Claude's `mcp_server` field.
+`ask_question`, `send_message`, `list_resources` and `read_resource` go under Claude's
+`AskUserQuestion`, `SendMessage`, `ListMcpResourcesTool` and `ReadMcpResourceTool`, with
+agy's fields, and read `partly` since Claude's fields there haven't been shown. Other
+tools keep agy's names: `call_mcp_tool` when a field is missing, `define_subagent`,
+`generate_image`, `manage_subagents`, `manage_task`, `run_workflow`, `schedule`, `swarm`
+and `update_steps`.
+A hook on `Bash` reads `partly`: text typed through `manage_task` into a running command
+doesn't reach it. On Windows the commands are PowerShell.
+
+agy runs equal hooks twice. An entry of yours with the same command stays, and the row
+says it runs twice. One entry of a wrong type in any hook of the file, or
+`"enabled": false` under `moxi-loadout`, and agy runs none of loadout's hooks, without a
+word: loadout's rows then read `partly` and name the entry. A comment in the file is
+refused and the file left as it is.
+
+Antigravity silently lets every call through if you remove Moxi by hand and the hook
+runner or table is gone. Use `moxi loadout disable hook:NAME@antigravity` before removal
+to take out Loadout's entry. To recover a missing runner, restore the Loadout
+installation, then run `moxi loadout install` to rebuild missing entries and the table.
 
 **Antigravity's permission rules.** Rules go under `permissions` in
 `~/.gemini/antigravity-cli/settings.json`, beside agy's own keys, as a prefix of whole
