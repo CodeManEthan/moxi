@@ -524,6 +524,9 @@ def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings
 
     branch = branch_of(table, name=name, stage=stage.id)
     places = count(stage.repo, env)
+    shut = shut_of(stage.repo, env)
+    if shut is not None:
+        return {**fields, "why": f"{NO_PLACE}: the cloud takes nothing now ({shut['why']})"}
     try:
         added = places.add(branch, wait_s=float(table.get("wait_s") or 0),
                            at_once=int(table.get("at_once") or 0),
@@ -538,6 +541,64 @@ def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings
         return {**fields, "why": why}
     said = fit.why if fields["week"] is None else f"{fit.why}, and {fields['week']}"
     return {**fields, "place": CLOUD, "why": said, "branch": branch}
+
+
+# -- the cloud shut by a person's word ---------------------------------------------------
+
+def shut_file(repo: str, env=None) -> Path:
+    """The file of the project `repo`'s note that its cloud takes no build until a person
+    opens it, beside its count of cloud build places."""
+    from . import paths
+
+    return paths.state_dir(env) / SESSIONS_DIR / f"{repo}.shut.json"
+
+
+def shut_of(repo: str, env=None) -> dict | None:
+    """The note that the project `repo`'s cloud takes no build (`why`, `at`), with no end
+    time; None for none. A note that can't be read is no note."""
+    import json
+
+    try:
+        found = json.loads(shut_file(repo, env).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and found.get("why") else None
+
+
+def shut(repo: str, why: str, *, env=None) -> None:
+    """Note that the project `repo`'s cloud takes no build, for `why`, until a person opens
+    it (`open_cloud`): every placing then places a build here, with no cloud place free.
+    Raises `OSError` where the note can't be written."""
+    import json
+
+    from moxi import files
+
+    from . import log
+
+    file = shut_file(repo, env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    files.atomic_write(file, json.dumps({"why": why, "at": log.stamp()}))
+
+
+def open_cloud(project: str, *, record: str, settings=None, env=None) -> dict | None:
+    """Open the cloud of `project` to its builds again: its note that the cloud takes no
+    build is taken away and returned; None where none stood. `record` is the pointer to
+    why, refused where it has no known shape."""
+    from . import folders, pointers
+    from . import settings as own
+    from .errors import Refused
+
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    unmet = pointers.unmet(record, f"moxi rounds place {home.project} --cloud-open "
+                                   "--record PTR", names="why the cloud is opened again")
+    if unmet is not None:
+        raise Refused([unmet])
+    found = shut_of(home.project, env)
+    file = shut_file(home.project, env)
+    if file.exists():
+        file.unlink()
+    return found
 
 
 # -- moving a placing ------------------------------------------------------------------
@@ -743,9 +804,13 @@ __all__ = [
     "holds_nothing",
     "marked_here",
     "of_stage",
+    "open_cloud",
     "place",
     "placed_of",
     "read_brief",
+    "shut",
+    "shut_file",
+    "shut_of",
     "slices_in",
     "unknown_line",
     "week_of",

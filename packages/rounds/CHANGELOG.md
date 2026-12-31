@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi rounds build ROUND B<n> --cloud --wait` sends a build placed in the cloud to a
+  Claude cloud session: it pushes a start commit to the build's cloud branch, starts the
+  project's `cloud_build.start` task with the build's brief in its text, waits, and
+  takes the session's commits in, each committed again with the repo's hooks and line,
+  once the tree equals the session's. It records `build.sending`, `build.sent`, the
+  build's cloud claim and `build.taken_in`, writes the session's report as the build's
+  report, and, run by hand, records the hand-in. Every end but a build taken in and exit
+  75 places the build here. `--take-in` takes in a report that came late. A report that
+  names a connector shuts the project's cloud to builds until `moxi rounds place
+  PROJECT --cloud-open --record PTR`. With `cloud_build.start` empty, as it ships,
+  nothing is sent.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's
