@@ -73,7 +73,7 @@ lower-case letters, digits and `-`.
 
 | Command | Does |
 |---|---|
-| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and `--broken` with `--proof`, for a flow with no design step, that the fix is for something broken now, past a project's small fixes' list (see Small fixes) |
+| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--asked PTR \| --broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and, for a flow with no design step past a project's small fixes' list (see Small fixes), `--asked` where the person asked to have it now or `--broken` with `--proof` that the fix is for something broken now |
 | `moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH... --text TEXT [--see PTR] [--after ROUND:B<n>]` | put a small fix on the project's list: its name, the package it is in (or two), each file it is expected to change and what is wrong (see Small fixes) |
 | `moxi rounds fix list PROJECT [--json]` | the project's small fixes: the waiting ones by package, oldest first, each with its age, files and what holds it, then those in a group, then how many are fixed and taken off |
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
@@ -611,16 +611,20 @@ changes nothing). Then opening a round of it in a fix-only flow is refused unles
 `fix group` makes it, and so is commissioning a build in it from a round in such a flow,
 whichever project's round that is: a commission goes by the project the build is in, so a
 round of a `"grouped"` project may still build in one that is not. The refusal gives the
-`fix add` command to use instead. An opening whose checklist marks step it up to a flow
+`fix add` command to use instead, and both ways past the list. An opening whose checklist marks step it up to a flow
 with a design is not refused, and rounds opened before the setting are untouched
-(`round.opened` lists, as `small_fixes`, the projects that had it). The one way past it
-is `moxi rounds open ... --flow fix --broken use|data|landings --proof PTR` (with
-`--checklist none` in a project with a checklist), for a fix to something that is broken
-in use, that loses messages or data, or that stops other builds from landing now. With a
-flow that has a design step `--broken` is refused, and the refusal gives the options
-that open the round. The reason and the proof are recorded, shown by `show`
-and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and the
-list's JSON row), and told to the project's lead at once. A message comms couldn't take
+(`round.opened` lists, as `small_fixes`, the projects that had it). There are two ways
+past it, with `--checklist none` in a project with a checklist, and they can't be given
+together. `moxi rounds open ... --flow fix --asked PTR` is for what the person asked to
+have now, where `PTR` points to where they asked and has a shape `--record` takes; an
+agent's own find goes on the list, however small. `moxi rounds open ... --flow fix
+--broken use|data|landings --proof PTR` is for a fix to something that is broken in use,
+that loses messages or data, or that stops other builds from landing now. With a flow
+that has a design step either is refused, and the refusal gives the options that open
+the round. What was given is recorded, shown by `show` (`asked for now, record PTR`, or
+`broken: use, proof PTR`) and `list` (`asked`, the pointer or null, and `broken`,
+`{"broken", "proof"}` or null, in `show --json`'s head and the list's JSON row), and
+told to the project's lead at once. A message comms couldn't take
 yet, as from inside a session, is tried again by the notice timer's pass, or with
 `notices.timer` off by each lander pass. `--broken` never speaks for something that may
 break later; that goes on the list.
@@ -4986,7 +4990,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.exists_check` | `true` | ask a design for an `[[exists]]` row naming every build stage it has still to finish, read at each freezing for the round's home project; a project turns it off with `exists_check = false` in its `[projects.<key>]` table |
-| `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--broken` and `--proof`, and the notice timer's pass makes the due groups; `moxi config set` run by an agent can't set it back to `"any"` (see Small fixes) |
+| `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--asked` or `--broken` and `--proof`, and the notice timer's pass makes the due groups; `moxi config set` run by an agent can't set it back to `"any"` (see Small fixes) |
 | `defaults.small_fixes_files` | `15` | the most different files the small fixes of one group name; at least 1 |
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
 | `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
