@@ -181,8 +181,9 @@ and turns, which it requires, to the environment `moxi` runs in. Install comms t
 tool install` fetches Python 3.12 if the machine lacks it; otherwise `uv python install
 3.12` supplies one.
 
-On Windows, close every session that Moxi started before you install, upgrade or uninstall
-any part of Moxi: Windows can't replace a program that is running.
+On Windows, close every session that Moxi started, and every Claude Code session that runs
+with Moxi's plugin, before you install, upgrade or uninstall any part of Moxi: Windows can't
+replace a program that is running.
 
 On Windows `uv tool upgrade moxi` also fails, with `failed to remove file ...
 moxi-comms-daemon.exe`, when it would bring a newer comms, because comms' daemon is running.

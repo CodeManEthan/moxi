@@ -661,8 +661,8 @@ To update Moxi and the modules you added, run `uv tool upgrade moxi`. Don't run 
 install moxi` a second time: it takes out every module you added. After an update, `moxi
 doctor` names each module whose setup has to run again, with the command.
 
-On Windows, close every session Moxi started first. With comms installed, use the three
-commands under Install in [comms' README](https://github.com/CodeManEthan/moxi/tree/main/packages/comms):
+On Windows, first close every session that Moxi started and every Claude Code session that
+runs with Moxi's plugin. With comms installed, use the three commands under Install in [comms' README](https://github.com/CodeManEthan/moxi/tree/main/packages/comms):
 a newer comms can't replace the one whose daemon is running.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
