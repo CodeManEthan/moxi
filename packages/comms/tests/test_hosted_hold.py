@@ -322,3 +322,53 @@ def test_a_mail_held_across_a_daemon_restart_still_waits(rig, launch, told):
     run.advance(limit_hold.FIRST_S)
     assert wait_until(lambda: run.handed() == 3), "the deadline lets one digest in"
     assert "first mail" in run.texts()[2] and "second mail" in run.texts()[2]
+
+
+def synthetic_end_with_no_mail(launch_obj, rig) -> None:
+    """The person's own turn ends synthetic while a mail waits: the hold stands with
+    no turn that took mail counted."""
+    launch_obj.session.start_turn()
+    assert wait_until(lambda: launch_obj.adapter.turn_open)
+    send(rig, "waits behind the person")
+    assert queued(launch_obj, 1)
+    launch_obj.ends("error", error="overloaded", synthetic=True, error_kind="overloaded")
+    assert launch_obj.adapter.limit_hold
+    assert launch_obj.quiet(0), "the synthetic end holds the mail"
+
+
+def test_an_error_after_a_synthetic_hold_takes_the_next_step(rig, launch, told):
+    """A hold armed by a synthetic end on a turn that took no mail opens the episode:
+    the deadline's one digest ends `error`, and that one ordinary error holds again, at
+    the next step, with no second notice."""
+    run = launch()
+    synthetic_end_with_no_mail(run, rig)
+    run.advance(limit_hold.FIRST_S)
+    assert wait_until(lambda: run.handed() == 1), "one digest after the step"
+    run.ends("error", error="the model refused the request")
+    assert run.adapter.limit_hold, "the open episode holds again"
+    run.advance(limit_hold.FIRST_S)
+    assert run.quiet(1), "the next step is twice the first"
+    run.advance(limit_hold.FIRST_S)
+    assert wait_until(lambda: run.handed() == 2), "one digest after the next step"
+    assert len(told) == 1, "one notice an episode"
+
+
+def test_an_answer_after_a_synthetic_hold_closes_the_episode(rig, launch, told):
+    """The deadline's digest ends `answer`: the episode ends, and one single error after
+    it holds nothing."""
+    run = launch()
+    synthetic_end_with_no_mail(run, rig)
+    run.advance(limit_hold.FIRST_S)
+    assert wait_until(lambda: run.handed() == 1)
+    run.ends("answer")
+    assert not run.adapter.limit_hold
+    assert run.adapter._hold.started is None, "the episode is closed"
+    send(rig, "fails once")
+    assert wait_until(lambda: run.handed() == 2)
+    run.ends("error", error="boom")
+    assert not run.adapter.limit_hold, "one error after the answer holds nothing"
+    run.session.start_turn()                 # the person's turn: a release point
+    run.ends("answer")
+    assert wait_until(lambda: run.handed() == 3), "handed again at the next turn's end"
+    assert "fails once" in run.texts()[2]
+    run.ends("answer")
