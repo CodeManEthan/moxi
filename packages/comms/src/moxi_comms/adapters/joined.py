@@ -9,7 +9,9 @@ a process of its own (`start_adapter`), which
   2. binds the name, writes its claim file (pending) and serves its claim socket;
   3. gives its word back to the handler (`post_word`). Only a `bound` the handler has
      taken is a join: the adapter then clears the claim's `pending`. Any other word, or
-     none in time, and the adapter lets the name go, removes its files and ends.
+     none in time, or a mark it can't save, and the adapter lets the name go, removes
+     its files and ends. What the handler answers for a taken `bound` is decided by the
+     adapter's lock and the claim, never by how long it waited.
 
 It is the Claude adapter a launch gets (`claude_adapter.serve`), with `claude` as its
 root; only how it is started differs. It finds the endpoint by `claude`'s pid as any
@@ -69,8 +71,9 @@ WORD_WAIT_S = 15.0
 #: How long the adapter waits for the handler to answer its word.
 POST_WAIT_S = 5.0
 #: How long past its wait a join that took the word `bound` waits for the claim to be
-#: marked joined, and how often it reads it.
-MARK_GRACE_S = 2.0
+#: marked joined while the adapter holds its lock, and how often it looks. Past it the
+#: join answers that it is still at work, never that it failed.
+MARK_WAIT_S = 30.0
 MARK_POLL_S = 0.02
 #: The method the handler's one-use address answers.
 WORD_METHOD = "word"
@@ -255,7 +258,13 @@ def word_teller(address: str | None, *, on_taken=None):
             return False
         taken = post_word(address, code, reason)
         if taken and code == BOUND and on_taken is not None:
-            on_taken()
+            try:
+                on_taken()
+            except Exception:                                 # noqa: BLE001
+                # Its claim stays pending, which no leave takes: the adapter ends as a
+                # join whose word went untaken does, and the handler answers failed.
+                log.exception("marking this session joined failed; letting the name go")
+                return False
         return taken
 
     return say
@@ -387,10 +396,9 @@ def join(name: str, *, harness_pid: int, harness_start: str, session_id=None,
             except OSError as exc:
                 post.close()
                 return Answer(FAILED, reason=f"its adapter could not be started: {exc}")
-            word = post.wait()
-            answer = _answer_of(word, qualified)
-            if answer.state == JOINED and not _marked(key, deadline + MARK_GRACE_S):
-                return Answer(FAILED, reason="its adapter ended before it was joined")
+            answer = _answer_of(post.wait(), qualified)
+            if answer.state == JOINED:
+                return _settled(key, qualified, deadline + MARK_WAIT_S)
             return answer
     except files.LockTimeout:
         return Answer(AT_WORK, reason="an earlier join is still at work")
@@ -454,19 +462,31 @@ def respawn_joined(key: str, record: dict, *, wait_s: float, stopped_at: str | N
     return post.wait()
 
 
-def _marked(key: str, deadline: float) -> bool:
-    """Whether the claim keyed `key` is joined, its pending mark gone, by `deadline`:
-    the adapter clears it at once when its word was taken, and an adapter that died
-    first leaves it pending, which counts as no join."""
+def _settled(key: str, qualified: str, until: float) -> Answer:
+    """What a join whose adapter's `bound` was taken answers, decided by the adapter's
+    lock and its claim, never by how long the join waited. The claim marked joined:
+    `JOINED`. Pending while the adapter holds its lock: the join is not over, and it
+    waits. Pending, or gone, once the lock is free: the adapter ended first, so
+    `FAILED`, and the pending claim is removed. An adapter that still holds its lock at
+    `until` (a `time.monotonic` time) is still at work (`AT_WORK`); a join after it finds
+    what is true."""
+    from moxi import files
+
     from .. import claimfile
 
-    while True:
-        record = claimfile.read(key)
-        if claimfile.is_joined(record):
-            return True
-        if record is None or time.monotonic() >= deadline:
-            return False
+    lock = _adapter_lock(key)
+    while not claimfile.is_joined(claimfile.read(key)):
+        if not files.lock_held(lock):
+            # The adapter has let go of everything, or died: its claim is final now.
+            if claimfile.is_joined(claimfile.read(key)):
+                break
+            _remove_pending(key)
+            return Answer(FAILED, reason="its adapter ended before it was joined")
+        if time.monotonic() >= until:
+            return Answer(AT_WORK, reason="its adapter is still at work; join again to "
+                                          "see whether it joined")
         time.sleep(MARK_POLL_S)
+    return Answer(JOINED, qualified)
 
 
 def _left(deadline: float) -> float:
@@ -624,8 +644,8 @@ __all__ = [
     "JOINED",
     "JOINED_WITH",
     "LEFT",
-    "MARK_GRACE_S",
     "MARK_POLL_S",
+    "MARK_WAIT_S",
     "NOT_JOINED",
     "NO_ANSWER",
     "OFFLINE",
