@@ -175,6 +175,16 @@ def test_antigravity_reads_24000_bytes_of_the_global_file(loadout, mine_bytes, s
         assert "24,000" not in row.reason
 
 
+def test_antigravitys_part_of_the_global_text_joins_the_block(loadout):
+    use_antigravity()
+    target = _global(loadout, "Be kind.\n")
+    (loadout / "global.antigravity.md").write_text("Only agy.\n", encoding="utf-8")
+    assert _rows(install.install())["global", "global"].state == "ok"
+    text = target.read_text(encoding="utf-8")
+    assert "Be kind." in text and "Only agy." in text
+    assert "Only agy." not in harness.global_file("codex").read_text(encoding="utf-8")
+
+
 def test_install_twice_writes_nothing(loadout):
     use_antigravity()
     _global(loadout, "Be kind.\n")
