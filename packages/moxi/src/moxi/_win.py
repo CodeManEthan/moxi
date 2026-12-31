@@ -1117,7 +1117,8 @@ def _job_accounting(handle):
 
 def _job_pids(handle) -> list[int]:
     """The ids of the processes job `handle` holds. The list is read into room for as
-    many ids as the job says it holds, again while that grows between two reads."""
+    many ids as the job says it holds, again while that grows between two reads: a list
+    cut short fails (ERROR_MORE_DATA) or holds fewer ids than the job says it holds."""
     api = _bind()
     ctypes = api.ctypes
     room = 16
@@ -1130,10 +1131,13 @@ def _job_pids(handle) -> list[int]:
         info = PidList()
         if api.QueryInformationJobObject(handle, _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
                                          ctypes.byref(info), ctypes.sizeof(info), None):
-            return [int(pid) for pid in info.ProcessIdList[:info.NumberOfProcessIdsInList]]
-        code = ctypes.get_last_error()
-        if code != _ERROR_MORE_DATA:
-            raise _error("QueryInformationJobObject", code)
+            listed = min(int(info.NumberOfProcessIdsInList), room)
+            if listed < room or int(info.NumberOfAssignedProcesses) <= room:
+                return [int(pid) for pid in info.ProcessIdList[:listed]]
+        else:
+            code = ctypes.get_last_error()
+            if code != _ERROR_MORE_DATA:
+                raise _error("QueryInformationJobObject", code)
         room = max(room * 2, int(info.NumberOfAssignedProcesses) + 8)
 
 
