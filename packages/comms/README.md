@@ -49,10 +49,11 @@ messages, so a session's `prompt` listeners can tell a comms delivery from a pro
 user typed.
 
 Two words come up throughout. The **operator** is the human running this system: you,
-sending from your own terminal as the `operator` identity; the operator's messages are
-always shown to an agent as directives. No session inherits your terminal's operator
-stamp (`MOXI_COMMS_OPERATOR`), and a shell inside an agent's session sends as that agent
-even where the stamp is set; `moxi comms whoami` says which a send from here would be. A **director** is an identity a session takes
+sending from your own terminal as the `operator` identity (see *Sending from your own
+terminal* below); the operator's messages are always shown to an agent as directives. No
+session inherits your terminal's operator stamp (`MOXI_COMMS_OPERATOR`), and a shell
+inside an agent's session sends as that agent even where the stamp is set; `moxi comms
+whoami` says which a send from here would be. A **director** is an identity a session takes
 direction from: one its launch names (`moxi comms claude --director <name>`), or one the
 box's own comms config names for every session, `[policy] directors` (by default
 `fleet-lead`, which directs only once it is provisioned as a standing identity; a launch
@@ -125,11 +126,12 @@ The notes below cover what works on each system and what still needs work.
   `GNOME_KEYRING_CONTROL` set and supply the password on standard input. Check that
   the collection's `Locked` property is false before retrying. The command can exit
   successfully with a wrong password.
-- **macOS.** The daemon under launchd, mail between two Claude Code sessions, and a lost
-  adapter's replacement have been checked on a real Mac. Not checked there yet: that the
-  daemon comes back after you log out and in, and the keychain in a desktop login. Over
-  SSH the login keychain can be locked. If comms reports the lock, run
-  `security unlock-keychain` in that SSH session, then retry the command.
+- **macOS.** The daemon under launchd, mail between two Claude Code sessions, mail between
+  a Claude Code and a Codex session, and a lost adapter's replacement have been checked on
+  a real Mac. Not checked there yet: that the daemon comes back after you log out and in,
+  and the keychain in a desktop login. Over SSH the login keychain can be locked. If comms
+  reports the lock, run `security unlock-keychain` in that SSH session, then retry the
+  command.
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
   session, holds its name, replaces a lost adapter and ends with its console. Use a
   version of Moxi turns whose README says it works in Claude Code sessions on Windows.
@@ -168,8 +170,9 @@ says that comms is not on PyPI yet and refuses. `uv tool upgrade moxi` brings a 
 
 Two of comms' extras, `cache` and `memory`, can't be installed from PyPI yet: they ask for
 versions of moxi-cache and moxi-memory that aren't out. That holds for `--with cache`,
-`--with memory` and `--all`. Plain `moxi install comms` and `moxi install comms --with codex`
-work.
+`--with memory` and `--all`, and, once comms is installed, for `moxi install cache` and
+`moxi install memory`. Moxi refuses each of them and changes nothing. Plain `moxi install
+comms` and `moxi install comms --with codex` work.
 
 `uv tool install moxi` puts the `moxi` command on PATH, and `moxi install comms` adds comms
 and turns, which it requires, to the environment `moxi` runs in. Install comms through
@@ -191,12 +194,33 @@ command if you want one.
   `moxi services` (when services is installed) or your supervisor's own command
   (`systemctl --user` on Linux), and check it with `moxi comms doctor`.
 
+`moxi install comms` also sets up turns, and turns changes the settings of the agent tools
+you have. The changes hold in every session, also one you start without comms:
+
+- **Claude Code** gets the plugin marketplace `moxi-turns` and its plugins `moxi-turns` and
+  `moxi-turns-gate`, for your user. Claude Code 2.1.351 or newer also gets
+  `moxi-turns-previous`.
+- **Codex** gets one `PreToolUse` hook in its `hooks.json`, or in `config.toml` if your own
+  hooks are there, and the hook's trust entry in `config.toml`.
+- **OpenCode, Pi and Grok**, where installed, get a plugin, an extension and a hook file in
+  their own folders.
+
+Your own hooks and permissions stay as they are. Two of turns' guards are on from the start.
+The removal guard refuses some `rm` and `rmdir` commands an agent runs, and `moxi config set
+turns guards.removal false` turns it off. The own-pane-keys guard refuses a command that
+types into the agent's own terminal pane. `moxi uninstall comms` leaves all of this in
+place. `moxi uninstall turns` takes it out.
+
 The daemon also runs fine in the foreground, which is the simplest way to watch it.
 `moxi install comms` puts it in the `moxi` tool's environment, whose scripts uv doesn't put
 on PATH, so run it by its path there:
 
 ```sh
+# Linux and macOS
 "$(uv tool dir)/moxi/bin/moxi-comms-daemon"
+
+# Windows, in PowerShell
+& "$(uv tool dir)\moxi\Scripts\moxi-comms-daemon.exe"
 ```
 
 The unit names the same path, and `moxi modules --json` names the
@@ -207,8 +231,10 @@ user (`loginctl enable-linger $USER`); comms doesn't do that for you, because it
 your login policy for the whole machine.
 
 To remove it: `moxi uninstall comms`, which stops and removes the daemon's unit and takes
-comms out of the `moxi` tool. Your messages stay under `~/.local/state/moxi/` and
-`~/.local/share/moxi/` until you delete them.
+comms out of the `moxi` tool. Then run `moxi uninstall turns`, unless another module needs
+turns. Your messages stay under `~/.local/state/moxi/` and `~/.local/share/moxi/` until you
+delete them. On Windows those two are `moxi\state` and `moxi\data` in your local
+application data folder, usually `%LOCALAPPDATA%`.
 
 ## Quick start with Claude Code
 
@@ -276,10 +302,17 @@ limit of Claude Code's comparison. The wrapper never changes PATH.
 `--headless` runs a Claude Code session with no window and nobody in it, which holds its
 name until its exit rule ends it (see "A headless session" below).
 
-In either session, ask the model to message the other, or type the command yourself:
+In either session, ask the model to message the other. If it runs `moxi comms send` in its
+shell, Claude Code may ask for your permission first. You can also type the command into the
+session yourself, with `!` in front. It then goes out under that session's name:
+
+```
+!moxi comms send reviewer --posture none "Ready for review when you are."
+```
+
+These two work in any terminal:
 
 ```sh
-moxi comms send reviewer --posture none "Ready for review when you are."
 moxi comms agents                  # who you can message
 moxi comms history reviewer        # the record, with who sent each message
 ```
@@ -288,6 +321,24 @@ Mail to a name that isn't running waits for it and is delivered when a session w
 name starts. A name that has never had a session needs `--new-name` on the
 send; without it the send is refused. `moxi comms help <term>` explains any word a session
 meets.
+
+### Sending from your own terminal
+
+In a plain terminal, outside every session, `moxi comms send` is refused until you set
+`MOXI_COMMS_OPERATOR` to your operator id. `moxi install comms` prints the id on its
+`operator:` line. To see it again, run `moxi install comms --setup-only`, which runs comms'
+setup again and installs nothing. Use the whole value, `pr-` included:
+
+```sh
+# Linux and macOS, in bash or zsh
+export MOXI_COMMS_OPERATOR=pr-4611686018427387906
+
+# Windows, in PowerShell
+$env:MOXI_COMMS_OPERATOR = "pr-4611686018427387906"
+```
+
+`moxi comms send` then works in that terminal until you close it, and the agent sees your
+message as a directive from the operator.
 
 If a hand to a running session comes back unhandled without a turn, the daemon keeps
 the message queued and schedules another hand when its 5-second wait ends, even if the
@@ -360,7 +411,7 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 | Windows: the OpenCode wrapper | experimental: the window and mail are checked with the real OpenCode 1 and 2 |
 | Windows: headless Claude Code (`--headless`) and Pi | unavailable |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
-| macOS: the Codex and OpenCode wrappers | experimental: the OpenCode wrapper is checked with the real OpenCode 1 and 2, the Codex wrapper not with the real Codex yet |
+| macOS: the Codex and OpenCode wrappers | experimental: the OpenCode wrapper is checked with the real OpenCode 1 and 2, the Codex wrapper with the real Codex 0.172.0 and a scripted model |
 
 ## Commands
 
@@ -388,16 +439,17 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 | `moxi comms exit-session <name> [--scope S \| --global]` | end a headless session by its name, and wait for the name to be released |
 | `moxi comms reserved renew <name>` | mint a fresh token for a send-only name a module reserved, into this process's credential chain; with `--word`, `<name>` is a word a module declares for scoped senders |
 | `moxi comms migrate [--dry-run]` | move an older comms' files into `comms.db` now (the daemon's start does it too) |
-| `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`); `--headless` runs one with no window and nobody in it |
+| `moxi comms claude` | launch a named Claude Code session (also `moxi-comms-claude`); `--headless` runs one with no window and nobody in it |
 | `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental; on Windows with a turns whose Codex host runs there) |
-| `moxi comms opencode` | launch a named OpenCode session through Moxi turns' OpenCode host, or launch a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
-| `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"` | the daemon, in the foreground |
-| `"$(uv tool dir)/moxi/bin/moxi-comms-provision"` | provision standing identities |
+| `moxi comms opencode` | launch a named OpenCode session through Moxi turns' OpenCode host, or launch a roster identity (also `moxi-comms-opencode`; experimental) |
+| `moxi-comms-daemon` | the daemon, in the foreground |
+| `moxi-comms-provision` | provision standing identities |
 
 comms' own scripts (`moxi-comms-daemon`, `moxi-comms-claude`, `moxi-comms-codex`,
 `moxi-comms-opencode`, `moxi-comms-provision`) are in the `moxi` tool's environment,
 which `moxi install comms` adds comms to, and uv puts none of them on PATH. Run one by
-its path: `"$(uv tool dir)/moxi/bin/<script>"`.
+its path: `"$(uv tool dir)/moxi/bin/<script>"`, or on Windows, in PowerShell,
+`& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
 `explain`, `doctor`, `moxi comms cache` (how cold each agent's prompt cache is, for the
 callers `[policy] cache_callers` names) and `moxi comms owner <session-id>` (which
@@ -637,14 +689,15 @@ the detail.
   which comms does not follow. To start fresh, end the launch and launch again. Install
   the extra: `moxi install comms --with codex`. The settings flags are the host's own
   (`--model`, `--sandbox`, `--option KEY=VALUE`); an identity listed in the config file's
-  `[codex]` table launches with `"$(uv tool dir)/moxi/bin/moxi-comms-codex" <name>`.
+  `[codex]` table launches with `moxi-comms-codex <name>`, run by its path (see
+  *Commands*).
   `--headless` runs one with no window and nobody in it (below).
 - **OpenCode**: `moxi comms opencode --name <name>` launches one identity through Moxi
   turns' OpenCode host. It takes the host's settings flags, opens its window unless
   `--no-window`, and follows /new and /clear. Mail is posted by turns into the idle
   session and settles from the turn's outcome. The roster form,
   `moxi comms opencode <identity>` (also
-  `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <identity>`), reads `[opencode]`, opens
+  `moxi-comms-opencode <identity>`, run by its path), reads `[opencode]`, opens
   a window by default, and chooses a free model at launch. `--name` runs on OpenCode 1
   and OpenCode 2; the roster form needs OpenCode 1 for now. The host finds `opencode` on
   PATH and then in OpenCode's installer directory; put the wanted version first on PATH
@@ -1544,6 +1597,11 @@ its value. By default:
 - config: `~/.config/moxi/comms/config.toml`
 - sockets: `$XDG_RUNTIME_DIR/moxi/comms/`
 
+On Windows the data and state folders are `moxi\data\comms` and `moxi\state\comms` in your
+local application data folder, usually `%LOCALAPPDATA%`. The config file is
+`moxi\config\comms\config.toml` in the roaming one, usually `%APPDATA%`. `moxi paths comms`
+prints every folder on any system.
+
 How messages are routed, delivered and attributed is in
 [docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.5/packages/comms/docs/protocol.md).
 
@@ -1559,7 +1617,11 @@ How messages are routed, delivered and attributed is in
 - **`moxi comms doctor` says the daemon isn't answering.** `moxi doctor` shows its unit's
   state and, when it failed, the line that reads its log. Restart it with `moxi services
   restart comms/daemon`, or with the supervisor (`systemctl --user restart` on its unit).
-  Or run the daemon in a terminal: `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"`.
+  Or run `moxi-comms-daemon` in a terminal, by its path (see *Commands*).
+- **Codex's `codex --remote ...` line doesn't work.** Codex prints that line after `/quit`
+  and says that running work continues. Moxi has already ended the Codex host it names, so
+  nothing runs on. To go back to the thread, run `moxi comms codex --name NAME --resume ID`,
+  with the session's name and the id that follows `resume` in Codex's line.
 - **The daemon refuses to start because a token is missing.** The token store lost
   credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.5/packages/comms/docs/security.md).
 - **A session says Moxi was updated while it ran.** A session with a comms name holds

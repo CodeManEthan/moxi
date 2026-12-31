@@ -4,7 +4,8 @@ Every setting, environment variable and file location Moxi comms reads, in one p
 The commands run as `moxi comms <verb>`; the internal entry points are
 `moxi-comms-daemon`, `moxi-comms-claude` and the like; the Python package is
 `moxi_comms`. `moxi install comms` puts the entry points in the `moxi` tool's environment,
-and uv puts none of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/<script>"`.
+and uv puts none of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/<script>"`,
+or on Windows, in PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
 Most installs set nothing at all. With no config file and no variables, comms runs on
 the `local` backend. `moxi install comms` provisions it (the operator identity) before
@@ -18,7 +19,7 @@ first start does both instead.
 
 comms keeps its files in its own five directories under Moxi's roots:
 
-| directory | default | holds |
+| directory | default on Linux and macOS | holds |
 |---|---|---|
 | DATA/comms | `~/.local/share/moxi/comms/` | `cards/` |
 | STATE/comms | `~/.local/state/moxi/comms/` | `comms.db`, `tokens/`, `codex/`, `opencode/`, `logs/` |
@@ -26,10 +27,15 @@ comms keeps its files in its own five directories under Moxi's roots:
 | CACHE/comms | `~/.cache/moxi/comms/` | `message-files/`: message files of sessions with no scratch folder of the launcher's, each removed once it is sent, or after a day |
 | RUNTIME/comms | `$XDG_RUNTIME_DIR/moxi/comms/` | `daemon.sock`, each adapter's claim socket (`claim-<key>.sock`), session directories, `opencode/` launch files |
 
-With no `XDG_RUNTIME_DIR` and no `MOXI_COMMS_RUNTIME_DIR`, the runtime root is under the
-state root, `runtime/`. State and cache directories left under a host folder by an older
-layout (`~/.local/state/moxi/<host>/comms/`) are read where they are; a later release of
-moxi moves them. `moxi paths comms` prints every directory.
+On Windows, DATA, STATE, CACHE and RUNTIME are `moxi\data`, `moxi\state`, `moxi\cache` and
+`moxi\runtime` in your local application data folder, usually `%LOCALAPPDATA%`. CONFIG is
+`moxi\config` in the roaming one, usually `%APPDATA%`. The sockets are named pipes there,
+not files.
+
+On Linux and macOS, with no `XDG_RUNTIME_DIR` and no `MOXI_COMMS_RUNTIME_DIR`, the runtime
+root is under the state root, `runtime/`. State and cache directories left under a host
+folder by an older layout (`~/.local/state/moxi/<host>/comms/`) are read where they are; a
+later release of moxi moves them. `moxi paths comms` prints every directory.
 
 `comms.db` is comms' one store: the record of messages, each name's waiting mail and
 cursor, the binding history and the session spans, the identities and the reserved
@@ -230,7 +236,7 @@ version, put it first on PATH. The OpenCode wrapper's bind wait is fixed; it has
 
 | variable | | what it does |
 |---|---|---|
-| `MOXI_COMMS_OPERATOR` | public | set in your own terminal to send as the operator, the human. Its value is the operator's user id, which `moxi-comms-provision` and the daemon's first-start log line print. The lane also needs the operator token in the store. No session inherits it: the comms wrappers and the launcher take it out of the environment they start. A shell that also carries `MOXI_COMMS_NAME`, or that runs inside an agent's session, is refused, except where that session's claim holder answers that the shell is inside it: the send then goes out as that session's name, the stamp is ignored, and the command says so. `moxi comms whoami` prints `operator` where the lane would send. The page's send box reads it from the page server's environment, and without it sends as the one operator comms' directory holds (see the README's "Who the page's send box trusts"). |
+| `MOXI_COMMS_OPERATOR` | public | set in your own terminal to send as the operator, the human. Its value is the operator's user id, `pr-` included, which `moxi install comms` prints on its `operator:` line each time it runs (`moxi install comms --setup-only` prints it and installs nothing). The lane also needs the operator token in the store. No session inherits it: the comms wrappers and the launcher take it out of the environment they start. A shell that also carries `MOXI_COMMS_NAME`, or that runs inside an agent's session, is refused, except where that session's claim holder answers that the shell is inside it: the send then goes out as that session's name, the stamp is ignored, and the command says so. `moxi comms whoami` prints `operator` where the lane would send. The page's send box reads it from the page server's environment, and without it sends as the one operator comms' directory holds (see the README's "Who the page's send box trusts"). |
 | `MOXI_COMMS_SECRET_<KEY>` | public | the `env` step of the credential chain. `<KEY>` is the secret id upper-cased, with every run of non-alphanumerics folded to one underscore: `comms/operator/token` reads `MOXI_COMMS_SECRET_COMMS_OPERATOR_TOKEN`. |
 | `MOXI_COMMS_MOCK_BACKEND` | test | the JSON store of the `mock` backend |
 | `CLAUDE_CONFIG_DIR` | Claude Code's | where a reader finds Claude Code's transcripts (`projects/` in it); default `~/.claude` |

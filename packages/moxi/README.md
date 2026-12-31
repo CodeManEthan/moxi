@@ -68,10 +68,10 @@ give them. Only a new key inside a `DAEMONS`, `TIMERS` or
 
 ## What it needs
 
-- Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
-  daemons, the Windows folders and consoles), and the repository's CI runs its tests on
-  both. Those runs gate each release, and will gate each landing too, but nobody runs
-  Moxi there yet: treat macOS and Windows as untested.
+- Linux, macOS or Windows. The repository's CI runs the core's tests on all three. For
+  this release, installing Moxi, adding comms with its daemon, and uninstalling comms were
+  also tried on each. Not checked on macOS or Windows yet: that a daemon comes back after
+  you log out and in. The comms and turns READMEs say what else works on each system.
 - Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), which `moxi install` uses
   to add modules.
 - One third-party package, psutil. The core also carries copies of two released
@@ -656,6 +656,10 @@ moxi install <module>
 which it requires, and runs their setup. It ends with a list of what is on, what is off
 and what else you can add, such as memory's optional extras, with the commands for it.
 `moxi modules --choices` shows that list again.
+
+To update Moxi and the modules you added, run `uv tool upgrade moxi`. Don't run `uv tool
+install moxi` a second time: it takes out every module you added. After an update, `moxi
+doctor` names each module whose setup has to run again, with the command.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as

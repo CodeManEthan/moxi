@@ -1909,7 +1909,9 @@ file's lock; a record that can't be written is logged once and costs the start n
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`
 sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
-(`$MOXI_HOME/config/turns/config.toml` with `MOXI_HOME` set).
+(`$MOXI_HOME/config/turns/config.toml` with `MOXI_HOME` set). On Windows it is
+`moxi\config\turns\config.toml` in your roaming application data folder, usually
+`%APPDATA%`.
 
 - `commands.allow`: the session commands (`clear`, `exit`, `compact`) every session may be
   asked to run; a launch may add more for itself. Default none.
