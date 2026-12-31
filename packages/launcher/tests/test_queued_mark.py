@@ -223,7 +223,7 @@ def test_is_queued_reads_the_mark_else_the_bound_as_the_sql_does(tmp_path, value
         [[said]] = conn.execute(f"SELECT {waiter.QUEUED_SQL} FROM launches").fetchall()
     finally:
         conn.close()
-    assert bool(said) is queued
+    assert said == int(queued)
 
 
 def test_a_replay_with_no_row_to_read_is_not_the_queues():

@@ -94,7 +94,8 @@ QUEUED = "queued"
 QUEUED_SQL = ("(CASE WHEN NOT json_valid(values_json) THEN 0"
               f" WHEN json_type(values_json, '$.{QUEUED}') = 'true' THEN 1"
               f" WHEN json_type(values_json, '$.{QUEUED}') = 'false' THEN 0"
-              f" ELSE json_type(values_json, '$.{BOUND}') IN ('integer', 'real') END)")
+              f" ELSE COALESCE(json_type(values_json, '$.{BOUND}') IN ('integer', 'real'), 0)"
+              " END)")
 #: An `ended` event's `cause` for a run its wall-clock bound ended.
 WALL_CLOCK = "wall-clock"
 #: An `ended` event's `cause` for a build job's run its waiter ended past its stop, once

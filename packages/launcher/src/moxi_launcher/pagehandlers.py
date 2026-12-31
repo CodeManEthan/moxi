@@ -249,6 +249,7 @@ from . import store
 from . import target
 from . import targets
 from . import tick
+from . import waiter
 from .compose import common
 from .live import ENDED
 from .live import alive
@@ -556,7 +557,7 @@ def _attachment(name: str, values: Mapping[str, object]) -> dict[str, Any]:
     return {"name": name, "values": _child_values(values)}
 
 
-def _preset(preset: presets.Preset) -> dict[str, Any]:
+def _preset(preset: presets.Preset, *, listed: bool) -> dict[str, Any]:
     harness = preset.harness if isinstance(preset.harness, str) else None
     rows = []
     for name, value in preset.values.items():
@@ -569,7 +570,8 @@ def _preset(preset: presets.Preset) -> dict[str, Any]:
         rows.append({"name": name, "value": shown, "items": items})
     return {"kind": preset.kind, "name": preset.name, "harness": harness, "values": rows,
             "children": [_attachment(name, values)
-                         for name, values in preset.children.items()]}
+                         for name, values in preset.children.items()],
+            "listed": listed}
 
 
 def _child_summary(cat: children.Catalogue, found: presets.Presets,
@@ -608,7 +610,8 @@ def read_presets(call: Any) -> dict[str, Any]:
                            problems=[_file_problem(exc)])
             problems = presets.check(available=_available(), presets=found)
             cat = children.Catalogue.of(found.children)
-            return _up(presets=[_preset(p) for p in found.all()],
+            return _up(presets=[_preset(p, listed=found.is_listed(p.kind, p.name))
+                                for p in found.all()],
                        children=[_child_summary(cat, found, name) for name in cat.names()],
                        default_children=[_attachment(name, values)
                                          for name, values in found.default_children.items()],
@@ -735,7 +738,11 @@ def saved_preset(body: Mapping[str, Any]) -> dict[str, Any]:
         return _saved(refused=_refusal(exc), rows=list(exc.rows))
     except REFUSALS as exc:
         return _saved(refused=_refusal(exc))
-    return _saved(changed=saved.changed, preset=_preset(saved.preset),
+    try:
+        listed = presets.read().is_listed(saved.preset.kind, saved.preset.name)
+    except ConfigError:
+        listed = saved.preset.values.get(presets.LISTED) is not False
+    return _saved(changed=saved.changed, preset=_preset(saved.preset, listed=listed),
                   problems=[p.as_json() for p in saved.warnings])
 
 
@@ -2815,13 +2822,15 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
                 seats: bool = False) -> list[store.LaunchRow]:
     """The launches of a seat (`key` `seat`: its preset, wherever it ran), a project
     (`project`: its key, and no seat named, unless `seats`) or a folder (`cwd`: it ran
-    there, and no seat named) that `made_again` counts, newest first, among the newest
-    `store.PLACES_SCAN` rows of the log."""
+    there, and no seat named) that `made_again` counts and the run queue did not make
+    (`waiter.is_queued`), newest first, among the newest `store.PLACES_SCAN` rows of the
+    log."""
     if conn is None:
         return []
     actor = first.actor()
     return [row for row in store.log(conn, limit=store.PLACES_SCAN)
-            if made_again(row, actor) and _is_of(row, key, value, seats=seats)]
+            if made_again(row, actor) and not waiter.is_queued(row.values)
+            and _is_of(row, key, value, seats=seats)]
 
 
 # -- /api/last ------------------------------------------------------------------------------
