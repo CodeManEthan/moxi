@@ -48,7 +48,7 @@ NAMESPACE = "moxi"
 #: contract check went, and stays reserved so no module takes the name a contributor
 #: still types.
 VERBS = frozenset({"modules", "install", "shortcut", "config", "check", "help", "version",
-                   "doctor", "uninstall", "run", "paths"})
+                   "doctor", "uninstall", "run", "paths", "guide"})
 
 #: Why the core keeps each name of `RESERVED`, one reason per name, as `reserved_why`
 #: gives it. `test` is kept because `MOXI_TEST_` is the prefix of the variables

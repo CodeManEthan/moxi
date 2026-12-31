@@ -102,7 +102,8 @@ def test_the_record_is_the_accounts_alone_to_read(fence, walks, typed, console):
 
 
 @pytest.mark.parametrize("argv", [
-    ("run", "x"), ("help",), ("version",), ("-h",), ("--help",), ("--version",), ()])
+    ("run", "x"), ("help",), ("version",), ("-h",), ("--help",), ("--version",), ("guide",),
+    ("guide", "comms"), ()])
 def test_the_words_the_stray_check_skips_record_nothing(fence, walks, typed, console, argv):
     console(*argv)
     assert recorded() is None and walks.calls == 0 and terminal.last is None

@@ -334,7 +334,7 @@ def test_a_command_tells_a_new_stray_once(console, box, site, capsys):
 
 
 @pytest.mark.parametrize("argv", [("help",), ("version",), ("--help",), ("-h",),
-                                  ("run", "x")])
+                                  ("run", "x"), ("guide",), ("guide", "cache")])
 def test_help_version_and_run_do_not_check(console, box, site, capsys, argv):
     env_with(box.tools / "moxi-cache", "moxi_cache-0.1.0")
     console(*argv)

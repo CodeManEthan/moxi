@@ -159,6 +159,7 @@ def test_a_module_that_is_not_installed_is_refused(fake, capsys):
 def test_a_bad_name_or_a_verb_is_refused(fake, capsys):
     assert moxi_uninstall(capsys, "Comms")[0] == 1
     assert moxi_uninstall(capsys, "install")[0] == 1
+    assert moxi_uninstall(capsys, "guide")[0] == 1
 
 
 def test_a_module_another_installed_module_requires_is_refused(fake, capsys):
