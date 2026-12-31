@@ -1,0 +1,56 @@
+{
+  "tip": "da32657b0cbdf4f78c80b56568132856e88efd2b",
+  "base": "44b802c27eddc3c2feee22366991c4d87519f145",
+  "command": "timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base \"44b802c27eddc3c2feee22366991c4d87519f145\"",
+  "exit": 124,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "comms": "passed",
+    "cache": "passed",
+    "usage": "passed",
+    "launcher": "passed",
+    "projects": "passed",
+    "services": "passed",
+    "ui": "passed",
+    "notes": "passed",
+    "loadout": "passed",
+    "connector": "passed",
+    "rounds": "passed",
+    "memory": "failed",
+    "statusline": "failed"
+  },
+  "failed_ids": [
+    "memory: tests/test_install_question.py::test_with_nobody_there_nothing_is_asked_and_the_file_stays[no terminal]",
+    "memory: tests/test_install_question.py::test_with_nobody_there_nothing_is_asked_and_the_file_stays[a harness's mark]"
+  ],
+  "flaky": [
+    "turns: tests/test_opencode_host_2.py::test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 262,
+    "sessions": 37,
+    "turns": 45,
+    "comms": 78,
+    "cache": 0,
+    "usage": 0,
+    "launcher": 0,
+    "projects": 0,
+    "services": 0,
+    "ui": 1,
+    "notes": 0,
+    "loadout": 0,
+    "connector": 0,
+    "rounds": 2,
+    "memory": 9
+  },
+  "failure_text": {
+    "turns: tests/test_opencode_host_2.py::test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt": ">       assert isinstance(started, Started) and started.turn_id == mid\nE       AssertionError: assert (True and 'msg_2c981d8a0f8ckqcHdkQOeQtR' == 'msg_2c981d48...turnsI62JmQQu'\nE        +  where True = isinstance(Started(turn_id='msg_2c981d8a0f8ckqcHdkQOeQtR', delivery='3d1cd57ef2f6-1', ref=None, agent_id=None), Started)\nE         \nE         - msg_2c981d48c001moxiturnsI62JmQQu\nE         + msg_2c981d8a0f8ckqcHdkQOeQtR)\n\ntests/test_opencode_host_2.py:1156: AssertionError",
+    "memory: tests/test_install_question.py::test_with_nobody_there_nothing_is_asked_and_the_file_stays[no terminal]": "        assert (\"Yours. Nobody was there to ask, so it was left as it was\\n\" + AUTO_ON\n                in done.shown), done.shown\n>       assert READING in done.shown and TIMER in done.shown and EXTRAS in done.shown\nE       assert ('On\\n  memory    Reading your past sessions\\n            off: moxi memory old-sessions disable\\n' in 'setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each harness keeps them...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' and '  memory    ingest.timer.enabled      Hourly catch-up read\\n' in 'setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each harness keeps them...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' and \"Not installed. Add one: moxi install NAME\\n  connector  Searching your past sessions in the Claude apps\\n  launcher  ...rojects   A project's own sessions in the Claude apps\\n  repo       Committing and pushing a project's memory export\\n\" in 'setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each harness keeps them...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n')\nE        +  where 'setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each harness keeps them...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' = namespace(shown=\"setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each ha...nel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n\", code=0, typed=0).shown\nE        +  and   'setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each harness keeps them...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' = namespace(shown=\"setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each ha...nel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n\", code=0, typed=0).shown\nE        +  and   'setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each harness keeps them...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' = namespace(shown=\"setup sessions: running moxi_sessions.setup:setup\\nsessions: sessions reads transcripts where each ha...nel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n\", code=0, typed=0).shown\ntests/test_install_question.py:138: AssertionError\n_ test_with_nobody_there_nothing_is_asked_and_the_file_stays[a harness's mark] _\n[gw3] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\ndesk = <memory_install_env.Desk object at 0x7ff5beab1d60>\nthere = {'CLAUDECODE': '1'}",
+    "memory: tests/test_install_question.py::test_with_nobody_there_nothing_is_asked_and_the_file_stays[a harness's mark]": ">       assert READING in done.shown and TIMER in done.shown and EXTRAS in done.shown\nE       assert ('On\\n  memory    Reading your past sessions\\n            off: moxi memory old-sessions disable\\n' in 'memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running moxi_sessions.setu...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' and '  memory    ingest.timer.enabled      Hourly catch-up read\\n' in 'memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running moxi_sessions.setu...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' and \"Not installed. Add one: moxi install NAME\\n  connector  Searching your past sessions in the Claude apps\\n  launcher  ...rojects   A project's own sessions in the Claude apps\\n  repo       Committing and pushing a project's memory export\\n\" in 'memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running moxi_sessions.setu...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n')\nE        +  where 'memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running moxi_sessions.setu...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' = namespace(shown=\"memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running mo...nel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n\", code=0, typed=0).shown\nE        +  and   'memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running moxi_sessions.setu...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' = namespace(shown=\"memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running mo...nel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n\", code=0, typed=0).shown\nE        +  and   'memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running moxi_sessions.setu...s, statusline, tunnel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n' = namespace(shown=\"memory is already installed (moxi-memory 0.1.2); running its setup again.\\nsetup sessions: running mo...nel, ui, usage\\n\\nThis list again: moxi modules --choices     What each package adds: moxi modules\\n\", code=0, typed=0).shown\ntests/test_install_question.py:138: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_install_question.py::test_with_nobody_there_nothing_is_asked_and_the_file_stays[no terminal]\nFAILED tests/test_install_question.py::test_with_nobody_there_nothing_is_asked_and_the_file_stays[a harness's mark]\n============ 2 failed, 1880 passed, 9 skipped in 136.03s (0:02:16) =============\nmoxi-dev check: reader statusline/tests/test_structural.py reads sessions via distribution\n============================= test session starts ==============================\nplatform linux -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0"
+  },
+  "duration_s": 3600,
+  "notes": "The 3600 s bound cut the check during the statusline suite (4 items), so no summary line; packages after statusline, if any, never ran and are unlisted. Both memory failures failed again when rerun alone. git 2.43.0 (git-core PPA blocked); Chromium 1243 linked as 1248; npm ci ok."
+}
