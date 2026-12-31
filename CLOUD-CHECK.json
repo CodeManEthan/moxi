@@ -1,0 +1,22 @@
+{
+  "tip": "af830a3be42d54a99a21b5476f51294021513119",
+  "base": "f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "command": "uv run --locked moxi-dev check --base f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_opencode_host_2.py::test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 48
+  },
+  "duration_s": 1117.5,
+  "failure_text": {
+    "packages/turns/tests/test_opencode_host_2.py::test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt": "        started = d.wait_started(5)\n>       assert isinstance(started, Started) and started.turn_id == mid\nE       AssertionError: assert (True and 'msg_2cce2ce4d5c8l25nyOhnO7TT' == 'msg_2cce2ca6...turnssnw738dP'\nE        +  where True = isinstance(Started(turn_id='msg_2cce2ce4d5c8l25nyOhnO7TT', delivery='d9c1ef2a8dd8-1', ref=None, agent_id=None), Started)\nE         \nE         - msg_2cce2ca63001moxiturnssnw738dP\nE         + msg_2cce2ce4d5c8l25nyOhnO7TT)\n\ntests/test_opencode_host_2.py:1156: AssertionError"
+  },
+  "notes": "turns: 1 failed of 8362 passed in the suite, passed alone on rerun (flaky); check exit 1 from that alone. git 2.43.0 (git-core PPA blocked); Chromium linked from preinstalled 1243 as 1248, launched fine; memory not capped (no systemd user manager)."
+}
