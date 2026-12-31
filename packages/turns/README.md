@@ -711,6 +711,9 @@ uv tool install moxi
 moxi install turns
 ```
 
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added, turns among them.
+
 `moxi install turns` installs turns with `moxi`, runs its setup, and offers the `codex`
 extra. The setup copies the Claude plugin's folder into turns' data directory, writes
 the plugin's `endpoint.json` into that copy, and installs the runner and the gate from it

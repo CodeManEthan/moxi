@@ -165,6 +165,10 @@ moxi install comms
 moxi comms doctor
 ```
 
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added. `moxi install comms` brings comms back with its mail, but
+you have to add its extras, such as `--with codex`, and your other modules again.
+
 `moxi install comms` by name needs moxi 0.1.17 or later (`moxi --version`): an older one
 says that comms is not on PyPI yet and refuses. `uv tool upgrade moxi` brings a newer one.
 
