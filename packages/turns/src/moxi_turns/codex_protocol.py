@@ -137,8 +137,69 @@ def steer_params(thread_id: str, expected_turn_id: str | None, text: str) -> dic
             "input": text_input(text)}
 
 
-def start_params(thread_id: str, text: str) -> dict:
-    return {"threadId": str(thread_id), "input": text_input(text)}
+def start_params(thread_id: str, text: str, sound: str | None = None) -> dict:
+    """`turn/start` with `text`, and the sound file at the path `sound` after it as a
+    `localAudio` item: Codex reads the file itself."""
+    items: list[dict[str, str]] = text_input(text)
+    if sound is not None:
+        items.append({"type": "localAudio", "path": str(sound)})
+    return {"threadId": str(thread_id), "input": items}
+
+
+#: What a model's `inputModalities` in `model/list` holds when it takes sound.
+AUDIO_MODALITY = "audio"
+#: The notices that name a thread's model anew: `model/rerouted` (`toModel`) and
+#: `thread/settings/updated` (`model`, at the top or under `settings`).
+MODEL_NOTICES = ("model/rerouted", "thread/settings/updated")
+
+
+def models_params(cursor: str | None = None) -> dict:
+    """`model/list`, from its first page or from `cursor`."""
+    return {} if cursor is None else {"cursor": cursor}
+
+
+def model_page(result) -> tuple[dict[str, bool], str | None]:
+    """One `model/list` page: whether each model takes sound, by its `id` and by its
+    `model`, and the next page's cursor. A model whose `inputModalities` is missing or
+    lacks `audio` takes none. An answer of any other shape raises `ValueError`."""
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, list):
+        raise ValueError("the model list has no data list")
+    hears: dict[str, bool] = {}
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        modalities = entry.get("inputModalities")
+        takes = isinstance(modalities, list) and AUDIO_MODALITY in modalities
+        for key in ("id", "model"):
+            name = entry.get(key)
+            if isinstance(name, str) and name:
+                hears[name] = hears.get(name, False) or takes
+    cursor = result.get("nextCursor")
+    return hears, cursor if isinstance(cursor, str) and cursor else None
+
+
+def load_model(answer) -> str | None:
+    """The model a `thread/start`, `thread/resume` or `thread/fork` answer names."""
+    model = answer.get("model") if isinstance(answer, dict) else None
+    return model if isinstance(model, str) and model else None
+
+
+def notice_model(method: str, params) -> str | None:
+    """The model a `MODEL_NOTICES` notice names, or None. `thread/settings/updated` is
+    read with its model at the top or under `settings`."""
+    if not isinstance(params, dict):
+        return None
+    if method == "model/rerouted":
+        model = params.get("toModel")
+    elif method == "thread/settings/updated":
+        settings = params.get("settings")
+        model = params.get("model")
+        if model is None and isinstance(settings, dict):
+            model = settings.get("model")
+    else:
+        return None
+    return model if isinstance(model, str) and model else None
 
 
 def inject_params(thread_id: str, text: str) -> dict:
@@ -288,6 +349,8 @@ def active_turn_id(turns_result: dict | None) -> str | None:
 
 __all__ = [
     "JSONRPC", "INVALID_REQUEST", "METHOD_NOT_FOUND", "NO_ACTIVE_TURN_MESSAGE",
+    "AUDIO_MODALITY", "MODEL_NOTICES", "models_params", "model_page", "load_model",
+    "notice_model",
     "ZERO_TURN_ID", "SOURCE_CLEAR",
     "STATUS_COMPLETED", "STATUS_IN_PROGRESS", "TERMINAL_STATUSES", "AppServerOffline",
     "NoReply", "CodexError", "NoActiveTurn", "ActiveTurnMismatch", "classify_error",

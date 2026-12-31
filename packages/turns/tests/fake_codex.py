@@ -21,6 +21,7 @@ Driven by the environment it inherits from the host:
                           `error` answers it with an error
     FAKE_CODEX_NO_INJECT  set: the app-server has no `thread/inject_items`, as an older
                           Codex
+    FAKE_CODEX_NO_MODELS  set: the app-server has no `model/list`, as an older Codex
     FAKE_CODEX_HOOKS_ERROR  set: `hooks/list` answers with an error
     FAKE_CODEX_SILENT     set: the app-server opens its socket and never answers
     FAKE_CODEX_CHILD      set: the window and the app-server each start one long-lived
@@ -28,6 +29,9 @@ Driven by the environment it inherits from the host:
     FAKE_CODEX_VERSION    what `codex --version` prints, in place of `VERSION_LINE`;
                           `hang` records a `version` event (with its `child`, as
                           above) and never answers
+
+`model/list` lists `MODELS`, each with what it takes. A thread runs the model its load
+asked for, else `DEFAULT_MODEL`, and every load answer names it.
 
 `hooks/list` also lists the user's hooks in `CODEX_HOME` (else `~/.codex`), from
 `hooks.json` and the `[hooks]` table of `config.toml`, each trusted by Codex's rule: the
@@ -67,6 +71,16 @@ VERSION_LINE = "codex-cli 0.172.0 (stub)"
 LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
                                                          "windowDurationMins": 300}},
           "accountId": "acct-fake", "planType": "pro"}
+
+
+#: The models `model/list` lists, by made-up names: one that takes sound and one that
+#: takes text and images alone.
+MODELS = [
+    {"id": "fake-ear-1", "model": "fake-ear-1", "inputModalities": ["text", "image", "audio"]},
+    {"id": "fake-eye-1", "model": "fake-eye-1", "inputModalities": ["text", "image"]},
+]
+#: The model a thread runs when its load names none.
+DEFAULT_MODEL = "fake-eye-1"
 
 
 def install(bin_dir: Path, name: str = "codex") -> Path:
@@ -310,7 +324,8 @@ class AppServer:
             return {"data": [{"hooks": user_hooks() + hooks}]}
         if method == "thread/start":
             thread = {"id": str(uuid.uuid4()), "cwd": params.get("cwd"), "turns": [],
-                      "loaded": _policy(params)}
+                      "loaded": _policy(params),
+                      "model": params.get("model") or DEFAULT_MODEL}
             with self.lock:
                 self.threads[thread["id"]] = thread
                 self.save()
@@ -331,7 +346,8 @@ class AppServer:
             thread = {"id": str(uuid.uuid4()), "cwd": params.get("cwd") or parent["cwd"],
                       "turns": [dict(t) for t in parent["turns"]],
                       "injected": parent.get("injected", 0) or 1,
-                      "forked_from": parent["id"], "loaded": _policy(params)}
+                      "forked_from": parent["id"], "loaded": _policy(params),
+                      "model": params.get("model") or parent.get("model") or DEFAULT_MODEL}
             with self.lock:
                 self.threads[thread["id"]] = thread
                 self.save()
@@ -364,6 +380,8 @@ class AppServer:
             return {"thread": {"id": thread["id"], "turns": []}}
         if method == "thread/backgroundTerminals/list":
             return {"data": []}
+        if method == "model/list" and not os.environ.get("FAKE_CODEX_NO_MODELS"):
+            return {"data": [dict(model) for model in MODELS], "nextCursor": None}
         if method == "account/rateLimits/read":
             given = os.environ.get("FAKE_CODEX_LIMITS")
             if given == "error":
@@ -383,7 +401,8 @@ class AppServer:
         sandbox = json.loads(report) if report else thread["loaded"]
         return {"thread": {"id": thread["id"], "status": {"type": "idle"},
                            "cwd": thread["cwd"], "turns": []},
-                "sandbox": sandbox, "cwd": thread["cwd"]}
+                "sandbox": sandbox, "cwd": thread["cwd"],
+                "model": thread.get("model") or DEFAULT_MODEL}
 
     def complete(self, thread: dict, turn: dict) -> None:
         with self.lock:

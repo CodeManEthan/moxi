@@ -98,3 +98,37 @@ def test_a_thread_read_of_another_shape_raises_never_reads_empty():
     for bad in ({}, {"thread": {}}, {"thread": {"turns": [{"id": "t"}]}}):
         with pytest.raises(ValueError):
             proto.thread_items(bad)
+
+
+def test_a_turn_start_carries_the_sound_file_by_its_path_after_the_text():
+    assert proto.start_params("t", "hi") == {"threadId": "t",
+                                             "input": [{"type": "text", "text": "hi"}]}
+    assert proto.start_params("t", "hi", "/a/said.wav")["input"] == [
+        {"type": "text", "text": "hi"}, {"type": "localAudio", "path": "/a/said.wav"}]
+
+
+def test_a_model_list_page_says_which_models_take_sound():
+    page = {"data": [
+        {"id": "ear", "model": "ear-model", "inputModalities": ["text", "audio"]},
+        {"id": "eye", "model": "eye", "inputModalities": ["text", "image"]},
+        {"id": "old", "model": "old"},
+        "not a model",
+    ], "nextCursor": "c2"}
+    assert proto.model_page(page) == ({"ear": True, "ear-model": True, "eye": False,
+                                       "old": False}, "c2")
+    assert proto.model_page({"data": []}) == ({}, None)
+    assert proto.models_params() == {} and proto.models_params("c2") == {"cursor": "c2"}
+    for bad in (None, {}, {"data": "x"}):
+        with pytest.raises(ValueError):
+            proto.model_page(bad)
+
+
+def test_the_model_is_read_from_a_load_answer_and_from_each_notice_shape():
+    assert proto.load_model({"thread": {}, "model": "m"}) == "m"
+    assert proto.load_model({"thread": {}}) is None
+    assert proto.notice_model("model/rerouted", {"fromModel": "a", "toModel": "b"}) == "b"
+    assert proto.notice_model("thread/settings/updated", {"model": "c"}) == "c"
+    assert proto.notice_model("thread/settings/updated",
+                              {"threadId": "t", "settings": {"model": "d"}}) == "d"
+    assert proto.notice_model("thread/settings/updated", {"settings": {}}) is None
+    assert proto.notice_model("turn/started", {"model": "e"}) is None
