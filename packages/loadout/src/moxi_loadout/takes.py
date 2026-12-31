@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from moxi_loadout import grok_calls
+from moxi_loadout import grok_calls, muse_calls
 
 
 @dataclass(frozen=True)
@@ -534,14 +534,16 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           borrows=_GROK_BORROWS),
     Takes("muse", "settings.json", "AGENTS.md",
           agent=Kind("muse-markdown", own_keys=()),
-          hook=Kind(None, "loadout doesn't place hooks for Muse yet"),
-          permissions=Kind(None, "Muse has no permission rules that hold in every project"),
+          hook=Kind("muse-hooks"),
+          permissions=Kind("muse-rules"),
           mcp=Kind("muse-servers", own_keys=()),
           place_dirs={"agent": "agents", "skill": "skills"},
           scan_strays=True,
           presence_dirs=(".",),
           hide_absent_forms=True,
           tools=MUSE_TOOLS,
+          events=tuple(muse_calls.EVENTS),
+          event_values=muse_calls.EVENT_VALUES,
           borrows=_MUSE_BORROWS),
 )}
 

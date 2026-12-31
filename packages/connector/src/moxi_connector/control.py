@@ -12,8 +12,13 @@ The methods:
   port, each provider entry with its state and tools, the clashing tool names, the tool
   names `tools.withheld` lists, the served tools (each with its provider and its title,
   null for a tool without one), the sections `startup` reads (module,
-  kind and title), the providers' own status rows, and the modules whose mint gate is
-  loaded;
+  kind and title), the providers' own status rows, the modules whose mint gate is
+  loaded, the instruction targets (`moxi_connector.instructions.status`), and `unread`:
+  the modules whose status didn't answer in time, and `instructions` when the targets
+  weren't read in time or their read raised (then null). What reads stores (each provider's `status()` and the instruction
+  targets) runs in threads, off the loop that serves the chats, within
+  `moxi_connector.providers.STATUS_WAIT_S` in all (`Registry.read_status`). One reading
+  runs at a time: an ask that comes while one runs is answered with that one's answer;
 - `probe_expect`: register a fresh nonce for `moxi connector check`, answered as
   `{"nonce": ...}`;
 - `probe_seen` `{"nonce": ...}`: `{"seen": bool}`, whether a request carried it;
@@ -31,12 +36,14 @@ this socket: their file is their source.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from . import checks, instructions
+from .providers import STATUS_WAIT_S, Runs
 
 if TYPE_CHECKING:
     from .daemon import Daemon
@@ -56,9 +63,14 @@ class Control:
     """The control socket of one `Daemon`."""
 
     def __init__(self, daemon: Daemon, methods: Mapping[str, Method] | None = None, *,
-                 address: str | None = None):
+                 address: str | None = None, status_wait_s: float = STATUS_WAIT_S):
         self.daemon = daemon
         self.address = address
+        self.status_wait_s = status_wait_s
+        #: The reading of `status` going on, which every ask meanwhile waits for.
+        self._status: asyncio.Future | None = None
+        #: The instruction targets' read, at most one at a time.
+        self._reads = Runs("moxi-connector-control")
         self.methods: dict[str, Method] = {"status": self.status,
                                            "probe_expect": self.probe_expect,
                                            "probe_seen": self.probe_seen}
@@ -98,6 +110,30 @@ class Control:
     # -- the methods ---------------------------------------------------------------------
 
     async def status(self, peer, params: object) -> dict[str, Any]:
+        reading = self._status
+        if reading is None or reading.done():
+            reading = self._status = asyncio.ensure_future(self._read_status())
+        # One asker that hangs up leaves the reading to the others.
+        return await asyncio.shield(reading)
+
+    async def _read_status(self) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        targets = self._reads.awaitable("instructions", instructions.status)
+        rows, unread = await self.daemon.host.registry.read_status(
+            wait_s=self.status_wait_s)
+        left = max(0.0, self.status_wait_s - (loop.time() - began))
+        done, _ = await asyncio.wait([targets], timeout=left)
+        read_targets = None
+        if targets in done:
+            returned, value = targets.result()
+            if returned:
+                read_targets = value
+            else:
+                log.error("the instruction targets couldn't be read: %s",
+                          type(value).__name__)
+        if read_targets is None:
+            unread.append("instructions")
         d = self.daemon
         front, host = d.front, d.host
         found = front.origin if front is not None else None
@@ -119,9 +155,10 @@ class Control:
                       for name, (module, tool) in registry.tools().items()],
             "sections": [{"module": module, "kind": section.kind, "title": section.title}
                          for module, section in registry.sections()],
-            "rows": [list(row) for row in registry.status_rows()],
+            "rows": [list(row) for row in rows],
             "gates": [module for module, _ in registry.gates()],
-            "instructions": instructions.status(),
+            "instructions": read_targets,
+            "unread": unread,
         }
 
     async def probe_expect(self, peer, params: object) -> dict[str, str]:

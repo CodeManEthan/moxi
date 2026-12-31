@@ -47,11 +47,12 @@ TYPES = _types(
     # `small_fixes` lists the projects whose setting was "grouped" at the opening,
     # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
     # data or landings) with `proof`, a pointer, what an opening past the small fixes'
-    # list says is broken now; each written only then.
+    # list says is broken now, or `asked`, the pointer to where the person asked to
+    # have it now; each written only then.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
                "marked", "ruling_search",
-               "small_fixes", "fix_group", "broken", "proof"),
+               "small_fixes", "fix_group", "broken", "proof", "asked"),
               required=("description", "flow", "steps")),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
@@ -98,18 +99,19 @@ TYPES = _types(
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
     # each with `why`. `flags` are what is noted of
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
-    # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
+    # rows, each `{id, key, what, how, needs}` and the lead's `pick` where given. A build or retro report's `done_when` is
     # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
     # `until` and the waiting item's `wait` id for an answer that waits. A design
     # report's `exists` is its word that the code was searched for what the design
     # adds, and a finding of one may carry `missed`, the existing feature the design's
     # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
-    # recorded it, set only when recorded inside a launch.
+    # recorded it, set only when recorded inside a launch. A render report's `set` is the
+    # mark of the set its judge read, written only when the report names one.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "exists", "launch")),
+               "done_when", "exists", "launch", "set")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -439,7 +441,11 @@ TYPES = _types(
     # (`checking.place_of`). In a project that names its places in order it names each one
     # it was not run at with the reason (`passed_over`, tables of `place` and `why`),
     # unless a person named the place. A run of the project's full check says so (`full`);
-    # one without it is the scoped check, or older than the field. A run of the repo's
+    # one without it is the scoped check, or older than the field. One by the cloud of a
+    # request run in two parts names both in `parts` (`cloud_split.outcome_parts`): each
+    # part's request line (`request`), `part`, `branch`, `result_commit` (None with none),
+    # `status` and `reason`; its own `branch` is the request's, and its `result_commit` a
+    # part's that is there. A run of the repo's
     # check here names the words the settings
     # gave for it before any placeholder or figure was filled in (`declared`), which is
     # what the check's gate compares; one without them is compared by its argv.
@@ -450,7 +456,8 @@ TYPES = _types(
                "output", "passed_over", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
-               "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings")),
+               "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings",
+               "parts")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
@@ -473,6 +480,19 @@ TYPES = _types(
     EventType("check.requested",
               ("stage", "commit", "merge_base", "branch", "again"),
               required=("stage", "commit", "merge_base", "branch")),
+    # A queue project's check in a cloud session was asked for in two parts, each run by
+    # a session of its own: what `check.requested` holds, its `branch` the one an ordinary
+    # request would take, to which nothing is pushed and which the outcome names; the
+    # record's `format` (1), the packages of the build's `pick`, the time by which both
+    # parts' results are waited for (`deadline`), and `parts`, two tables of `part`
+    # (`1/2`, `2/2`) and the `branch` that part's code and result are pushed to. Whoever
+    # asks whether a request stands reads it as one; the `check.ran` by the cloud or the
+    # `check.unfinished` for its `branch` answers it, with both parts in its `parts`. A
+    # reader that knows no such record keeps it in the history and takes it for no request.
+    EventType("check.split-requested",
+              ("stage", "commit", "merge_base", "branch", "again", "format", "pick",
+               "deadline", "parts"),
+              required=("stage", "commit", "merge_base", "branch", "format", "parts")),
     # A check's code is about to be pushed to its request's branch and a cloud session
     # started on it: the request's fields and the commit pushed (`push_commit`). Written
     # before the push, so a send that was cut is on record.
@@ -498,10 +518,11 @@ TYPES = _types(
     # without `place` and `cause` is a session whose result said that the check didn't run
     # to its end. For a machine those three are None: it ends no request, and names the
     # run's `output` file, and `full` as `check.ran` does. `pick` and `pick_folder` are as
-    # in `check.ran`, on a cut of a check that had read its pick.
+    # in `check.ran`, on a cut of a check that had read its pick. One of a request run in
+    # two parts names both in `parts`, as `check.ran` does.
     EventType("check.unfinished",
               ("stage", "commit", "merge_base", "branch", "result_commit", "result_exit",
-               "why", "place", "cause", "output", "full", "pick", "pick_folder"),
+               "why", "place", "cause", "output", "full", "pick", "pick_folder", "parts"),
               required=("stage", "commit", "merge_base", "branch", "result_commit", "why")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
@@ -525,10 +546,11 @@ TYPES = _types(
     # base half was shot at (`merge_base`), what that half did (`base_half`, None where
     # it was not run) and how many pictures read each word of the compare (`compare`,
     # None with no compare). A reader that knows none of these three reads the run as
-    # a set at the tip.
+    # a set at the tip. A run that took a set keeps its mark (`mark`,
+    # `render_step.set_mark`), None with no set; an older run's has none.
     EventType("render.ran",
               ("stage", "shot_at", "argv", "tip", "exit_code", "folder", "pages",
-               "missing", "problems", "merge_base", "base_half", "compare"),
+               "missing", "problems", "merge_base", "base_half", "compare", "mark"),
               required=("stage", "shot_at", "tip")),
     # A part of a build's pre-check ran and rounds recorded its result: the stage, the
     # build (its commission's line), the tip and its merge-base with the target, the
@@ -579,10 +601,10 @@ TYPES = _types(
     # an install question. An install step also carries its `kind` (`install`), the
     # `landing`, the build's `repo`, and the finishing environment's `prefix` and
     # `host`; a `manual` one, for a project deployed outside managed sources, names no
-    # environment.
+    # environment. `pick` is the lead's recommendation, `on` or `off`, where given.
     EventType("switch.recorded",
               ("id", "key", "what", "how", "needs", "stage", "install", "kind",
-               "landing", "repo", "prefix", "host", "manual"),
+               "landing", "repo", "prefix", "host", "manual", "pick"),
               required=("id", "how", "needs")),
     # The install sweep ran the install check a finish runs for a queue landing no
     # finish can follow (its build or its round dropped first): the `stage`, the
@@ -590,9 +612,9 @@ TYPES = _types(
     # `why` none is.
     EventType("install.checked", ("stage", "landing", "switch", "why"),
               required=("stage", "landing")),
-    # A switch was said again: the `stage` attached, `how` or `needs` restated, and
-    # `install` when the core read its key as an install question.
-    EventType("switch.changed", ("id", "stage", "how", "needs", "install"),
+    # A switch was said again: the `stage` attached, `how`, `needs` or the lead's
+    # `pick` restated, and `install` when the core read its key as an install question.
+    EventType("switch.changed", ("id", "stage", "how", "needs", "install", "pick"),
               required=("id",)),
     # A switch's step was marked: its `state` (`done`), which way it was turned
     # (`turn`, `on` or `off`), the pointer to where (`record`), whether the core `read`

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi-dev shots` counts a merge on the build's line as `moxi rounds` does: only the
+  paths where the merge differs from the merged side as well. A merge of the target
+  brought in every path the target changed, so modules the build never touched were
+  shot, and a change of the target's to the shared kit added a sample.
 - `moxi-dev check --part K/2 --receipt PATH` runs one of two halves of a check: the
   same plan, the whole-tree steps, stamps and lint included, with every suite and
   every session of dependent files under `MOXI_TEST_PART=K/2`, no line-pass reuse and

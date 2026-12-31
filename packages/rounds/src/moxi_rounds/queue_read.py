@@ -20,7 +20,8 @@ job records, or, where it records neither, by its folder being the work's place 
 build's worktree; for a round's own step, the round's folder). Folders are the same
 place by the core's path rule (`same_place`).
 
-The notice pass and `moxi rounds next` both read the queue here and nowhere else.
+The notice pass and `moxi rounds next` both read the queue here and nowhere else, and a
+build's close in usage asks `stage_jobs` here too (`stage_jobs_of`).
 """
 
 from __future__ import annotations
@@ -97,6 +98,14 @@ def read(ended_since: str, *, launches: bool = False) -> Read:
     except Exception as exc:  # a busy, too new or failing store: the read says so
         return Read(UNREADABLE, detail=str(exc) or type(exc).__name__)
     return Read(READ, jobs, running)
+
+
+def stage_jobs_of(api, ended_since: str) -> tuple:
+    """Every queue job the launcher's API `api` gives as open or ended after
+    `ended_since`, one call of its `stage_jobs`, for a caller that loaded it at an
+    interface of its own (`build_usage` at 19, for each job's run ids). Raises what the
+    read raises."""
+    return tuple(api.stage_jobs(ended_since))
 
 
 def field(row, key: str):
@@ -200,5 +209,6 @@ __all__ = [
     "is_open",
     "read",
     "same_place",
+    "stage_jobs_of",
     "tied",
 ]

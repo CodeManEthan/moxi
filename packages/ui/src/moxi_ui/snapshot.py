@@ -59,7 +59,7 @@ from moxi.modules import ABSENT
 from moxi.names import is_module_name
 from moxi.paths import python
 
-from .gateway.shapes import gateway_problem
+from .gateway.shapes import acts_of, gateway_problem
 from .settings import section_modules
 from .starter import Exports, export_tables
 
@@ -182,6 +182,16 @@ def _band_unless(value: object) -> list[str]:
     return []
 
 
+def _phone_needs(value: object) -> list[str] | None:
+    """`value` when it is a list of module names, else None: the modules beside its own
+    that a page's phone screen is made of. A list, even an empty one, says the page is a
+    paired phone's; None says it isn't, so a wrong value keeps the page off the phone."""
+    if isinstance(value, (list, tuple)) and all(isinstance(v, str) and is_module_name(v)
+                                                for v in value):
+        return list(dict.fromkeys(value))
+    return None
+
+
 def _component(module: str, name: object, decl: object,
                assets: Sequence[str] | None) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(name, str) or not _NAME.match(name):
@@ -273,6 +283,7 @@ def _component(module: str, name: object, decl: object,
                  else None),
         "pin_kind": pin_kind,
         "band_unless": _band_unless(decl.get("band_unless")) if place == "page" else None,
+        "phone_needs": _phone_needs(decl.get("phone_needs")) if place == "page" else None,
         "attributes": checked,
     }, None
 
@@ -347,7 +358,10 @@ def check_components(module: str, components: object, *, has_page: bool,
     reads as `setup` and 500, so the page keeps its place in the band. A page may carry
     `band_unless`, the modules whose presence takes its entry out of the band (its address
     still opens it); a value that is not a list of module names reads as none, so the page
-    keeps its entry. A home block may carry `home_as`, one of `_HOME_AS`, and then an
+    keeps its entry. A page may carry `phone_needs`, the modules beside its own that its
+    phone screen is made of, their reads and their acts; a list, even an empty one, says
+    the page is a paired phone's, and a value that is not a list of module names reads as
+    None, so the page stays off the phone and keeps its place at the desk. A home block may carry `home_as`, one of `_HOME_AS`, and then an
     `order` read the same way; any other `home_as`, or one on a component that is not a
     home block, refuses the component. A `facts`, `row` or section component may carry
     `about`, `session` or `harness` or a list of both, which it carries as a list, and a
@@ -455,6 +469,36 @@ def _shown_on(item: Mapping[str, Any]) -> dict[str, str]:
             and words}
 
 
+def _phone_reads(export: Mapping[str, Any] | None) -> bool:
+    """Whether the gateway reaches a read of a module whose page export is `export`: it is
+    mounted, passes the export checks and has a gateway read that is no stream."""
+    if export is None or gateway_problem(export) is not None:
+        return False
+    routes = export.get("routes")
+    if not isinstance(routes, Sequence):
+        return False
+    return any(isinstance(route, Mapping) and route.get("kind") == "read"
+               and route.get("gateway") is True and not route.get("stream")
+               for route in routes)
+
+
+def _phone_facts(name: str, placed: Sequence[Mapping[str, Any]],
+                mounts: Mapping[str, Mapping[str, Any]]) -> tuple[bool, bool]:
+    """Module `name`'s `(has_phone_page, has_phone_acts)`, from its placed components and
+    every page export (`mounts`). It has a phone page when its page is placed, carries
+    `phone_needs` as a list, and the gateway reaches a read of it and of every module that
+    list names; it has phone acts when it has a phone page and its own export or a named
+    module's has an act the gateway reaches."""
+    page = next((item for item in placed if item.get("place") == "page"), None)
+    needs = page.get("phone_needs") if page is not None else None
+    if not isinstance(needs, list):
+        return False, False
+    made_of = [name, *(module for module in needs if module != name)]
+    if not all(_phone_reads(mounts.get(module)) for module in made_of):
+        return False, False
+    return True, any(acts_of(mounts.get(module)) for module in made_of)
+
+
 def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Mapping[str, Any]],
                   errors: Mapping[str, str], *, at: str | None = None,
                   error: str | None = None,
@@ -468,8 +512,9 @@ def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Map
     has no version. Each module carries `short_summary`, its few words for Installed (""
     when it declares none); `shown_on`, where its work shows on another module's page;
     `requires`, the installed modules its distribution requires outright; `optional`, its
-    extras with whether each is installed; and `has_settings`, whether the Settings page
-    has a section for it."""
+    extras with whether each is installed; `has_settings`, whether the Settings page has a
+    section for it; and `has_phone_page` and `has_phone_acts`, as `_phone_facts` works them
+    out."""
     with_settings = set(section_modules(listing))
     modules = []
     for item in listing:
@@ -479,6 +524,7 @@ def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Map
         assets = list(export.get("assets") or ()) if export is not None else None
         placed, refused = check_components(name, item.get("components") or {}, has_page=page,
                                            assets=assets)
+        has_phone_page, has_phone_acts = _phone_facts(name, placed, mounts)
         modules.append({
             "name": name,
             "state": _text(item.get("state")),
@@ -498,6 +544,8 @@ def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Map
             "requires": _requires(item),
             "optional": _optional(item),
             "has_settings": name in with_settings,
+            "has_phone_page": has_phone_page,
+            "has_phone_acts": has_phone_acts,
         })
     return {"at": at, "error": error, "contracts": sorted(CONTRACTS), "core": _core(core),
             "modules": modules}

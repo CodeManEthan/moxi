@@ -112,12 +112,29 @@ class Repo:
         return git_cmd(self.bare, "rev-parse", "main").strip()
 
     def tree(self, commit: str = "main") -> dict[str, bytes]:
-        out = {}
-        listing = git_cmd(self.bare, "ls-tree", "-r", "-z", "--name-only", commit)
-        for rel in filter(None, listing.split("\0")):
-            data = subprocess.run(["git", "-C", os.fspath(self.bare), "show",
-                                   f"{commit}:{rel}"], capture_output=True, check=True)
-            out[rel] = hashlib.sha1(data.stdout).hexdigest()
+        """Each file of `commit` and the digest of its bytes, read by one git. The bytes
+        are asked for by object id, since a name may hold a newline."""
+        listing = git_cmd(self.bare, "ls-tree", "-r", "-z", commit)
+        files = []
+        for entry in filter(None, listing.split("\0")):
+            # Each entry is "<mode> <type> <id>\t<path>".
+            head, rel = entry.split("\t", 1)
+            _, kind, object_id = head.split()
+            assert kind == "blob", (rel, kind)
+            files.append((rel, object_id))
+        asked = "".join(f"{object_id}\n" for _, object_id in files).encode("ascii")
+        data = subprocess.run(["git", "-C", os.fspath(self.bare), "cat-file", "--batch"],
+                              input=asked, capture_output=True, check=True).stdout
+        out, at = {}, 0
+        for rel, object_id in files:
+            # Each object comes as "<id> blob <size>\n", its bytes, and one "\n".
+            head_end = data.index(b"\n", at)
+            got_id, kind, size = data[at:head_end].split()
+            assert (got_id, kind) == (object_id.encode("ascii"), b"blob"), (rel, got_id, kind)
+            start = head_end + 1
+            out[rel] = hashlib.sha1(data[start:start + int(size)]).hexdigest()
+            at = start + int(size) + 1
+        assert at == len(data)
         return out
 
 
@@ -177,16 +194,33 @@ def clone() -> Path:
     return past_sessions.clone_dir(SESSIONS_REPO)
 
 
+def test_the_made_up_repo_s_tree_digests_each_file_s_own_bytes(tmp_path):
+    """A name with a space, a letter outside ASCII and, where the system allows one, a
+    newline: each digest is that of the file's own bytes."""
+    repo = Repo(tmp_path)
+    names = ["space name.txt", "caf\u00e9.txt", "plain.txt"]
+    if sys.platform != "win32":
+        names.append("line\nname.txt")
+    files = {name: f"bytes of {name!r}".encode() * (k + 1) for k, name in enumerate(names)}
+    for name, data in files.items():
+        repo.write(name, data)
+    repo.commit()
+    rows = repo.src.joinpath("sessions.jsonl").read_bytes()
+    files["sessions.jsonl"] = rows
+    assert repo.tree() == {name: hashlib.sha1(data).hexdigest() for name, data in files.items()}
+
+
 # -- the row's keys --------------------------------------------------------------------
 
 def test_the_three_keys_are_set_and_read():
     set_row('{ sessions_repo = "acme/api-sessions", sessions_folders = ["/home/you/acme", '
-            '"C:\\\\Users\\\\you\\\\acme", "\\\\\\\\nas\\\\work"], sessions_days = 30 }')
+            '"C:\\\\Users\\\\you\\\\acme", "\\\\\\\\nas\\\\work"], sessions_most = 30 }')
     row = repos.find(PROJECT)
     assert row.problem is None
     assert row.sessions_repo == "acme/api-sessions"
     assert row.sessions_folders == ("/home/you/acme", "C:\\Users\\you\\acme", "\\\\nas\\work")
-    assert repos.days(row) == 30
+    assert repos.most(row) == 30
+    assert repos.replaced_line(row) is None
 
 
 def test_an_old_row_without_the_keys_works_as_before():
@@ -194,7 +228,7 @@ def test_an_old_row_without_the_keys_works_as_before():
     row = repos.find(PROJECT)
     assert row.problem is None and row.memory_repo == "acme/api-memory"
     assert row.sessions_repo == "" and row.sessions_folders == ()
-    assert repos.days(row) == repos.DEFAULT_DAYS == 14
+    assert repos.most(row) == repos.DEFAULT_MOST == 1000
 
 
 @pytest.mark.parametrize("value", [
@@ -203,10 +237,10 @@ def test_an_old_row_without_the_keys_works_as_before():
     '{ sessions_folders = ["home/you/acme"] }',
     '{ sessions_folders = ["~/acme"] }',
     '{ sessions_folders = [3] }',
-    '{ sessions_days = 0 }',
-    '{ sessions_days = "14" }',
-    '{ sessions_days = true }',
-    '{ sessions_days = 1.5 }',
+    '{ sessions_most = 0 }',
+    '{ sessions_most = "14" }',
+    '{ sessions_most = true }',
+    '{ sessions_most = 1.5 }',
 ])
 def test_a_bad_value_of_the_keys_is_refused(value):
     with pytest.raises(ConfigError):
@@ -246,12 +280,18 @@ def row(n, start_dir, changed_s):
                                 changed_s, 1)
 
 
-def test_the_limit_s_edge_and_another_project():
-    rows = [row(1, ACME_DIR, NOW - 14 * DAY_S), row(2, ACME_DIR, NOW - 14 * DAY_S + 1),
+def test_the_limit_counts_the_project_s_newest_and_no_other_project_s():
+    rows = [row(1, ACME_DIR, NOW - 400 * DAY_S), row(2, ACME_DIR, NOW - 14 * DAY_S + 1),
             row(3, OTHER_DIR, NOW - DAY_S), row(4, WIN_DIR, NOW - 2 * DAY_S),
-            row(5, ACME_DIR + "/sub", NOW - 60)]
-    found = past_sessions.project_sessions(rows, [ACME_DIR, WIN_DIR], 14, now=NOW)
+            row(5, ACME_DIR + "/sub", NOW - 60), row(6, OTHER_DIR, NOW)]
+    project_dirs = [ACME_DIR, WIN_DIR]
+    found = past_sessions.project_sessions(rows, project_dirs, 3)
     assert [r.session for r in found] == [sid(5), sid(4), sid(2)]
+    # However old, a session is listed while the limit has room for it.
+    found = past_sessions.project_sessions(rows, project_dirs, 1000)
+    assert [r.session for r in found] == [sid(5), sid(4), sid(2), sid(1)]
+    assert [r.session for r in past_sessions.project_sessions(rows, project_dirs, 1)] == [
+        sid(5)]
 
 
 def test_a_row_the_list_can_t_use_is_passed_over():
@@ -290,39 +330,83 @@ def test_the_list_holds_only_the_project_s_sessions_within_the_limit(made, monke
     newest = made.add(1, changed=NOW - 3600, name="the newest")
     backup = made.add(2, changed=NOW - 2 * DAY_S, under="backup/-home-you-acme")
     inner = made.add(3, start_dir=ACME_DIR + "/packages/cloud", changed=NOW - 3 * DAY_S)
-    made.add(4, changed=NOW - 15 * DAY_S)
+    old = made.add(4, changed=NOW - 400 * DAY_S)
     made.add(5, start_dir=OTHER_DIR, changed=NOW - 3600, under="-home-you-other")
     made.add(6, start_dir=ACME_DIR + "-old", changed=NOW - 3600, under="-home-you-acme-old")
     made.commit()
     assert cli.main(["past-sessions"]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    said = capsys.readouterr()
+    lines = said.out.splitlines()
     assert [re.search(r"\b[0-9a-f]{8}-0000-4000-\S+", line)[0] for line in lines[:-1]] == [
-        newest, backup, inner]
+        newest, backup, inner, old]
     assert "the newest" in lines[0]
-    assert lines[-1] == (f"3 sessions of {PROJECT} from the last 14 days; pull one with "
-                         "moxi cloud past-sessions ID, or every one with --all")
+    assert lines[-1] == (f"4 sessions of {PROJECT}, its newest of at most 1000; pull one "
+                         "with moxi cloud past-sessions ID, or every one with --all")
+    assert said.err == ""
     assert held(clone()) == wanted(made.tree(), [])
     assert cli.main(["past-sessions", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["project"] == PROJECT and data["repo"] == SESSIONS_REPO
-    assert data["days"] == 14
-    assert [s["session"] for s in data["sessions"]] == [newest, backup, inner]
+    assert data["most"] == 1000
+    assert [s["session"] for s in data["sessions"]] == [newest, backup, inner, old]
     first = data["sessions"][0]
     assert set(first) == {"session", "path", "folder", "started", "changed", "size_bytes",
                           "name", "left_out", "pulled"}
     assert first["name"] == "the newest" and first["pulled"] is False
 
 
-def test_the_row_s_days_set_the_limit(made, monkeypatch, capsys):
+def test_the_row_s_number_sets_the_limit(made, monkeypatch, capsys):
     monkeypatch.setattr(time, "time", lambda: NOW)
     made.add(1, changed=NOW - 3 * DAY_S)
     made.add(2, changed=NOW - DAY_S)
+    made.add(3, changed=NOW - 2 * DAY_S)
     made.commit()
     set_row(f'{{ sessions_repo = "{SESSIONS_REPO}", sessions_folders = ["{ACME_DIR}"], '
-            'sessions_days = 2 }')
+            'sessions_most = 2 }')
     assert cli.main(["past-sessions", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["days"] == 2 and [s["session"] for s in data["sessions"]] == [sid(2)]
+    assert data["most"] == 2
+    assert [s["session"] for s in data["sessions"]] == [sid(2), sid(3)]
+
+
+def write_rows(text: str) -> None:
+    """Write cloud's repos file by hand, as an older cloud may have left it."""
+    file = repos.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("days", ["2", "0", '"14"'])
+def test_a_row_that_still_holds_sessions_days_is_read_and_its_days_count_for_nothing(
+        made, monkeypatch, capsys, days):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    made.add(1, changed=NOW - 30 * DAY_S)
+    made.add(2, changed=NOW - DAY_S)
+    made.commit()
+    write_rows(f'["{PROJECT}"]\nsessions_repo = "{SESSIONS_REPO}"\n'
+               f'sessions_folders = ["{ACME_DIR}"]\nsessions_days = {days}\n')
+    row = repos.find(PROJECT)
+    assert row.problem is None and repos.most(row) == 1000
+    line = (f"the repos row for {PROJECT} holds sessions_days, which no longer counts: "
+            "sessions_most took its place, the most sessions listed, newest first "
+            "(1000 now)")
+    assert repos.replaced_line(row) == line
+    assert cli.main(["past-sessions"]) == 0
+    said = capsys.readouterr()
+    assert said.out.splitlines()[-1].startswith(f"2 sessions of {PROJECT}")
+    assert said.err.splitlines() == [f"moxi cloud past-sessions: {line}"]
+    assert cli.main(["past-sessions", sid(1), "--json"]) == 0
+    said = capsys.readouterr()
+    assert [s["session"] for s in json.loads(said.out)["pulled"]] == [sid(1)]
+    assert said.err.splitlines() == [f"moxi cloud past-sessions: {line}"]
+
+
+@pytest.mark.parametrize("days", ["14", "0", '"14"'])
+def test_a_row_set_with_sessions_days_is_kept_and_its_days_count_for_nothing(days):
+    set_row(f'{{ sessions_repo = "acme/api-sessions", sessions_days = {days} }}')
+    [row] = repos.rows()
+    assert row.problem is None and repos.most(row) == repos.DEFAULT_MOST
+    assert "sessions_days" in row.raw and repos.replaced_line(row)
 
 
 def test_a_refused_clone_says_to_attach_and_exits_3(made, monkeypatch, capsys):
@@ -354,7 +438,7 @@ def test_a_refresh_brings_the_newest_commit(made, capsys):
 def test_a_left_clone_and_left_lock_files_are_cleared(made):
     made.add(1)
     made.commit()
-    past_sessions.list_sessions(now=NOW)
+    past_sessions.list_sessions()
     own = clone()
     new = Path(os.fspath(own) + ".new")
     (new / ".git").mkdir(parents=True)
@@ -368,7 +452,7 @@ def test_a_left_clone_and_left_lock_files_are_cleared(made):
     (own / ".git" / "kept-mark").write_text("the same clone")
     made.add(2)
     commit = made.commit()
-    past_sessions.list_sessions(now=NOW)
+    past_sessions.list_sessions()
     assert not new.exists()
     assert (own / ".git" / "kept-mark").exists()
     assert not [p for p in (own / ".git").rglob("*.lock")]
@@ -499,7 +583,7 @@ def test_a_failed_git_step_clears_its_clone_before_retry(made, monkeypatch, fail
     own = clone()
     new = own.with_name(own.name + ".new")
     if failed_step == "fetch":
-        past_sessions.list_sessions(now=NOW)
+        past_sessions.list_sessions()
     retry_dir = new if failed_step == "clone" else own
     run_git = past_sessions.run_git
     remove = past_sessions._remove
@@ -526,7 +610,7 @@ def test_a_failed_git_step_clears_its_clone_before_retry(made, monkeypatch, fail
 
     monkeypatch.setattr(past_sessions, "run_git", fail_first_step)
     monkeypatch.setattr(past_sessions, "_remove", remove_busy)
-    assert past_sessions.list_sessions(now=NOW).sessions
+    assert past_sessions.list_sessions().sessions
     assert attempts == 2
     assert not new.exists()
     assert not (own / "half").exists()
@@ -568,7 +652,7 @@ def start_git():
 def test_a_living_git_of_an_earlier_run_is_ended_before_anything_is_cleared(made, start_git):
     made.add(1)
     made.commit()
-    past_sessions.list_sessions(now=NOW)
+    past_sessions.list_sessions()
     own = clone()
     gits_file = Path(os.fspath(own) + ".gits")
     left = start_git(["git", "-C", os.fspath(own), "cat-file", "--batch-check"],
@@ -580,7 +664,7 @@ def test_a_living_git_of_an_earlier_run_is_ended_before_anything_is_cleared(made
     assert named is not None
     gits_file.write_text(json.dumps({"pid": named.pid, "started": named.started}))
     (own / ".git" / "index.lock").write_text("")
-    past_sessions.list_sessions(now=NOW)
+    past_sessions.list_sessions()
     wait_for_git(left)
     assert not proc.alive(named)
     assert not gits_file.exists()
@@ -590,7 +674,7 @@ def test_a_living_git_of_an_earlier_run_is_ended_before_anything_is_cleared(made
 def test_a_second_run_waits_for_the_lock_then_names_its_holder(made, monkeypatch):
     made.add(1)
     made.commit()
-    past_sessions.list_sessions(now=NOW)
+    past_sessions.list_sessions()
     lock_file = Path(os.fspath(clone()) + ".lock")
     holder = subprocess.Popen(
         [sys.executable, "-P", "-c",
@@ -604,13 +688,13 @@ def test_a_second_run_waits_for_the_lock_then_names_its_holder(made, monkeypatch
         assert said == "held"
         monkeypatch.setattr(past_sessions, "LOCK_WAIT_S", 0.3)
         with pytest.raises(past_sessions.Refused) as refused:
-            past_sessions.list_sessions(now=NOW)
+            past_sessions.list_sessions()
         assert refused.value.code == 75
         assert f"pid {holder_pid}" in str(refused.value)
     finally:
         holder.stdin.close()
         holder.wait(timeout=30)
-    assert past_sessions.list_sessions(now=NOW).sessions
+    assert past_sessions.list_sessions().sessions
 
 
 def test_a_clone_the_command_did_not_make_stays_as_it_was(made, tmp_path, monkeypatch,
@@ -729,7 +813,7 @@ def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monke
         left = cutting(monkeypatch, start_git, rand, rand.randrange(1, steps + 1),
                        kill=rand.random() < 0.8)
         with pytest.raises(Cut):
-            past_sessions.list_sessions(now=NOW)
+            past_sessions.list_sessions()
         monkeypatch.setattr(past_sessions, "run_git", _REAL_RUN_GIT)
         files = [p for p in clone().rglob("*") if p.is_file() and ".git" not in p.parts
                  ] if clone().exists() else []
@@ -740,7 +824,7 @@ def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monke
         real_remove = past_sessions._remove
         monkeypatch.setattr(past_sessions, "_remove",
                             lambda path: removed.append(path) or real_remove(path))
-        past_sessions.list_sessions(now=NOW)
+        past_sessions.list_sessions()
         monkeypatch.setattr(past_sessions, "_remove", real_remove)
         assert clone() not in removed, f"round {round_no}: the clone was made again"
         for child in left:
@@ -832,7 +916,8 @@ def test_archives_keep_what_is_there_and_take_backup(made, monkeypatch, capsys):
 @pytest.mark.parametrize(("asked", "why"), [
     ("ffff", "ffff is no session in the repo's list"),
     ("0000000", "0000000 is the start of more than one session: "),
-    (sid(3), f"{sid(3)} is older than the limit of 14 days (its last line is from "),
+    (sid(3), f"{sid(3)} is not among the project's newest 2 sessions (its last line is "
+             "from "),
     (sid(4), f"{sid(4)} is another project's: it was started outside this project's "
              "sessions_folders"),
     (sid(5)[:12], f"{sid(5)} is another project's"),
@@ -846,6 +931,8 @@ def test_an_id_is_refused_with_its_reason_and_nothing_is_pulled(made, monkeypatc
     made.add(4, start_dir=OTHER_DIR, under="-home-you-other")
     made.add(5, start_dir=ACME_DIR + "-old", under="-home-you-acme-old")
     made.commit()
+    set_row(f'{{ sessions_repo = "{SESSIONS_REPO}", sessions_folders = ["{ACME_DIR}"], '
+            'sessions_most = 2 }')
     assert cli.main(["past-sessions", sid(1), asked]) == 1
     err = capsys.readouterr().err
     assert why in err
@@ -956,8 +1043,11 @@ def test_left_out_files_are_not_pulled_and_are_named(made, monkeypatch, capsys):
 def test_all_pulls_in_parts_and_a_second_all_goes_on(made, monkeypatch, capsys):
     monkeypatch.setattr(time, "time", lambda: NOW)
     ids = [made.add(n, changed=NOW - 60 * (n + 1)) for n in range(5)]
+    # The sixth newest is past the row's limit, and --all leaves it.
     made.add(9, changed=NOW - 20 * DAY_S)
     commit = made.commit()
+    set_row(f'{{ sessions_repo = "{SESSIONS_REPO}", sessions_folders = ["{ACME_DIR}"], '
+            'sessions_most = 5 }')
     monkeypatch.setattr(past_sessions, "PART_BYTES", 3500)
     # Sizes 1000 to 5000, newest first: parts [1000, 2000], [3000], [4000], [5000].
     real_place = past_sessions.place
@@ -995,7 +1085,7 @@ def test_the_json_of_a_pull(made, monkeypatch, capsys):
     assert data["pulled"] == [{"session": sid(1), "path": made.rows[sid(1)]["path"],
                                "read": f"moxi sessions read {sid(1)}",
                                "left_out": made.rows[sid(1)]["left_out"]}]
-    assert len(data["parts"]) == 1 and data["days"] == 14
+    assert len(data["parts"]) == 1 and data["most"] == 1000
 
 
 def test_a_pull_fetches_only_the_asked_paths_in_one_pack(made, monkeypatch):
@@ -1003,7 +1093,7 @@ def test_a_pull_fetches_only_the_asked_paths_in_one_pack(made, monkeypatch):
     for n in range(6):
         made.add(n, beside=4)
     made.commit()
-    past_sessions.list_sessions(now=NOW)
+    past_sessions.list_sessions()
     pack_dir = clone() / ".git" / "objects" / "pack"
 
     def packs():
@@ -1015,7 +1105,7 @@ def test_a_pull_fetches_only_the_asked_paths_in_one_pack(made, monkeypatch):
         return {line.split()[1] for line in listing.splitlines() if line.startswith("blob")}
 
     before_packs, before_blobs = packs(), blobs()
-    past_sessions.pull([sid(2), sid(4)], now=NOW)
+    past_sessions.pull([sid(2), sid(4)])
     new_packs = packs() - before_packs
     assert len(new_packs) == 1
     asked = {rel for rel in made.tree()

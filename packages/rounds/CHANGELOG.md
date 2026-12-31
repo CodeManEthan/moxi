@@ -17,6 +17,79 @@
   names a connector shuts the project's cloud to builds until `moxi rounds place
   PROJECT --cloud-open --record PTR`. With `cloud_build.start` empty, as it ships,
   nothing is sent.
+- The `moxi-rounds` skill says how to cut a round into builds: small things in the same
+  round go into one build.
+- A render set has a mark made from its content, its index and the hashes of its
+  pictures, kept as `mark` in its `render.ran` and printed by `moxi rounds next` and the
+  judge's brief. A render report names the set its judge read with `set = "<mark>"`, and
+  its verdict counts for that set alone: when a retry at the same tip published a
+  differing set before the verdict landed, the verdict is recorded, the step stays open
+  and `moxi rounds verdict` says a newer set waits for a judge; an equal set keeps the
+  verdict. A report with no `set` counts as before, and the verb says it names no set; a
+  mark that matches no recorded set is refused.
+- `moxi doctor rounds`'s `ci <repo>` row reads `gh auth status --active`, with
+  `--hostname` when `GH_HOST` names the host, so a second stored account whose token is
+  invalid no longer reads as a lost login while the active account reads CI. A gh that
+  refuses `--active` is read with `gh auth status` as before, and the keyring check
+  follows the command that runs.
+- `moxi rounds open ROUND --flow fix --asked PTR` opens a round past the small fixes'
+  list of a project with `small_fixes = "grouped"`, for what the person asked to have
+  now; an agent's own find still goes on the list, however small. `PTR` points to where
+  they asked, in a shape `--record` takes. It stands beside `--broken`, can't be given
+  with it, and goes the same way: the same flows, `--checklist none` where the project
+  has a checklist, and the commission's gate. `round.opened` records it as `asked`;
+  `show` prints `asked for now, record PTR`, `show --json` and the list's JSON row carry
+  `asked` (the pointer or null, as for an older log), and the project's lead is told.
+  The refusals that name the ways past the list name both. The index's rows are made
+  again once.
+- A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
+  records it and says it again, and a build report's `[[switch]]` row may give it as
+  `pick`, which its verdict's event carries. The typed command refuses a new switch with
+  `--needs lead` and no pick while no answer stands for it, printing the same command
+  with `--pick` added; an install step, a row with `needs = "none"`, an answered switch
+  and a step only the operator does need none. The pick turns nothing on and changes no
+  answer or owner. `list --waiting`, `--json`, `waiting()`, `operator_items()`,
+  `open_questions` and `show` give it beside the switch's question, and say `the lead's
+  pick: still pending` for a switch with none, as an older log or report has. The
+  index's rows are made again once.
+- A dropped or closed round takes the answer (`moxi rounds rule ROUND N<n>=on|off`, the
+  page's answers and the connector's `answer` tool) and the mark
+  (`moxi rounds mark ROUND N<n> --done`) for an open switch of its landed work, without
+  reopening the round or admitting another switch. Such a switch stays in
+  `list --waiting` and `open_questions` until it is settled. A switch whose stage never
+  landed, or that left the plan, takes neither.
+- A long check in the cloud can run in two parts, a session each, that deal its tests out
+  between them (`cloud_check.split = { parts = 2, with = [...], start = "..." }`). At the
+  check's turn two free places are booked at once and the request becomes a
+  `check.split-requested` naming two branches of its own; with one free place the
+  ordinary whole check goes as before, and with no setting nothing changes. Both parts
+  are sent with no wait between them, a part is never sent twice, one unsent after a
+  restart is sent while its place is still its own, and each part gives back its own
+  place once it ends. Rounds reads both parts' `CLOUD-CHECK-PART.json` and their
+  receipts, and records one ordinary `check.ran` or `check.unfinished` for the pair, with
+  `parts` beside the ordinary fields: red once a part is red, green only when both
+  receipts cover the whole check and the ordinary rules pass, else unfinished with why.
+  A part's result counts only on top of the commit sent to its branch, and only once its
+  receipt names its part, the tip and the base; each picked package's own suite session
+  and its outcome must be there, a session that ended with failed tests must be answered
+  by a failed or rerun test, and a receipt with no session is never green. A cut or
+  unusable part waits for its peer, whose red still decides, until the deadline; a part
+  whose command refuses the part flags writes a mark that ends the pair at once, and
+  every request at that tip then goes whole. A pair none of whose parts can bring a
+  result any more (a refused start, or a part never sent whose place is gone) ends at
+  once. A part's place is given back by its own end alone, never by the pair's outcome,
+  and an unsent part keeps its booking for a resume, also at a full cloud among a
+  project's places and across the split's record.
+  An older rounds keeps the new request in its history and reads the outcome as a whole
+  check's. A result's branch is read by the commit `git ls-remote` names, so readers in
+  one worktree never take each other's fetch. Turn the setting on only once the part
+  task and the tips carry it; README has the task's prompt.
+- With usage installed (the new `usage` extra), a build's commission saves its repo's
+  usual usage ranges as its guess, its landing closes its group with every agent run of
+  the round's log and of the launcher's queue jobs tied to it and saves what it used,
+  and its drop closes it as dropped; the notice timer's pass closes the builds landed in
+  the last 90 days once; `moxi rounds show` prints each open build's usual usage to a
+  person, never to a launched agent.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's
