@@ -28,9 +28,14 @@ export function computer(host: string): string {
 }
 
 /** What a page says for an answer that is no answer (status 0), a 503, or any status its
- * own table doesn't name. The page's button stays. */
-export function statusLines(status: number, host: string): Line[] {
+ * own table doesn't name. A 503 whose `reason` is `"unread"` says the computer can't read
+ * its list of phones for now. The page's button stays. */
+export function statusLines(status: number, host: string, reason?: unknown): Line[] {
   if (status === 0) return [heavy("No answer from the computer."), plain("Check that it's awake, then try again.")];
+  if (status === 503 && reason === "unread") {
+    return [heavy(`Moxi on ${computer(host)} can't read its list of phones right now.`),
+            plain("Try again in a moment.")];
+  }
   if (status === 503) {
     return [heavy(`Moxi on ${computer(host)} has no address for phones right now.`),
             plain("Settings › ui at the desk says why.")];
@@ -72,7 +77,8 @@ export const NAME_EMPTY: readonly Line[] = [heavy("Give the phone a name.")];
 /** What the pairing page says for an answer from begin or finish that isn't a 200:
  * `ends` when the pairing can't go on, so the lines are the page's whole screen and no
  * button stays; else the lines go under the button, which stays. */
-export function pairRefusal(step: "begin" | "finish", status: number, host: string): { lines: readonly Line[]; ends: boolean } {
+export function pairRefusal(step: "begin" | "finish", status: number, host: string,
+                            reason?: unknown): { lines: readonly Line[]; ends: boolean } {
   if (step === "begin" && status === 403) return { lines: PAIR_EXPIRED, ends: true };
   if (step === "begin" && status === 400) return { lines: [heavy("A name is 1 to 64 characters on one line.")], ends: false };
   if (step === "finish" && status === 403) {
@@ -84,7 +90,7 @@ export function pairRefusal(step: "begin" | "finish", status: number, host: stri
     return { lines: [heavy("Moxi keeps at most 20 phones."),
                      plain("Remove one at the desk, in Settings › ui, then pair again.")], ends: true };
   }
-  return { lines: statusLines(status, host), ends: false };
+  return { lines: statusLines(status, host, reason), ends: false };
 }
 
 /** The sign-in page's pointer for a phone paired without a passkey. */
