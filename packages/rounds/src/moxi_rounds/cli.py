@@ -550,11 +550,13 @@ def _declare_open(verbs) -> None:
                              "none for no item. Required when the round's project has a "
                              "checklist")
     parser.add_argument("--broken", metavar="use|data|landings",
-                        help="for a flow with no design step (--flow fix) where the project keeps "
-                             "small fixes on its list (small_fixes = \"grouped\"): what "
-                             "the fix is for is broken now, in use, losing messages or "
-                             "data, or stopping other builds from landing; recorded, "
-                             "shown and told to the project's lead. It never speaks for "
+                        help="for a round whose flow, once open, has a level above it "
+                             "in the tiers or no design step: what the fix is for is "
+                             "broken now, in use, losing messages or data, or stopping "
+                             "other builds from landing; recorded and shown, and, where "
+                             "the flow has no design step, told to the project's lead, "
+                             "since there it goes past the small fixes' list "
+                             "(small_fixes = \"grouped\"). It never speaks for "
                              "something that may break later: that goes on the list, "
                              "moxi rounds fix add. Given with --proof")
     parser.add_argument("--proof", metavar="PTR",
@@ -601,7 +603,8 @@ def _open(args, out) -> int:
 
 def _broken_lines(opened) -> list[str]:
     """What an opening with `--broken` or `--asked` prints: what is broken or where
-    the person asked for it, and whether the project's lead was told."""
+    the person asked for it, and whether the project's lead was told; an opening that
+    tells nobody, in a flow with a design step, prints the first alone."""
     from . import small_fixes
 
     state = _opened_state(opened)
@@ -610,6 +613,8 @@ def _broken_lines(opened) -> list[str]:
             else small_fixes.asked_line(small_fixes.asked_of(state)))
     if line is None:
         return []
+    if not opened.tells:
+        return [line]
     told = ("the project's lead was told" if opened.untold is None
             else f"nobody was told: {opened.untold}")
     return [line, told]
