@@ -46,6 +46,9 @@ WAYS_ON = ("Either mark your tests as required for {target} on GitHub (it offers
 NOT_COMPARED = ("A script or a filter file such a condition reads is not compared, so a "
                 "build could change what it answers.")
 
+#: The exit code gh ends with when no account is signed in.
+GH_NOT_SIGNED_IN = 4
+
 _SCP = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>[^/].*)$")
 
 
@@ -109,7 +112,8 @@ def _gh_problem(exc: ci.ReadFailed) -> str | None:
     if exc.why.startswith("could not be started"):
         return "gh, GitHub's command line, isn't installed, and Moxi reads GitHub through it."
     refused = ci_github.refusal_of(exc)
-    if (refused is not None and refused.status == 401) or "gh auth login" in exc.why:
+    if ((refused is not None and refused.status == 401) or "gh auth login" in exc.why
+            or exc.why.startswith(f"exited {GH_NOT_SIGNED_IN}")):
         return "gh isn't signed in to github.com. Sign in with: gh auth login"
     return None
 
