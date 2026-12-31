@@ -25,7 +25,12 @@ test("a moment against today: the time alone, else its day, each side of midnigh
   assert.equal(whenWords(at("2026-11-05T08:52:00Z"), null, UTC), "08:52");
 });
 
-test("day words: today, yesterday, weekday, date; back to with its weekday", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-12T12:00:00Z");
+
+test("day words: today, yesterday, weekday, date; back to with its weekday", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(dayWord("2026-11-12", "2026-11-12", UTC), "today");
   assert.equal(dayWord("2026-11-11", "2026-11-12", UTC), "yesterday");
   assert.equal(dayWord("2026-11-07", "2026-11-12", UTC), "Sat");
