@@ -11,7 +11,7 @@
 
 import type { ApiResult, Times } from "/m/ui/client.js";
 
-import type { Signins } from "./signins.ts";
+import type { Signin, Signins } from "./signins.ts";
 import { signinName, turnOnSteps } from "./words.ts";
 import type { Door, Step } from "./words.ts";
 
@@ -413,4 +413,81 @@ export function reportLines(press: Press, now: number, { tunnel }: { tunnel: boo
     }
   }
   return out;
+}
+
+// -- Revoke ---------------------------------------------------------------------------------
+
+export const REVOKE = "Revoke";
+export const KEEP_IT = "Keep it";
+export const STOPS_AT_NEXT_CALL = "It stops at its next call. The other sign-ins and the door stay.";
+export const RETURN_SIGNIN = "To let it back in, make a new code at your terminal.";
+export const RETURN_KEY = "To let it back in, make a new key at your terminal.";
+export const ALREADY_REVOKED = "It was already revoked.";
+export const NO_LONGER_KEPT = "That sign-in is no longer kept.";
+
+/** Revoke's confirm, under its row: the question, then what it does and how to return. */
+export function revokeConfirm(row: Signin, times: Times): { question: string; lines: string[] } {
+  return { question: `Revoke ${signinName(row, times)}?`,
+           lines: [STOPS_AT_NEXT_CALL, row.kind === "key" ? RETURN_KEY : RETURN_SIGNIN] };
+}
+
+/** What a press's outcome says under its row or line: its words, how it stands, and for a
+ * failure the fixes that work then. */
+export interface Outcome {
+  state: "running" | "done" | "failed";
+  text: string;
+  fixes: Fix[];
+}
+
+/** Revoke's outcome: none once it revoked, as the row leaves. */
+export function revokeOutcome(press: Press, name: string): Outcome | null {
+  if (press.state === "sending" || press.state === "running") {
+    return { state: "running", text: `Revoking ${name}…`, fixes: [] };
+  }
+  const status = press.status;
+  if (press.state !== "ended" || status === null) return null;
+  if (status.phase === "done") {
+    if (status.outcome === "already") return { state: "done", text: ALREADY_REVOKED, fixes: [] };
+    if (status.outcome === "unknown") return { state: "done", text: NO_LONGER_KEPT, fixes: [] };
+    return null;
+  }
+  return { state: "failed", ...revokeFailure(status.code, { one: true }) };
+}
+
+// -- Check again ----------------------------------------------------------------------------
+
+export const CHECK_AGAIN = "Check again";
+export const CHECKING = "Checking…";
+export const CHECK_PASSED = "The check passed.";
+export const CHECK_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
+  off: "The connector is off.",
+  "no-answer": "The connector's server isn't running.",
+  unknown: "The connector's server didn't answer in time.",
+  "no-address": "The connector's server has no public address to check.",
+});
+export const STEP_FAILED: Readonly<Record<string, string>> = Object.freeze({
+  register: "the connector's server didn't take the check",
+  reach: "the address didn't reach this connector",
+});
+
+/** The words of the unsigned call's failure, from the status it got. */
+export function unsignedWords(status: number | null): string {
+  if (status === null) return "a call without a sign-in didn't connect";
+  if (status >= 200 && status < 300) return "a call without a sign-in was answered, not refused";
+  return `a call without a sign-in got status ${status}, not the refusal an app needs`;
+}
+
+/** Check again's outcome, on the Checked line. */
+export function checkOutcome(press: Press): Outcome | null {
+  if (press.state === "sending" || press.state === "running") return { state: "running", text: CHECKING, fixes: [] };
+  const status = press.status;
+  if (press.state !== "ended" || status === null) return null;
+  if (status.phase === "refused") {
+    return { state: "failed", text: CHECK_REFUSALS[status.refusal ?? ""] ?? CHECK_REFUSALS.unknown, fixes: [] };
+  }
+  if (status.phase === "done" && status.passed === true) return { state: "done", text: CHECK_PASSED, fixes: [] };
+  const why = status.failed === "unsigned" ? unsignedWords(status.unsigned_status)
+    : STEP_FAILED[status.failed ?? ""] ?? null;
+  // The Door, read again after the check, gives the fault and its fix.
+  return { state: "failed", text: why === null ? "The check failed." : `The check failed: ${why}.`, fixes: [] };
 }
