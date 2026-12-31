@@ -282,6 +282,29 @@ def test_gh_not_signed_in_is_said_with_the_sign_in(project, gh, capsys):
     assert looked(capsys) == ["gh isn't signed in to github.com. Sign in with: gh auth login"]
 
 
+def test_gh_with_no_account_signed_in_is_said_with_the_sign_in(project, gh, capsys,
+                                                                monkeypatch):
+    from moxi_rounds import ci, ci_github
+
+    def unsigned(argv, *, cwd, timeout_s):
+        raise ci.ReadFailed(argv, "exited 4: Alternatively, populate the GH_TOKEN "
+                                  "environment variable with a GitHub API token.")
+
+    monkeypatch.setattr(ci, "_output", unsigned)
+    assert ci_github.api_argv("user")[0] == "gh"
+    assert looked(capsys) == ["gh isn't signed in to github.com. Sign in with: gh auth login"]
+
+
+def test_a_locked_keyring_is_said_with_the_unlock(project, gh, capsys, monkeypatch):
+    from moxi_rounds import ci, gh_auth
+
+    def locked(argv, *, cwd, timeout_s):
+        raise ci.KeyringLocked(argv, gh_auth.LOCKED)
+
+    monkeypatch.setattr(ci, "_output", locked)
+    assert looked(capsys) == [f"gh can't read GitHub: {gh_auth.LOCKED}. {gh_auth.UNLOCK}"]
+
+
 def test_gh_missing_is_said(project, gh, capsys, monkeypatch):
     from moxi_rounds import ci_github
 
