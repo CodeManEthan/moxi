@@ -1,0 +1,30 @@
+{
+  "tip": "71d277d806b47385fd6bc71bc97c80812b2667d7",
+  "base": "f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "command": "uv run --locked moxi-dev check --base f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "exit": 124,
+  "packages": {
+    "moxi-dev": "passed",
+    "ui": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 17,
+    "ui": 24,
+    "sessions": 24,
+    "turns": 0,
+    "cache": 0,
+    "comms": 0,
+    "usage": 0
+  },
+  "duration_s": 3696,
+  "notes": "The 3600 s bound cut the run (exit 124) while launcher's suite (2362 tests) was running; no summary line was printed, so the package list is the suites seen in the log, and launcher is 'failed' only because it was cut, with no test failure seen. Any packages after launcher never ran. All web/static steps and the 7 earlier suites passed with no failures. git is 2.43.0 (the git-core PPA is blocked), so repo is in fallback mode; Chromium 1248 was symlinked to the preinstalled 1243 and launched fine."
+}
