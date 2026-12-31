@@ -173,6 +173,18 @@ def add_project(fenced):
     return add
 
 
+@pytest.fixture(autouse=True)
+def page_usage_asked(fenced):
+    """The page's asks of usage end inside the test that started them, so none reads a
+    store once the test's fence is gone."""
+    import threading
+
+    yield
+    for one in threading.enumerate():
+        if one.name == "rounds page usage":
+            one.join(30)
+
+
 @pytest.fixture
 def without_notes(fenced, monkeypatch):
     """The notes module reads as not installed."""
