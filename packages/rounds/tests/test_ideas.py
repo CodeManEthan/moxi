@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import (asking, events, freezing, ideas, index, leads, log, opening,
-                         ruling, state, write)
+from moxi_rounds import (acts, asking, errors, events, freezing, heard, ideas, index,
+                         leads, log, opening, pointers, ruling, state, write)
+from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
 NAME = "proj-a/voice-package"
@@ -240,3 +241,256 @@ def test_the_types_of_asking_for_a_worker_and_telling_are_declared_with_their_fi
                          ("round.started", {"said": "go", "record": POINTER})):
         with pytest.raises(ValueError, match="needs"):
             events.check(name, fields)
+
+
+# -- the person's words and their pointer -----------------------------------------------------
+
+HEX = "1a2b3c4d5e6f7a8b"
+UUID = "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"
+
+
+@pytest.fixture
+def session(monkeypatch):
+    """`session(id)`: the session found above the command from then on; None for
+    none, as at the person's own terminal."""
+    def found(session_id):
+        monkeypatch.setattr(acts, "caller", lambda *a, **k: (
+            acts.NO_SESSION if session_id is None
+            else acts.Caller("claude", session_id, sole=True)))
+    found(None)
+    return found
+
+
+def run_cli(*argv):
+    return main(list(argv))
+
+
+def events_of(rounds, slug="voice-package"):
+    return log.read(log.round_log(rounds / slug))
+
+
+@pytest.mark.parametrize(("session_id", "shape"), [
+    (HEX, pointers.SESSION), (None, pointers.PAGE), (UUID, pointers.PAGE)])
+def test_the_words_alone_are_enough_in_a_session_at_a_terminal_and_with_any_id(
+        rounds, session, session_id, shape, capsys):
+    session(session_id)
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said",
+                   SAID) == 0
+    assert run_cli("go", NAME, "--said", "yes, go") == 0
+
+    note, = [one for one in events_of(rounds) if one["type"] == "idea.noted"]
+    went = [one for one in events_of(rounds) if one["type"] == "round.started"][0]
+    for event in (note, went):
+        assert pointers.shape(event["record"]) == shape
+        assert event["typed"] is True
+    if shape == pointers.SESSION:
+        assert note["record"].startswith(f"{HEX}@")
+    else:
+        assert note["record"].startswith(f"page:{ideas.DOOR}/")
+    assert folded(rounds).status == state.OPEN
+
+
+def test_a_pointer_given_stands_beside_the_words():
+    assert ideas.words(said=SAID, record=POINTER, again="x") == ideas.Words(
+        said=SAID, record=POINTER, typed=True)
+    assert ideas.pointer(door="connector", act="a1b2c3d4e5",
+                         at="2026-01-02T03:04:05Z") == (
+        "page:connector/a1b2c3d4e5@2026-01-02T03:04:05Z")
+
+
+def test_the_words_are_required_and_nothing_is_written_without_them(rounds, session,
+                                                                    capsys):
+    assert run_cli("idea", NAME, "--description", "the talk plugin") == 2
+    assert "the person's words are required" in capsys.readouterr().err
+    assert not (rounds / "voice-package").exists()
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said",
+                   "  ") == 2
+    assert not (rounds / "voice-package").exists()
+
+
+def test_words_read_from_a_message_are_not_typed(monkeypatch):
+    monkeypatch.setattr(heard, "of_message",
+                        lambda record: heard.Heard(message=5, said="Said: \"go\""))
+    got = ideas.words(said=None, record="comms:5", again="x")
+    assert got == ideas.Words(said="Said: \"go\"", record="comms:5", typed=False)
+
+
+def test_a_message_that_cant_be_read_keeps_the_words_given_typed(monkeypatch):
+    def unread(record):
+        raise Refused([errors.Unmet("comms is not installed", "install comms")])
+    monkeypatch.setattr(heard, "of_message", unread)
+    assert ideas.words(said=SAID, record="comms:5", again="x").typed is True
+    with pytest.raises(Refused):
+        ideas.words(said=None, record="comms:5", again="x")
+
+
+def test_a_pointer_of_no_shape_is_refused(rounds, session):
+    assert run_cli("idea", NAME, "--description", "one line", "--said", SAID,
+                   "--record", "somewhere") == 3
+    assert not (rounds / "voice-package").exists()
+
+
+# -- moxi rounds idea ------------------------------------------------------------------------
+
+def test_an_idea_is_written_with_the_persons_words(rounds, session, capsys):
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said", SAID,
+                   "--so-far", "a package of its own", "--next", "a page?") == 0
+
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f"idea written: {NAME}   record: page:rounds/")
+    assert out[1] == f"when the person says go: moxi rounds go {NAME} --said TEXT"
+    opened, note = events_of(rounds)
+    assert opened["idea"] is True and opened["whose"] == "person"
+    assert opened["description"] == "the talk plugin"
+    assert {key: note[key] for key in ("said", "so_far", "next")} == {
+        "said": SAID, "so_far": "a package of its own", "next": "a page?"}
+
+
+def test_an_agents_own_idea_needs_what_it_asked_and_the_persons_answer(rounds,
+                                                                       session):
+    assert run_cli("idea", NAME, "--description", "one line", "--asked",
+                   "Should the talk plugin be a package?") == 2
+    assert not (rounds / "voice-package").exists()
+
+    assert run_cli("idea", NAME, "--description", "one line", "--asked",
+                   "Should the talk plugin be a package?", "--said", "yes") == 0
+    opened, note = events_of(rounds)
+    assert opened["whose"] == "agent"
+    assert note["asked"] == "Should the talk plugin be a package?"
+    assert note["said"] == "yes"
+
+
+def test_a_second_mention_adds_a_note_and_the_newest_stands(rounds, session, capsys):
+    assert run_cli("idea", NAME, "--description", "one line", "--said", SAID) == 0
+    assert run_cli("idea", NAME, "--said", "and a page too") == 0
+    assert run_cli("idea", NAME, "--said", "and a page too", "--next", "which page") == 0
+    assert "note added: " in capsys.readouterr().out
+
+    idea = folded(rounds)
+    assert [one["said"] for one in idea.notes] == [SAID, "and a page too",
+                                                    "and a page too"]
+    assert ideas.newest(idea)["next"] == "which page"
+    assert run_cli("idea", NAME, "--description", "again", "--said", SAID) == 2
+
+
+def test_an_idea_without_its_line_at_its_first_mention_is_refused(rounds, session):
+    assert run_cli("idea", NAME, "--said", SAID) == 2
+    assert not (rounds / "voice-package").exists()
+
+
+def test_a_round_that_is_no_idea_takes_no_note(rounds, session):
+    opening.open_round("proj-a/plain", description="a round", by="an-agent")
+    assert run_cli("idea", "proj-a/plain", "--said", SAID) == 3
+    assert len(events_of(rounds, "plain")) == 1
+
+
+# -- the drop of an idea ----------------------------------------------------------------------
+
+def test_an_idea_is_dropped_with_the_persons_words(rounds, session, capsys):
+    open_idea()
+    assert run_cli("drop", NAME, "--said", "leave it") == 0
+
+    after = folded(rounds)
+    assert after.status == state.DROPPED and after.ended.by == "operator"
+    assert ideas.newest(after)["said"] == "leave it"
+    assert after.ended.record == ideas.newest(after)["record"]
+    assert "dropped proj-a/voice-package   by: operator" in capsys.readouterr().out
+
+
+def test_said_drops_only_an_idea(rounds, session):
+    opening.open_round("proj-a/plain", description="a round", by="an-agent")
+    assert run_cli("drop", "proj-a/plain", "--said", "leave it") == 3
+    assert run_cli("drop", NAME, "B1", "--said", "leave it") == 2
+    assert folded(rounds, "plain").status == state.OPEN
+
+
+# -- the bare go ------------------------------------------------------------------------------
+
+def test_the_go_is_recorded_as_a_ruling_and_round_started(rounds, session, capsys):
+    open_idea()
+    capsys.readouterr()
+    assert run_cli("go", NAME, "--said", "yes, build it") == 0
+
+    out = capsys.readouterr().out
+    assert out.splitlines() == [
+        f"Go is recorded: {NAME}. Nobody is on it yet.",
+        f"Next: take the design in this session: moxi rounds claim {NAME} --step design",
+        f"What the design needs: moxi rounds next {NAME}"]
+    assert "started" not in out.lower()
+    *_, ruled, went = events_of(rounds)
+    assert ruled["type"] == "ruling.recorded" and ruled["id"] == "C1"
+    assert ruled["said"] == "yes, build it" and ruled["said_from"] == "typed"
+    assert ruled["kind"] == "substance" and ruled["record"] == went["record"]
+    assert went["type"] == "round.started" and went["ruling"] == "C1"
+    assert went["flow"] == "full"
+    after = folded(rounds)
+    assert after.status == state.OPEN and [one.id for one in after.rulings] == ["C1"]
+
+
+def test_a_second_go_gives_the_same_answer_and_writes_nothing(rounds, session,
+                                                              capsys):
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes") == 0
+    first = capsys.readouterr().out
+    count = len(events_of(rounds))
+
+    assert run_cli("go", NAME, "--said", "yes, really") == 0
+    assert capsys.readouterr().out == first
+    assert len(events_of(rounds)) == count
+
+
+def test_a_go_takes_what_the_projects_checklist_asks_and_names_the_go(
+        rounds, session, write_config, capsys):
+    write_config(CHECKLIST + 'flow = "fix"\n')
+    open_idea()
+    capsys.readouterr()
+    assert run_cli("go", NAME, "--said", "yes") == 3
+    err = capsys.readouterr().err
+    assert f"moxi rounds go {NAME} --said TEXT --checklist LIST|none" in err
+    assert "moxi rounds open" not in err
+    assert folded(rounds).status == state.IDEA
+
+    assert run_cli("go", NAME, "--said", "yes", "--checklist", "none") == 0
+    went = events_of(rounds)[-1]
+    assert went["type"] == "round.started" and went["marked"] == []
+    assert went["flow"] == "fix"
+
+
+def test_a_project_that_keeps_small_fixes_on_its_list_never_refuses_the_go(
+        rounds, session, write_config, capsys):
+    write_config(GROUPED + 'flow = "fix"\n')
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes, fix it") == 0
+
+    went = events_of(rounds)[-1]
+    assert went["asked"] == went["record"]
+    assert went["small_fixes"] == ["proj-a"]
+    out = capsys.readouterr().out
+    assert "Nobody is on it yet." in out
+    assert f"Next: its first step, build, is a stage's: what it needs: moxi rounds next {NAME}" in out
+
+
+def test_a_go_with_broken_takes_its_proof(rounds, session, write_config):
+    write_config(GROUPED + 'flow = "fix"\n')
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes", "--broken", "use") == 2
+    assert run_cli("go", NAME, "--said", "yes", "--broken", "use", "--proof",
+                   "comms:12") == 0
+    went = events_of(rounds)[-1]
+    assert went["broken"] == "use" and went["proof"] == "comms:12"
+    assert "asked" not in went
+
+
+def test_a_go_on_a_round_that_is_no_idea_is_refused(rounds, session, capsys):
+    opening.open_round("proj-a/plain", description="a round", by="an-agent")
+    assert run_cli("go", "proj-a/plain", "--said", "yes") == 3
+    assert "is no idea and takes no go" in capsys.readouterr().err
+    assert len(events_of(rounds, "plain")) == 1
+
+
+def test_after_the_go_the_round_takes_every_write(rounds, session):
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes") == 0
+    asking.ask(NAME, "Does it need a page of its own?", by="an-agent",
+               origin=POINTER)
+    assert [one.id for one in folded(rounds).questions] == ["Q1"]
