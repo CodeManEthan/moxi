@@ -1,0 +1,530 @@
+"""What a repo's GitHub Actions workflow files say, read at one commit: which workflows run
+for a pushed branch or for a pull request into the target, with their filters and jobs,
+and "not known" wherever the files can't say.
+
+**The read** (`read_at`) lists `.github/workflows` at a commit (`git ls-tree`, that folder
+alone, as GitHub reads it) and reads each `.yml` and `.yaml` file there with PyYAML's
+`BaseLoader`, which keeps every value as the text the file wrote: `on` stays the word
+`on`, where a YAML 1.1 reader takes it for true, and a branch named `2024` stays a
+name. Anchors and aliases are YAML's own and are
+read as such. A file that isn't UTF-8, isn't YAML, isn't a table or has no `on` or no
+jobs comes back with its `problem`, and every answer about it is `NOT_KNOWN`.
+
+**The answers** are `RUNS`, `NOT_RUN`, `BY_PATHS` (it runs only where the push or pull
+request changes a file its path filter takes in, and the files weren't given) and
+`NOT_KNOWN`, each with why (`Answer`). `for_push(flow, branch, changed)` answers for a
+push of `branch`; `for_pull_request(flow, target, changed)` for a pull request into
+`target` opened or pushed to. A filter is read as GitHub's filter patterns read it (`*`
+any text but `/`, `**` any text, `?` and `+` the character before it zero or one and one
+or more times, `[...]` one of the characters, `\\` the next character as itself, and a
+leading `!` taking out what the patterns before it took in), and every doubt ends in
+`NOT_KNOWN`: a pattern that can't be read, a list of `!` patterns alone, a `!` in an
+`-ignore` list, a filter and its `-ignore` form together, a key under an event that isn't
+known here, a value that isn't text or a list of it, and more than 300 changed files (GitHub
+reads only the first 300 of a diff). A workflow started by another's end (`workflow_run`)
+is `NOT_KNOWN` for both, since what starts it is not in its file. One started only by
+`workflow_call` runs as part of its caller and never on its own.
+
+**What decides whether a job runs** (`decides`) is the workflow's `on` and top-level
+`env`, the job's `if:` and `needs`, and each job whose result or output that `if:` reads
+(`needs.NAME`, `needs['NAME']`, or `needs` whole, which reads every job it needs),
+each of those whole with every job it needs, all the way down. `alike(tip, target, key)`
+is true only where both files give that the same, and `filters_alike` where both give the
+same `on`: the reader of a skipped job or a filtered workflow excuses it only then. A job
+key that can't be tied to its lines, or an `if:` that reads a job the file doesn't have,
+decides nothing (None), so it is never alike. `speaks_of_pull_request(job)` says whether
+a job's `if:` names pull requests (`pull_request`, `github.head_ref`, `github.base_ref`,
+or an event other than `push`).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+
+import yaml
+
+from . import gitreads
+
+#: The folder GitHub reads workflow files from, at the top of the repo.
+WORKFLOWS_DIR = ".github/workflows"
+#: The endings of the files GitHub reads there.
+ENDINGS = (".yml", ".yaml")
+
+RUNS = "runs"
+NOT_RUN = "not run"
+BY_PATHS = "by its paths"
+NOT_KNOWN = "not known"
+
+#: The most changed files GitHub's path filters read.
+PATHS_READ = 300
+#: The pull request activities a push of a build's branch or its opening starts.
+OPENED = ("opened", "reopened", "synchronize")
+
+PUSH = "push"
+PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
+CHAINED = "workflow_run"
+CALLED = "workflow_call"
+
+_PUSH_KEYS = frozenset({"branches", "branches-ignore", "paths", "paths-ignore", "tags",
+                        "tags-ignore"})
+_PULL_KEYS = frozenset({"branches", "branches-ignore", "paths", "paths-ignore", "types"})
+_NEEDS_NAMED = re.compile(r"\bneeds\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*'([^']*)'\s*\]|"
+                          r"\[\s*\"([^\"]*)\"\s*\])")
+_NEEDS = re.compile(r"\bneeds\b")
+_EVENT_NAME = re.compile(r"\bgithub\s*\.\s*event_name\b|\bgithub\s*\[\s*'event_name'\s*\]")
+_LITERAL = re.compile(r"'((?:[^']|'')*)'")
+_PULL_WORDS = re.compile(r"pull_request|\bgithub\s*\.\s*(?:head_ref|base_ref)\b")
+
+
+class Unknown(Exception):
+    """A filter or file that can't be read for sure; `why` says how."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+@dataclass(frozen=True)
+class Answer:
+    """Whether a workflow runs: `word` one of `RUNS`, `NOT_RUN`, `BY_PATHS` and
+    `NOT_KNOWN`, and `why` in words."""
+
+    word: str
+    why: str
+
+
+@dataclass(frozen=True)
+class Job:
+    """One job as its workflow file has it: its `key` under `jobs`, the `name` it shows
+    (the key where it gives none), its `condition` (`if:`, None where it has none), the
+    jobs it `needs`, and `problem` where its lines can't be read."""
+
+    key: str
+    name: str
+    condition: str | None
+    needs: tuple[str, ...]
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class Workflow:
+    """One workflow file at a commit: its `path` from the repo's top, its `name`, what
+    starts it (`events`, each event's table of filters as the file gave it), its jobs,
+    and `problem` where it can't be read. `raw` is the file as read."""
+
+    path: str
+    name: str
+    events: Mapping[str, object] = field(default_factory=dict)
+    jobs: tuple[Job, ...] = ()
+    problem: str | None = None
+    raw: Mapping = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def file_name(self) -> str:
+        return PurePosixPath(self.path).name
+
+    @property
+    def is_chained(self) -> bool:
+        """Whether another workflow's end starts it."""
+        return CHAINED in self.events
+
+    @property
+    def is_called_only(self) -> bool:
+        """Whether it starts only when another workflow calls it."""
+        return set(self.events) == {CALLED}
+
+    def job(self, key: str) -> Job | None:
+        return next((one for one in self.jobs if one.key == key), None)
+
+
+@dataclass(frozen=True)
+class Files:
+    """The workflow files at `commit`, and `problem` where the folder couldn't be
+    listed."""
+
+    commit: str
+    workflows: tuple[Workflow, ...] = ()
+    problem: str | None = None
+
+    def by_path(self, path: str) -> Workflow | None:
+        return next((one for one in self.workflows if one.path == path), None)
+
+
+def read_at(root, commit: str) -> Files:
+    """The workflow files of the repo at `root` at `commit`."""
+    git = gitreads.Git(root)
+    listing = git.answer("ls-tree", "-z", "--name-only", commit, "--", f"{WORKFLOWS_DIR}/")
+    if not listing.ok:
+        said = listing.err.decode(errors="replace").strip().splitlines()
+        return Files(commit, problem=f"git could not list {WORKFLOWS_DIR} at {commit}"
+                     + (f": {said[-1]}" if said else ""))
+    names = sorted(name.decode("utf-8", errors="replace")
+                   for name in listing.out.split(b"\0") if name)
+    found = []
+    for path in names:
+        if not path.lower().endswith(ENDINGS) or "/" in path.removeprefix(f"{WORKFLOWS_DIR}/"):
+            continue
+        try:
+            text = git.text_at(commit, path)
+        except UnicodeDecodeError:
+            found.append(_unread(path, "is not UTF-8 text"))
+            continue
+        except gitreads.GitError as exc:
+            found.append(_unread(path, f"git could not read it: {exc}"))
+            continue
+        if text is None:
+            continue
+        found.append(parse(path, text))
+    return Files(commit, tuple(found))
+
+
+def _unread(path: str, why: str) -> Workflow:
+    return Workflow(path=path, name=PurePosixPath(path).name, problem=why)
+
+
+def parse(path: str, text: str) -> Workflow:
+    """The workflow `path` holds as `text`."""
+    try:
+        found = yaml.load(text, Loader=yaml.BaseLoader)  # noqa: S506 -- BaseLoader builds no objects
+    except yaml.YAMLError as exc:
+        first = str(exc).strip().splitlines()
+        return _unread(path, "is not YAML that can be read" + (f": {first[0]}" if first else ""))
+    if not isinstance(found, dict):
+        return _unread(path, "is not a table")
+    keys = [key for key in found if key == "on"]
+    if len(keys) != 1:
+        return _unread(path, "names no `on`" if not keys else "names `on` twice")
+    try:
+        events = _events(found[keys[0]])
+    except Unknown as exc:
+        return _unread(path, exc.why)
+    jobs = found.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return _unread(path, "names no jobs")
+    named = found.get("name")
+    name = named if isinstance(named, str) and named.strip() else PurePosixPath(path).name
+    return Workflow(path=path, name=name, events=events,
+                    jobs=tuple(_job(str(key), value) for key, value in jobs.items()),
+                    raw=found)
+
+
+def _events(on: object) -> dict[str, object]:
+    if isinstance(on, str) and on.strip():
+        return {on.strip(): {}}
+    if isinstance(on, list) and on and all(isinstance(one, str) and one.strip()
+                                           for one in on):
+        return {one.strip(): {} for one in on}
+    if isinstance(on, dict) and on:
+        events: dict[str, object] = {}
+        for key, value in on.items():
+            if not isinstance(key, str):
+                raise Unknown(f"names an event that is not a word: {key!r}")
+            events[key] = {} if value in (None, "") else value
+        return events
+    raise Unknown("has an `on` that names no event")
+
+
+def _job(key: str, value: object) -> Job:
+    if not isinstance(value, dict):
+        return Job(key=key, name=key, condition=None, needs=(),
+                   problem="is not a table")
+    named = value.get("name")
+    name = named if isinstance(named, str) and named.strip() else key
+    condition = value.get("if")
+    needs = value.get("needs", ())
+    if isinstance(needs, str):
+        needs = (needs,)
+    problem = None
+    if not isinstance(needs, (list, tuple)) or not all(isinstance(one, str) for one in needs):
+        needs, problem = (), "has a `needs` that is not a job's name or a list of them"
+    if condition is not None and not isinstance(condition, str):
+        condition, problem = None, "has an `if:` that is not text"
+    return Job(key=key, name=name, condition=condition, needs=tuple(needs), problem=problem)
+
+
+def pattern(text: str) -> re.Pattern:
+    """The regular expression of one GitHub filter pattern, without its leading `!`.
+    Raises `Unknown` where it can't be read."""
+    out: list[str] = []
+    position = 0
+    while position < len(text):
+        char = text[position]
+        if char == "\\":
+            if position + 1 >= len(text):
+                raise Unknown(f"the pattern {text!r} ends in a backslash")
+            out.append(re.escape(text[position + 1]))
+            position += 2
+            continue
+        if char == "*":
+            if text.startswith("**", position):
+                out.append(".*")
+                position += 2
+            else:
+                out.append("[^/]*")
+                position += 1
+            continue
+        if char in "?+":
+            if not out or out[-1].endswith(("*", "?", "+")):
+                raise Unknown(f"the pattern {text!r} has a {char} with nothing before it")
+            out[-1] = f"(?:{out[-1]}){char}"
+            position += 1
+            continue
+        if char == "[":
+            end = text.find("]", position + 1)
+            if end == position + 1 or end < 0:
+                raise Unknown(f"the pattern {text!r} has a [ that isn't closed")
+            inside = text[position + 1:end]
+            if any(one in inside for one in "[\\^!"):
+                raise Unknown(f"the pattern {text!r} has a [...] that can't be read")
+            out.append(f"[{inside}]")
+            position = end + 1
+            continue
+        out.append(re.escape(char))
+        position += 1
+    return re.compile("".join(out))
+
+
+def _patterns(filters: Mapping, key: str) -> list[str] | None:
+    if key not in filters:
+        return None
+    value = filters[key]
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not value or not all(
+            isinstance(one, str) and one for one in value):
+        raise Unknown(f"its `{key}` is not a list of patterns")
+    return value
+
+
+def takes_in(patterns: Sequence[str], name: str) -> bool:
+    """Whether a filter list with `!` patterns takes `name` in: the last pattern that
+    matches decides. Raises `Unknown` for a list of `!` patterns alone."""
+    if all(one.startswith("!") for one in patterns):
+        raise Unknown("its filter has `!` patterns alone")
+    taken = False
+    for one in patterns:
+        negated = one.startswith("!")
+        if pattern(one[1:] if negated else one).fullmatch(name):
+            taken = not negated
+    return taken
+
+
+def _ignores(patterns: Sequence[str], name: str) -> bool:
+    if any(one.startswith("!") for one in patterns):
+        raise Unknown("its `-ignore` filter has a `!` pattern")
+    return any(pattern(one).fullmatch(name) for one in patterns)
+
+
+def _by_name(filters: Mapping, key: str, name: str) -> bool | None:
+    """Whether `key` and `key-ignore` take `name` in; None where neither is given."""
+    taken = _patterns(filters, key)
+    ignored = _patterns(filters, f"{key}-ignore")
+    if taken is not None and ignored is not None:
+        raise Unknown(f"it has both `{key}` and `{key}-ignore`")
+    if taken is not None:
+        return takes_in(taken, name)
+    if ignored is not None:
+        return not _ignores(ignored, name)
+    return None
+
+
+def _by_files(filters: Mapping, changed: Sequence[str] | None, what: str) -> Answer | None:
+    taken = _patterns(filters, "paths")
+    ignored = _patterns(filters, "paths-ignore")
+    if taken is None and ignored is None:
+        return None
+    if taken is not None and ignored is not None:
+        raise Unknown("it has both `paths` and `paths-ignore`")
+    if changed is None:
+        return Answer(BY_PATHS, f"for {what} that changes a file its path filter takes in")
+    if len(changed) > PATHS_READ:
+        raise Unknown(f"the change has more than {PATHS_READ} files, and GitHub reads only "
+                      f"the first {PATHS_READ}")
+    if taken is not None:
+        hit = [one for one in changed if takes_in(taken, one)]
+    else:
+        hit = [one for one in changed if not _ignores(ignored, one)]
+    if hit:
+        return Answer(RUNS, f"its path filter takes in {hit[0]}")
+    return Answer(NOT_RUN, "its path filter takes in none of the changed files")
+
+
+def _filters(value: object, keys: frozenset[str]) -> Mapping:
+    if value == {}:
+        return {}
+    if not isinstance(value, dict):
+        raise Unknown("its event's filters are not a table")
+    unknown = sorted(str(key) for key in value if key not in keys)
+    if unknown:
+        raise Unknown(f"its event has a key not read here: {unknown[0]}")
+    return value
+
+
+def _unknown_of(flow: Workflow) -> Answer | None:
+    if flow.problem is not None:
+        return Answer(NOT_KNOWN, f"{flow.file_name} {flow.problem}")
+    if flow.is_chained:
+        return Answer(NOT_KNOWN, f"{flow.file_name} starts when another workflow ends")
+    return None
+
+
+def for_push(flow: Workflow, branch: str, changed: Sequence[str] | None = None) -> Answer:
+    """Whether `flow` runs for a push of the branch `branch` that changes `changed`
+    (None where the changed files aren't given)."""
+    unknown = _unknown_of(flow)
+    if unknown is not None:
+        return unknown
+    if PUSH not in flow.events:
+        if flow.is_called_only:
+            return Answer(NOT_RUN, "it runs only when another workflow calls it")
+        return Answer(NOT_RUN, "it doesn't run for a push")
+    try:
+        filters = _filters(flow.events[PUSH], _PUSH_KEYS)
+        by_branch = _by_name(filters, "branches", branch)
+        has_tags = "tags" in filters or "tags-ignore" in filters
+        if by_branch is None and has_tags:
+            return Answer(NOT_RUN, "it runs for a push of tags only")
+        if by_branch is False:
+            return Answer(NOT_RUN, f"its branch filter leaves out {branch}")
+        files = _by_files(filters, changed, "a push")
+    except Unknown as exc:
+        return Answer(NOT_KNOWN, f"{flow.file_name}: {exc.why}")
+    if files is not None:
+        return files
+    if by_branch:
+        return Answer(RUNS, f"its branch filter takes in {branch}")
+    return Answer(RUNS, "it runs for every pushed branch")
+
+
+def for_pull_request(flow: Workflow, target: str,
+                     changed: Sequence[str] | None = None) -> Answer:
+    """Whether `flow` runs for a pull request into `target` that changes `changed`, as
+    it is opened or pushed to."""
+    unknown = _unknown_of(flow)
+    if unknown is not None:
+        return unknown
+    answers = [_pull_answer(flow, event, target, changed) for event in PULL_REQUEST_EVENTS
+               if event in flow.events]
+    if not answers:
+        return Answer(NOT_RUN, "it doesn't run for a pull request")
+    for word in (RUNS, NOT_KNOWN, BY_PATHS):
+        found = next((one for one in answers if one.word == word), None)
+        if found is not None:
+            return found
+    return answers[0]
+
+
+def _pull_answer(flow: Workflow, event: str, target: str,
+                 changed: Sequence[str] | None) -> Answer:
+    try:
+        filters = _filters(flow.events[event], _PULL_KEYS)
+        if "types" in filters:
+            types = filters["types"]
+            types = [types] if isinstance(types, str) else types
+            if not isinstance(types, list) or not all(isinstance(one, str) for one in types):
+                raise Unknown("its `types` is not a list of words")
+            if not set(types) & set(OPENED):
+                return Answer(NOT_RUN, f"its {event} types leave out a pull request "
+                              "opened or pushed to")
+        if _by_name(filters, "branches", target) is False:
+            return Answer(NOT_RUN, f"its {event} branch filter leaves out {target}")
+        files = _by_files(filters, changed, "a pull request")
+    except Unknown as exc:
+        return Answer(NOT_KNOWN, f"{flow.file_name}: {exc.why}")
+    if files is not None:
+        return files
+    return Answer(RUNS, f"it runs for a pull request into {target}")
+
+
+def reads_of(job: Job) -> tuple[str, ...] | None:
+    """The jobs whose result or output `job`'s `if:` reads, in the order it names them:
+    every job it needs where it reads `needs` whole. None where it reads a job it doesn't
+    need, since GitHub gives such an `if:` nothing to read."""
+    if job.condition is None:
+        return ()
+    named: list[str] = []
+    matches = list(_NEEDS_NAMED.finditer(job.condition))
+    for match in matches:
+        one = next(group for group in match.groups() if group is not None)
+        if one != "*" and one not in named:
+            named.append(one)
+    whole = len(_NEEDS.findall(job.condition)) > len(matches)
+    if whole:
+        named += [one for one in job.needs if one not in named]
+    if any(one not in job.needs for one in named):
+        return None
+    return tuple(named)
+
+
+def _closure(flow: Workflow, start: Iterable[str]) -> dict[str, object] | None:
+    jobs = flow.raw.get("jobs", {})
+    found: dict[str, object] = {}
+    left = list(start)
+    while left:
+        key = left.pop()
+        if key in found:
+            continue
+        one = flow.job(key)
+        if one is None or one.problem is not None or key not in jobs:
+            return None
+        found[key] = jobs[key]
+        left += [need for need in one.needs if need not in found]
+    return found
+
+
+def decides(flow: Workflow, key: str) -> str | None:
+    """Everything in `flow`'s file that decides whether its job `key` runs, as one text
+    two files can be compared by; None where the job can't be tied to its lines."""
+    if flow.problem is not None:
+        return None
+    job = flow.job(key)
+    if job is None or job.problem is not None:
+        return None
+    read = reads_of(job)
+    if read is None:
+        return None
+    whole = _closure(flow, read)
+    if whole is None:
+        return None
+    return json.dumps({"on": flow.raw.get("on"), "env": flow.raw.get("env"),
+                       "if": job.condition, "needs": list(job.needs), "read": whole},
+                      sort_keys=True)
+
+
+def alike(tip: Workflow, target: Workflow | None, key: str) -> bool:
+    """Whether everything that decides whether job `key` runs reads the same in the
+    tip's file and the target's."""
+    if target is None:
+        return False
+    here = decides(tip, key)
+    return here is not None and here == decides(target, key)
+
+
+def filters_alike(tip: Workflow, target: Workflow | None) -> bool:
+    """Whether the tip's file and the target's give the same `on`."""
+    if target is None or tip.problem is not None or target.problem is not None:
+        return False
+    return json.dumps(tip.raw.get("on"), sort_keys=True) == json.dumps(
+        target.raw.get("on"), sort_keys=True)
+
+
+def speaks_of_pull_request(job: Job) -> bool:
+    """Whether `job`'s `if:` names pull requests: `pull_request`, `github.head_ref`,
+    `github.base_ref`, or an event other than `push`."""
+    if job.condition is None:
+        return False
+    if _PULL_WORDS.search(job.condition):
+        return True
+    if _EVENT_NAME.search(job.condition):
+        return any(one.replace("''", "'") != PUSH
+                   for one in _LITERAL.findall(job.condition))
+    return False
+
+
+def skippable(flow: Workflow) -> tuple[Job, ...]:
+    """The jobs of `flow` that an `if:` of their own may skip."""
+    return tuple(one for one in flow.jobs if one.condition is not None)

@@ -1,0 +1,327 @@
+"""The workflow files read at a commit: which run for a pushed branch or a pull request into
+the target, with their filters and jobs, "not known" wherever the files can't say, and
+what decides whether a job runs, compared between the tip's files and the target's."""
+
+from __future__ import annotations
+
+import pytest
+
+from moxi_rounds import ci_workflows as wf
+
+FLOW = ".github/workflows/test.yml"
+BRANCH = "moxi/fix-thing-a1b2c3"
+
+
+def flow(text: str, path: str = FLOW) -> wf.Workflow:
+    return wf.parse(path, text)
+
+
+def push(text: str, branch: str = BRANCH, changed=None) -> str:
+    return wf.for_push(flow(text), branch, changed).word
+
+
+def pull(text: str, target: str = "main", changed=None) -> str:
+    return wf.for_pull_request(flow(text), target, changed).word
+
+
+JOBS = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps: [{run: pytest}]\n"
+
+
+# -- triggers: `on` as a word, a list or a table ------------------------------------------
+
+
+@pytest.mark.parametrize("on", ["on: push\n", "on: [push, pull_request]\n",
+                                "on:\n  push:\n  pull_request:\n",
+                                "on:\n  push: {}\n", "'on': push\n"])
+def test_a_push_with_no_filter_runs_for_every_pushed_branch(on):
+    found = wf.for_push(flow(on + JOBS), BRANCH)
+    assert (found.word, found.why) == (wf.RUNS, "it runs for every pushed branch")
+
+
+def test_on_read_as_true_by_a_yaml_1_1_reader_is_read_as_on():
+    found = flow("on: push\n" + JOBS)
+    assert found.problem is None
+    assert set(found.events) == {"push"}
+    assert flow("true: push\n" + JOBS).problem == "names no `on`"
+
+
+def test_a_pull_request_only_workflow_runs_for_no_push_and_for_a_pull_request():
+    text = "on:\n  pull_request:\n    branches: [main]\n" + JOBS
+    assert push(text) == wf.NOT_RUN
+    assert pull(text) == wf.RUNS
+    assert pull(text, target="release") == wf.NOT_RUN
+
+
+def test_the_starter_file_runs_on_a_push_to_main_and_no_build_branch():
+    text = ("on:\n  push:\n    branches: [ \"main\" ]\n  pull_request:\n"
+            "    branches: [ \"main\" ]\n" + JOBS)
+    assert push(text) == wf.NOT_RUN
+    assert push(text, branch="main") == wf.RUNS
+    assert pull(text) == wf.RUNS
+
+
+@pytest.mark.parametrize(("branches", "word"), [
+    ("[main, 'moxi/**']", wf.RUNS),
+    ("['moxi/*']", wf.RUNS),
+    ("['*']", wf.NOT_RUN),
+    ("['**']", wf.RUNS),
+    ("['moxi/**', '!moxi/fix-*']", wf.NOT_RUN),
+    ("['**', '!main']", wf.RUNS),
+    ("['moxi/fix-thing-a1b2c[0-9]']", wf.RUNS),
+    ("['moxi/fix-thing-a1b2c[a-b]']", wf.NOT_RUN),
+    ("['moxi/fixx?-thing-*']", wf.RUNS),
+    ("['moxi/fix+-thing-*']", wf.RUNS),
+])
+def test_a_branch_filter_reads_as_github_s_patterns_do(branches, word):
+    assert push(f"on:\n  push:\n    branches: {branches}\n" + JOBS) == word
+
+
+def test_star_does_not_match_against_a_slash_and_two_stars_do():
+    text = "on:\n  push:\n    branches: ['*']\n" + JOBS
+    assert push(text, branch="topic") == wf.RUNS
+    assert push(text, branch="moxi/topic") == wf.NOT_RUN
+
+
+@pytest.mark.parametrize(("ignored", "word"), [
+    ("[main]", wf.RUNS), ("['moxi/**']", wf.NOT_RUN), ("['*']", wf.RUNS)])
+def test_branches_ignore_leaves_out_what_it_matches(ignored, word):
+    assert push(f"on:\n  push:\n    branches-ignore: {ignored}\n" + JOBS) == word
+
+
+def test_tags_only_runs_for_no_branch_and_tags_beside_branches_leave_branches_alone():
+    assert push("on:\n  push:\n    tags: ['v*']\n" + JOBS) == wf.NOT_RUN
+    assert push("on:\n  push:\n    tags: ['v*']\n    branches: ['**']\n" + JOBS) == wf.RUNS
+
+
+@pytest.mark.parametrize("filters", [
+    "branches: ['!main']",
+    "branches-ignore: ['!main']",
+    "branches: [main]\n    branches-ignore: [dev]",
+    "branches: ['moxi/[a-']",
+    "branches: ['?x']",
+    "branches: []",
+    "branches: {a: b}",
+    "branch: [main]",
+    "paths: [src/**]\n    paths-ignore: [docs/**]",
+])
+def test_a_filter_that_can_t_be_read_for_sure_is_not_known(filters):
+    assert push(f"on:\n  push:\n    {filters}\n" + JOBS, changed=["src/a.py"]) == wf.NOT_KNOWN
+
+
+def test_a_path_filter_takes_the_build_s_files_in_or_leaves_them_out():
+    text = "on:\n  push:\n    paths: ['src/**', '!src/docs/**']\n" + JOBS
+    assert push(text) == wf.BY_PATHS
+    assert push(text, changed=["src/a/b.py"]) == wf.RUNS
+    assert push(text, changed=["README.md", "src/docs/x.md"]) == wf.NOT_RUN
+    assert push(text, changed=[]) == wf.NOT_RUN
+
+
+def test_paths_ignore_runs_unless_every_changed_file_is_left_out():
+    text = "on:\n  push:\n    paths-ignore: ['docs/**', '*.md']\n" + JOBS
+    assert push(text, changed=["docs/a.md", "README.md"]) == wf.NOT_RUN
+    assert push(text, changed=["docs/a.md", "src/a.py"]) == wf.RUNS
+    assert push(text, changed=["sub/README.md"]) == wf.RUNS
+
+
+def test_more_changed_files_than_github_reads_is_not_known():
+    text = "on:\n  push:\n    paths: ['src/**']\n" + JOBS
+    assert push(text, changed=[f"f{n}" for n in range(301)]) == wf.NOT_KNOWN
+
+
+def test_a_pull_request_reads_its_target_name_types_and_paths():
+    assert pull("on:\n  pull_request:\n    types: [labeled]\n" + JOBS) == wf.NOT_RUN
+    assert pull("on:\n  pull_request:\n    types: [opened, labeled]\n" + JOBS) == wf.RUNS
+    assert pull("on:\n  pull_request_target:\n    branches-ignore: [main]\n" + JOBS) == \
+        wf.NOT_RUN
+    assert pull("on:\n  pull_request:\n    paths: [src/**]\n" + JOBS,
+                changed=["docs/x"]) == wf.NOT_RUN
+    assert pull("on:\n  pull_request:\n    tags: [v1]\n" + JOBS) == wf.NOT_KNOWN
+
+
+def test_workflow_call_alone_never_runs_by_itself():
+    found = wf.for_push(flow("on: workflow_call\n" + JOBS), BRANCH)
+    assert (found.word, found.why) == (wf.NOT_RUN,
+                                       "it runs only when another workflow calls it")
+    assert pull("on: workflow_call\n" + JOBS) == wf.NOT_RUN
+
+
+def test_a_workflow_started_by_another_s_end_is_not_known():
+    text = "on:\n  workflow_run:\n    workflows: [test]\n    types: [completed]\n" + JOBS
+    found = wf.for_push(flow(text), BRANCH)
+    assert found.word == wf.NOT_KNOWN
+    assert found.why == "test.yml starts when another workflow ends"
+    assert pull(text) == wf.NOT_KNOWN
+    assert push("on: [push, workflow_run]\n" + JOBS) == wf.NOT_KNOWN
+
+
+def test_an_anchor_is_read_as_yaml_reads_it():
+    text = ("on:\n  push:\n    branches: &ours ['moxi/**']\n  pull_request:\n"
+            "    branches: *ours\n" + JOBS)
+    assert push(text) == wf.RUNS
+    assert pull(text) == wf.NOT_RUN
+    assert pull(text, target="moxi/x") == wf.RUNS
+
+
+@pytest.mark.parametrize(("text", "problem"), [
+    ("on: [push\n", "is not YAML that can be read"),
+    ("- push\n", "is not a table"),
+    ("name: x\n" + JOBS, "names no `on`"),
+    ("on: push\n", "names no jobs"),
+    ("on: push\njobs: {}\n", "names no jobs"),
+    ("on: {}\n" + JOBS, "has an `on` that names no event"),
+])
+def test_a_file_that_can_t_be_read_is_not_known_for_every_question(text, problem):
+    found = flow(text)
+    assert found.problem.startswith(problem)
+    assert push(text) == wf.NOT_KNOWN
+    assert pull(text) == wf.NOT_KNOWN
+
+
+# -- the files at a commit ------------------------------------------------------------------
+
+
+def test_the_files_are_read_at_a_commit_from_their_own_place_alone(git_repo):
+    git_repo.commit(FLOW, "on: push\n" + JOBS)
+    git_repo.commit(".github/workflows/docs.yaml", "on: pull_request\n" + JOBS)
+    git_repo.commit(".github/workflows/bad.yml", "on: [push\n")
+    git_repo.commit(".github/workflows/sub/inner.yml", "on: push\n" + JOBS)
+    git_repo.commit(".github/workflows/notes.txt", "not a workflow")
+    tip = git_repo.commit("other.yml", "on: push\n" + JOBS)
+
+    files = wf.read_at(git_repo.root, tip)
+
+    assert files.problem is None
+    assert [one.path for one in files.workflows] == [
+        ".github/workflows/bad.yml", ".github/workflows/docs.yaml", FLOW]
+    assert files.by_path(".github/workflows/bad.yml").problem.startswith("is not YAML")
+    assert files.by_path(FLOW).jobs[0].key == "test"
+
+
+def test_a_file_that_is_not_utf8_comes_back_unread(git_repo):
+    path = git_repo.root / FLOW
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"on: push\nname: \xff\xfe\n" + JOBS.encode())
+    git_repo.git("add", "--", FLOW)
+    git_repo.git("commit", "-q", "-m", "a file")
+
+    files = wf.read_at(git_repo.root, git_repo.rev())
+
+    assert files.workflows[0].problem == "is not UTF-8 text"
+    assert wf.for_push(files.workflows[0], BRANCH).word == wf.NOT_KNOWN
+
+
+def test_a_commit_with_no_workflow_files_has_none_and_a_missing_commit_says_so(git_repo):
+    assert wf.read_at(git_repo.root, git_repo.rev()).workflows == ()
+    missing = wf.read_at(git_repo.root, "0" * 40)
+    assert missing.problem.startswith("git could not list .github/workflows")
+
+
+def test_a_file_at_the_target_and_not_at_the_tip_is_found_missing(git_repo):
+    target = git_repo.commit(FLOW, "on: push\n" + JOBS)
+    git_repo.git("rm", "-q", "--", FLOW)
+    git_repo.git("commit", "-q", "-m", "take it out")
+    tip = git_repo.rev()
+
+    assert wf.read_at(git_repo.root, target).by_path(FLOW) is not None
+    assert wf.read_at(git_repo.root, tip).by_path(FLOW) is None
+
+
+# -- what decides whether a job runs ----------------------------------------------------------
+
+DEPLOY = """\
+on: push
+env:
+  STAGE: one
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.r.outputs.ready }}
+    steps: [{id: r, run: echo}]
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps: [{run: pytest}]
+  deploy:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.ready == 'yes'
+    runs-on: ubuntu-latest
+    steps: [{run: ./deploy}]
+"""
+
+
+def test_a_job_s_own_old_if_reads_the_same_and_is_alike():
+    assert wf.alike(flow(DEPLOY), flow(DEPLOY), "deploy")
+    assert [one.key for one in wf.skippable(flow(DEPLOY))] == ["deploy"]
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("if: github.ref == 'refs/heads/main' &&", "if: github.ref != 'refs/heads/main' &&"),
+    ("needs: [build, test]", "needs: [build]"),
+    ("  STAGE: one", "  STAGE: two"),
+    ("on: push", "on: [push, pull_request]"),
+    ("ready: ${{ steps.r.outputs.ready }}", "ready: yes"),
+    ("steps: [{id: r, run: echo}]", "steps: [{id: r, run: echo yes}]"),
+])
+def test_a_change_to_anything_that_decides_the_job_makes_it_unlike(old, new):
+    assert old in DEPLOY
+    assert not wf.alike(flow(DEPLOY.replace(old, new)), flow(DEPLOY), "deploy")
+
+
+def test_a_change_to_a_job_the_if_does_not_read_leaves_it_alike():
+    changed = DEPLOY.replace("steps: [{run: pytest}]", "steps: [{run: pytest -x}]")
+    assert wf.alike(flow(changed), flow(DEPLOY), "deploy")
+
+
+def test_needs_whole_reads_every_job_it_needs_all_the_way_down():
+    text = DEPLOY.replace("&& needs.build.outputs.ready == 'yes'",
+                          "&& !contains(needs.*.result, 'failure')")
+    changed = text.replace("steps: [{run: pytest}]", "steps: [{run: pytest -x}]")
+    assert wf.reads_of(flow(text).job("deploy")) == ("build", "test")
+    assert not wf.alike(flow(changed), flow(text), "deploy")
+    by_json = DEPLOY.replace("needs.build.outputs.ready == 'yes'", "toJSON(needs) != ''")
+    assert wf.reads_of(flow(by_json).job("deploy")) == ("build", "test")
+
+
+def test_a_job_read_through_one_it_needs_is_compared_too():
+    text = DEPLOY.replace("needs: build\n", "needs: build\n    if: needs.build.result == 'x'\n")
+    text = text.replace("needs.build.outputs.ready == 'yes'", "needs.test.result == 'success'")
+    changed = text.replace("steps: [{id: r, run: echo}]", "steps: [{id: r, run: echo 2}]")
+    assert not wf.alike(flow(changed), flow(text), "deploy")
+
+
+def test_a_job_the_build_added_or_one_it_can_t_tie_is_never_alike():
+    target = flow(DEPLOY)
+    added = flow(DEPLOY + "  extra:\n    if: false\n    runs-on: x\n    steps: []\n")
+    assert not wf.alike(added, target, "extra")
+    assert not wf.alike(flow(DEPLOY), None, "deploy")
+    unread = DEPLOY.replace("needs.build.outputs", "needs.other.outputs")
+    assert wf.decides(flow(unread), "deploy") is None
+    assert not wf.alike(flow(unread), flow(unread), "deploy")
+    assert wf.decides(flow("on: [push\n"), "deploy") is None
+
+
+def test_needs_in_brackets_is_read_by_its_name():
+    text = DEPLOY.replace("needs.build.outputs.ready", "needs['build'].outputs.ready")
+    assert wf.reads_of(flow(text).job("deploy")) == ("build",)
+
+
+def test_filters_alike_compares_on_whole():
+    text = "on:\n  push:\n    paths: [src/**]\n" + JOBS
+    assert wf.filters_alike(flow(text), flow(text))
+    assert not wf.filters_alike(flow(text.replace("src/**", "lib/**")), flow(text))
+    assert not wf.filters_alike(flow(text), None)
+
+
+@pytest.mark.parametrize(("condition", "speaks"), [
+    ("github.event_name == 'pull_request'", True),
+    ("github.event.pull_request.draft == false", True),
+    ("github.head_ref != ''", True),
+    ("startsWith(github.base_ref, 'rel')", True),
+    ("github.event_name == 'workflow_dispatch'", True),
+    ("github.event_name == 'push'", False),
+    ("github.ref == 'refs/heads/main'", False),
+])
+def test_a_job_meant_for_the_pull_request_is_told_by_its_if(condition, speaks):
+    text = f"on: [push, pull_request]\njobs:\n  one:\n    if: {condition}\n    runs-on: x\n"
+    assert wf.speaks_of_pull_request(flow(text).job("one")) is speaks
