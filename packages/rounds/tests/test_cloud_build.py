@@ -509,7 +509,7 @@ owed: the macOS run of the same
 
 def session(sent, tmp_path, *, files=("one.txt", "two.txt"), state="done", base=None,
             merge=False, message="build {name} [skip ci]", report_with=None,
-            notes=False):
+            notes=False, connectors="none"):
     """Push to the build's branch what a cloud session would: a code commit for each of
     `files` on the start commit (on `base` where given), a merge where `merge`, then the
     report alone (with `report_with` beside it)."""
@@ -530,7 +530,8 @@ def session(sent, tmp_path, *, files=("one.txt", "two.txt"), state="done", base=
         work.commit("side.txt", "side")
         work.git("checkout", "-q", "build")
         work.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
-    (clone / cloud_build.REPORT_FILE).write_text(REPORT.format(state=state), encoding="utf-8")
+    (clone / cloud_build.REPORT_FILE).write_text(
+        REPORT.format(state=state) + f"\nConnectors: {connectors}\n", encoding="utf-8")
     work.git("add", cloud_build.REPORT_FILE)
     if report_with:
         (clone / report_with).write_text("more\n", encoding="utf-8")
@@ -568,7 +569,7 @@ def test_a_build_sent_reported_and_taken_in_has_an_equal_tree_and_is_handed_in(
         assert message.splitlines()[-1] == "Commit-Check: ok"
     assert not (Path(waiting.worktree) / cloud_build.REPORT_FILE).exists()
     report = waiting.round_dir / "b1-build.md"
-    assert report.read_text() == REPORT.format(state="done")
+    assert report.read_text() == REPORT.format(state="done") + "\nConnectors: none\n"
     [taken] = records(waiting.round_dir, cloud_build.TAKEN_IN)
     assert (taken["state"], len(taken["commits"]), taken["report"]) == ("done", 2,
                                                                        "b1-build.md")
@@ -690,3 +691,75 @@ def test_each_commit_taken_in_passes_the_repo_s_hooks(waiting, clock, tmp_path):
     assert waiting.run("--wait") == 0
 
     assert ran.read_text().split() == ["ran", "ran"]
+
+
+# -- connectors, a late report and the output ------------------------------------------------
+
+def test_a_report_naming_a_connector_is_taken_in_and_the_next_placing_is_here(
+        waiting, clock, tmp_path, capsys):
+    clock.at[1] = lambda: session(waiting, tmp_path, connectors="`gmail`, `drive`")
+
+    assert waiting.run("--wait") == 0
+
+    [taken] = records(waiting.round_dir, cloud_build.TAKEN_IN)
+    assert taken["connectors"] == ["gmail", "drive"]
+    assert len(taken["commits"]) == 2, "the code is taken in all the same"
+    out = capsys.readouterr().out
+    assert "was given connectors: gmail, drive" in out
+    assert "moxi rounds place proj-a --cloud-open --record PTR" in out
+    assert main(["mark", ROUND, "B2", "--step", "build", "--queued", "--brief",
+                 str(brief(waiting.round_dir, "B2")), "--as", "lead-a"]) == 0
+    b2 = [one for one in records(waiting.round_dir, build_place.PLACED)
+          if one["stage"] == "B2"][-1]
+    assert b2["place"] == "here"
+    assert b2["why"].startswith(f"{build_place.NO_PLACE}: the cloud takes nothing now")
+
+    assert main(["place", "proj-a", "--cloud-open", "--record", "comms:1234567"]) == 0
+
+    assert "its cloud takes builds again" in capsys.readouterr().out
+    assert build_place.shut_of("proj-a") is None
+    assert main(["place", ROUND, "B3"]) == 0
+
+
+def test_cloud_open_needs_a_record_and_a_project(rounds, capsys):  # noqa: F811
+    assert main(["place", "proj-a", "--cloud-open"]) == 2
+    assert main(["place", ROUND, "B1", "--cloud-open", "--record", "comms:1234567"]) == 2
+    assert main(["place", "proj-a", "--cloud-open", "--record", "comms:1234567"]) == 0
+    assert "open to builds already" in capsys.readouterr().out
+
+
+def test_connectors_are_read_from_the_report_s_line_alone():
+    assert cloud_build.connectors_of("x\n- **Connectors:** none\n") == ()
+    assert cloud_build.connectors_of("connectors: a, `b`.\n") == ("a", "b")
+    assert cloud_build.connectors_of("no line here\n") is None
+
+
+def test_a_late_report_is_taken_in_with_take_in(waiting, clock, tmp_path):
+    from moxi_rounds import hand_in
+
+    assert waiting.run("--wait") == 1
+    assert main(["build", ROUND, STAGE, "--cloud", "--take-in"]) == 3, "no report yet"
+    session(waiting, tmp_path)
+
+    assert main(["build", ROUND, STAGE, "--cloud", "--take-in", "--as", "lead-a"]) == 0
+
+    [taken] = records(waiting.round_dir, cloud_build.TAKEN_IN)
+    assert len(taken["commits"]) == 2
+    assert records(waiting.round_dir, hand_in.HANDED_IN)[-1]["state"] == "done"
+    assert placings(waiting)[-1][0] == "here", "its placing stays spent"
+    assert main(["build", ROUND, STAGE, "--cloud", "--take-in"]) == 0
+
+
+def test_a_late_take_in_is_refused_unless_the_worktree_is_clean_at_its_base(
+        waiting, clock, tmp_path):
+    assert waiting.run("--wait") == 1
+    session(waiting, tmp_path)
+    (Path(waiting.worktree) / "loose.txt").write_text("here\n")
+
+    assert main(["build", ROUND, STAGE, "--cloud", "--take-in"]) == 3
+
+    assert records(waiting.round_dir, cloud_build.TAKEN_IN) == []
+
+
+def test_take_in_waits_for_nothing(rounds, capsys):  # noqa: F811
+    assert main(["build", ROUND, STAGE, "--cloud", "--take-in", "--wait"]) == 2

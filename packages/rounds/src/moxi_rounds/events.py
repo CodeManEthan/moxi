@@ -394,9 +394,11 @@ TYPES = _types(
               required=("stage", "branch", "base", "push_commit", "outcome")),
     # A cloud build's commits were taken in from its `branch`: the `start` commit, the
     # branch's `tip`, the `commits` made here, the build's `report` file in the round's
-    # folder and the `state` its hand-in block gives.
+    # folder, the `state` its hand-in block gives and the `connectors` its report says
+    # the session was given (None where it says nothing of them).
     EventType("build.taken_in",
-              ("stage", "branch", "start", "tip", "commits", "report", "state"),
+              ("stage", "branch", "start", "tip", "commits", "report", "state",
+               "connectors"),
               required=("stage", "branch", "start", "tip", "commits")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at

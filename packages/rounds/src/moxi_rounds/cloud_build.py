@@ -77,11 +77,20 @@ worktree is clean at the build's base:
    from that report (`hand_in.hand_in`) and frees the build step of its own claim; run by
    the queue, the driver hands the job in from the same report.
 
+**Connectors.** A report whose `connectors:` line names any (`connectors_of`) is taken
+in all the same, since its code is proved, but the project's cloud then takes no build
+until a person opens it (`build_place.shut`, `moxi rounds place PROJECT --cloud-open`).
+
+**A late report.** After an end of 1 the branch stays on the remote; `take_in` takes a
+report that came later in alone, for the newest placing that was sent
+(`sent_placing`), refused unless the worktree is still clean at the build's base.
+
 No lock of the round is held while the network is used or while the command waits.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
@@ -233,14 +242,14 @@ def prove(cwd: Path, *, start: str, tip: str) -> Proof:
     if not git.is_ancestor(start, parents[0]):
         return Proof(why=f"the branch does not sit on the start commit {start[:12]}")
     chain: list[str] = []
-    at = parents[0]
-    while at != start:
-        below = git.parents(at)
+    commit = parents[0]
+    while commit != start:
+        below = git.parents(commit)
         if len(below) != 1:
-            return Proof(why=(f"{at[:12]} is a merge commit" if below else
+            return Proof(why=(f"{commit[:12]} is a merge commit" if below else
                               f"the branch does not sit on the start commit {start[:12]}"))
-        chain.append(at)
-        at = below[0]
+        chain.append(commit)
+        commit = below[0]
     commits = []
     for one in reversed(chain):
         changed = git.changed_paths(git.parents(one)[0], one)
@@ -346,11 +355,27 @@ def brief_path(stored: str, round_dir: Path) -> Path:
     return path if path.is_absolute() else round_dir / path
 
 
-def look(state: states.State, *, name: str, stage_id: str, settings, round_dir: Path
-         ) -> Found:
+def sent_placing(state: states.State, build: builds.Build) -> dict | None:
+    """The newest cloud placing of `build` that a send is on record for, standing or
+    not: the one a late report is taken in for. None for none."""
+    placings = [one for one in state.history if one["type"] == build_place.PLACED
+                and one.get("stage") == build.stage and one["n"] > build.n
+                and one.get("place") == build_place.CLOUD]
+    for placing in reversed(placings):
+        if any(one["type"] == SENDING and one.get("stage") == build.stage
+               and one["n"] > placing["n"] and one.get("branch") == placing.get("branch")
+               for one in state.history):
+            return placing
+    return None
+
+
+def look(state: states.State, *, name: str, stage_id: str, settings, round_dir: Path,
+         late: bool = False) -> Found:
     """Read the build of `stage_id` of the round `name` folded in `state` under the
     send's gates; each that does not hold is in `unmet`. Raises `NotPlaced` for a build
-    with no cloud placing standing."""
+    with no cloud placing standing. With `late`, for a late report's take-in, the placing
+    is the newest that was sent (`sent_placing`), standing or not, and only the worktree's
+    gate is read."""
     from . import stages
 
     stage = stages.find(state, stage_id)
@@ -371,7 +396,11 @@ def look(state: states.State, *, name: str, stage_id: str, settings, round_dir: 
     if taken:
         found.taken = taken[-1]
         return found
-    placing = build_place.placed_of(state, stage_id)
+    placing = (sent_placing(state, build) if late
+               else build_place.placed_of(state, stage_id))
+    if late and placing is None:
+        raise NotPlaced([Unmet(f"no send of {stage_id} of {name} to a cloud session is on "
+                               "record, so there is nothing to take in", show)])
     if placing is None or placing.get("place") != build_place.CLOUD:
         where = ("has no placing" if placing is None
                  else f"is placed here: {placing.get('why')}")
@@ -381,6 +410,16 @@ def look(state: states.State, *, name: str, stage_id: str, settings, round_dir: 
             f"rounds place {name} {stage_id} --cloud --record PTR, then mark it --queued "
             "--brief F")])
     found.placing = placing
+    if late:
+        worktree = Path(places.expand_home(
+            checking.commission_of(state, build).get("worktree") or ""))
+        if not worktree.is_dir():
+            found.unmet.append(Unmet(f"the worktree {worktree} of {stage_id} is not there",
+                                     show))
+        else:
+            found.worktree = worktree
+            found.unmet.extend(_clean_at_base(worktree, build, name=name))
+        return found
     worker = step_workers.build_worker(state, build)
     if not worker.queued or not worker.brief:
         found.unmet.append(Unmet(f"{stage_id}'s build step is not marked for the queue "
@@ -480,6 +519,8 @@ class Sender:
         self.command = self.kind.command_of(self.name, stage)
         #: The launcher's command count of this queued run, left at the first wait.
         self.count = None
+        #: Whether this takes a late report in alone (`take_in_late`).
+        self.late = False
 
     # -- what is read ------------------------------------------------------------------
 
@@ -493,7 +534,8 @@ class Sender:
             raise TryAgain(f"the round's lock is held: {exc.reason}",
                            f"{self.command} tries again") from None
         return look(view.state, name=self.name, stage_id=self.stage,
-                    settings=self.settings, round_dir=self.round_dir), view.state
+                    settings=self.settings, round_dir=self.round_dir,
+                    late=self.late), view.state
 
     def start_of(self, state: states.State, found: Found) -> str | None:
         """The start commit of the newest send of the placing on record, None for none."""
@@ -808,12 +850,16 @@ class Sender:
                 raise self.end(found, f"its take-in was refused: {why}")
             text = str(standing.read.data["report"])
             report = self.round_dir / briefing.report_name(self.stage)
-            report.write_text(text, encoding="utf-8")
+            files.atomic_write(report, text.encode("utf-8"), mode=0o644)
             block = hand_in.parse(text)
             fields = {"stage": self.stage, "branch": found.branch, "start": start,
                       "tip": tip, "commits": made, "report": report.name,
                       "state": block.state}
+            given = connectors_of(text)
+            fields["connectors"] = None if given is None else list(given)
             self._record(lambda _view: write.Entry(TAKEN_IN, fields))
+            if given:
+                self._shut(found, given)
             stopped = block.state != "done"
             if stopped:
                 self.place_here(found, f"its cloud session stopped early (state: "
@@ -827,6 +873,38 @@ class Sender:
             self._clear_claim()
             self.say(f"{self.name} {self.stage}: handed in, state {block.state}")
         return DONE
+
+    def _shut(self, found: Found, given: tuple[str, ...]) -> None:
+        """Note that the project's cloud takes no build until a person opens it, since the
+        build's session was given `given` connectors, and say why."""
+        project = self.name.partition("/")[0]
+        why = (f"the cloud session of {self.name} {self.stage} was given connectors: "
+               f"{', '.join(given)}")
+        try:
+            build_place.shut(found.repo, why, env=self.env)
+        except OSError as exc:
+            self.say(f"{why}, and that the cloud takes no build could not be noted: {exc}")
+            return
+        self.say(f"{why}; the project's cloud takes no build until a person opens it: "
+                 f"moxi rounds place {project} --cloud-open --record PTR")
+
+    def take_in_late(self) -> str:
+        """Take in a report that came after the send's command ended: the take-in alone,
+        refused unless the worktree is still clean at the build's base."""
+        self.late = True
+        found, state = self.read()
+        if found.taken is not None:
+            self.say(f"{self.name} {self.stage}: its cloud build is taken in")
+            return DONE
+        if found.unmet:
+            raise Refused(found.unmet)
+        standing = self.stand(state, found)
+        if standing.state != ANSWERED:
+            why = "; ".join(standing.read.why) if standing.read is not None else ""
+            raise Refused([Unmet(f"no report is at the tip of {found.branch}"
+                                 + (f" ({why})" if why else ""), f"{self.command} "
+                                 "--take-in once the session has pushed its report")])
+        return self.take_in(found, standing)
 
     def _clear_claim(self) -> None:
         """Free the build step of this command's own claim, as a mark with no worker by
@@ -880,11 +958,37 @@ class Sender:
             self._pause()
 
 
+_CONNECTORS = re.compile(r"(?:[-*+]\s+)?(?:\*\*|__)?connectors(?:\*\*|__)?\s*:"
+                         r"(?:\*\*|__)?\s*(?P<v>.*)\Z", re.IGNORECASE)
+
+
+def connectors_of(text: str) -> tuple[str, ...] | None:
+    """The connectors a report says its session was given, by its first `connectors:`
+    line (under a list mark or in bold too): empty for `none`, None where the report
+    has no such line. Only the line's words are read."""
+    for line in text.splitlines():
+        found = _CONNECTORS.match(line.strip())
+        if found is None:
+            continue
+        value = found["v"].strip().strip("`").rstrip(".").strip()
+        if value.lower() in ("", "none"):
+            return ()
+        return tuple(one.strip().strip("`") for one in value.split(",") if one.strip())
+    return None
+
+
 def _first_said(answer) -> str:
     said = (answer.err or b"").decode(errors="replace") + "\n" + (
         answer.out or b"").decode(errors="replace")
     return next((line.strip() for line in said.splitlines() if line.strip()),
                 f"exit {answer.code}")
+
+
+def take_in(target: str, stage: str, *, by: str, settings=None, env=None,
+            say: Callable[[str], None] | None = None) -> str:
+    """Take in the report of the build of `stage` of the round `target` that came after
+    its send's command ended (`Sender.take_in_late`), and return `DONE`."""
+    return Sender(target, stage, by=by, settings=settings, env=env, say=say).take_in_late()
 
 
 def send(target: str, stage: str, *, by: str, wait: bool = False, settings=None, env=None,
@@ -918,6 +1022,7 @@ __all__ = [
     "TAKEN_IN",
     "TryAgain",
     "brief_path",
+    "connectors_of",
     "fire_text",
     "kind",
     "look",
@@ -927,5 +1032,7 @@ __all__ = [
     "request_lock",
     "result_of",
     "send",
+    "sent_placing",
+    "take_in",
     # keep-sorted end
 ]
