@@ -71,7 +71,9 @@
 // sessions' key, and every later read of the opening carries it (`view.ts`). Under its
 // facts one line says where it is kept and that it can't be resumed from there; it has no
 // `Resume`, no command and no message box, whatever launcher says. When its shells could
-// not all be read, a line says so in place of showing a session with none.
+// not all be read, a line says so in place of showing a session with none. While its turns
+// are refused (its folder isn't answering), the status line alone says why: the refused
+// subagents draw no box of their own.
 
 import { css, html, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
@@ -1551,6 +1553,15 @@ export class SessionThread extends SessionView {
       this.#copied = null;
       this.requestUpdate();
     }, 1500);
+  }
+
+  /** The session's subagents. Their refusal is drawn only beside turns that were read:
+   * while the turns are refused, or not read yet, it is the same lookup's refusal, which
+   * the status line says in its place, and no box is drawn, as no facts, kept line or
+   * Background are. */
+  protected renderSubagents() {
+    if (this.listingRefused && this.windowFeed?.value == null) return nothing;
+    return super.renderSubagents();
   }
 
   render() {
