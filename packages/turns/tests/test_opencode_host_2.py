@@ -943,6 +943,182 @@ def test_mail_posted_during_a_compaction_on_2_is_delivered_after_it_once(host2):
     assert len(_readies(events, "compact")) == 1
 
 
+# -- text at a clear or a compaction ------------------------------------------------------
+
+def _with_context(monkeypatch):
+    """Every listener answers `ctx-SOURCE` at a Ready but the start's."""
+    from moxi_turns.endpoint import Endpoint
+
+    ready = Endpoint.ready
+    monkeypatch.setattr(Endpoint, "ready", lambda self, source, *a, **kw: (
+        ready(self, source, *a, **kw) or (None if source == "startup" else
+                                          f"ctx-{source}")))
+
+
+def synthetics(fake):
+    return [body for method, path, body in fake.requests
+            if method == "POST" and path.endswith("/synthetic")]
+
+
+def _cleared(host2, monkeypatch, **kw):
+    """A host on 2.x whose clear has run: its text waits in the new session's inbox."""
+    _with_context(monkeypatch)
+    s, h, world = host2(env=COMMANDS, **kw)
+    old = h.session_id
+    assert s.command("clear", timeout_s=10) == Ran(h.session_id)
+    assert until(lambda: world.fake.inbox(h.session_id))
+    return s, h, world, old
+
+
+def test_text_at_a_clear_waits_in_the_inbox_as_a_marked_synthetic_item_and_starts_nothing(
+        host2, monkeypatch):
+    s, h, world, old = _cleared(host2, monkeypatch)
+    [body] = synthetics(world.fake)
+    assert body["text"] == "ctx-clear"
+    assert (body["delivery"], body["resume"]) == ("steer", False)
+    assert is_marked(body["id"])
+    [item] = world.fake.inbox(h.session_id)
+    assert (item["id"], item["type"]) == (body["id"], "synthetic")
+    time.sleep(0.3)
+    assert "session.execution.started" not in world.fake.kinds(h.session_id)
+    assert not s.facts().turn_open and s.facts().turn_number == 0
+    assert prompts(world.fake) == []
+
+
+def test_text_at_a_clear_goes_in_with_the_persons_next_prompt_and_opens_no_turn(
+        host2, monkeypatch):
+    s, h, world, old = _cleared(host2, monkeypatch)
+    events = watching(s)
+    [body] = synthetics(world.fake)
+    typed = world.fake.type_prompt(h.session_id, "typed")
+    person = events.get(timeout=5)
+    assert opener(person) is None and person.turn_id == typed
+    ended = events.get(timeout=5)
+    assert (ended.turn_id, ended.outcome) == (typed, "answer")
+    texts = [m.get("text") for m in world.fake.messages(h.session_id)
+             if m["type"] in ("user", "synthetic")]
+    assert texts == ["ctx-clear", "typed"]
+    assert world.fake.inbox(h.session_id) == []
+    assert s.facts().turn_number == 1 and h._text is None
+    assert body["id"] not in deletes(world.fake)
+
+
+def test_the_sweep_keeps_the_text_this_host_put_there(host2, monkeypatch):
+    s, h, world, old = _cleared(host2, monkeypatch)
+    [body] = synthetics(world.fake)
+    h._sweep()
+    assert [i["id"] for i in world.fake.inbox(h.session_id)] == [body["id"]]
+    assert deletes(world.fake) == []
+
+
+def test_a_delivery_that_comes_first_takes_the_text_out_and_puts_it_in_front(
+        host2, monkeypatch):
+    s, h, world, old = _cleared(host2, monkeypatch)
+    [body] = synthetics(world.fake)
+    d = s.deliver("mail", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+    [post] = prompts(world.fake)
+    assert post["text"] == "ctx-clear\n\nmail"
+    assert deletes(world.fake) == [body["id"]]
+    texts = [m.get("text") for m in world.fake.messages(h.session_id)
+             if m["type"] in ("user", "synthetic")]
+    assert texts == ["ctx-clear\n\nmail"]
+    assert world.fake.inbox(h.session_id) == [] and h._text is None
+    assert s.facts().turn_number == 1
+
+
+def test_a_second_clear_takes_the_first_ones_text_out_of_the_old_session(
+        host2, monkeypatch):
+    s, h, world, first = _cleared(host2, monkeypatch)
+    [body] = synthetics(world.fake)
+    middle = h.session_id
+    request, settled = _command(h, monkeypatch, "clear")
+    h._clear(request)                           # the core's rate bound isn't asked
+    assert settled == [Ran(h.session_id)] and h.session_id != middle
+    assert until(lambda: world.fake.inbox(h.session_id))
+    assert body["id"] in deletes(world.fake)
+    assert world.fake.inbox(middle) == []
+    assert [i["payload"]["text"] for i in world.fake.inbox(h.session_id)] == ["ctx-clear"]
+
+
+def test_a_marked_synthetic_item_another_host_left_is_deleted_at_the_start(
+        turns_env, tmp_path):
+    world = World2()
+    fake = FakeOpenCode2(store=world.store).start()
+    try:
+        sid = fake.make_session()["id"]
+        left = mint_marked_id()
+        with fake.lock:
+            world.store[sid]["inbox"].append(fake._item(sid, left, "synthetic", "steer",
+                                                        "a killed host's text"))
+    finally:
+        fake.stop()
+    h = harness2(tmp_path, world, resume=sid)
+    opencode._run(h)
+    try:
+        assert world.fake.inbox(sid) == []
+        assert deletes(world.fake) == [left]
+    finally:
+        end_endpoint(h.endpoint)
+
+
+def test_text_at_a_compaction_waits_for_its_execution_to_end_then_waits_in_the_inbox(
+        host2, monkeypatch):
+    _with_context(monkeypatch)
+    s, h, world = host2(env=COMMANDS)
+    sid = h.session_id
+    assert s.command("compact", timeout_s=10) == Ran(None)
+    assert until(lambda: world.fake.inbox(sid))
+    [body] = synthetics(world.fake)
+    assert body["text"] == "ctx-compact"
+    assert world.fake.kinds(sid).count("session.execution.started") == 1
+    # Placed once the active list named the session no more: after its execution.
+    answers = list(world.fake.answers)
+    at = next(n for n, a in enumerate(answers)
+              if a[:2] == ("post", "/api/session/{sessionID}/synthetic"))
+    looked = [a for a in answers[:at] if a[:2] == ("get", "/api/session/active")]
+    assert looked and sid not in looked[-1][3]["data"]
+    time.sleep(0.3)
+    assert world.fake.kinds(sid).count("session.execution.started") == 1
+
+
+def test_mail_posted_during_a_compaction_carries_its_text_in_front_once(
+        host2, monkeypatch):
+    _with_context(monkeypatch)
+    s, h, world = host2(env=COMMANDS, auto=False)
+    sid = h.session_id
+    done = []
+    thread = threading.Thread(target=lambda: done.append(s.command("compact",
+                                                                    timeout_s=10)))
+    thread.start()
+    assert until(lambda: "session.inbox.delivered" in world.fake.kinds(sid))
+    d = s.deliver("during compaction")
+    time.sleep(0.3)
+    world.fake.release()                        # the compaction ends
+    thread.join(10)
+    assert done == [Ran(None)]
+    assert until(lambda: prompts(world.fake))
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    [post] = prompts(world.fake)
+    assert post["text"] == "ctx-compact\n\nduring compaction"
+    texts = [m.get("text") for m in world.fake.messages(sid)
+             if m["type"] in ("user", "synthetic")]
+    assert texts == ["ctx-compact\n\nduring compaction"]
+    assert world.fake.inbox(sid) == []
+
+
+def test_a_window_new_sessions_text_waits_for_the_persons_prompt_there(
+        host2, monkeypatch):
+    _with_context(monkeypatch)
+    s, h, world = host2()
+    h.window = Window()
+    new = world.fake.make_session()["id"]       # `/new`, then its first prompt
+    assert until(lambda: h.session_id == new and world.fake.inbox(new))
+    [item] = world.fake.inbox(new)
+    assert (item["type"], item["payload"]["text"]) == ("synthetic", "ctx-clear")
+
+
 def test_a_resume_opencode_2_doesnt_know_says_so(turns_env, tmp_path):
     h = harness2(tmp_path, World2(), resume="ses_unknown")
     with pytest.raises(opencode.OpenCodeOffline,
