@@ -64,13 +64,24 @@ if (shape === '2') {
                                             : { id: sessionID }
     } },
     tool: { hook: async (name, fn) => {
-      if (name === 'execute.before')
-        before = (c) => fn({ tool: c.tool, input: c.args, sessionID: c.session,
-                             id: c.call ?? 'c-1',
-                             codemode: false, agent: 'build', messageID: 'm-1' })
+      const event = (c) => ({ tool: c.tool, input: c.args, sessionID: c.session,
+                              id: c.call ?? 'c-1',
+                              codemode: false, agent: 'build', messageID: 'm-1' })
+      if (name === 'execute.before') beforeHook = (c) => fn(event(c))
+      if (name === 'execute.after') afterHook = async (c) => {
+        const result = 'result' in c ? c.result : { content: [{ type: 'text', text: 'ran' }] }
+        await fn({ ...event(c), result })
+        throw new Error(`result: ${JSON.stringify(result)}`)
+      }
     } },
   }
+  let beforeHook, afterHook
   await def.setup(ctx)
+  before = async (c) => {
+    if (!c.after) return beforeHook(c)
+    if (!afterHook) throw new Error('no after hook')
+    return afterHook(c)
+  }
 } else {
   const client = { session: { get: async ({ path: { id } }) => {
     if (id.startsWith('throw-')) throw new Error('no server')
@@ -209,6 +220,48 @@ def test_without_a_host_the_after_hook_adds_nothing_and_runs_no_ping(
     ping = [sys.executable, str(script), "--guards-only", "--harness", "opencode"]
     got = run_plugin(tmp_path, [SHELL_LS, {**SHELL_LS, "after": True}], ping=ping)
     assert got["answers"] == [None, "output: ran"]
+    [(argv, _)] = [json.loads(line) for line in Path(f"{script}.seen").read_text().splitlines()]
+    assert argv == ["--guards-only", "--harness", "opencode"]
+
+
+@needs_node
+def test_on_2_under_a_host_the_after_hook_adds_its_text_to_the_results_content(
+        turns_env, tmp_path, monkeypatch):
+    script = tmp_path / "host_ping.py"
+    script.write_text(HOST_PING)
+    monkeypatch.setenv(opencode_plugin.HOST_ENV, "host-1")
+    ping = [sys.executable, str(script), "--guards-only", "--harness", "opencode"]
+    cases = [SHELL2_RM, {**SHELL2_LS, "after": True},
+             {**SHELL2_LS, "after": True, "result": {"content": "ran"}},
+             {**SHELL2_LS, "after": True, "result": {}},
+             {**SHELL2_LS, "after": True, "result": {"content": 3}}]
+    got = run_plugin(tmp_path, cases, ping=ping, shape="2")
+    told = {"type": "text", "text": "told shell"}
+    assert got["answers"][0] == "host says no"
+    assert [json.loads(a.removeprefix("result: ")) for a in got["answers"][1:]] == [
+        {"content": [{"type": "text", "text": "ran"}, told]},
+        {"content": "ran\n\ntold shell"},
+        {"content": [told]},
+        {"content": 3}]
+    seen_calls = [json.loads(line) for line in
+                  Path(f"{script}.seen").read_text().splitlines()]
+    assert [argv for argv, _ in seen_calls] == [
+        ["--harness", "opencode", "--point", "pre"],
+        *[["--harness", "opencode", "--point", "after"]] * 4]
+    assert seen_calls[1][1]["tool_name"] == "shell"
+    assert seen_calls[1][1]["tool_input"] == SHELL2_LS["args"]
+
+
+@needs_node
+def test_on_2_without_a_host_the_after_hook_adds_nothing_and_runs_no_ping(
+        turns_env, tmp_path, monkeypatch):
+    script = tmp_path / "host_ping.py"
+    script.write_text(HOST_PING)
+    monkeypatch.delenv(opencode_plugin.HOST_ENV, raising=False)
+    ping = [sys.executable, str(script), "--guards-only", "--harness", "opencode"]
+    got = run_plugin(tmp_path, [SHELL2_LS, {**SHELL2_LS, "after": True}], ping=ping,
+                     shape="2")
+    assert got["answers"] == [None, 'result: {"content":[{"type":"text","text":"ran"}]}']
     [(argv, _)] = [json.loads(line) for line in Path(f"{script}.seen").read_text().splitlines()]
     assert argv == ["--guards-only", "--harness", "opencode"]
 

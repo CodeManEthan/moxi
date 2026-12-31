@@ -40,7 +40,8 @@ plugin active is this module's own.
 Host mode. Under turns' OpenCode host the server's environment names the host's hook
 server (`HOST_ENV`), and the plugin sends each call to it through the ping (the settings'
 command without `--guards-only`) before it runs and after: the host judges the calls of
-its own session tree and adds the after-tool rows' text to a call's output. `points`
+its own session tree and adds the after-tool rows' text to a call's output, on OpenCode
+2 to its result's content. `points`
 reads whether the placed plugin can do that for an environment: only this turns' own
 copy, whose settings name this environment's ping, reads true.
 """

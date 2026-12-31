@@ -99,8 +99,9 @@ names it in the server's environment (`opencode_plugin.HOST_ENV`). turns' plugin
 every OpenCode run's plugin folder, sends each call to it through the ping before the
 call runs and after: before, the host judges the call by its guard table (`pre_tool`)
 and a refusal is thrown; after, it asks the `after-tool` rows (`post_tool`), and their
-text is appended to the tool's output, which the model reads. It answers only for its
-own session and that session's child sessions (subagents the stream announced,
+text is appended to the tool's output (on OpenCode 2, to the content of the call's
+result, by the plugin's `execute.after` hook), which the model reads. It answers only
+for its own session and that session's child sessions (subagents the stream announced,
 `owns_session`); for any other session the ping judges the call as the guards-only ping
 does. The floor gates the session's own calls only: its context is the last
 `message.updated` of its own assistant messages that gave a positive `tokens.input +
@@ -1027,10 +1028,6 @@ class OpenCodeHarness(Harness):
                 self.wire = wire
                 self.can = wire.can
                 self.cache_store = "opencode-2" if wire.major == 2 else None
-                if wire.major == 2:
-                    # The instance's own answer shadows the class's, which the doctor
-                    # reads.
-                    self.tool_points = self._tool_points_2
 
     def _read_report(self, binary: str) -> None:
         """Ask OpenCode, under the server's environment, for the database path and the
@@ -1428,16 +1425,12 @@ class OpenCodeHarness(Harness):
         turns' own and names this environment's ping (`opencode_plugin.points`), else
         neither: the plugin hands the host each call before and after it runs. In the
         host this is the environment its server runs in; in the doctor, the doctor's.
-        A host on OpenCode 2 answers `after: false` (`_tool_points_2`)."""
+        OpenCode 1 and 2 alike: on 2 the plugin's `execute.after` hook adds the text to
+        the call's result."""
         from .opencode_plugin import points
 
         read = points()
         return {"pre": read["pre"], "after": read["after"]}
-
-    def _tool_points_2(self) -> dict[str, bool]:
-        """OpenCode 2's points: turns' plugin registers no after-tool hook there yet, so
-        nobody counts on it."""
-        return {"pre": OpenCodeHarness.tool_points()["pre"], "after": False}
 
     def owns_session(self, session_id) -> bool:
         """Whether a tool hook from `session_id` is this host's: its session's own or a

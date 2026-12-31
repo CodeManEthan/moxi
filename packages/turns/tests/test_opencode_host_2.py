@@ -380,9 +380,18 @@ def test_the_server_runs_with_the_password_its_own_and_an_inherited_one_dropped(
         assert "OPENCODE_PASSWORD" not in env
         assert env["OPENCODE_SERVER_PASSWORD"] == h.password
         assert h.cache_store == "opencode-2"
-        assert h.tool_points()["after"] is False
+        assert h.tool_points() == opencode.OpenCodeHarness.tool_points()
     finally:
         end_endpoint(h.endpoint)
+
+
+@pytest.mark.parametrize("read", [{"pre": True, "after": True, "reason": ""},
+                                  {"pre": False, "after": False, "reason": "not placed"}])
+def test_on_2_the_tool_points_are_the_placed_plugins_after_included(
+        host2, monkeypatch, read):
+    monkeypatch.setattr(opencode_plugin, "points", lambda env=None: dict(read))
+    s, h, world = host2()
+    assert h.tool_points() == {"pre": read["pre"], "after": read["after"]}
 
 
 # -- the report: the database and the default agent's model ------------------------------
