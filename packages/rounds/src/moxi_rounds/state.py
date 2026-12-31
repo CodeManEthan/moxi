@@ -481,6 +481,9 @@ class Verdict:
     #: For a render report: the mark of the set its judge read (`render_step.set_mark`),
     #: None where the report names none.
     set_mark: str | None = None
+    #: For a build report: each page look it lists, `{"page", "saw"}`; empty where it
+    #: lists none.
+    looks: tuple[dict, ...] = ()
 
 
 #: The two states a `hold.marked` event gives: waiting on purpose, and so no longer.
@@ -1196,6 +1199,9 @@ def _verdict_recorded(state: State, event: dict) -> None:
                                if isinstance(one.get("id"), str)))),
         done_when=(copy.deepcopy(event["done_when"])
                    if isinstance(event.get("done_when"), dict) else None),
+        looks=tuple({"page": str(one["page"]), "saw": str(one.get("saw") or "")}
+                    for one in event.get("looks") or ()
+                    if isinstance(one, dict) and isinstance(one.get("page"), str)),
         **who))
     for one in applied:
         if one.what == QUESTION:

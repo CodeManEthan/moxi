@@ -49,8 +49,9 @@ fails on a folder already there, and its marker first in it. Then it appends
 `build.commissioned` with both folders, each under the home folder written `~/<rest>`
 (`places.contract_home`), the build id, this machine's host name, each private file
 copied (`brought`) and the repo's render settings as they stand (`render`: each of
-`RECORDED_RENDER` as `settings.render_settings` reads it, and `command_set`, whether the
-project's render table gives a command), after the `stage.declared` of a stage declared
+`RECORDED_RENDER` as `settings.render_settings` reads it, `command_set`, whether the
+project's render table gives a command, and `config_keys`, the keys that table sets,
+sorted), after the `stage.declared` of a stage declared
 here. A config edit after the commission does not change what the build recorded. A branch is
 percent-encoded in both paths (`places.encode`). Where turns finds a session above the
 command (`acts.caller`), the event also records it as `started_in`, `{harness, session,
@@ -105,7 +106,7 @@ from __future__ import annotations
 
 import os
 import shlex
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -773,11 +774,15 @@ def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
 
 def _recorded_render(settings, repo: str) -> dict:
     """The render settings a commission of a build in the project `repo` records: each
-    of `RECORDED_RENDER` as the project reads it now, and `command_set`, whether its
-    render table gives a command."""
+    of `RECORDED_RENDER` as the project reads it now, `command_set`, whether its render
+    table gives a command, and `config_keys`, the names of the keys that table sets,
+    sorted (empty where the project has no render table)."""
     found = own.render_settings(settings, repo)
+    table = own.project_table(settings, repo).get(own.RENDER_KEY)
     return {**{key: found[key] for key in RECORDED_RENDER},
-            "command_set": own.has_render_command(settings, repo)}
+            "command_set": own.has_render_command(settings, repo),
+            "config_keys": sorted(str(key) for key in table)
+            if isinstance(table, Mapping) else []}
 
 
 def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
