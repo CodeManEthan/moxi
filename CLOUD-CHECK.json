@@ -1,0 +1,22 @@
+{
+  "tip": "67fa8732832ef3075b41635bda1ba9565b0516f0",
+  "base": "f98e33c3c61ab2a45130863492833b8c5ff4bf83",
+  "command": "uv run --locked moxi-dev check --base f98e33c3c61ab2a45130863492833b8c5ff4bf83",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_browser_home_sheet.py::test_a_saved_seat_sheet_with_its_start_renders_whole"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 3047,
+  "failure_text": {
+    "tests/test_browser_home_sheet.py::test_a_saved_seat_sheet_with_its_start_renders_whole": "worker 'gw1' crashed while running 'tests/test_browser_home_sheet.py::test_a_saved_seat_sheet_with_its_start_renders_whole'\n[gw1] node down: Not properly terminated"
+  },
+  "notes": "launcher: 1 failed (xdist worker gw1 crashed in a browser test), passed alone on rerun; 15811 passed; all readers passed. git 2.43.0 (PPA blocked, older than 2.54); Playwright wanted chromium-1248, linked to preinstalled 1243."
+}
