@@ -570,7 +570,8 @@ def test_the_startup_section_and_every_answer_carry_the_hint(host, monkeypatch):
     monkeypatch.setattr(connector, "_offers", lambda interface: True)
     made, provider = provider_of(host, talk=Hinting("yes"))
     reading = made.read()
-    assert reading.lines[0] == f"2 finished rounds wait: call {connector.FINISHED_TOOL}."
+    assert reading.lines[0] == (f"2 finished rounds wait: call {connector.FINISHED_TOOL} "
+                                "while you answer them.")
     assert provider.reply_key == connector.FINISHED_KEY
     assert provider.reply_line(None) == reading.lines[0]
     # A hint offers nothing.
@@ -588,3 +589,106 @@ def test_an_older_host_keeps_the_startup_hint_and_the_tool(host, monkeypatch):
     assert getattr(provider, "reply_line", None) is None
     assert any(one.name == connector.FINISHED_TOOL for one in provider.tools)
     assert made.read().lines[0].startswith("2 finished rounds wait")
+
+
+# -- hosted sessions ---------------------------------------------------------------------
+
+def session_event(event: str, **more):
+    from types import SimpleNamespace
+
+    given = {"event": event, "harness": "claude", "session_id": "s-1", "env": {},
+             "own": True, "origin": "composer", "delivery_by": None, "reply_text": None}
+    given.update(more)
+    return SimpleNamespace(**given)
+
+
+def test_only_the_operators_own_prompt_gets_the_hint(landed):
+    from moxi_rounds import listener
+
+    said = listener.finished_prompt(session_event("prompt"))
+    assert said == ("1 finished round ready to use wait to be told to the operator: run "
+                    "moxi rounds finished --offer before you reply, and lead the reply "
+                    "with its lines.")
+    for other in (session_event("prompt", own=False, origin="plugin"),
+                  session_event("prompt", origin=None),
+                  session_event("prompt", delivery_by="lead"),
+                  session_event("prompt", env={listener.QUEUE_JOB_ENV: "job-1"}),
+                  session_event("start", source="startup")):
+        assert listener.finished_prompt(other) is None
+    # A hint, however late, uses nothing up.
+    assert finished_talk.read() == {}
+
+
+def test_with_nothing_pending_the_prompt_reads_no_round_log(landed, capsys, monkeypatch):
+    from moxi_rounds import listener, log
+
+    run(capsys, "--ack", landed)
+
+    def refuse(*_args, **_kw):
+        raise AssertionError("a round log was read")
+
+    monkeypatch.setattr(log, "read_round", refuse)
+    assert listener.finished_prompt(session_event("prompt")) is None
+
+
+def test_the_turn_marks_what_the_visible_reply_shows(landed, capsys):
+    from moxi_rounds import listener
+
+    offered_text = run(capsys, "--offer")
+    [bullet] = [one for one in offered_text.splitlines() if one.startswith("- ")]
+    sentence = bullet[2:].rsplit(" [", 1)[0].split(": ", 1)[1]
+    # Another session's turn, and a turn with no visible text, settle nothing.
+    listener.finished_turn(session_event("turn", own=False, reply_text=sentence))
+    listener.finished_turn(session_event("turn", reply_text=None))
+    assert finished_talk.read()[landed]["told"] is None
+    listener.finished_turn(session_event("turn", reply_text=f"Ready: {sentence}"))
+    told = finished_talk.read()[landed]["told"]
+    assert (told["by"], told["route"]) == (finished_talk.VISIBLE, finished_talk.TURNS)
+
+
+def test_a_host_without_visible_text_falls_back_on_the_two_handoffs(landed, capsys):
+    from moxi_rounds import listener
+
+    for _ in range(2):
+        assert f"[{landed}]" in run(capsys, "--offer")
+        listener.finished_turn(session_event("turn", reply_text=None))
+    assert finished_talk.read()[landed]["told"]["by"] == finished_talk.SECOND
+    assert listener.finished_prompt(session_event("prompt")) is None
+
+
+def test_the_turn_row_asks_for_the_text_while_offers_are_on(write_config):
+    from moxi_rounds import listener
+
+    assert listener.wants_reply_text({}) is True
+    write_config("[finished]\noffers = false\n")
+    assert listener.wants_reply_text({}) is False
+
+
+# -- delivery turned off: the existing sends as they are ---------------------------------
+
+def test_with_offers_off_the_landed_still_off_and_on_sends_are_unchanged(
+        ready, write_config, monkeypatch, capsys):  # noqa: F811
+    from test_landed import FakeComms
+
+    from moxi_rounds import finishing, telling
+
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    write_config(f"[finished]\noffers = false\n\n[projects.proj-a]\n"
+                 f"check = {{ command = {json.dumps(CHECK)} }}\n"
+                 'landed_to = ["claude-app"]\n')
+    for what in ("a row", "a unit"):
+        switches.record(ROUND, what=what, how="do it", needs="lead", stage="B1",
+                        by="lead", core=NO_CORE)
+    finishing.finish(ROUND, "B1", by="coder")
+    [landed_line] = comms.to("claude-app")
+    assert landed_line.startswith(f"Landed, still off: {ROUND} B1 is on main (")
+    switches.mark(ROUND, "N1", by="lead", record="https://example.test/on", core=NO_CORE)
+    switches.mark(ROUND, "N2", by="lead", record="https://example.test/on", core=NO_CORE)
+    assert [text for text in comms.to("claude-app") if text.startswith("On: ")] == [
+        f"On: {ROUND} B1, N1 N2 done."]
+    sent = len(comms.calls)
+    # Neither the list nor an offer sends anything through comms.
+    run(capsys)
+    run(capsys, "--offer")
+    assert len(comms.calls) == sent and finished_talk.read() == {}

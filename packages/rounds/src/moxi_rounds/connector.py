@@ -2279,7 +2279,8 @@ class Questions:
     def finished_hint(self) -> str | None:
         """The one line that says finished rounds wait, or None; it offers nothing."""
         try:
-            return self._talk().hint(f"call {FINISHED_TOOL}", self._settings())
+            return self._talk().hint(f"call {FINISHED_TOOL} while you answer them",
+                                     self._settings())
         except UnfencedTest:
             raise
         except Exception:  # noqa: BLE001 - a hint that can't be read is left out

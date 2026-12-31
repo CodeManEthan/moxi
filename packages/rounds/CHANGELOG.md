@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Finished rounds are told in conversations. Each ready round's line has a notice ID,
+  and `told.json` beside the index keeps its offers and whether it is told: seen in a
+  visible reply, acknowledged by its ID, or handed over twice with neither.
+  `moxi rounds finished --offer` prints at most three lines, oldest current work first
+  with one place for a line admitted from before the first use, each with what its
+  switches still need, and records the offer; `--ack ID` records a line told;
+  `--told` lists the told ones. The plain list shows the lines not told with their IDs,
+  `list --waiting` counts only those, and a told line takes no new `--line`. The
+  connector's new `finished_rounds` tool offers the lines once its answer went out and
+  takes acknowledgements; the startup section and, on interface 9, every answer hint
+  that lines wait. With turns, the operator's own prompt gets a hint to run `--offer`,
+  and the turn's visible reply marks the lines it shows. The new setting
+  `finished.offers`, on as shipped, turns the offers off and leaves the list. The
+  Landed, Installed, Still off and On sends are unchanged. The index's rows are made
+  again once.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with

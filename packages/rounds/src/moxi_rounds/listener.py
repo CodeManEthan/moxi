@@ -95,4 +95,73 @@ def _spawn() -> int:
                            detached=True, output=os.devnull)
 
 
-__all__ = ["EVERY_S", "ARGV", "ready", "start", "due"]
+# -- the finished rounds ready to use ----------------------------------------------------
+
+#: The launcher's stamp of a headless queue run: a job, never the operator's prompt.
+QUEUE_JOB_ENV = "MOXI_LAUNCHER_QUEUE_JOB"  # noqa: MX2 -- the launcher is optional; a listener reads its stamp without importing it
+
+
+def _operators(event) -> bool:
+    """Whether `event` is the operator's own prompt: turns' `own`, an origin, no
+    delivery, and no queue job's session."""
+    env = getattr(event, "env", None) or {}
+    return (getattr(event, "own", None) is True and bool(getattr(event, "origin", None))
+            and getattr(event, "delivery_by", None) is None
+            and not env.get(QUEUE_JOB_ENV))
+
+
+def finished_prompt(event) -> str | None:
+    """The hint at the operator's own prompt while finished lines wait: one line naming
+    `moxi rounds finished --offer`, or None. It offers nothing and never raises into the
+    prompt but the test fence's refusal."""
+    if getattr(event, "event", None) != "prompt" or not _operators(event):
+        return None
+    from . import finished_talk
+    from .errors import UnfencedTest
+
+    try:
+        return finished_talk.hint(f"run {finished_talk.OFFER} before you reply")
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a prompt goes on without the hint
+        return None
+
+
+def finished_turn(event) -> None:
+    """Mark told each offered line the visible reply of the operator's turn shows."""
+    if getattr(event, "event", None) != "turn" or getattr(event, "own", None) is not True:
+        return None
+    text = getattr(event, "reply_text", None)
+    if not text:
+        # No visible text: the two-handoff bound settles the lines.
+        return None
+    from . import finished_talk
+    from .errors import UnfencedTest
+
+    try:
+        finished_talk.seen(text, finished_talk.TURNS)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- an unwritten receipt leaves the bound to settle it
+        import logging
+
+        logging.getLogger("moxi.rounds.finished").exception("the reply's receipt failed")
+    return None
+
+
+def wants_reply_text(env) -> bool:
+    """The turn row's `reply_text` option: the visible text while offers are on."""
+    from . import finished_talk
+    from . import settings as own
+    from .errors import UnfencedTest
+
+    try:
+        return finished_talk.offers_on(own.load())
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- settings that don't read ask for nothing
+        return False
+
+
+__all__ = ["ARGV", "EVERY_S", "QUEUE_JOB_ENV", "due", "finished_prompt", "finished_turn",
+           "ready", "start", "wants_reply_text"]
