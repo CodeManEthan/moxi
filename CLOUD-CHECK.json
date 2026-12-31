@@ -1,0 +1,19 @@
+{
+  "tip": "488a14ab56b9b44d59fc7854641d899b88d55516",
+  "base": "a9c5123697a20a2e1bdf387f41b418dbcc251caa",
+  "command": "uv run --locked moxi-dev check --base a9c5123697a20a2e1bdf387f41b418dbcc251caa",
+  "exit": 0,
+  "packages": {
+    "tunnel": "passed",
+    "connector": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "tunnel": 0,
+    "connector": 0
+  },
+  "duration_s": 660,
+  "notes": "All static steps and both suites passed (tunnel 432, connector 1503 tests). git 2.43.0 (git-core PPA blocked by proxy); Chromium linked from preinstalled 1243 build."
+}
