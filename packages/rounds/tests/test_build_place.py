@@ -343,7 +343,7 @@ def round_dir(git_repo, tmp_path, capsys):
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix", lead="planner")
     assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
-                 "--builder", "coder", "--kind", "work"]) == 0
+                 "--builder", "coder", "--kind", "work", "--finished-line", "quiet"]) == 0
     capsys.readouterr()
     return tmp_path / "notes" / "rounds" / "a-fix"
 

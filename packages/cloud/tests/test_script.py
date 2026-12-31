@@ -990,3 +990,33 @@ rm -rf "$cloud_state/notes-trees"
 
 exit 0
 '''
+
+
+def test_a_sessions_repo_installs_sessions_with_secrets_and_carries_the_row(loadout_clone):
+    ready(loadout_clone)
+    plain = script.make(made="2026-12-08T10:00:00Z").text
+    assert not any(line.startswith("moxi install sessions ") for line in plain.splitlines())
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ sessions_repo = "acme/api-sessions", sessions_folders = '
+                        '["/home/you/api", "C:\\\\Users\\\\you\\\\api"], sessions_days = 30 }',
+                        by="test")
+    text = script.make(made="2026-12-08T10:00:00Z").text
+    [install] = [line for line in text.splitlines()
+                 if line.startswith("moxi install sessions ")]
+    assert "--with secrets" in install and "#subdirectory=packages/sessions'" in install
+    [row_line] = [line for line in text.splitlines()
+                  if line.startswith("moxi config set cloud repos.acme/api ")]
+    value = shlex.split(row_line)[5]
+    assert tomllib.loads(f"row = {value}")["row"] == {
+        "sessions_repo": "acme/api-sessions",
+        "sessions_folders": ["/home/you/api", "C:\\Users\\you\\api"], "sessions_days": 30}
+
+
+def test_sessions_comes_once_with_the_configured_extras(loadout_clone):
+    ready(loadout_clone, 'modules = ["sessions"]\nextras = { sessions = ["ui"] }\n')
+    config.change_table("cloud", "repos.acme/web", "set",
+                        '{ sessions_repo = "acme/web-sessions" }', by="test")
+    text = script.make(made="2026-12-08T10:00:00Z").text
+    [install] = [line for line in text.splitlines()
+                 if line.startswith("moxi install sessions ")]
+    assert "--with ui,secrets" in install

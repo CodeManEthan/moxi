@@ -32,6 +32,28 @@ def clone(path, origin=None):
     return path
 
 
+#: The tests after which a notes watcher still ran, each stopped then.
+LEFT_RUNNING: list[str] = []
+
+
+@pytest.fixture(scope="module", autouse=True)
+def none_left_running():
+    """After the file's last test: no test left a notes watcher running."""
+    yield
+    assert LEFT_RUNNING == [], f"a notes watcher was left running by {LEFT_RUNNING}"
+
+
+@pytest.fixture(autouse=True)
+def no_watcher(monkeypatch, request, none_left_running):
+    """setup's notes watcher is not started; one that runs after the test is stopped and
+    named."""
+    monkeypatch.setattr(watch, "start_background", lambda *args, **kwargs: False)
+    yield
+    if watch.watcher_running():
+        watch.stop_watcher(timeout_s=10)
+        LEFT_RUNNING.append(request.node.name)
+
+
 def write_config(text):
     path = Layout("cloud").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,13 +247,7 @@ def test_the_guards_line_in_each_state():
         assert setup.guards_line(state) == "guards: not placed; Claude Code asks as usual"
 
 
-@pytest.fixture
-def no_watcher(monkeypatch):
-    """setup's notes watcher is not started."""
-    monkeypatch.setattr(watch, "start_background", lambda *args, **kwargs: False)
-
-
-def test_the_guards_line_comes_before_the_last_and_never_fails(vm, monkeypatch, no_watcher):
+def test_the_guards_line_comes_before_the_last_and_never_fails(vm, monkeypatch):
     lines = run(vm["project"])
     assert lines[-2] == "guards: not placed; Claude Code asks as usual"
     from moxi import modules
@@ -247,8 +263,36 @@ def test_the_guards_line_comes_before_the_last_and_never_fails(vm, monkeypatch, 
     assert run(vm["project"])[-2] == "guards: deciding here (3 guards)"
 
 
-def test_the_guards_line_where_cloud_s_config_does_not_read(vm, no_watcher):
+def test_the_guards_line_where_cloud_s_config_does_not_read(vm):
     write_config("modules = 3\n")
     lines = run(vm["project"])
     assert lines[-2] == "guards: not placed; Claude Code asks as usual"
     assert lines[-1].endswith("setup stopped at cloud's config")
+
+
+def test_a_sessions_repo_gets_one_line_and_no_attach_line(vm):
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ', sessions_folders = ["/home/you/api"], sessions_days = 30 }',
+                        by="test")
+    lines = run(vm["project"])
+    assert ("past sessions: moxi cloud past-sessions lists this project's from the last 30 "
+            "days") in lines
+    assert not any("acme/api-sessions" in line for line in lines if line.startswith("attach"))
+    assert lines[-1].endswith("1 repo to attach")
+
+
+def test_without_a_sessions_repo_no_line_is_said(vm):
+    lines = run(vm["project"])
+    assert not any(line.startswith("past sessions") for line in lines)
+
+
+def test_the_sessions_repo_is_a_data_repo():
+    from moxi_cloud import gate, repos, settings
+
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ' }', by="test")
+    assert "acme/api-sessions" in setup.data_repos(settings.read(), repos.rows())
+    assert "acme/api-sessions" in gate.data_repos()
+    assert setup.needed("acme/api", settings.read(), repos.rows()) == ("", "acme/api-memory")

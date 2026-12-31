@@ -70,6 +70,12 @@
   The launcher's read of a stage's jobs gives each job's agent run ids and the round and
   stage of a job tied by its brief's line alone (interface 19). With an older usage the
   runs are recorded as before, with no build.
+- On Home's Launches rows, screen readers announce the launch's name and time on
+  both Resume and Run again. For an earlier day, they announce the date as well.
+- An ended launch you may run again has Run again after Resume on its row in Home's
+  Launches list. It opens Home's box on that launch, which shows what will run and runs
+  it on one press of its button. Each row of `/api/launches`, and of the `launches`
+  topic, gains `again`.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no

@@ -55,9 +55,9 @@ and `moxi loadout status` says what has drifted.
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), Grok's `config.toml` and `hooks/moxi-loadout.json`, Muse's
-   `settings.json` and Pi's `mcp.json`. Grok gets hooks, permission rules and MCP
-   servers. For Muse and Pi, Loadout places MCP
-   servers. Their hook and permission rows read `off`, with the reason. With turns
+   `settings.json` and Pi's `mcp.json`. Grok and Muse get hooks, permission rules and
+   MCP servers. Pi gets MCP servers and shows `off` for hooks and permission rules.
+   With turns
    installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
@@ -342,6 +342,10 @@ at 128 KiB, the runner refuses the call and asks you to send smaller pieces.
 `partly` because a directory listing can omit the glob pattern. The web tools
 also read `partly`: their hook calls have yet to be shown.
 
+If a guard crashes, the runner writes one line to stderr and lets the call go
+on in Muse or Grok, unless another part of the call was refused or limited.
+Grok records the line in the session's `updates.jsonl` and keeps it off screen.
+
 | Event | Best coverage through the runner in Grok 1.0.121 on Linux and macOS |
 |---|---|
 | `PreToolUse` | `ok` for tools and input fields covered by the runner |
@@ -397,7 +401,27 @@ For MCP calls the runner uses the server's name and tool name to build
 `mcp__server__tool` and gives the guard the server's own input fields.
 These hooks read `partly` because the runner lacks Claude's `mcp_server` field.
 Grok's direct input can instead name the call `server__tool`, with server fields
-in `tool_input` or `arguments`. Tools with no Claude name keep their Grok name.
+in `tool_input` or `arguments`. Tools with no Claude name keep their Grok name,
+including Cursor's `Delete`.
+
+| Grok tool sets | Grok tool | Input mapping |
+|---|---|---|
+| normal, hashline, codex | `ask_user_question` | `questions[].multi_select` → `questions[].multiSelect` |
+| normal, hashline, codex | `use_tool` | `tool_input` → `server fields`, `tool_name` → `MCP tool name` |
+| normal, hashline | `list_dir` | `target_directory` → `path` |
+| normal | `read_file` | `target_file` → `file_path` |
+| hashline | `hashline_read` | `target_file` → `file_path` |
+| codex | `apply_patch` | `patch` → `patch` |
+| codex | `grep_files` | `include` → `glob` |
+| codex | `list_dir` | `dir_path` → `path` |
+| cursor | `AskQuestion` | `questions[].allow_multiple` → `questions[].multiSelect`, `questions[].prompt` → `questions[].question` |
+| cursor | `CallMcpTool` | `arguments` → `server fields`, `server` → `MCP server name`, `toolName` → `MCP tool name` |
+| cursor | `EditNotebook` | `target_notebook` → `notebook_path` |
+| cursor | `Glob` | `glob_pattern` → `pattern`, `target_directory` → `path` |
+| cursor | `Read` | `path` → `file_path` |
+| cursor | `Shell` | `working_directory` → `cwd` |
+| cursor | `StrReplace` | `path` → `file_path` |
+| cursor | `Write` | `contents` → `content`, `path` → `file_path` |
 
 On Linux and macOS, when Grok reads Claude's settings and both get the hook,
 Loadout puts the same longer command in both files. If hooks with the same
@@ -429,6 +453,87 @@ The Grok row names the differences for your matcher. Claude matchers can miss
 input as Grok sends it. A Grok-only entry gets translated input, including
 PowerShell text in shell calls. Its row reads `partly` because Windows runs
 covered only the normal tool set and a subset of hook answers.
+
+On Windows, Git Bash turns two backslashes in a hook command into one. Quote
+the path or use single backslashes.
+
+**Muse's manifest hooks.** Loadout adds hooks to Muse's `settings.json` for all
+projects. The runner supplies Claude-style input where it can. Before a tool
+call, `Read`, `Write` and `Edit` file guards can read `ok`. A `Bash` guard
+covers shell commands and `monitor` and reads `partly` because text typed into
+a running shell reaches it only by Muse's own tool name. On Windows, shell
+commands are PowerShell. The runner can start from a local Windows drive,
+including a path with spaces. A runner on a network path reads `off`.
+
+Muse records the runner's stderr line for a crashed guard in the session's
+`session.jsonl` and keeps it off screen. The runner omits Claude-only response
+fields such as `sessionTitle` and keeps the fields Muse takes for that event.
+
+| Event | Coverage through the runner in Muse 1.5.5 |
+|---|---|
+| `PreToolUse` | Can refuse a call or translate changed input back to Muse |
+| `PostToolUse` | Receives Muse's `tool_response`. A hook can add context. With `updatedToolOutput` or `updatedMCPToolOutput`, the original tool output stands |
+| `PostToolUseFailure` | Runs on failures. A hook can stop the run |
+| `PermissionRequest` | A deny refuses the call and the session continues, even with `interrupt`. An allow with `updatedInput` or `updatedPermissions` leaves the approval pending. Muse keeps approvals it requires |
+| `UserPromptSubmit` | Can block the prompt or add context |
+| `SessionStart`, `SessionEnd` | `startup` and `compact` for start, `other` for end |
+| `Stop` | Can block. Muse drops added context |
+| `SubagentStart`, `SubagentStop` | Runs for subagents. A matcher on agent type reads `off`. A block at stop is the only answer shown there |
+| `PreCompact`, `PostCompact` | Automatic compaction, with Muse's `hard` reported as `auto`. A refusal at `PreCompact` ends the whole run |
+| `Notification` | `off`. Muse has yet to be shown to start the hook |
+
+An `ask` before a tool call reaches Muse as an approval request only in
+`default` permission mode and with the original input. When approvals are off,
+or an ask changes the input, the runner denies the call. A hook that
+returns `defer` before a tool call also denies it.
+
+| Muse tool | Input mapping |
+|---|---|
+| `bash`, `monitor`, `powershell` | `timeout_ms` → `timeout` |
+| `edit_file` | `find` → `old_string`, `path` → `file_path`, `replace` → `new_string` |
+| `read_file`, `write_file` | `path` → `file_path` |
+| `search` | `glob` → `glob`, `paths` → `path` |
+
+Shell `workdir` sets the directory the guard runs in. A hook sees absolute
+file paths. Each part of an `edit_file` call's `edits` list is sent as a
+separate edit, and one refusal blocks them all. The runner passes `search`
+paths and globs to Claude's fields when each list has one entry. Longer
+lists stay in Muse's shape. Changing a Claude-only field such as
+`run_in_background` or `replace_all` refuses the call.
+
+MCP calls keep the server's input fields. The runner uses server names from
+Muse's settings to distinguish dashes from underscores in tool names.
+When the spelling is ambiguous it tries both. These hooks read `partly`
+because the runner lacks Claude's `mcp_server` field. `WebFetch` receives
+the URL alone and `WebSearch` receives the query alone. Tools with no Claude
+name keep their Muse name. Muse does not start a guard for `write_todos`
+(`TodoWrite`) or its reviewer's `submit_reminder_decision`.
+
+Muse clears most environment variables. Hooks can receive `HOME`, `PATH`,
+`TERM`, `TMPDIR`, `TEMP`, `TMP`, `MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
+`TRACEPARENT`, proxy variables and `SHELL` when set. Linux and macOS runs also
+showed `PWD`, `SHLVL`, `_` and `LANG` or `LC_CTYPE`. Windows runs showed
+`PATHEXT`, `COMSPEC`, `SYSTEMROOT`, `WINDIR` and `PROMPT`. Loadout adds
+`CLAUDE_PROJECT_DIR` for the session directory. Use absolute paths for
+programs your guard needs.
+
+**Muse's permission rules.** With the Moxi turns module installed, portable
+`ask` and `deny` shell rules cover commands in every project, including
+`monitor`. Prefixes match whole words. A rule for `git push` covers
+`/usr/bin/git push`, compound commands, command substitutions and commands
+passed to a nested shell. Deny takes precedence over ask. When the reader
+cannot follow a command, as with an unclosed quote, a variable in the
+command name, code passed to `eval`, or text typed into a running shell,
+the rule applies if its first word occurs as a whole word. Without turns,
+new placements are blocked. Rules already in place use the same first-word
+check until turns is restored. An ask denies the call when approvals are off.
+An allow leaves Muse's approvals in place and reads `partly`.
+
+Muse silently lets calls through if you remove Moxi by hand and the hook
+runner or table is gone. Use `moxi loadout disable hook:NAME@muse` or
+`moxi loadout disable permissions:NAME@muse` to remove a Muse placement.
+To recover a missing runner, restore the Loadout installation, then run
+`moxi loadout install` to rebuild missing entries and the table.
 
 ## The push
 

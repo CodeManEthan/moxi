@@ -28,7 +28,9 @@ list by its project.
 `open_questions` lists questions, decisions, jobs and switches (kind `switch`, with
 `asks`: `answer` for one that waits on the operator's on or off, `step` for a due step
 only the operator does, and `mark` for an answered-off install question whose mark is
-the operator's). `answer` takes `on` and `off` for a switch, recorded as the
+the operator's, and `pick`, the lead's recommendation, `on` or `off`, None while none
+is on record; one that waits on an answer says the lead's pick, or that it is still
+pending). `answer` takes `on` and `off` for a switch, recorded as the
 ruling `N<n>=on|off` through the page's act engine, as `accept` and `reject` are for a
 decision. With `asking.set_aside` on it takes `set-aside`, before the page's kinds are
 checked: the operator's exact words in `said`, one entry per question, all of a call's
@@ -237,7 +239,7 @@ _ITEM = {
         "see": {"type": "array", "items": _SEE},
         "since": {"type": "array", "items": _STR},
         "since_more": {"type": "integer", "minimum": 0}, "replied": _NULL_STR,
-        "asks": _NULL_STR,
+        "asks": _NULL_STR, "pick": _NULL_STR,
     },
     "required": ["holder", "id", "kind", "text", "blocks", "options", "lean",
                  "age", "asked_at", "asked_at_shown", "asked_by", "from", "from_note",
@@ -521,6 +523,9 @@ def _open_questions_text(value: Mapping[str, Any]) -> str:
         if item["replied"]:
             lines.append(f"  you replied ({item['replied']}); not yet paired")
         if item["kind"] == "switch":
+            if item.get("asks") == "answer":
+                lines.append(f"  the lead's pick: {item['pick']}" if item.get("pick")
+                             else "  the lead's pick: still pending")
             lines.append({
                 "answer": "  your answer: on or off",
                 "mark": "  yours to mark off",
@@ -706,6 +711,8 @@ def _value_item(kind: str, one: Mapping[str, Any], now: str,
         "since": since_ids, "since_more": since_more,
         "replied": _redacted(replied.get("record"), redact),
         "asks": _redacted(one.get("asks"), redact) if kind == "switch" else None,
+        "pick": (_redacted(one.get("pick"), redact)
+                 if kind == "switch" and one.get("pick") in ("on", "off") else None),
     }
 
 

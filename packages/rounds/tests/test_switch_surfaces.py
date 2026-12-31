@@ -267,8 +267,9 @@ def test_the_api_carries_the_operator_s_switches_with_their_fields(rounds):
         "project": "proj-a", "round": A, "id": "N2",
         "text": "install the unit: moxi install rounds", "at": T2,
         "key": None, "what": "install the unit", "how": "moxi install rounds",
-        "needs": "operator", "stage": "B1", "answer": None, "step": "on", "due": True,
-        "by": "lead", "asks": "step", "once_done": switches.mark_line(A, "N2")}
+        "needs": "operator", "stage": "B1", "answer": None, "pick": None, "step": "on",
+        "due": True, "by": "lead", "asks": "step",
+        "once_done": switches.mark_line(A, "N2")}
     counted = listing.summary(listing.waiting(refresh=False, read_git=False, now=NOW))
     assert dict(counted.counts)["switches"] == 2
     assert dict(counted.projects) == {"proj-a": 2}

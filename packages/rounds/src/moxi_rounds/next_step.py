@@ -314,22 +314,32 @@ def _commission(found: showing.Shown, step: steps.Step) -> dict:
     if step.stage is None and flows.has(found.state.steps, steps.VERIFIES):
         # The design declares the stage; nothing is commissioned until it does.
         return {}
-    from . import commissioning
-
     settings = found.settings if found.settings is not None else own.load()
     state = found.state if found.state is not None else states.State()
-    if step.stage is not None:
-        told = commissioning.printed_kind(state, settings=settings, stage=step.stage)
-        command = (f"moxi rounds commission {found.name} {step.stage} "
-                   f"--builder NAME {told.words}")
-    else:
-        told = commissioning.printed_kind(state, settings=settings)
-        command = (f"moxi rounds commission {found.name} --repo KEY --branch NAME "
-                   f"--builder NAME {told.words} [--slice ID=TEXT --minutes N]...")
+    command, kinds = commission_command(found.name, state, settings=settings,
+                                        stage=step.stage)
     then = [command]
-    if told.kinds:
-        then.append(told.kinds)
+    if kinds:
+        then.append(kinds)
     return {"then": then}
+
+
+def commission_command(name: str, state: states.State, *, settings,
+                       stage: str | None = None) -> tuple[str, str | None]:
+    """The commission of the round `name` (its folded log `state`) as a person types
+    it: of `stage`, or of a stage not yet declared, with its kind words, and the
+    finished line's option while the typed command would refuse a first commission
+    without it; with the sentence that lists the configured kinds, or None."""
+    from . import commissioning, finished
+
+    line = finished.typed_option(state)
+    if stage is not None:
+        told = commissioning.printed_kind(state, settings=settings, stage=stage)
+        return (f"moxi rounds commission {name} {stage} --builder NAME "
+                f"{told.words}{line}", told.kinds)
+    told = commissioning.printed_kind(state, settings=settings)
+    return (f"moxi rounds commission {name} --repo KEY --branch NAME --builder NAME "
+            f"{told.words}{line} [--slice ID=TEXT --minutes N]...", told.kinds)
 
 
 def _build(found: showing.Shown, step: steps.Step) -> dict:

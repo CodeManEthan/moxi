@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
+  its mail or held prompt, and follows the event stream when status reads fall behind.
+- **The OpenCode host runs OpenCode 2.** It reads `opencode --version` before each
+  server start and speaks 1.x or 2.x by the major version; any other major, and a
+  version it can't read, is refused before a server starts, with the way on. On 2.x it
+  checks the server's `/openapi.json` once, refuses one that lacks what a session needs
+  and turns off a feature whose route is missing. Each delivery keeps one id, marked as
+  turns', for its whole life and is queued behind the person's own prompt; the host reads
+  OpenCode's inbox at a load, at each execution's end, after a lost server and when it
+  gives a delivery up, so mail reported lost never runs later and none runs twice. With
+  no window a refused permission carries a message, so the model goes on; a window
+  follows `/new` and a fork made in it. Clear and compact are not offered on 2.x yet.
+  A server that exits before it listens is reported with its last lines, the password
+  masked. The doctor's binary row reads `ok` for 1.x and 2.x.
 - turns' Codex host runs on Windows, with Codex 0.172.0 or later. `codex_host_refusal(env)`
   says why it can't start on a system, or None: on Linux and macOS always None; on Windows
   a reason when Windows has no Unix sockets, when the app-server's socket path would pass
@@ -11,6 +25,16 @@
   and `codex_host_available()` is the extra with no reason. Where there is a reason,
   `moxi-turns-codex-host` exits 1 with it before it opens anything, and `moxi doctor turns`
   keeps the extra row `ok` and adds a `Codex host` row, `off`, with the reason.
+- The `session` answer of an ACP host carries `agent_version`, the version the agent
+  reported of itself in its `initialize` answer, when it reported one.
+- The `session` answer carries `cache_store`, the kind of store the session is kept in,
+  when the harness names one (`opencode-2` for an OpenCode 2 session). A reader compares
+  it with the stores it can read; the answer never says what a reader can do.
+- Claude Code gets `/previous`: the session this one replaced, read-only in Claude Code's
+  panel at its end, one page of at most 80,000 characters at a time, with "Earlier
+  turns" and "Later turns"; typed again it closes. It is registered where sessions is
+  installed, and its plugin, `moxi-turns-previous`, is installed and loaded only on
+  Claude Code 2.1.351 or newer.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - For a Codex window opened by the launcher with seat instructions, `/clear` gives

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Memory indexes uploaded chats by default when sessions offers interface 23. Use
+  `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
+  gives app-qualified ids that `read_session` can open.
+
 - The doctor now explains every Memory problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. Where `moxi memory
   reindex` would lose what the index held from before memory was set up, as with old

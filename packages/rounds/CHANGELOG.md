@@ -13,6 +13,22 @@
   `answer` that takes the operator's exact words. Each agent that put one is told once,
   as held mail that asks nothing and never expires. Needs comms' interface 16 for the
   first two.
+- A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
+  records it and says it again, and a build report's `[[switch]]` row may give it as
+  `pick`, which its verdict's event carries. The typed command refuses a new switch with
+  `--needs lead` and no pick while no answer stands for it, printing the same command
+  with `--pick` added; an install step, a row with `needs = "none"`, an answered switch
+  and a step only the operator does need none. The pick turns nothing on and changes no
+  answer or owner. `list --waiting`, `--json`, `waiting()`, `operator_items()`,
+  `open_questions` and `show` give it beside the switch's question, and say `the lead's
+  pick: still pending` for a switch with none, as an older log or report has. The
+  index's rows are made again once.
+- A dropped or closed round takes the answer (`moxi rounds rule ROUND N<n>=on|off`, the
+  page's answers and the connector's `answer` tool) and the mark
+  (`moxi rounds mark ROUND N<n> --done`) for an open switch of its landed work, without
+  reopening the round or admitting another switch. Such a switch stays in
+  `list --waiting` and `open_questions` until it is settled. A switch whose stage never
+  landed, or that left the plan, takes neither.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's
@@ -38,6 +54,70 @@
   test file and includes the resulting base pictures in the compare. The run names
   the files it lays and those it refuses because the destination is a link or leads
   out of the worktree.
+- A mark of a round's install step, a round's drop, a build's drop, a stage taken out
+  of the plan and a design's verdict take the project's first use of finished lines
+  before they write, as a finish and the install sweep do, so a round one of them
+  leaves ready is listed and not filed as historical. The ready-stage notice prints the
+  commission `moxi rounds next` prints, and it and every refusal that prints a
+  commission add `--finished-line TEXT` where the typed first commission would be
+  refused without it.
+- A round has a finished line: one sentence, at most 320 characters, on what the
+  operator can use once its work has landed and is installed, or `quiet`. It comes from
+  `--finished-line TEXT` on `moxi rounds commission`, from
+  `moxi rounds finished ROUND --line TEXT` (also on a closed or dropped round), or from
+  a new optional `finished_line` key of the design's data block; `fold` notes a block
+  without it and refuses nothing. A typed first commission with none of the three is
+  refused before a build is made and prints the command with `--finished-line TEXT`; the
+  self-start and every other program go ahead, the small-fix maker gives `quiet`, and a
+  round whose first commission is on record is refused nowhere. Finish, the queue and
+  the lander never ask.
+- `moxi rounds finished [PROJECT]` lists the rounds ready to use, oldest first: landed,
+  every build stage of the plan landed, no install step open, a dropped round's landed
+  work included once installed. Each shows its line, or its description where none
+  came (`Landed part of:` for a dropped round), and its switches still open. It reads
+  the index, ended rounds included, and consumes nothing; `--json` gives the same, and
+  `list --waiting` points to it while any round is ready. The rounds ready when a
+  project's list is first read (or a finish or the install sweep first runs there) are
+  recorded as historical and not listed; `--historical` names them, and
+  `moxi rounds finished ROUND --backfill --line TEXT --record PTR` admits one under
+  `Also available`. The index's rows are derived again once.
+- A round that went ahead without a line asks its lead and the queue keeper for one,
+  each once, through comms: at the commission a program made, or once it is ready for
+  a round commissioned before this version. Without comms the list keeps the request.
+- A finish appends the install step it owes before `finish.done`, in the same write, so
+  a cut write leaves the finish undone and its retry reuses the step. A new project key,
+  `projects.<key>.manual_install` (false as shipped), records a manual install step for
+  every landing of a project deployed outside managed sources, which only
+  `mark ROUND N<n> --done --record PTR` closes. A project with no managed source is told
+  at landing unless its lead sets `manual_install`.
+- `moxi rounds installed` now walks dropped and closed rounds too, and an install step
+  is marked in an ended round without reopening it. A queue landing no finish can follow
+  (its build or round dropped first) is checked as a finish checks it and recorded with
+  a new `install.checked` event.
+- A group of small fixes stops holding its packages' other fixes once the lander has
+  merged its build, with or without a `finish.done` after it, and at once when its build
+  is dropped, though its round stays open. The dropped build's fixes wait again, and
+  `moxi rounds fix list` says beside each that its group's build was dropped; another
+  group may take them. When the dropped stage is commissioned again, the group holds
+  again only those of its fixes no other group took, the hold is back, and the
+  commission names each fix it left out.
+- Every queued build is placed before its mark, here or in a Claude cloud session, and
+  the place and its reason are recorded as `build.placed` and shown by `moxi rounds show`
+  and on the board. A build that fits takes one of its project's `cloud_build.at_once`
+  places in a count of its own on this machine, while one is free and the week is under
+  `cloud_build.week_stop`; taking its mark off, or dropping it, gives the place back.
+  `moxi rounds place ROUND B<n> --here --record PTR` marks a build to build here and
+  `--cloud --record PTR` takes that mark off, both only while the build is not marked
+  for the queue and no claim holds it. The launcher's queue is given, for a build placed
+  in the cloud, the command that sends it. With `cloud_build.start` empty, as it ships,
+  every build is placed here and nothing else changes.
+- `moxi rounds render --at base` shoots a page whose render test the build itself added:
+  where the base lacks the test the tip's set names for a page, or holds its file without
+  that test, the tip's test file is written over the base's detached worktree before the
+  render command runs, and the run says which files it laid. A finding marked `before`
+  on such a page can then be answered at the base. A file whose place in the base's
+  worktree is a link, or whose folder there leads out of it by a link, is not laid, and
+  the run says so.
 - When main turns green after a red spell whose owner has no running session, the
   director's notice says main is green, the spell is over and nothing is owed. It no
   longer names who likely owns the fix, asks to bring that lead back or to commission a
@@ -114,6 +194,19 @@
   newest first, at most five and how many more, why the reply didn't count and what to
   do, worded for the door it came through. When comms can't be asked, nothing is marked
   and the send gives the `rule` command for each question, at most five.
+- The Rounds page stands in the ui kit's column under the title `Rounds`, in every state
+  of the page, with a summary line of the picked project's counts: the open rounds, then
+  what waits on you, what is stuck and what is running, each the number of its list's
+  heading, a list still being read left out. No round open draws the kit's empty state,
+  and a board that can't be read the kit's failure notice.
+- Each card waiting on you has the amber diamond before its words, and `Go through in
+  order` is the page's primary button. `Last acted on` is a section with the time icon,
+  and the rounds' sentence is their section's heading, with the round icon, the link to
+  the usual times, `Expand all`, `Collapse all` and the project picker at its right.
+- The page's boxes, buttons and pickers take the ui kit's look: its strong edge and large
+  corners, its button and primary button beside the page's own class, and its 36 px
+  field for the pickers and the popovers' fields. The answers block draws as before.
+
 - The lander uses shorter notice filenames to leave room for the temporary file suffix
   within Windows path limits.
 - The lander cancels only CI started by a batch's own push. Target runs finish before

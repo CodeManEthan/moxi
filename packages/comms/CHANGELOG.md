@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Mail to an OpenCode 2 session goes in, with comms' `cache` extra installed.** Before,
+  every send to one was refused, since its cache read `unknown`. A session's host now
+  names the kind of store the session is kept in (`cache_store` in turns' `session`
+  answer, and in the adapter's report), and the daemon reads a named store `no-cache`,
+  code `no-clock` ("cache has no clock for OpenCode 2 yet"), unless cache lists it in
+  its `STORES` and the host reported the store's database; then cache's clock reads it
+  as before. A session read so is logged once per binding as an ordinary line that
+  says comms skips the cold-cache hold; a store cache lists whose host reported no
+  database is a warning. A report that carries `cache_store`, null included, replaces
+  the store and the database together; one without it changes neither. An OpenCode 1
+  session names no store and reads as before.
+- The ACP adapter takes OpenCode's version from the running agent (its `initialize`
+  answer, as turns' `session` answer carries it), and asks `opencode --version` only
+  when the agent reported none and the configured command is OpenCode itself; only a
+  line that is a version and nothing else counts. On OpenCode 1 it asks `db path` and
+  `debug config` as before. On OpenCode 2 it asks nothing more, so it no longer starts
+  OpenCode's background service with `opencode debug config`, and it names the store.
+  When it can't tell the version it asks nothing more, and a send to the session is
+  refused with words that say comms couldn't tell which OpenCode this is.
 - A reply that carries the operator's words, such as one from a name in `[words] from`,
   is now handed to the module that keeps questions whoever sent it, so the module can
   mark the question it answers. Before, only a person's reply was handed over. An
@@ -41,8 +60,17 @@
   senders, and gives a command you can copy when it can be run on its own.
 - On Windows, Claude Code sessions send and receive mail at turn boundaries, including
   after an adapter is replaced or the daemon restarts. Use a version of Moxi turns whose
-  README says it works in Claude Code sessions on Windows. Headless Claude Code, the
-  Codex wrapper and Pi are unavailable on Windows.
+  README says it works in Claude Code sessions on Windows. Headless Claude Code and Pi
+  are unavailable on Windows.
+- On Windows, `moxi comms codex` starts a named Codex session under turns' Codex host,
+  with a moxi-turns whose README says that host runs there, and mail reaches the session
+  at turn boundaries. Where turns says its host can't start, the wrapper and `moxi comms
+  doctor` give turns' reason, as on every system. The doctor says to keep comms' tools
+  enabled for replies because the agent's shell can't write to comms' named pipe under
+  Codex's `unelevated` sandbox. With no Windows sandbox selected, Codex runs workspace-write
+  sessions read-only and blocks shell commands. The legacy settings are `sandbox = "unelevated"`
+  or `sandbox = "elevated"` under `[windows]` in Codex's `config.toml`. Comms' send tool works
+  with `unelevated` or with no Windows sandbox selected.
 - On Windows, if a reader is holding an adapter's claim file open when the session
   ends, the adapter retries the removal.
 - Comms keeps every message by default. Set `[local] retain_days` to a positive number

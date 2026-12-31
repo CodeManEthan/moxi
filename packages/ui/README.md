@@ -189,6 +189,17 @@ move outside them; while it is open the list keys are quiet, and Tab goes from t
 name to the band's first name and from its last to Settings. The window form has no
 band.
 
+On the phone the band ends with its foot: `This phone is <name>`, the name the phone was
+paired under, read once from `/gw/phone` as the page loads, and `Sign out`. With no name
+from it the foot is `Sign out` alone. Settings is not on the phone, so Tab goes from the
+band's last name to `Sign out`, and from it closes the band.
+
+`Sign out` posts `/api/signout`. On a 200, or a 403 for a session already ended, the page
+goes to the gateway's sign-in page; on any other answer the band stays open with a dim
+line under it: `Not signed out: no answer from the computer.`, `Not signed out: Moxi on
+<computer> has no address for phones right now.` for a 503, or `Not signed out: the
+computer answered <status>.`
+
 ## A module's page in the band
 
 A module's component named `page`, with `place: "page"`, is a name in the band of pages
@@ -197,6 +208,22 @@ under the top line. Its `group` is `daily` (the pages of a day's work) or `setup
 as `setup` and 500. `band_unless`, a list of module names, takes the page out of the band
 while any of those modules is installed: another page then shows what it shows, and its
 address still opens it. turns' `Live sessions` names sessions this way.
+
+`phone_needs`, a list of module names, says the page is one a paired phone reads, once its
+module has reviewed what the page's routes mark: the list names the modules beside its own
+that its phone screen is made of, their reads and their acts, and an empty list names none.
+A page without it, or with a value that is not a list of module names, stays off the
+phone. The Modules page's value works out two facts on each module's row from it:
+`has_phone_page`, when the page is placed and the gateway reaches a read that is no stream
+of its module and of every module the list names, and `has_phone_acts`, when it has that
+and one of those modules has an act the gateway reaches. ui's own page says `[]`: Home and
+the Modules page read only what the gateway carries.
+
+On the phone the band holds only the pages whose row says `has_phone_page`, Home and
+Modules by ui's own row, in the desk's groups and order; a group left empty takes no
+place. A page of an installed module that isn't the phone's is not placed there: the top
+line names it, and the panel says `<title> opens at the desk, on the computer's Moxi
+page.` with a link to Home.
 
 ## A module on Home
 
@@ -235,7 +262,8 @@ While a module announces a kind of pin, the left side is there with a Pinned sec
 its top: the pins in their order, `Pin` to find more, Alt+Up and Alt+Down or a drag to put
 them in another order, and `Remove`. Each pin's row is drawn by its kind's block, and the
 closed side's strip shows an item for each pin with its state and its count. The section
-hears the pins on the push stream, and the phone reads them and changes none.
+hears the pins on the push stream. The phone mounts no side panel, so it shows no pins
+and changes none.
 
 ## The row of a list
 
@@ -792,7 +820,8 @@ setAddress("ui", "settings/ui/more");  // the page's own address, in place
   the page (a link in the shell, `navigate()`, Back and Forward) calls `ask(go)` and does
   nothing else; `go()` releases the hold and makes the move. The shell's own redraw on a
   modules or session event waits for the release, and a load of another document gets the
-  browser's prompt. One page holds at a time: a second `holdLeave` replaces the first.
+  browser's prompt, except on the phone when the session ends and the page goes to sign in.
+  One page holds at a time: a second `holdLeave` replaces the first.
 - `setAddress(module, route)` writes the page's own address in place of the current
   history entry, so Back leaves the page, and the shell neither draws the page again nor
   asks it. It throws a `TypeError` when `module`'s panel isn't the one shown, or the route
@@ -868,15 +897,16 @@ moxi ui gateway enable
 then open Settings, pick `ui`, press `Pair a phone` in its Phone group and scan the QR
 code. No domain, no key to type.
 
-The phone's pairing and sign-in pages load before it holds a session, so their look is
-built into their own script. Each has a top line with `Moxi` and the page's plain name
-(`Pair this phone`, `Sign in`), the title `<name> - Moxi`, one column at most 400 px wide,
-and the accent only on the button the page is for; a problem is said in heavy words, not
-in a colour. Each carries a `theme-color` per scheme, the default theme's background; the
-gateway's shell document carries the colour of the theme it is drawn in, one per scheme,
-or one when the mode is forced. The pages name the computer by the first label of a
-tailnet name (one ending in `.ts.net`) and by the whole host otherwise, show no text from
-the computer's answers, and point to `Settings › ui › Pair a phone` for a new pairing.
+The phone's pairing, sign-in and offline pages load before it holds a session, so their
+look is built into their own script. Each has a top line with `Moxi` and the page's plain
+name (`Pair this phone`, `Sign in`, `Offline`), the title `<name> - Moxi`, one column at
+most 400 px wide, and the accent only on the button the page is for; a problem is said in
+heavy words, not in a colour, and their sheet holds no error colour. Each carries a
+`theme-color` per scheme, the default theme's background; the gateway's shell document
+carries the colour of the theme it is drawn in, one per scheme, or one when the mode is
+forced. The pages name the computer by the first label of a tailnet name (one ending in
+`.ts.net`) and by the whole host otherwise, show no text from the computer's answers, and
+point to `Settings › ui › Pair a phone` for a new pairing.
 
 The pairing page checks its link with `POST /api/pair/check` as it opens, which spends
 nothing, so a link that expired, was used or holds no code says so before a name is typed;
@@ -890,6 +920,20 @@ when finish's `reason` says it; a reload of that page offers the sign-in again, 
 paired anew that offered its old passkey. Any other refused passkey shows `Try again`,
 which runs the prompt with a new challenge. A browser with no passkeys says so, with the
 way to pair again at the desk.
+
+The gateway's worker shows the offline page in place of a page it couldn't load. When
+nothing answered it says `Can't reach the computer.`, and that the computer may be asleep
+or off, or the connection to it off; when the computer answered without Moxi, `The
+computer answered, but Moxi didn't.`, and that Moxi isn't running there or its phone
+access is off. Both name the whole host. When the worker knows when Moxi last answered,
+a row between rules says it, `Moxi last answered` on the left and `today 18:52` or
+`yesterday 18:52` on the right, in the zone and clock of the last document it passed on;
+with no last answer the row is left out. `Try again` loads the page again, and so does
+the page every 30 seconds while it is open, as the line under the button says. The last
+line says that nothing from Moxi is kept on the phone, so its pages show again when it
+answers. A signed-in page that loses the computer says the reason and the last answer in
+one line under its top line. The worker's copy of the page is built with the other gate
+pages, with the same `theme-color` metas.
 
 | `moxi ui gateway` | what it does |
 |---|---|
@@ -920,6 +964,17 @@ When a request's session is not live (never signed in, signed out, ended, or sen
 its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403
 on the gateway comes without it: the gateway takes the header out of every answer a
 module or the shell itself sends there.
+
+On the phone the client counts the session ended only on a 403 with that mark, a push
+stream refused with it, or no key in the browser; `api`, `upload` and the push stream share
+the one rule, and each still ignores a refusal of a key another sign-in replaced since.
+A 403 without the mark is one refused read, and the page stays. An ended session takes the
+page to `/signin` with `location.replace`, past a page's `holdLeave`, since nothing held
+can be sent, and leaves no old rows in view. At the desk an empty 403 shows the signed-out
+notice, as before.
+
+On the phone the shell mounts no side panel, at any width, so a tablet gets none either;
+Home counts what needs you for itself there, as it does with no shell.
 
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
@@ -1030,6 +1085,10 @@ A deliberate overlay may cover the page. The check recognises a layer placed `fi
 a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
 role as an overlay. An ellipsis or line clamp that hides a quarter of its text or less
 passes (`ellipsis_share`).
+
+When you name a module, the width and clipped-text checks and `ui_render` fail if the
+shell shows the desk line in place of its page. Pass `allow_desk_line=True` to check or
+shoot that line on purpose.
 
 A render test is a module's look at one of its pages over long, real-looking data, marked
 `render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In

@@ -129,14 +129,15 @@ from moxi.doctor import Row
 from moxi.paths import Layout
 
 from . import archived
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE, PI
+from .shape import ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE, PI
 
 from .source import ROOT_KEYS, root_origin
 
 MODULE = "sessions"
 
 #: Each row's name and what it calls the root.
-NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
+NAMES = {CHAT: ("chat", "chat upload store"),
+         CLAUDE: ("claude", "Claude Code projects root"),
          CODEX: ("codex", "Codex sessions root"),
          OPENCODE: ("opencode", "OpenCode database"),
          MUSE: ("muse", "Muse Code sessions root"),
@@ -147,7 +148,8 @@ NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
 
 
 #: What a row's sentence calls each harness, and what the harness keeps its sessions in.
-_KEPT = {CLAUDE: ("Claude Code", "folder"),
+_KEPT = {CHAT: ("chat uploads", "folder"),
+         CLAUDE: ("Claude Code", "folder"),
          CODEX: ("Codex", "folder"),
          OPENCODE: ("OpenCode", "database"),
          MUSE: ("Muse Code", "folder"),
@@ -181,10 +183,18 @@ def _absent(harness: str, path: Path, *, configured: bool) -> Row | None:
     except FileNotFoundError:
         pass
     except OSError as exc:
+        if harness == CHAT:
+            return Row(MODULE, name, "warn",
+                       f"the {what} {path} cannot be read: {_why(exc)}",
+                       problem="Moxi cannot read the folder it keeps uploaded chats in, "
+                               "so they are not shown",
+                       fix_words=_ACCESS_WORDS)
         return Row(MODULE, name, "warn", f"the {what} {path} cannot be read: {_why(exc)}",
                    problem=f"Moxi cannot read the {kept} {label} keeps its sessions in, so "
                            "they are not shown",
                    fix_words=_ACCESS_WORDS)
+    if harness == CHAT:
+        return Row(MODULE, name, "off", f"no {what} at {path}")
     if configured:
         key = ROOT_KEYS[harness]
         return Row(MODULE, name, "warn", f"{key} names {path}, which does not exist",
@@ -204,6 +214,12 @@ def _dir_row(harness: str, path: Path, detail: str) -> Row:
     name, what = NAMES[harness]
     label = _KEPT[harness][0]
     if not path.is_dir():
+        if harness == CHAT:
+            return Row(MODULE, name, "warn", f"the {what} {path} is not a directory",
+                       problem="The place Moxi keeps uploaded chats in is not a folder, "
+                               "so none is shown",
+                       fix_words=f"Look at what is at {path}. Moxi keeps uploaded "
+                                 "chats in a folder there")
         return Row(MODULE, name, "warn", f"the {what} {path} is not a directory",
                    problem=f"The place {label} should keep its sessions in is not a "
                            "folder, so none is shown",
@@ -213,6 +229,12 @@ def _dir_row(harness: str, path: Path, detail: str) -> Row:
         with os.scandir(path):
             pass
     except OSError as exc:
+        if harness == CHAT:
+            return Row(MODULE, name, "warn",
+                       f"the {what} {path} cannot be listed: {_why(exc)}",
+                       problem="Moxi cannot list the folder it keeps uploaded chats "
+                               "in, so they are not shown",
+                       fix_words=_ACCESS_WORDS)
         return Row(MODULE, name, "warn", f"the {what} {path} cannot be listed: {_why(exc)}",
                    problem=f"Moxi cannot list the folder {label} keeps its sessions in, so "
                            "they are not shown",
@@ -319,8 +341,10 @@ def check(harness: str) -> Row:
     except ConfigError as exc:
         return Row(MODULE, name, "warn",
                    f"the {what} cannot be named: the config file cannot be read ({exc})",
-                   problem="Sessions' settings cannot be read, so Moxi cannot tell where "
-                           f"{_KEPT[harness][0]} keeps its sessions",
+                   problem=("Sessions' settings cannot be read, so Moxi cannot tell "
+                            "where it keeps uploaded chats" if harness == CHAT else
+                            "Sessions' settings cannot be read, so Moxi cannot tell where "
+                            f"{_KEPT[harness][0]} keeps its sessions"),
                    fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)
     row = _absent(harness, origin.path, configured=origin.configured)
     if row is not None:
@@ -1064,7 +1088,7 @@ def _remedy(problems: list[_Fault]) -> tuple[str | None, tuple[str, ...] | None]
 
 
 def rows() -> Iterator[Row]:
-    """One row per harness root, in the order Claude Code, Codex, OpenCode, then
+    """One row per harness root in `HARNESSES` order, then
     `cowork`, `archives`, the older sessions index and walk, `retention`, `shell tails`,
     `uploads`, `guard`, `cut list` and `cloud`."""
     for harness in HARNESSES:

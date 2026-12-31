@@ -980,10 +980,11 @@ class _Ready:
     lead: str | None
     since: str
     row: str | None = None
-    #: The kind words for the line's commission command: `--kind KIND`, or the
-    #: round's kind (with `--unblocks REF` when it names what it unblocks).
-    kind_words: str = ""
-    #: The configured kinds sentence, set only when `kind_words` is `--kind KIND`.
+    #: The line's commission command, as `next` prints it (`next_step.commission_command`):
+    #: with the kind words, and the finished line's option where the typed command
+    #: would refuse without it.
+    command: str = ""
+    #: The configured kinds sentence, set only when the kind words are `--kind KIND`.
     kinds: str | None = None
 
 
@@ -1009,8 +1010,6 @@ def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
     lead = _lead_name(state, shown)
     register = getattr(shown, "register", None)
     on_closed = getattr(shown, "on_closed", None)
-    from . import commissioning
-
     found = []
     for stage in stages.in_plan(state):
         if (stages.build_of(state, stage.id) is not None
@@ -1026,9 +1025,10 @@ def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
                                register=register, on_closed=on_closed)
         if commission is None or commission.state != steps.READY:
             continue
-        told = commissioning.printed_kind(state, settings=settings, stage=stage.id)
-        found.append(_Ready(shown.name, stage.id, lead, stamp,
-                            kind_words=told.words, kinds=told.kinds))
+        command, kinds = next_step.commission_command(shown.name, state,
+                                                      settings=settings, stage=stage.id)
+        found.append(_Ready(shown.name, stage.id, lead, stamp, command=command,
+                            kinds=kinds))
     return found
 
 
@@ -1100,7 +1100,7 @@ def _ready_plan(found: _ReadyFound, folded: notices.Book, *, gone) -> _ReadyPlan
             continue
         kept.add(key)
         plan.kept.append(_Ready(one.name, one.scope, one.lead, row.at, row.id,
-                                one.kind_words, one.kinds))
+                                one.command, one.kinds))
     for key, one in found.stages.items():
         if key not in kept:
             plan.begin.append(one)
@@ -1167,10 +1167,9 @@ def _ready_words(items: list[_Ready], now: float) -> str:
     for one in items:
         days = int(notices.elapsed(one.since, now) // 86400)
         lead = f"lead {one.lead}" if one.lead else "no lead"
-        kind = f" {one.kind_words}" if one.kind_words else ""
         lines.append(f"- {one.name} {one.scope}: ready since {times.moment(one.since)} "
-                     f"({days} {'day' if days == 1 else 'days'}), {lead}. Next: moxi "
-                     f"rounds commission {one.name} {one.scope} --builder NAME{kind}")
+                     f"({days} {'day' if days == 1 else 'days'}), {lead}. Next: "
+                     f"{one.command}")
     kinds = next((one.kinds for one in items if one.kinds), None)
     if kinds:
         lines.append(f"{kinds[0].upper()}{kinds[1:]}")

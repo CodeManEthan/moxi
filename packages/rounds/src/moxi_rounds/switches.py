@@ -26,6 +26,15 @@ replaced, and the switch keeps the earlier text in sight (`Switch.replaced`) unt
 last (`record` or `restate`), or, for a switch no verb gave a `how`, the first one on
 record; the report named is the last one that changed it.
 
+**The lead's pick.** A switch may carry the lead's recommendation, `on` or `off`
+(`pick`): `record` and `restate` take it, and a report's row may give it. A pick is
+no answer: it turns nothing on, closes nothing, and changes neither who owes the step
+nor an answer that stands; `obligation` reads no pick. The typed command
+(`require_pick`) refuses a new switch an agent can turn on (`needs = "lead"`) with no
+pick while no answer stands for it; an install step, a switch found not to be one and a
+step only the operator does need none. A switch recorded with no pick, or a report row
+written before picks, reads as a switch whose pick is still to come (`pick_pending`).
+
 **The operator's answer.** A ruling `N<n>=on` or `N<n>=off` answers a switch, at any
 time. `on` pre-approves it; `off` keeps it off. When a mark reads the key answered `off`
 where the ruling said `on`, it records `off` as the later answer in a `switch.answered`
@@ -54,6 +63,12 @@ source of the finishing environment names: a keyless switch, `kind` `install`, `
 and `moxi rounds switch` do not record that kind. `moxi rounds installed` marks one
 done when this environment's finished record carries its landing, and so does
 `mark ... --done`. `--record` marks one not read, for a landing installed elsewhere.
+
+**An ended round.** A closed or dropped round still takes an answer and a mark for
+a switch of its landed work (`takes_settling`, `of_landed_work`): an install step, an
+open switch whose stage has a landing on record, or an open switch with no stage that
+is due once the round has one. Neither reopens the round or admits another switch. A
+switch whose stage never landed, or that left the plan, takes neither there.
 
 **Marks.** `mark(...)` closes a step with one `switch.marked` event. A keyed switch is
 read on the machine the mark runs on (`read_key`): a key that reads other than its
@@ -160,7 +175,8 @@ class Switch:
     `repo`, and the finishing environment's `prefix` and `host`. None on every other
     switch. `replaced` is the change of its `how` a report made that stands, with the
     earlier text (`HowChange.before`), None when no report changed it or `how` was
-    stated again since."""
+    stated again since. `pick` is the lead's recommendation, `on` or `off`, None while
+    none is on record."""
 
     id: str
     key: str | None
@@ -185,6 +201,7 @@ class Switch:
     prefix: str | None = None
     host: str | None = None
     replaced: HowChange | None = None
+    pick: str | None = None
 
     @property
     def module(self) -> str | None:
@@ -199,7 +216,9 @@ class Switch:
     def state(self) -> str:
         if self.needs == NONE:
             return NOT_SWITCH
-        if self.left:
+        if self.left and self.kind != INSTALL:
+            # An install step stays owed for work that landed: its stage leaving the
+            # plan takes back none of it.
             return LEFT
         if self.answer == OFF:
             # An `off` answered at the install is the core's record already; one
@@ -223,6 +242,14 @@ class Switch:
             return None
         return OFF if self.answer == OFF else ON
 
+    @property
+    def pick_pending(self) -> bool:
+        """Whether the switch waits on the operator's answer with no pick of the lead's
+        on record: open, no answer standing, and neither an install step nor a step
+        only the operator does."""
+        return (self.is_open and self.answer is None and self.pick is None
+                and self.kind != INSTALL and self.needs == LEAD)
+
     def line(self) -> str:
         """The switch in a few words: its key, or what it is."""
         return self.key if self.key is not None else str(self.what)
@@ -232,7 +259,7 @@ class Switch:
                  "needs": self.needs, "stage": self.stage, "by": self.by, "at": self.at,
                  "report": self.report, "install": self.install, "answer": self.answer,
                  "answered_by": self.answered_by, "turned": self.turned,
-                 "state": self.state, "step": self.step,
+                 "state": self.state, "step": self.step, "pick": self.pick,
                  "mark": None if self.mark is None else dict(self.mark)}
         if self.kind is not None:
             shown.update(kind=self.kind, landing=self.landing, repo=self.repo,
@@ -270,6 +297,7 @@ def from_body(switch_id: str, body: Mapping) -> Switch:
     kind = body.get("kind")
     is_install = kind == INSTALL
     needs = body.get("needs")
+    pick = body.get("pick")
     return Switch(
         id=switch_id,
         key=key if isinstance(key, str) else None,
@@ -293,6 +321,7 @@ def from_body(switch_id: str, body: Mapping) -> Switch:
         prefix=body.get("prefix") if is_install and isinstance(
             body.get("prefix"), str) else None,
         host=body.get("host") if is_install and isinstance(body.get("host"), str) else None,
+        pick=pick if pick in ANSWERS else None,
     )
 
 
@@ -306,6 +335,12 @@ def _rows(event: Mapping) -> list[dict]:
 
 def _said(value) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _pick(value) -> str | None:
+    """The pick an event or a row carries, `on` or `off`; None for none or another
+    value."""
+    return value if value in ANSWERS else None
 
 
 def _install_of(event: Mapping) -> dict:
@@ -350,7 +385,7 @@ def _restated(was: Switch, row: Mapping, stage: str | None) -> Switch:
                    what=_said(row.get("what")) or was.what,
                    needs=row.get("needs") if row.get("needs") in (*NEEDS, NONE)
                    else was.needs,
-                   stage=was.stage or stage)
+                   stage=was.stage or stage, pick=_pick(row.get("pick")) or was.pick)
 
 
 def _same_words(one: str | None, other: str | None) -> bool:
@@ -437,7 +472,7 @@ def _folded(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, .
                 needs=str(event.get("needs") or LEAD), stage=_said(event.get("stage")),
                 by=event.get("actor"), at=event.get("at"), raised=event.get("n", 0),
                 install=_install(was=None, read=event.get("install")),
-                **_install_of(event)))
+                pick=_pick(event.get("pick")), **_install_of(event)))
         elif kind == CHANGED and event.get("id") in found:
             was = found[event["id"]]
             stated = _said(event.get("how"))
@@ -448,7 +483,8 @@ def _folded(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, .
                 how=stated or was.how,
                 needs=event.get("needs") if event.get("needs") in NEEDS else was.needs,
                 install=_install(was=was.install, read=event.get("install")),
-                replaced=None if stated is not None else was.replaced)
+                replaced=None if stated is not None else was.replaced,
+                pick=_pick(event.get("pick")) or was.pick)
         elif kind == MARKED and event.get("id") in found:
             was = found[event["id"]]
             if event.get("turn") in ANSWERS:
@@ -479,7 +515,8 @@ def _folded(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, .
                     how=_said(row.get("how")),
                     needs=row.get("needs") if row.get("needs") in (*NEEDS, NONE)
                     else LEAD, stage=stage, by=event.get("by"), at=event.get("at"),
-                    raised=event.get("n", 0), report=event.get("report"))
+                    raised=event.get("n", 0), report=event.get("report"),
+                    pick=_pick(row.get("pick")))
     # The newest answer that stands is each switch's, one given before its switch
     # was on record included.
     for at, switch_id, chose, answered_by in sorted([*answers, *ruled]):
@@ -852,6 +889,14 @@ def how_line(name: str, switch_id: str, how: str, *, shell: str | None = None) -
             f"{quoted(switch_id, shell=shell)} --how {quoted(how, shell=shell)}")
 
 
+def pick_said(one: Switch | Mapping) -> str:
+    """The lead's pick in words, for a switch or a switch's body: `the lead's pick: on`,
+    or, with none on record, that it is still pending."""
+    pick = one.get("pick") if isinstance(one, Mapping) else one.pick
+    return (f"the lead's pick: {pick}" if pick in ANSWERS
+            else "the lead's pick: still pending")
+
+
 def mark_line(name: str, switch_id: str) -> str:
     """The command that marks a switch's step done."""
     return f"moxi rounds mark {name} {switch_id} --done [--record PTR]"
@@ -897,6 +942,23 @@ def _line(flag: str, value: str | None) -> str | None:
     return value.strip()
 
 
+def _pick_given(pick: str | None) -> None:
+    if pick is not None and pick not in ANSWERS:
+        raise BadArgument(f"--pick {pick!r} is neither {ON} nor {OFF}",
+                          f"give --pick {ON} or --pick {OFF}: what the lead recommends")
+
+
+def _typed_again(name: str, *, key: str | None, what: str | None, how: str,
+                 needs: str, stage: str | None) -> str:
+    """The typed command that records this switch, with `--pick` added."""
+    from .fix_step import quoted
+
+    said = f"--key {quoted(key)}" if key is not None else f"--what {quoted(what)}"
+    staged = "" if stage is None else f" --stage {stage}"
+    return (f"moxi rounds switch {quoted(name)} {said} --how {quoted(how)} "
+            f"--needs {needs}{staged} --pick {ON}|{OFF}")
+
+
 def _where(target: str, settings) -> tuple[str, str, object]:
     project, slug = folders.split(target)
     settings = own.load() if settings is None else settings
@@ -924,33 +986,99 @@ def _not_fenced(key: str | None, needs: str | None, timers: list[str], again: st
 
 
 def install_entry(state: states.State, *, stage: str, landing: str, repo: str,
-                  prefix: str, host: str, what: str, how: str) -> write.Entry | None:
+                  prefix: str, host: str, what: str, how: str,
+                  manual: bool = False, name: str = "") -> write.Entry | None:
     """The `switch.recorded` entry for an install step of `stage` at `landing`, or None
-    when the round already holds one for that stage and landing. The caller appends it.
-    Rounds records this kind itself: the entry's `needs` is `director`."""
+    when the round already holds one for that stage and landing, open or closed. The
+    caller appends it. Rounds records this kind itself: the entry's `needs` is
+    `director`. A `manual` step, for a project deployed outside managed sources, names
+    no environment and is closed only by a mark with a pointer; its `how` ends with that
+    mark on the round `name`."""
     same = next((one for one in of_round(state)
                  if one.kind == INSTALL and one.stage == stage and one.landing == landing),
                 None)
     if same is not None:
         return None
-    return write.Entry(RECORDED, {
-        "id": next_id(state), "what": what, "how": how, "needs": DIRECTOR,
-        "stage": stage, "kind": INSTALL, "landing": landing, "repo": repo,
-        "prefix": prefix, "host": host})
+    switch_id = next_id(state)
+    fields = {"id": switch_id, "what": what, "how": how, "needs": DIRECTOR,
+              "stage": stage, "kind": INSTALL, "landing": landing, "repo": repo,
+              "prefix": prefix, "host": host}
+    if manual:
+        del fields["prefix"], fields["host"]
+        fields.update(manual=True,
+                      how=f"{how}, then moxi rounds mark {name} {switch_id} --done "
+                          "--record PTR, PTR naming the installation and showing it "
+                          f"carries {landing[:12]}")
+    return write.Entry(RECORDED, fields)
+
+
+def of_landed_work(state: states.State, one: Switch) -> bool:
+    """Whether `one` is a switch of the round's landed work: an install step; one whose
+    stage has a landing on record (`finished.landed_stages`); or one with no stage that
+    is due (`is_due`) once the round has a landing."""
+    if one.kind == INSTALL:
+        return True
+    from . import finished
+
+    landed = finished.landed_stages(state)
+    if one.stage is not None:
+        return one.stage in landed
+    return bool(landed) and is_due(state, one)
+
+
+def takes_settling(name: str, switch_id: str, what: str):
+    """The gate that the round `name` takes `what`, a mark or an answer, for its switch
+    `switch_id`: the round takes new work; or the switch is an install step, which a
+    dropped or closed round still owes; or it is an open switch of the round's landed
+    work (`of_landed_work`). Settling one there reopens nothing and admits nothing
+    else: every other switch, and every new one, is refused there as before."""
+    work = ending.takes_new_work(name, what)
+
+    def gate(view):
+        one = find(view.state, switch_id)
+        if one is not None and (one.kind == INSTALL or (
+                one.is_open and of_landed_work(view.state, one))):
+            return None
+        return work(view)
+    return gate
+
+
+def _answered_ahead(state: states.State, switch_id: str) -> bool:
+    """Whether a ruling that stands answers `switch_id` already, given before the
+    switch is on record."""
+    return any(item(ruling.rules) == switch_id
+               for ruling in corrections.live(state.rulings))
+
+
+def _picked(pick: str | None, needs: str, switch_id, again: str):
+    """The gate of the typed command: a new switch an agent can turn on carries the
+    lead's pick unless an answer stands for it already. `switch_id(view)` is the id it
+    takes."""
+    def gate(view):
+        if pick is not None or needs != LEAD or _answered_ahead(view.state,
+                                                                  switch_id(view)):
+            return None
+        return Unmet("a new switch an agent can turn on carries the lead's pick, on or "
+                     "off: what the lead recommends the operator answers", again)
+    return gate
 
 
 def record(target: str, *, how: str, needs: str, by: str, key: str | None = None,
-           what: str | None = None, stage: str | None = None, settings=None,
+           what: str | None = None, stage: str | None = None, pick: str | None = None,
+           require_pick: bool = False, settings=None,
            core: Core | None = None, comms: Any = telling.LOAD,
            wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
     """Record a switch of the round `target`: `key` (`MODULE:KEY`) or `what`, `how` it
-    is turned on, who it `needs` and the `stage` it lands with. A switch due at once
-    (its stage landed already) sends its Still off line (`landed.tell_still_off`).
+    is turned on, who it `needs`, the `stage` it lands with and the lead's `pick`, `on`
+    or `off`. A switch due at once (its stage landed already) sends its Still off line
+    (`landed.tell_still_off`).
 
     Raises `BadArgument` for a value that can't be used, `NoRound` for a round never
     opened, and `Refused` when the round has ended, the stage is not in its plan, an
-    open switch names the key already, or `needs` is `lead` for a key the core keeps
-    for the operator. A refusal leaves the log as it was."""
+    open switch names the key already, `needs` is `lead` for a key the core keeps
+    for the operator, or, with `require_pick` (the typed command), a switch with
+    `needs` `lead` has no pick and no answer stands for it. A refusal leaves the log as
+    it was."""
     if (key is None) == (what is None):
         raise BadArgument("a switch is a config key or, with no key, a line saying "
                           "what it is", "give --key MODULE:KEY or --what TEXT")
@@ -963,6 +1091,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
                           "when only the operator can")
     if stage is not None and STAGE.fullmatch(stage) is None:
         raise BadArgument(f"{stage!r} is not a stage", "give it as B<n>")
+    _pick_given(pick)
     how, what = _line("--how", how), _line("--what", what)
     settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
@@ -971,6 +1100,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
     reading = _core(core).read(module, key_name) if key is not None else None
     again = (f"moxi rounds switch {name} "
              f"{'--key ' + key if key else '--what TEXT'} --how TEXT --needs {needs}")
+    typed = _typed_again(name, key=key, what=what, how=how, needs=needs, stage=stage)
 
     def one_per_key(view):
         same = _open_for_key(of_round(view.state), key)
@@ -981,7 +1111,8 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
 
     def recorded(view, result):
         fields = {"id": next_id(view.state), "how": how, "needs": needs}
-        for field, value in (("key", key), ("what", what), ("stage", stage)):
+        for field, value in (("key", key), ("what", what), ("stage", stage),
+                             ("pick", pick)):
             if value is not None:
                 fields[field] = value
         return write.Entry(RECORDED, {**fields, **_install_read(reading)})
@@ -990,7 +1121,9 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,
             gates=[ending.takes_new_work(name, "a switch"), _in_plan(name, stage),
-                   one_per_key, _not_fenced(key, needs, timers, again)],
+                   one_per_key, _not_fenced(key, needs, timers, again),
+                   *([_picked(pick, needs, lambda view: next_id(view.state), typed)]
+                     if require_pick else [])],
             event=recorded, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
@@ -1003,18 +1136,20 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
 
 
 def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
-            needs: str | None = None, stage: str | None = None, settings=None,
-            core: Core | None = None, comms: Any = telling.LOAD,
+            needs: str | None = None, stage: str | None = None, pick: str | None = None,
+            settings=None, core: Core | None = None, comms: Any = telling.LOAD,
             wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
-    """Say a switch of the round `target` again: attach its `stage`, or restate `how`
-    or `needs`. Refused as `record` refuses, and for a switch the round does not
+    """Say a switch of the round `target` again: attach its `stage`, or restate `how`,
+    `needs` or the lead's `pick`. Refused as `record` refuses, and for a switch the round does not
     hold. A stage attached that has landed already sends the switch's Still off line,
     once for that stage."""
     if ID.fullmatch(switch_id or "") is None:
         raise BadArgument(f"{switch_id!r} is not a switch's id", "give it as N<n>")
-    if how is None and needs is None and stage is None:
+    if how is None and needs is None and stage is None and pick is None:
         raise BadArgument("nothing to say again",
-                          "give --stage B<n>, --how TEXT or --needs lead|operator")
+                          "give --stage B<n>, --how TEXT, --needs lead|operator or "
+                          "--pick on|off")
+    _pick_given(pick)
     if needs is not None and needs not in NEEDS:
         raise BadArgument(f"--needs {needs!r} is neither {LEAD} nor {OPERATOR}",
                           f"give --needs {LEAD} or {OPERATOR}")
@@ -1046,7 +1181,8 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
 
     def changed(view, result):
         fields: dict = {"id": switch_id}
-        for field, value in (("stage", stage), ("how", how), ("needs", needs)):
+        for field, value in (("stage", stage), ("how", how), ("needs", needs),
+                             ("pick", pick)):
             if value is not None:
                 fields[field] = value
         return write.Entry(CHANGED, {**fields, **_install_read(reading[0])})
@@ -1143,7 +1279,8 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
 
     An install step with no pointer is read with `install_steps.carry` unless `carry`
     is that read already. Raises `BadArgument` for an id that can't be one, `NoRound`
-    for a round never opened, and `Refused` when the round has ended, it holds no
+    for a round never opened, and `Refused` when the round has ended (an install step,
+    or an open switch of its landed work, excepted), it holds no
     such switch, the switch has no step, or the step can't be shown done. A switch
     closed already is returned with `found` set, and nothing is written."""
     if ID.fullmatch(switch_id or "") is None:
@@ -1162,6 +1299,12 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     if carry is None and record is None and was is not None and was.kind == INSTALL:
         from . import install_steps
         carry = install_steps.carry(was)
+    if was is not None and was.kind == INSTALL:
+        # Closing an install step may leave the round ready: the project's first use
+        # of finished lines is taken first, so the round is not filed with those that
+        # were ready before it.
+        from . import finished
+        finished.first_use_by_act(home, slug, by=by, state=before)
     host = places.host()
 
     def entry(view):
@@ -1183,7 +1326,7 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,
-            gates=[ending.takes_new_work(name, "a mark"), can_be_marked],
+            gates=[takes_settling(name, switch_id, "a mark"), can_be_marked],
             event=marked, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
@@ -1267,12 +1410,14 @@ __all__ = [
     "operator_owned",
     "Obligation",
     "obligation",
+    "of_landed_work",
     "of_round",
     "of_stage",
     "open_of",
     "owed_by",
     "owner",
     "parse_show",
+    "pick_said",
     "READ_S",
     "Reading",
     "reading_of",
@@ -1288,5 +1433,6 @@ __all__ = [
     "step_how",
     "steps_of",
     "Switch",
+    "takes_settling",
     "Written",
 ]

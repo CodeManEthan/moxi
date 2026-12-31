@@ -14,10 +14,17 @@ from fake_codex import calls, control_call, events, install
 from moxi import proc as moxi_proc
 from moxi_comms import codex_threads
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows: the Codex wrapper forks its adapter, and turns' Codex host serves "
-           "Unix sockets, which Python has none of there")
+#: What every test here rests on that Windows lacks, beside its own reason: turns' host
+#: runs there, but comms' stand-in Codex is a sh script (`fake_codex.install`),
+#: and its app-server listens on a Python AF_UNIX socket, which Python on Windows lacks.
+STAND_IN = ("Windows: the stand-in Codex is a sh script whose app-server listens on a "
+            "Python AF_UNIX socket")
+#: The stop these tests end with: SIGTERM, then exit 0 from the wrapper, a clean stop
+#: Windows doesn't give (its SIGTERM is TerminateProcess, and the exit is 1).
+CLEAN_STOP = "; the wrapper is stopped by SIGTERM and must exit 0"
+#: The turn's end these tests call for through the stand-in's control socket, another
+#: Python AF_UNIX socket (`control_call`).
+CONTROL = "; the turn is ended through the stand-in's AF_UNIX control socket"
 
 
 IDENTITY = "hosted@proj-a"
@@ -85,6 +92,7 @@ def digest_with(records, message_id) -> list:
                     for item in c["params"].get("input") or [])]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CONTROL + CLEAN_STOP)
 def test_mail_sent_through_the_daemon_reaches_the_hosted_thread_and_settles(
         rig, tmp_path, monkeypatch, spawn):
     """comms' own path over turns' real host: `moxi comms send`, the daemon, the
@@ -113,6 +121,7 @@ def test_mail_sent_through_the_daemon_reaches_the_hosted_thread_and_settles(
     assert proc.returncode == 0, output
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CONTROL + CLEAN_STOP)
 def test_a_launch_without_comms_start_text_starts_its_thread_and_takes_mail(
         rig, tmp_path, monkeypatch, spawn):
     """The launch leaves comms' start text out: turns' host starts the thread with no
@@ -143,6 +152,7 @@ def test_a_launch_without_comms_start_text_starts_its_thread_and_takes_mail(
     assert proc.returncode == 0, output
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CLEAN_STOP)
 def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
         rig, tmp_path, spawn):
     records = tmp_path / "records"
@@ -203,6 +213,7 @@ def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
     assert any(row["event"] == "app-server-exit" for row in events(records))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CLEAN_STOP)
 def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
         rig, tmp_path, spawn):
     """A first launch starts a thread and injects its item; a second, `--name ...

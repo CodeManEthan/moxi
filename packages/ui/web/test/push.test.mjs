@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BACKOFF_MS, fetchOpener, HIDDEN_MS, Hub, isOldKey, Leader, REOPEN_MS } from "../src/push.ts";
+import { BACKOFF_MS, endsSession, fetchOpener, HIDDEN_MS, Hub, isOldKey, Leader, REFUSED_HEADER, refusalMarked, REOPEN_MS } from "../src/push.ts";
 
 class Clock {
   now = 0;
@@ -295,4 +295,72 @@ test("the hub passes each module's state to its watchers", () => {
   assert.deepEqual(seen, [{ module: "fixture", state: "down", detail: "not exported: x" }]);
   assert.equal(hub.state("fixture").state, "down");
   assert.equal(hub.state("other"), null);
+});
+
+// The one rule api, upload and the push stream share: which answer ends the session.
+const ENDS = [
+  // [what, answer, on the phone, at the desk]
+  ["a marked 403", { status: 403, empty: true, marked: true, sent: "k", stored: "k" }, true, true],
+  ["an unmarked empty 403", { status: 403, empty: true, marked: false, sent: "k", stored: "k" }, false, true],
+  ["an unmarked 403 with a body", { status: 403, empty: false, marked: false, sent: "k", stored: "k" }, false, false],
+  ["a marked 403 of a key replaced since", { status: 403, empty: true, marked: true, sent: "old", stored: "new" }, false, false],
+  ["a marked 403 of a key removed since", { status: 403, empty: true, marked: true, sent: "k", stored: null }, true, true],
+  ["a 401", { status: 401, empty: true, marked: true, sent: "k", stored: "k" }, false, false],
+  ["a 200", { status: 200, empty: true, marked: false, sent: "k", stored: "k" }, false, false],
+  ["a 503", { status: 503, empty: true, marked: false, sent: "k", stored: "k" }, false, false],
+  ["no answer", { status: 0, empty: true, marked: false, sent: "k", stored: "k" }, false, false],
+];
+
+test("on the phone only a marked 403 of the key stored now ends the session; at the desk an empty 403 does", () => {
+  for (const [what, answer, phone, desk] of ENDS) {
+    assert.equal(endsSession(true, answer), phone, `phone: ${what}`);
+    assert.equal(endsSession(false, answer), desk, `desk: ${what}`);
+  }
+});
+
+test("the mark is the gateway's Moxi-Refused: session, read by its name", () => {
+  assert.equal(REFUSED_HEADER, "Moxi-Refused");
+  assert.equal(refusalMarked(new Headers({ "Moxi-Refused": "session" })), true);
+  assert.equal(refusalMarked(new Headers({ "moxi-refused": "Session" })), true);
+  assert.equal(refusalMarked(new Headers({ "Moxi-Refused": "other" })), false);
+  assert.equal(refusalMarked(new Headers()), false);
+});
+
+test("on the phone the stream's refusal says whether it ends the session, by the shared rule", async () => {
+  const fetchBefore = globalThis.fetch;
+  try {
+    for (const [what, answer, phone] of ENDS.filter(([, a]) => a.status !== 0 && a.status !== 200)) {
+      let stored = answer.sent;
+      globalThis.fetch = async () => {
+        stored = answer.stored;
+        return new Response(answer.empty ? "" : "{}", { status: answer.status,
+          headers: answer.marked ? { "Moxi-Refused": "session" } : {} });
+      };
+      const ending = await new Promise((resolve) => {
+        fetchOpener(() => stored, true)(["fixture.one"], { event: () => {}, end: resolve });
+      });
+      assert.equal(ending.ended, phone, what);
+    }
+    // No key in this browser ends it before anything is sent.
+    globalThis.fetch = async () => assert.fail("nothing is sent with no key");
+    const none = await new Promise((resolve) => {
+      fetchOpener(() => null, true)(["fixture.one"], { event: () => {}, end: resolve });
+    });
+    assert.equal(none.ended, true);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+
+test("a stream refusal that doesn't end the session waits and opens again, and doesn't sign out", () => {
+  const t = setup();
+  t.leader.setTab("a", ["fixture.one"], true);
+  t.clock.advance(REOPEN_MS);
+  t.live()[0].handlers.end({ kind: "status", status: 403, error: null, retryAfter: null, oldKey: false, ended: false });
+  assert.equal(t.out(), 0);
+  assert.equal(t.live().length, 0);
+  t.clock.advance(BACKOFF_MS[0]);
+  assert.equal(t.live().length, 1);
+  t.live()[0].handlers.end({ kind: "status", status: 403, error: null, retryAfter: null, oldKey: false, ended: true });
+  assert.equal(t.out(), 1);
 });

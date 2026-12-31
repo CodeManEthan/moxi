@@ -121,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 48
+DERIVED = 52
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -160,8 +160,9 @@ DECISION = "decision"
 STANDING = "standing"
 #: And each open switch, due or not: what it is, how it is turned on, who it needs,
 #: its stage, the operator's answer that stands, the log fields that determine its
-#: open state, which way its step turns it and whether it is due, read from the log
-#: alone (`switches.of_round`).
+#: open state, which way its step turns it, whether it is due, the lead's pick and
+#: whether it is of the round's landed work (`switches.of_landed_work`), read from the
+#: log alone (`switches.of_round`).
 SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
@@ -185,6 +186,14 @@ TIMES = "times"
 #: And in a project's own log each put-off item that has not ended, with its state,
 #: what it waits for and whose it is (`later.items`).
 LATER = "later"
+#: And each queue landing no finish can follow whose install check is still owed,
+#: under `<stage>:<landing>` (`install_steps.unchecked`), so the install sweep finds it
+#: in an ended round with no log read.
+UNCHECKED = "unchecked"
+#: And a round's finished line, under `line`, while it is ready or is to ask for its
+#: sentence (`finished.item`), and in a project's own log its first use of the list,
+#: under `began`, with the rounds ready then (`finished.began_item`).
+FINISHED = "finished"
 
 
 def _step(folded: state.State):
@@ -216,7 +225,8 @@ def _switches(folded: state.State):
                 "needs": one.needs, "stage": one.stage, "answer": one.answer,
                 "answered_by": one.answered_by, "install": one.install,
                 "turned": one.turned, "step": one.step,
-                "due": switches.is_due(folded, one), "by": one.by, "at": one.at}
+                "due": switches.is_due(folded, one), "by": one.by, "at": one.at,
+                "pick": one.pick, "landed": switches.of_landed_work(folded, one)}
         if one.kind is not None:
             body.update(kind=one.kind, landing=one.landing, repo=one.repo,
                         prefix=one.prefix, host=one.host)
@@ -244,6 +254,24 @@ def _times(folded: state.State):
     return build_times.items(folded)
 
 
+def _finished(folded: state.State):
+    # The finished lines' module writes through the write path, which updates the
+    # index: it too is loaded when a log is first read.
+    from . import finished
+    yield from finished.item(folded)
+    yield from finished.began_item(folded)
+
+
+def _unchecked(folded: state.State):
+    # The install sweep records its check through the write path, which updates the
+    # index: it too is loaded when a log is first read.
+    from . import install_steps
+    for one in install_steps.unchecked(folded):
+        yield f"{one.stage}:{one.landing}", {"stage": one.stage, "n": one.n,
+                                             "repo": one.repo, "target": one.target,
+                                             "landing": one.landing}
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -257,7 +285,8 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
-    BROKEN: _broken, SPAN: usual_time.items, TIMES: _times, LATER: _later}
+    BROKEN: _broken, SPAN: usual_time.items, TIMES: _times, LATER: _later,
+    UNCHECKED: _unchecked, FINISHED: _finished}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -910,7 +939,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN", "TIMES", "LATER",
+           "SPAN", "TIMES", "LATER", "UNCHECKED", "FINISHED",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "wait_rounds", "usable",
            "disagreements"]

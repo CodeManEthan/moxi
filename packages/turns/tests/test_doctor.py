@@ -1081,7 +1081,8 @@ def test_a_guard_on_runs_nowhere_on_claude_not_installed_here(
     assert (row.state, row.detail) == ("ok", f"on, but {said}, so it runs nowhere there")
     # The plugin, placed copy and endpoint.json rows say the same, with no fix.
     for name in ("claude plugin moxi-turns", "claude plugin moxi-turns-gate",
-                 claude_setup.PLACED_ROW, claude_setup.ENDPOINT_ROW):
+                 "claude plugin moxi-turns-previous", claude_setup.PLACED_ROW,
+                 claude_setup.ENDPOINT_ROW):
         assert (rows[name].state, rows[name].fix) == ("off", None), rows[name]
         assert rows[name].detail.startswith(said)
         assert ("from before" in rows[name].detail) is left

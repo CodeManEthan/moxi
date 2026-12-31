@@ -35,6 +35,36 @@ and arm the restart. A draft in the prompt box or a pane in scroll mode holds th
 restart. Sending your own line takes back the request, even during an open turn. A
 change of session id or one hour also ends it.
 
+In Claude Code 2.1.351 or newer with Moxi's sessions module installed, type `/previous`
+to open the session this one replaced in Claude Code's panel, at its end; type it again
+to close it. The panel shows what `moxi sessions read` prints for that session from this
+session, as plain text under one header row: messages with their label, a tool call as
+one line, a tool result as its size, redacted as the reader redacts here. Nothing in it is
+run or sent to the model, and the command starts no turn. Which session: the one
+`moxi launcher previous` names. Where the launcher says the session this one replaced is
+not known, `/previous` says so in one line and opens nothing; where it says this session
+replaced none, or the launcher is not installed, it opens the newest other session of
+this seat that memory lists (`moxi memory list --limit 1`); with neither it says no
+earlier session is known. A program that can't be run or refuses answers with one line.
+
+The panel holds one page at a time: the most whole turns, counted back from the end, that
+fit in 80,000 characters. "Earlier turns" at its top, or `/previous earlier`, puts the
+page before in its place, at its end; "Later turns" at its bottom goes forward one page,
+at its top. A turn longer than a page shows its last 80,000 characters under a line that
+says its start is cut and names the `moxi sessions read` command that prints it whole.
+Paging stays on the session the panel opened on, also after a `/clear`, and the panel
+stays up through one. In a fullscreen session at least 110 columns wide the panel sits
+on the right of the transcript; narrower, and in a session Claude Code keeps on its main
+screen, it is a box above the prompt. On the main screen the answer says why in one
+line and names Claude Code's own setting, `"tui": "fullscreen"` in your `settings.json`,
+which counts from the next start. Moxi sets neither that nor any variable for it.
+
+`/previous` lives in a Claude Code plugin of its own, `moxi-turns-previous`, beside the
+runner and the gate, because Claude Code refuses a whole hooks module that names an event
+it does not know. turns installs and loads it only on a Claude Code that has panes; on an
+older one, or one whose version can't be read, the command does not exist and the rest of
+turns is unchanged.
+
 `Session.relaunch_ask(session_id)` reads the standing request's time in epoch seconds,
 or returns `None`. Typing the slash command at the terminal is the supported way to
 make a request. Moxi exposes no command, flag or input file for an agent to create
@@ -118,7 +148,8 @@ of its conversation, live or not). The Codex host's `session` answer carries the
 experimental host: no real run has confirmed it yet. It too runs in its caller or as a
 process of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
 one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
-`opencode attach` in its terminal unless it runs with `--no-window`. With no window it
+OpenCode's window in its terminal (`opencode attach` on 1.x) unless it runs with
+`--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
 waits on one; with a window the person answers them. `moxi_turns.opencode_host_available()`
@@ -131,13 +162,56 @@ compaction it posts the listeners' context into the idle session at once, as a p
 with no reply and one synthetic text part, or keeps it for the next delivery when the
 session is busy. It offers `clear` (a new session, which a window is asked to show
 first) and `compact`. A window's prompt box can't be read, so while a window is open
-the host reports a draft and turns holds every command there. After each server start
-it reads OpenCode's database path and the default agent's model under the server's
+the host reports a draft and turns holds every command there. On 1.x, after each server
+start it reads OpenCode's database path and the default agent's model under the server's
 environment, and its `session` answer carries them as `cache_source` and
 `agent_model` when the reads succeeded. It judges and tells its own session's tool
 calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
+
+The OpenCode host runs OpenCode 1 and OpenCode 2. Before it starts a server it reads
+`opencode --version`, and again before each restart, and speaks the major version it
+reads: 1.x as above, 2.x through OpenCode 2's own server (`opencode serve`) and window
+(`opencode --server URL --session ID`). A 2.x it hasn't been tried on runs. Any other
+major, and a version it can't read, is refused before a server starts, with what was read
+and how to install a 2.x; a server that exits before it listens is reported with its last
+lines, the host's password and the token of its Basic header masked; a session whose
+major version changed since its start ends with a sentence that says so. The server never
+outlives its host, by any death, on Linux, macOS and Windows: it is tied to the host by
+`moxi.proc.tie` (a watchdog that knows the server and its descendants on Linux and
+macOS, a job that ends with the host on Windows), a stop ends what it started also when
+its first process, a wrapper perhaps, is gone already, and a restart starts the next
+server once the last one is gone. A server that can't be tied is not started. The doctor's binary row reads `ok` for 1.x and 2.x
+and says when a 2.x is newer than the newest turns was tried on (2.7.0). On 2.x:
+
+- Once the server listens the host reads its `/openapi.json`. It refuses a server that
+  lacks what a start, a session, a delivery or a turn needs, and names the missing piece;
+  a missing route for forms, permissions, compact, fork or background shells turns that
+  one feature off, logged.
+- Each delivery is posted under one id of its own, with turns' mark in it, for its whole
+  life, and always queued behind whatever the person typed in the same instant. The host
+  reads OpenCode's inbox when a session is loaded, resumed or forked at the start, when
+  an execution ends, when a lost server is back and when it gives a delivery up (expiry,
+  the window's new session or fork, the host stopping): a delivery that waits there is
+  posted again under its id once and reads `Lost` the second time, and whatever the host
+  gave up, or a killed host left, is taken out, so mail reported lost never runs later
+  and none runs twice.
+- A turn opens when an item goes into the transcript and none is open; the host's own
+  post is tied to a turn when its own id goes in. A subagent's result while the session
+  is idle opens a turn nobody prompted. Background shells still running are reported at
+  a stop and among the session's agents.
+- With no window, a refused permission carries a message, so the model goes on, and a
+  form is deleted with the same message; the open asks are read again after the stream
+  reconnects.
+- With a window the host follows `/new` once its first prompt makes the session, and a
+  fork made in the window. A window whose server was lost is closed and opened again on
+  the new server.
+- Clear and compact answer `unsupported` and are not offered, the listeners' context at
+  a followed new session waits for the next delivery, and `tool_points()` answers
+  `after: false`. The `session` answer carries neither `cache_source` nor `agent_model`:
+  on 2.x the host runs no OpenCode command that can start OpenCode's background
+  service.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
 copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
@@ -638,8 +712,9 @@ moxi install turns
 
 `moxi install turns` installs turns with `moxi`, runs its setup, and offers the `codex`
 extra. The setup copies the Claude plugin's folder into turns' data directory, writes
-the plugin's `endpoint.json` into that copy, and installs both Claude Code plugins from
-it at user scope with `claude plugin`. It writes nothing into turns' package. When
+the plugin's `endpoint.json` into that copy, and installs the runner and the gate from it
+at user scope with `claude plugin`, and `/previous`'s plugin too where `claude --version`
+names 2.1.351 or newer; elsewhere it says in one line that it skipped that plugin. It writes nothing into turns' package. When
 `claude` is not on PATH the setup skips that step with one line and the install still
 succeeds, and `moxi doctor turns` reads the Claude plugin, placed copy and
 `endpoint.json` rows `off`, "not installed", with no warning, also when a copy is left
@@ -650,7 +725,8 @@ removes the marketplace and the copy.
 
 Only a user-scope install reads `endpoint.json`. A launcher can instead load the plugins
 for one launch with `--plugin-dir`: the argv `moxi_turns.launch_additions("claude", ...)`
-returns carries both, and its environment names the endpoint command in
+returns carries the runner and the gate, and `/previous`'s plugin when the `claude` the
+launch's `PATH` finds is 2.1.351 or newer, and its environment names the endpoint command in
 `MOXI_TURNS_ENDPOINT`. It names the copy's folders when the copy is current, and the
 package's own when no copy was placed. The copy belongs to the environment that placed
 it. When it is behind, a launch from that environment tries the core lock once, places

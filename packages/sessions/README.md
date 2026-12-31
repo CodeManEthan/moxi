@@ -380,7 +380,7 @@ Other Moxi modules use it through `moxi_sessions.api` (cache reads its transcrip
 way), and it adds four commands, besides `moxi sessions cloud` (see
 [Cloud sessions](#cloud-sessions)):
 
-- `moxi sessions find SESSION [--harness claude|codex|opencode|muse|grok|antigravity] [--root PATH] [--json]`
+- `moxi sessions find SESSION [--harness H] [--root PATH] [--json]`
   prints where a session's records are, or every root it looked in and why each held none,
   and exits 1 then. It looks in every non-archive root, then the harness's archive folders, then
   each `--root` (for OpenCode, a database). When no folder holds the session and an
@@ -776,6 +776,7 @@ the set.
 moxi sessions upload ~/from-laptop/projects      # a copied projects folder
 moxi sessions upload rollout-2026-11-30T23-47-02-01a23024-....jsonl
 moxi sessions upload session.json --json         # opencode export ses_... > session.json
+moxi sessions upload claude-export.zip
 moxi sessions upload --formats                   # each format's name and line
 moxi sessions uploads list [--harness H] [--json]
 moxi sessions uploads remove SESSION [--harness H] [--app APP]
@@ -795,6 +796,15 @@ The formats, each recognised by its content and asked in this order:
 - `opencode-export`: `opencode export <id>`'s JSON. Its rows go into the store's database;
   the export carries no part times, so each part takes its message's time, and a model
   step's times read as its message's.
+- `claude-ai-export`: the zip from Claude's Settings → Privacy → Export data, or its
+  `conversations.json` alone. The reader skips the other zip members unopened and
+  stores each conversation as a chat with app `claude`. If the conversation branches,
+  it follows the newest message back through its parents and reports the number of
+  messages outside that path. A conversation over 512 MiB or missing a required field
+  is refused on its own.
+  The reader keeps only the fields in the [chat line format](#chat-line-format).
+  It drops summaries, account data, message `updated_at`, block citations and timestamps,
+  `display_content`, attachment sizes and types, and `file_uuid`.
 
 More formats come from installed packages, through the entry-point group
 `moxi.sessions.formats` (`moxi_sessions.formats` says what a format is). Each is asked
@@ -803,7 +813,8 @@ sessions` names one that won't load.
 
 **The store** is `uploads/` in sessions' data folder, laid out as each harness lays out
 its own records (`claude/sessions/<uuid>.jsonl`, `codex/YYYY/MM/DD/rollout-...jsonl`,
-`opencode/opencode.db`), so its sessions read as any other. Each stored path is built from
+`opencode/opencode.db`, `chat/<app>/<id>.jsonl`), so its sessions read as any other.
+Each stored path is built from
 ids that pass the harness reader's tests, never from an uploaded file's name, and the
 reader reads each file whole before it is put in place. The store and its record
 (`uploads.json` in sessions' state folder) are private to you. The record holds ids,
@@ -814,8 +825,9 @@ where they are and nothing is written beside them. One upload runs at a time
 (`uploads.lock`); a second says it is waiting.
 
 **One session, one copy.** A stored session is keyed by its harness and id (a Codex
-thread's rollouts are one set). Its own time is the newest time its lines carry (OpenCode:
-the export's `time.updated`). Each session of an upload is:
+thread's rollouts are one set). Chats also use the app, so two apps can share an id.
+The time used to compare copies is the newest time in the transcript, OpenCode's
+`time.updated`, or the chat header's `updated_at`.
 
 | | |
 |---|---|
@@ -830,7 +842,8 @@ An upload never deletes: a newer copy keeps every stored file it doesn't bring (
 transcript without its subagent folder keeps the stored subagent files), and an OpenCode
 export keeps the stored rows it doesn't bring. Only `moxi sessions uploads remove` removes
 a stored session, files and rows only, never a folder; its rows stay in memory's search
-until `moxi memory reindex`. When a stored file can't be removed (another process holds
+until `moxi memory reindex`. If two apps share a chat id, give `--app APP` to choose
+which copy to remove. When a stored file can't be removed (another process holds
 it open on Windows), it says so with the OS's reason but doesn't name the file, writes the
 record again from what the store still holds, and exits 1. An archive folder that doesn't
 answer is named ("not compared with ...") and the session stored.
@@ -867,6 +880,30 @@ run left behind (opened and never started, or its child gone) is removed by the 
 upload and named by the doctor's `uploads` row until then. The page server takes a file up
 to `uploads.max_file_mib` as it stood when the page server started. The phone has no
 `Upload`.
+
+### Chat line format
+
+The `chat` harness reads Moxi chat files from the upload store under
+`chat/<app>/<id>.jsonl`. The first line is a JSON object with `type: "chat"`,
+`format: 1`, `app`, `id`, `title` (text or null), `created_at`, `updated_at`, and
+`read_by` (the format that wrote it). Timestamps are ISO 8601.
+
+Each following line has `type: "message"`, an `id`, `role` (`user` or `assistant`),
+`at` (ISO 8601), and a list of `blocks`. A block has a `type` and the fields below.
+
+| Block | Fields |
+| --- | --- |
+| `text` | `text` |
+| `thinking` | `text` |
+| `tool_use` | `id`, `name`, `input` |
+| `tool_result` | `tool_use_id`, `text`, `is_error` |
+| `attachment` | `name`, `text` |
+| `file` | `name` |
+| `other` | `kind`, `text` |
+
+The reader uses fields it knows in newer versions and treats an unknown block type as
+`other`. Use `moxi sessions list --harness chat` to list chats. To read one, use
+`moxi sessions read ID --harness chat`. Use `APP:ID` when more than one app has that ID.
 
 ## Archive folders
 
@@ -2149,7 +2186,7 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity`, `pi` or `copilot`), `since` (an age
+(`antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`, `muse`, `opencode` or `pi`), `since` (an age
 such as `7d` or `12h`, a time as the tools show one, such as `2026-11-06 2:03 PM`, or an
 ISO 8601 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
 (`main`, or `program` for one a program started), `started` and `changed` as ISO 8601 with the time settings' zone's offset,
@@ -2266,7 +2303,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 22. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 23. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -2390,6 +2427,10 @@ another harness. A module that reads any of these loads sessions with `interface
 Interface 22 is interface 21 plus one kept line for a session, `save_description` and
 `descriptions` (see [A session's description](#a-sessions-description)). A module that
 calls them loads sessions with `interface=22`.
+
+Interface 23 is interface 22 plus `chat` in `HARNESSES`, the `ChatSession` format
+type, `chat.valid_key` and the `app` argument to `remove_upload`. Load sessions with
+`interface=23` to list and read chats or write a format that returns `ChatSession`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

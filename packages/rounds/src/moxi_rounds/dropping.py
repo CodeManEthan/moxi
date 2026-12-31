@@ -67,9 +67,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (builds, checking, ci_refs, closing, ending, folders, index, log, moving,
+from . import (build_place, builds, checking, ci_refs, closing, ending, folders, index, log,
+               moving,
                open_builds, pointers, questions, removal, render_step, sweeping, waits,
                write)
+from . import finished as finished_lines
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -253,6 +255,9 @@ def drop(name: str, *, by: str, record: str | None, run_by: str,
             at=when))
         return entries
 
+    # The drop may leave the round ready: the project's first use of finished lines is
+    # taken first, so the round is not filed with those that were ready before it.
+    finished_lines.first_use_by_act(home, slug, by=run_by, wait_s=wait_s)
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=run_by,
@@ -264,6 +269,8 @@ def drop(name: str, *, by: str, record: str | None, run_by: str,
         raise NoRound(name) from None
     event = written.events[-1]
     ended = [one for one in builds.builds(written.view.state) if one.ended is None]
+    for one in ended:
+        build_place.let_go(written.view.state, one.stage)
     cleaned = _remove_dirs(written.view.state, name, ended, settings)
     refs = tuple(ref for one in ended
                  for ref in ci_refs.remove(written.view.state, one, settings))
@@ -342,6 +349,7 @@ def drop_build(name: str, stage_id: str, *, by: str, record: str | None, run_by:
         return write.Entry("build.dropped", {"stage": stage_id, "by": by,
                                              "record": record, "tips": [_tip(build)]})
 
+    finished_lines.first_use_by_act(home, slug, by=run_by, wait_s=wait_s)
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=run_by,
@@ -351,6 +359,7 @@ def drop_build(name: str, stage_id: str, *, by: str, record: str | None, run_by:
     except NoLog:
         raise NoRound(name) from None
     build = builds.current(written.view.state, stage_id)
+    build_place.let_go(written.view.state, stage_id)
     cleaned = _remove_dirs(written.view.state, name, [build], settings)
     return BuildDropped(name=name, stage=stage_id, by=by, record=record,
                         event=written.events[0], removed=cleaned.removed,

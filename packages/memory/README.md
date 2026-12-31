@@ -2,8 +2,8 @@
 
 Moxi's memory module lets an agent search its past sessions. It keeps a keyword index of
 the transcripts Claude Code, Codex, OpenCode, Pi, Grok Build, Muse Code, Antigravity and
-GitHub Copilot CLI write, read where each harness keeps them, and tells every session at its start that the
-search is there.
+GitHub Copilot CLI write, and of chats in sessions' upload store. It tells each session
+at startup that search is available.
 
 1. **It indexes what was written in each session.** The messages a person or an agent
    wrote and every tool call, with the end of each tool result in a second tier you search
@@ -105,8 +105,8 @@ line. A search for one word is a single search.
   (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
   A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
-- `--harness H`: only `claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or
-  `copilot` sessions.
+- `--harness H`: search `antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`,
+  `muse`, `opencode` or `pi`. Use `chat` for uploaded chats.
 - `--results`: search the ends of tool results too.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
@@ -1094,10 +1094,9 @@ walk moves it too and keeps the paths that failed, which the next walk reads aga
 their session, so one bad file doesn't make every walk list the folder from an old time;
 it stays not answered while any fail. One that was offline keeps its last walk, so the
 next walk it answers lists it from there, and an archive folder first seen offline is
-listed whole once it answers. The first read finishes when the live roots have been
-read. An empty or missing live root has nothing to read and is listed whole when it
-returns. A live root that can't be listed holds the first read open. Archive folders
-can finish later.
+listed whole once it answers. The first read covers the live roots and chat's upload
+root. An empty or missing root counts as ready and is listed whole when files appear.
+A root that can't be listed holds the first read open. Archive folders can finish later.
 
 Each run tests each archive folder twice at most, at its start and before its decision,
 each test one wait (`archives.answer_wait_s` in sessions, 5 s) however many folders don't
@@ -1211,6 +1210,13 @@ moxi config set memory harnesses --add muse
 moxi config set memory harnesses --add antigravity
 moxi config set memory harnesses --add copilot
 ```
+
+### Uploaded chats
+
+Memory indexes the `chat` harness when sessions offers interface 23. Search with
+`moxi memory search WORDS --harness chat`. If your config sets its own `harnesses`
+list, add chat with `moxi config set memory harnesses --add chat`. A hit gives the
+app-qualified id, such as `claude:conversation-id`, that `read_session` opens.
 
 ### Project labels
 
@@ -1560,7 +1566,7 @@ effect at the next read.
 
 | key | default | what |
 |---|---|---|
-| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot"]` | the harnesses whose transcripts are indexed |
+| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "chat", "copilot"]` | the harnesses whose transcripts are indexed |
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
@@ -1830,7 +1836,7 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
 `project` (a project label), `since` (what `--since` reads: an age such as `7d` or
 `12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
-`harness` (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or `copilot`),
+`harness` (`antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`, `muse`, `opencode` or `pi`),
 `results`, `subagents`, `scratch` and `forks` (each off by default, as the flags of
 `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`

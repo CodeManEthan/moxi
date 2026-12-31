@@ -48,7 +48,7 @@ SOCKET_TESTS = (
 SOCKET_SKIP = ("the gateway's endpoint is TCP on every system until a system's socket probe "
                "passes, so these wait for the socket endpoint: " + "; ".join(SOCKET_TESTS))
 TCP_LINE = "listens on a port another program could take while Moxi isn't running"
-DOWN = "Moxi isn't running or the gateway is off"
+DOWN = "The computer answered, but Moxi didn't."
 AWAY = "Can't reach the computer"
 #: Polls in the page (no `wait_for_function`: the gateway's policy allows no eval).
 WORKER = """async () => {
@@ -447,8 +447,9 @@ def test_a_passkey_pairs_and_signs_in_again_after_a_restart(
         shell.stop()
         shell.start()
         wait_hold(shell, shell.gateway_port)
-        page.goto("/m/ui/")
-        expect(page).to_have_title("Sign in - Moxi")
+        # When push reconnects, the restarted shell refuses the old session and the
+        # open tab goes to sign-in on its own. Allow for push's reconnect backoff.
+        expect(page).to_have_title("Sign in - Moxi", timeout=35_000)
         page.get_by_role("button", name="Sign in with a passkey").click()
         page.wait_for_url(ORIGIN + "/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
@@ -704,7 +705,7 @@ def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are
     # The top line names the place the line sends the phone to.
     expect(page.locator("#moxi-pages-button")).to_have_text(re.compile(r"^Home\s*▾$"))
 
-def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_hidden(
+def test_on_the_phone_tab_from_the_bands_sign_out_closes_it_where_settings_is_hidden(
         gw, phones):
     shell, bridge = gw
     page = pair_page(phones(bridge), shell)
@@ -722,8 +723,11 @@ def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_h
     tab(page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_visible()
-    # From the last name the band closes and Tab goes on into the page: Home's first row.
+    # From the last name Tab goes to the foot's Sign out, the band's last stop; from it the
+    # band closes and Tab goes on into the page: Home's first row.
     names.last.focus()
+    tab(page)
+    expect(band.get_by_role("button", name="Sign out")).to_be_focused()
     tab(page)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
@@ -771,9 +775,15 @@ def _expect_answered(page, times, start: float, said: str) -> None:
     `start` in `times`' zone and clock, and holds no other time."""
     offline = page.locator("main#moxi-offline")
     expect(offline).to_contain_text(said)
-    expect(offline).to_contain_text("Moxi last answered at ")
-    shown = re.search(r"Moxi last answered at (.+?)\.", offline.inner_text()).group(1)
+    expect(offline.locator(".facts .k")).to_have_text("Moxi last answered")
+    fact = offline.locator(".facts .f")
+    expect(fact).to_have_text(re.compile(r"^(today|yesterday) "))
+    word, shown = re.fullmatch(r"(today|yesterday) (.+)", fact.inner_text()).groups()
     assert shown in _clocks(times, start, time.time()), shown
+    # The day word is the zone's day of the time shown, which began at `start` at the
+    # earliest: yesterday only across a midnight.
+    if word == "yesterday":
+        assert datetime.fromtimestamp(start, ZoneInfo(times.zone)).date() < datetime.now(ZoneInfo(times.zone)).date()
     times.check(page)
 
 
@@ -802,6 +812,35 @@ def test_the_offline_page_for_a_stopped_shell_the_off_answer_and_no_answer(
         bridge.stop()
         page.goto("/m/ui/")
         _expect_answered(page, ui_times, start, AWAY)
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+def test_the_band_of_a_signed_in_page_says_the_offline_pages_words_in_one_line(
+        tmp_path_factory, fixture_site, phones, ui_times):
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        ui_times.apply(shell)
+        context = phones(bridge, **ui_times.context_args)
+        start = time.time()
+        page = pair_page(context, shell)
+        band = page.locator("#moxi-band")
+        expect(band).to_be_hidden()
+        # The open page's next read gets the bridge's answer for a computer with no Moxi.
+        shell.stop()
+        expect(band).to_be_visible(timeout=60_000)
+        expect(band).to_contain_text(DOWN)
+        text = band.inner_text()
+        said, word, shown = re.fullmatch(
+            r"(.+?) Moxi last answered (today|yesterday) (.+?)\.", text).groups()
+        assert said == DOWN + " Moxi isn't running on gw.moxi.test, or its phone access is off."
+        assert shown in _clocks(ui_times, start, time.time()), shown
+        assert "\n" not in text and "Tailscale" not in text
+        # The offline page's last line, about what the phone keeps, stays off the band.
+        assert "kept on this phone" not in text
+        ui_times.check(page)
     finally:
         bridge.stop()
         shell.stop()
@@ -1330,7 +1369,7 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         assert page.evaluate(OFF) == 503
         page.goto("/m/ui/")
         expect(page.locator("main#moxi-offline")).to_contain_text(DOWN)
-        expect(page).to_have_title("Moxi: offline")
+        expect(page).to_have_title("Offline - Moxi")
         assert page.evaluate(NOT_PLANTED) is True
         assert page.evaluate(CLIENT_STATUS) == 503
         assert page.evaluate(OWN_HEADERS) == {
@@ -1340,7 +1379,7 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         listeners = list(bridge._listeners)
         bridge.stop()  # nothing answers
         _goto_with_nothing_answering(page, bridge, listeners)
-        expect(page).to_have_title("Moxi: offline")
+        expect(page).to_have_title("Offline - Moxi")
         assert page.evaluate(NOT_PLANTED) is True
         assert page.evaluate(CLIENT_STATUS) == 0
         assert page.evaluate(STILL_PLANTED) is True  # the copies were there all along

@@ -57,6 +57,21 @@ TYPES = _types(
     # own lead before, None when it had none (`was`). A lead is a record the leads
     # keep, not the operator's ruling, so it carries no pointer.
     EventType("lead.changed", ("lead", "was"), required=("lead",)),
+    # The round's finished line, the sentence that tells the operator what they can use
+    # once its work has landed and is installed: the `line` (none with `missing`), who
+    # gave it (`by`) and where from (`source`: commission, finished, design or
+    # backfill), the design `version` it was read from, and a backfill's `record`.
+    # `missing`, with `self_start` where the self-start commissioned, records a first
+    # commission that went ahead with none.
+    EventType("finished.line", ("line", "by", "source", "version", "record", "missing",
+                                "self_start"),
+              required=("by",)),
+    # The one request for the round's missing finished line went out, to the names
+    # `to` (its lead and the queue keeper, each once).
+    EventType("finished.asked", ("to",), required=("to",)),
+    # In a project's own log, its first use of the list of finished lines: the slugs of
+    # the rounds ready then (`historical`), which are not announced.
+    EventType("finished.began", ("historical",), required=("historical",)),
     # The round moved to another flow: the name it had, the new name and its steps, and
     # who moved it. The operator's move is a ruling, and that ruling's own event
     # holds the same three. `marked`, the checklist marks a round was opened with, says
@@ -83,7 +98,7 @@ TYPES = _types(
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
     # each with `why`. `flags` are what is noted of
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
-    # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
+    # rows, each `{id, key, what, how, needs}` and the lead's `pick` where given. A build or retro report's `done_when` is
     # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
     # `until` and the waiting item's `wait` id for an answer that waits. A design
     # report's `exists` is its word that the code was searched for what the design
@@ -354,6 +369,16 @@ TYPES = _types(
               ("step", "stage", "role", "worker", "queued", "brief", "brief_sha256",
                "harness"),
               required=("step",)),
+    # Where a build is placed, written before its build step is marked for the queue:
+    # the `stage`, the `place` (`here` or `cloud`) and `why`; the number of the fit's
+    # line that kept it here (`line`), the `brief` read (`slices`, `chars`), the week's
+    # words (`week`), the count's row (`branch`, for a cloud placing) and `at_once`; and
+    # `here_marked`, set by a placing made by hand: true marks the build to build here,
+    # with `record`, the pointer to why.
+    EventType("build.placed",
+              ("stage", "place", "why", "line", "brief", "week", "branch", "at_once",
+               "here_marked", "record"),
+              required=("stage", "place", "why")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's
@@ -532,14 +557,21 @@ TYPES = _types(
     # finish), the `stage` it lands with, and `install` when the core read its key as
     # an install question. An install step also carries its `kind` (`install`), the
     # `landing`, the build's `repo`, and the finishing environment's `prefix` and
-    # `host`.
+    # `host`; a `manual` one, for a project deployed outside managed sources, names no
+    # environment. `pick` is the lead's recommendation, `on` or `off`, where given.
     EventType("switch.recorded",
               ("id", "key", "what", "how", "needs", "stage", "install", "kind",
-               "landing", "repo", "prefix", "host"),
+               "landing", "repo", "prefix", "host", "manual", "pick"),
               required=("id", "how", "needs")),
-    # A switch was said again: the `stage` attached, `how` or `needs` restated, and
-    # `install` when the core read its key as an install question.
-    EventType("switch.changed", ("id", "stage", "how", "needs", "install"),
+    # The install sweep ran the install check a finish runs for a queue landing no
+    # finish can follow (its build or its round dropped first): the `stage`, the
+    # `landing`, the install step it recorded (`switch`, none when none is owed) and
+    # `why` none is.
+    EventType("install.checked", ("stage", "landing", "switch", "why"),
+              required=("stage", "landing")),
+    # A switch was said again: the `stage` attached, `how`, `needs` or the lead's
+    # `pick` restated, and `install` when the core read its key as an install question.
+    EventType("switch.changed", ("id", "stage", "how", "needs", "install", "pick"),
               required=("id",)),
     # A switch's step was marked: its `state` (`done`), which way it was turned
     # (`turn`, `on` or `off`), the pointer to where (`record`), whether the core `read`

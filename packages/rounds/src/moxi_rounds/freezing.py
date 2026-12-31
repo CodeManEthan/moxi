@@ -327,6 +327,8 @@ def _declared(block: design_block.DesignBlock) -> dict:
              "commitment": committed, checklist.KEY: list(block.checklist or ())}
     if block.done_when is not None:
         found[done_when.KEY] = block.done_when
+    if block.finished_line is not None:
+        found["finished_line"] = block.finished_line
     found.update(exists.declared(block))
     return found
 
