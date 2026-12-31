@@ -120,7 +120,7 @@ def test_a_free_refusal_with_a_branch_that_says_protected_is_not_known(gh, tmp_p
     gh_kit.free_private(gh).answer(PATHS["branch"], branch)
     found = required(gh, tmp_path)
     assert found.case == ci_github.NOT_KNOWN
-    assert "says main is protected or names a check" in found.why
+    assert "says it is protected, names a check" in found.why
 
 
 def test_a_free_refusal_with_a_branch_read_that_fails_is_not_known(gh, tmp_path):
@@ -239,3 +239,23 @@ def test_pages_printed_one_after_another_are_each_read():
         ci_github.pages_of(argv, b"[1] nope")
     with pytest.raises(ci.ReadFailed):
         ci_github.pages_of(argv, b"  ")
+
+
+@pytest.mark.parametrize("parameters", [["strict"], "required", 7])
+def test_a_rule_whose_parameters_are_not_a_table_is_not_known(gh, tmp_path, parameters):
+    gh.refuse(PATHS["protection"], 404, "Branch not protected")
+    gh.answer(PATHS["rules"], [{"type": "required_status_checks", "parameters": parameters}])
+    found = required(gh, tmp_path)
+    assert found.case == ci_github.NOT_KNOWN
+    assert found.why == "a ruleset asks for checks with parameters that can't be read"
+
+
+@pytest.mark.parametrize("protection", [["checks"], "on", 1])
+def test_a_free_refusal_with_a_branch_whose_protection_is_not_a_table_is_not_known(
+        gh, tmp_path, protection):
+    gh_kit.free_private(gh).answer(PATHS["branch"],
+                                   {"name": "main", "protected": False,
+                                    "protection": protection})
+    found = required(gh, tmp_path)
+    assert found.case == ci_github.NOT_KNOWN
+    assert "can't be read" in found.why

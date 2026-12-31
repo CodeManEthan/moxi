@@ -11,10 +11,12 @@ the target's commit here (`ci_workflows`).
 **What it says**, each on lines of its own: where the project is and as whom gh is
 signed in there; its CI, each workflow file with what it runs for; what a build would
 wait for, by the three cases `ci_github.read_required` gives; the jobs whose own `if:`
-may skip them, which aren't waited for when it does; and, where a build would be held
+may skip them, which aren't waited for when it does, and each job that needs one of
+them, all the way down; and, where a build would be held
 for ever, why: a test that runs only for a pull request (Moxi opens none, so the line to
 add to the workflow is printed), a workflow switched off on GitHub, no workflow that
-runs for a build. Where the required tests can't be known it says why and the two ways
+runs for a build. A workflow switched off on GitHub is named in the case GitHub names
+the checks as well. Where the required tests can't be known it says why and the two ways
 on. A host other than github.com, an `origin` it can't read, and a gh that is missing,
 not signed in or held by a locked keyring are each said in a line of their own.
 
@@ -257,6 +259,9 @@ def _say_wait(found: Look, files: wf.Files, target: str, required: ci_github.Req
         found.say(f"A build would wait for: {_names(named)}, the checks GitHub requires "
                   f"for {target}.")
         _say_named_pull_only(found, files, target, named)
+        _say_states(found, _running(files, target), states, states_problem,
+                    held="so a check GitHub requires that comes from it would never come, "
+                         "and a build would be held for ever")
         return
     _say_by_files(found, files, target, states, states_problem, others)
 
@@ -281,6 +286,14 @@ def _say_named_pull_only(found: Look, files: wf.Files, target: str,
                       f"requests into {target}, and Moxi opens none, so a build would be "
                       f"held for ever. To run it for builds, add {PUSH_LINE} in "
                       f"{flow.file_name}.")
+
+
+def _running(files: wf.Files, target: str) -> list[wf.Workflow]:
+    """The readable workflows that run for a build's branch or a pull request into
+    `target`."""
+    return [flow for flow in files.workflows if flow.problem is None and (
+        wf.for_push(flow, BUILD_BRANCH).word in (wf.RUNS, wf.BY_PATHS)
+        or wf.for_pull_request(flow, target).word in (wf.RUNS, wf.BY_PATHS))]
 
 
 def _say_by_files(found: Look, files: wf.Files, target: str, states,
@@ -320,7 +333,7 @@ def _say_by_files(found: Look, files: wf.Files, target: str, states,
         return
     parts = []
     for flow in (*waited, *pull_only):
-        skippable = wf.skippable(flow)
+        skippable = wf.skippable(flow) + wf.skipped_with(flow)
         parts.append(f"{flow.file_name}, every job" if not skippable else flow.file_name)
     found.say(f"A build would wait for: {_names(parts)}. {lead}")
     for flow in by_paths:
@@ -346,17 +359,29 @@ def _say_skippable(found: Look, waited: Sequence[wf.Workflow],
                 skipped.append(f"{job.name}, in {flow.file_name}")
     for flow in pull_only:
         skipped += [f"{job.name}, in {flow.file_name}" for job in wf.skippable(flow)]
+    with_it = [f"{job.name}, in {flow.file_name}" for flow in (*waited, *pull_only)
+               for job in wf.skipped_with(flow)]
     if skipped:
         found.say(f"Not waited for when its own condition skips it: {'; '.join(skipped)}.")
+    if with_it:
+        found.say("Not waited for when a job it needs is skipped by its condition: "
+                  f"{'; '.join(with_it)}.")
     for one in meant:
         found.say(f"{one}, is meant for a pull request, and Moxi opens none, so a build "
                   "whose run skips it would be held for ever.")
+    for flow in (*waited, *pull_only):
+        for job in flow.jobs:
+            if job.condition is not None and job not in wf.skippable(flow):
+                found.say(f"{job.name}, in {flow.file_name}, is waited for even when its "
+                          "condition skips it, since what decides it isn't all in this "
+                          "file, so a build whose run skips it would be held for ever.")
     if skipped or meant:
         found.say(NOT_COMPARED)
 
 
 def _say_states(found: Look, flows: Sequence[wf.Workflow], states,
-                states_problem: str | None) -> None:
+                states_problem: str | None, *, held: str = "so a build would be held for "
+                                                         "ever") -> None:
     if states_problem is not None:
         found.say(f"Moxi couldn't read which workflows are switched on at GitHub: "
                   f"{states_problem}")
@@ -365,8 +390,8 @@ def _say_states(found: Look, flows: Sequence[wf.Workflow], states,
         state = states.get(flow.path)
         if state is None or state.is_active:
             continue
-        found.say(f"{flow.file_name} is switched off on GitHub, so a build would be held "
-                  f"for ever. Switch it on there, or take the file out.")
+        found.say(f"{flow.file_name} is switched off on GitHub, {held}. Switch it on there, "
+                  "or take the file out.")
 
 
 def run(key: str, *, settings, say: Callable[[str], None]) -> int:

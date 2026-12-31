@@ -4414,12 +4414,15 @@ shape.
    as required on GitHub, or name them in a `ci` table.
 
 In case 2 it names the jobs whose own `if:` may skip them, which a build doesn't wait
-for when that condition skips them, and says that a script or a filter file such a
-condition reads is not compared. It also says where a build would be held for ever: a
-workflow that runs only for pull requests (Moxi opens none, and the look prints the line
-to add, `moxi/**` under `on: push: branches:`), a job meant for a pull request, a
-workflow switched off on GitHub (switch it on there, or take the file out), and no
-workflow that runs for a build at all.
+for when that condition skips them, and each job that needs one of them, all the way
+down, and says that a script or a filter file such a condition reads is not compared. A
+job that calls another workflow (`uses:`), and the jobs of a workflow another one calls,
+are never taken off what a build waits for by their condition. It also says where a
+build would be held for ever: a workflow that runs only for pull requests (Moxi opens
+none, and the look prints the line to add, `moxi/**` under `on: push: branches:`), a job
+meant for a pull request (one whose `if:` reads the event in any way but a push alone),
+a workflow switched off on GitHub (switch it on there, or take the file out; in case 1
+too), and no workflow that runs for a build at all.
 
 A project on another host (GitLab, Gitea, Forgejo, Bitbucket and the rest) is named
 with its host: Moxi reads only GitHub's CI so far. There, the project's own `check`

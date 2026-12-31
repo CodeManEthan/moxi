@@ -326,3 +326,205 @@ def test_filters_alike_compares_on_whole():
 def test_a_job_meant_for_the_pull_request_is_told_by_its_if(condition, speaks):
     text = f"on: [push, pull_request]\njobs:\n  one:\n    if: {condition}\n    runs-on: x\n"
     assert wf.speaks_of_pull_request(flow(text).job("one")) is speaks
+
+
+# -- a filter that can't be read is not known, with the changed files given or not --------
+
+
+@pytest.mark.parametrize("key", ["paths", "paths-ignore"])
+@pytest.mark.parametrize("patterns", ["['src/[']", "['a??']", "['src/**', 'lib/\\']",
+                                      "['docs/**', '+x']"])
+def test_a_path_filter_that_can_t_be_read_is_not_known_without_the_files(key, patterns):
+    text = f"on:\n  push:\n    {key}: {patterns}\n" + JOBS
+    assert push(text) == wf.NOT_KNOWN
+    assert push(text, changed=["src/main.py"]) == wf.NOT_KNOWN
+    assert pull(text.replace("push:", "pull_request:")) == wf.NOT_KNOWN
+
+
+@pytest.mark.parametrize(("key", "patterns", "why"), [
+    ("paths", "['!docs/**']", "its filter has `!` patterns alone"),
+    ("paths-ignore", "['docs/**', '!docs/keep.md']", "its `-ignore` filter has a `!` pattern"),
+])
+def test_a_path_filter_of_bangs_alone_or_a_bang_in_ignore_is_not_known_without_files(
+        key, patterns, why):
+    found = wf.for_push(flow(f"on:\n  push:\n    {key}: {patterns}\n" + JOBS), BRANCH)
+    assert (found.word, found.why) == (wf.NOT_KNOWN, f"test.yml: {why}")
+
+
+def test_a_branch_ignore_pattern_after_one_that_matches_is_still_read():
+    text = "on:\n  push:\n    branches-ignore: ['moxi/**', 'x[']\n" + JOBS
+    assert push(text) == wf.NOT_KNOWN
+
+
+# -- GitHub's own table of filter patterns ----------------------------------------------------
+
+
+@pytest.mark.parametrize(("patterns", "taken", "left"), [
+    (["*"], ["README.md", "server.rb"], ["docs/README.md"]),
+    (["*.jsx?"], ["page.js", "page.jsx"], ["page.jsxx"]),
+    (["**"], ["all/the/files.md", "top.md"], []),
+    (["*.js"], ["app.js", "index.js"], ["js/index.js"]),
+    (["**.js"], ["index.js", "js/index.js", "src/js/app.js"], ["index.jsx"]),
+    (["docs/*"], ["docs/README.md", "docs/file.txt"], ["docs/mona/octocat.txt"]),
+    (["docs/**"], ["docs/README.md", "docs/mona/octocat.txt"], ["README.md"]),
+    (["docs/**/*.md"], ["docs/README.md", "docs/mona/hello-world.md",
+                        "docs/a/markdown/file.md"], ["docs/a/file.txt"]),
+    (["**/docs/**"], ["docs/hello.md", "dir/docs/my-file.txt", "space/docs/plan/space.doc"],
+     ["mydocs/a.md"]),
+    (["**/README.md"], ["README.md", "js/README.md"], ["README.mdx"]),
+    (["**/*src/**"], ["a/src/app.js", "my-src/code/js/app.js"], ["src.js"]),
+    (["**/*-post.md"], ["my-post.md", "path/their-post.md"], ["post.md"]),
+    (["**/migrate-*.sql"], ["migrate-10909.sql", "db/migrate-v1.0.sql",
+                            "db/sept/migrate-v1.sql"], ["migrate.sql"]),
+    (["*.md", "!README.md"], ["hello.md"], ["README.md", "docs/hello.md"]),
+    (["*.md", "!README.md", "README*"], ["hello.md", "README.md", "README.doc"], []),
+    (["src/**/*.py"], ["src/main.py", "src/a/b/main.py"], ["main.py"]),
+    (["a**/b"], ["a/b", "ax/b"], ["ab"]),
+])
+def test_paths_read_as_github_s_table_of_patterns(patterns, taken, left):
+    for name in taken:
+        assert wf.takes_in(patterns, name), name
+    for name in left:
+        assert not wf.takes_in(patterns, name), name
+    text = f"on:\n  push:\n    paths: {patterns!r}\n" + JOBS
+    for name in taken:
+        assert push(text, changed=[name]) == wf.RUNS
+    for name in left:
+        assert push(text, changed=[name]) == wf.NOT_RUN
+
+
+@pytest.mark.parametrize(("patterns", "taken", "left"), [
+    (["feature/*"], ["feature/my-branch", "feature/your-branch"], ["feature/a/b"]),
+    (["feature/**"], ["feature/beta-a/my-branch", "feature/your-branch",
+                      "feature/mona/the/octocat"], ["features/x"]),
+    (["main", "releases/mona-the-octocat"], ["main", "releases/mona-the-octocat"],
+     ["releases"]),
+    (["*"], ["main", "releases"], ["releases/1"]),
+    (["**"], ["main", "releases/1"], []),
+    (["*feature"], ["mona-feature", "feature", "ver-10-feature"], ["feature/x"]),
+    (["v2*"], ["v2", "v2.0", "v2.9"], ["v3"]),
+    (["v[12].[0-9]+.[0-9]+"], ["v1.10.1", "v2.0.0"], ["v3.0.0", "v1.x.1"]),
+    (["**/fix"], ["fix", "moxi/fix"], ["prefix"]),
+])
+def test_branches_read_as_github_s_table_of_patterns(patterns, taken, left):
+    for key, runs in (("branches", wf.RUNS), ("branches-ignore", wf.NOT_RUN)):
+        text = f"on:\n  push:\n    {key}: {patterns!r}\n" + JOBS
+        other = wf.NOT_RUN if runs == wf.RUNS else wf.RUNS
+        for name in taken:
+            assert push(text, branch=name) == runs, (key, name)
+        for name in left:
+            assert push(text, branch=name) == other, (key, name)
+
+
+def test_paths_ignore_with_two_stars_and_a_slash_takes_in_names_at_the_top_too():
+    text = "on:\n  push:\n    paths-ignore: ['**/README.md']\n" + JOBS
+    assert push(text, changed=["README.md"]) == wf.NOT_RUN
+    assert push(text, changed=["README.md", "src/main.py"]) == wf.RUNS
+
+
+# -- needs read in any case -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("read", ["Needs.build.outputs.ready", "NEEDS.build.outputs.ready",
+                                  "needs.Build.outputs.ready", "NEEDS['BUILD'].outputs.ready"])
+def test_needs_and_the_job_it_names_are_read_in_any_case(read):
+    text = DEPLOY.replace("needs.build.outputs.ready", read)
+    assert wf.reads_of(flow(text).job("deploy")) == ("build",)
+    changed = text.replace("ready: ${{ steps.r.outputs.ready }}", "ready: yes")
+    assert not wf.alike(flow(changed), flow(text), "deploy")
+
+
+def test_needs_whole_in_another_case_reads_every_job_it_needs():
+    text = DEPLOY.replace("needs.build.outputs.ready == 'yes'", "toJSON(NEEDS) != ''")
+    assert wf.reads_of(flow(text).job("deploy")) == ("build", "test")
+
+
+# -- a reusable workflow is never alike --------------------------------------------------------
+
+
+CALLER = """\
+on: push
+jobs:
+  call:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/called.yml
+    with: {run: true}
+"""
+CALLED_FLOW = """\
+on:
+  workflow_call:
+    inputs:
+      run: {type: boolean}
+jobs:
+  inner:
+    if: inputs.run
+    runs-on: x
+    steps: [{run: pytest}]
+"""
+
+
+def test_a_job_that_calls_a_workflow_is_never_alike_whatever_its_with_says():
+    assert wf.decides(flow(CALLER), "call") is None
+    assert not wf.alike(flow(CALLER), flow(CALLER), "call")
+    flipped = CALLER.replace("{run: true}", "{run: false}")
+    assert not wf.alike(flow(flipped), flow(CALLER), "call")
+
+
+@pytest.mark.parametrize("on", ["on:\n  workflow_call:\n", "on: [push, workflow_call]\n"])
+def test_the_jobs_of_a_workflow_a_call_starts_are_never_alike(on):
+    text = CALLED_FLOW.replace(CALLED_FLOW.split("jobs:")[0], on)
+    assert wf.decides(flow(text), "inner") is None
+    assert not wf.alike(flow(text), flow(text), "inner")
+    assert wf.decides(flow(CALLED_FLOW), "inner") is None
+
+
+# -- any read of the event is meant for the pull request, but a push alone ---------------------
+
+
+@pytest.mark.parametrize(("condition", "speaks"), [
+    ("github.event_name != 'push'", True),
+    ("\"!(github.event_name == 'push')\"", True),
+    ("contains(fromJSON('[\"pull_request\", \"merge_group\"]'), github.event_name)", True),
+    ("contains('merge_group workflow_dispatch', github.event_name)", True),
+    ("fromJSON(github.event_name == 'push')", True),
+    ("github['event_name'] != 'push'", True),
+    ("GitHub.Event_Name != 'PUSH'", True),
+    ("\"github.event_name == 'push' || github.ref == 'refs/heads/main'\"", True),
+    ("\"github.event_name == 'push' && github.event_name != 'x'\"", True),
+    ("startsWith(github.ref, 'refs/pull/')", True),
+    ("github.event.number > 0", True),
+    ("toJSON(github) != ''", True),
+    ("contains(toJSON(github.event), 'draft')", True),
+    ("github[format('event_{0}', 'name')] != 'push'", True),
+    ("GITHUB.HEAD_REF != ''", True),
+    ("github.event_name == 'push'", False),
+    ("\"'push' == github.event_name\"", False),
+    ("\"${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}\"", False),
+    ("\"github['event_name'] == 'PUSH' && needs.x.result == 'success'\"", False),
+    ("github.ref == 'refs/heads/main'", False),
+])
+def test_any_read_of_the_event_but_a_push_alone_is_meant_for_the_pull_request(condition,
+                                                                               speaks):
+    text = f"on: [push, pull_request]\njobs:\n  one:\n    if: {condition}\n    runs-on: x\n"
+    job = flow(text).job("one")
+    assert job.condition is not None
+    assert wf.speaks_of_pull_request(job) is speaks
+
+
+# -- the jobs skipped with a skipped one ------------------------------------------------------
+
+
+def test_the_jobs_that_need_a_skippable_one_are_skipped_with_it_all_the_way_down():
+    text = DEPLOY + ("  smoke:\n    needs: deploy\n    runs-on: x\n    steps: []\n"
+                     "  report:\n    needs: [smoke]\n    runs-on: x\n    steps: []\n"
+                     "  alone:\n    needs: test\n    runs-on: x\n    steps: []\n")
+    found = flow(text)
+    assert [one.key for one in wf.skippable(found)] == ["deploy"]
+    assert [one.key for one in wf.skipped_with(found)] == ["smoke", "report"]
+
+
+def test_a_skippable_job_is_one_that_may_be_excused_and_a_call_is_not():
+    assert wf.skippable(flow(CALLER)) == ()
+    unread = DEPLOY.replace("needs.build.outputs", "needs.other.outputs")
+    assert wf.skippable(flow(unread)) == ()
+    assert [one.key for one in wf.skippable(flow(DEPLOY))] == ["deploy"]
