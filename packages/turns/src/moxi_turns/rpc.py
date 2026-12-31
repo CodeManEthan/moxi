@@ -51,6 +51,7 @@ from .kept import RefKept
 from .results import (CAPABILITIES, COMMAND_WAIT_S, COMMANDS, ENV_MAX_NAMES,
                       ERROR_CAPABILITY, ERROR_GONE, ERROR_STOP_HANDLER_TAKEN, REFUSED_GONE,
                       STOP_SHELLS_WAIT_S, Refused, check_ref)
+from .results import check_sound
 
 if TYPE_CHECKING:
     from .endpoint import Endpoint
@@ -227,6 +228,7 @@ class Rpc:
                           "with only_if_idle: true")
         self._needs("only-if-idle" if only_if_idle else "deliver")
         keep = self._keep(params, ref)
+        sound = self._sound(params)
         placed = self._place(params, text, "deliver", ref)
         if placed is not None:
             return self._handed(placed)
@@ -244,7 +246,7 @@ class Rpc:
                                     refuse_draft=refuse_draft,
                                     refuse_agents=refuse_agents, by=_by(params),
                                     senders=_senders(params), keep=keep,
-                                    invocation=invocation)
+                                    invocation=invocation, sound=sound)
             except ValueError as exc:
                 if invocation is None:
                     raise
@@ -361,6 +363,23 @@ class Rpc:
         if keep:
             self._needs("keep")
         return keep
+
+    def _sound(self, params: dict) -> str | None:
+        """The `sound` param: a WAV file's absolute path, which needs the `sound`
+        capability as the session offers it now; the file is checked before anything is
+        recorded, and a file that fails is invalid params with its own sentence."""
+        sound = params.get("sound")
+        if sound is None:
+            return None
+        if not isinstance(sound, str):
+            raise invalid("sound is the path of a WAV file")
+        self._needs("sound")
+        if params.get("report") is not None:
+            raise invalid("sound is not valid beside report")
+        try:
+            return str(check_sound(sound))
+        except ValueError as exc:
+            raise invalid(str(exc)) from None
 
     async def _command(self, conn, params: dict) -> dict:
         name = params.get("name")
