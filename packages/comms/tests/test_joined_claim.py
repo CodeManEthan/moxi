@@ -7,6 +7,7 @@ a pending one, and the daemon's sweep removes one whose adapter's lock nobody ho
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -368,6 +369,181 @@ def test_an_adapter_killed_before_its_word_was_taken_leaves_no_name(rig, claude)
     assert key not in dict(claimfile.gone_records()), "nothing replaces it"
     assert respawn.sweep_pending() == [key]
     assert join_now(claude).state == joined.JOINED, "a join after it starts clean"
+
+
+# Between "taken" and "marked": the handler has taken the adapter's `bound`, and the
+# adapter has yet to mark its claim joined. The adapter here is the real one, started by
+# a stand-in for `start_adapter` that first makes its `mark_joined` wait for the test's
+# word over a connection the test listens on (the adapter's standard streams go
+# nowhere), or makes the marking save raise.
+
+GAP = """\
+import os, sys
+from multiprocessing.connection import Client
+from moxi_comms import claimfile, claimhold
+from moxi_comms.adapters import joined
+mark, write = claimhold.ClaimHolder.mark_joined, claimfile.write
+def held(self):
+    conn = Client(sys.argv[3], authkey=bytes.fromhex(sys.argv[4]))
+    conn.send(os.getpid())
+    if conn.recv() == "go":
+        mark(self)
+def failing(key, record):
+    if record.get("joined") and not record.get("pending"):
+        raise OSError("no room left to save the claim")
+    write(key, record)
+if sys.argv[2] == "hold":
+    claimhold.ClaimHolder.mark_joined = held
+else:
+    claimfile.write = failing
+sys.exit(joined.main([sys.argv[1]]))
+"""
+
+
+class Gap:
+    """`start(spec, env)` for a join whose adapter waits between "taken" and "marked"
+    (`mode` "hold") or whose marking save raises ("raise")."""
+
+    def __init__(self, mode: str, where):
+        import secrets
+        from multiprocessing.connection import Listener
+
+        self.mode = mode
+        self.key = secrets.token_bytes(16)
+        # A pipe of a random name on Windows; a socket in the test's folder elsewhere.
+        address = None if sys.platform == "win32" else str(where / "gap.sock")
+        self.listener = Listener(address, authkey=self.key)
+        self.conn = None
+        self.procs = []
+
+    def __call__(self, spec, env):
+        import json
+
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", GAP, json.dumps(spec, sort_keys=True),
+             self.mode, str(self.listener.address), self.key.hex()],
+            env=env, cwd=str(claimfile.claim_dir(env)))
+        self.procs.append(proc)
+        return proc.pid
+
+    def held(self) -> int:
+        """The adapter's pid, once it waits between "taken" and "marked"."""
+        came = []
+        accept = threading.Thread(target=lambda: came.append(self.listener.accept()),
+                                  daemon=True)
+        accept.start()
+        accept.join(PROC_WAIT_S * 2)
+        assert came, "the adapter never came to mark its claim"
+        self.conn = came[0]
+        assert self.conn.poll(PROC_WAIT_S)
+        return self.conn.recv()
+
+    def release(self) -> None:
+        self.conn.send("go")
+
+    def close(self) -> None:
+        for each in (self.conn, self.listener):
+            if each is not None:
+                with contextlib.suppress(OSError):
+                    each.close()
+        if sys.platform != "win32":
+            for proc in self.procs:
+                proc.wait(PROC_WAIT_S)  # it forked the adapter and left
+
+
+class Clock:
+    """The handler's clock (`joined.time`), which the test moves ahead; it counts how
+    often it is read once moved."""
+
+    def __init__(self):
+        self.ahead = 0.0
+        self.reads = 0
+
+    def monotonic(self) -> float:
+        if self.ahead:
+            self.reads += 1
+        return time.monotonic() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def gap(tmp_path):
+    made = []
+
+    def make(mode: str):
+        made.append(Gap(mode, tmp_path))
+        return made[-1]
+
+    yield make
+    for each in made:
+        each.close()
+
+
+def join_in_thread(claude, **kw):
+    said = []
+    thread = threading.Thread(target=lambda: said.append(join_now(claude, **kw)))
+    thread.start()
+    return thread, said
+
+
+@pytest.mark.parametrize("ahead_s, ends", [
+    # Past the join's own wait, inside its wait for a marking adapter.
+    pytest.param(PROC_WAIT_S + 5.0, joined.JOINED, id="marked"),
+    pytest.param(3600.0, joined.AT_WORK, id="past-every-wait"),
+])
+def test_a_stalled_adapter_between_taken_and_marked_answers_as_it_ends_up(
+        rig, claude, gap, monkeypatch, ahead_s, ends):
+    """The handler's wait runs out while the adapter, holding its lock, has yet to mark
+    its claim: the join is not over and no failure goes out. Once the adapter marks it,
+    the join is joined; past the join's longest wait it answers that it is still at work,
+    and a join after the mark finds it joined."""
+    clock = Clock()
+    monkeypatch.setattr(joined, "time", clock)
+    start = gap("hold")
+    thread, said = join_in_thread(claude, start=start)
+    start.held()
+    clock.ahead = ahead_s
+    assert wait_until(lambda: clock.reads >= 2 or said, timeout=PROC_WAIT_S)
+    start.release()
+    thread.join(PROC_WAIT_S * 2)
+    key = claimfile.joined_key(*claude)
+    if ends == joined.JOINED:
+        assert said == [joined.Answer(joined.JOINED, NAME)]
+    else:
+        assert [s.state for s in said] == [joined.AT_WORK]
+        assert wait_until(lambda: claimfile.is_joined(claimfile.read(key)),
+                          timeout=PROC_WAIT_S)
+        monkeypatch.setattr(joined, "time", time)
+        assert join_now(claude) == joined.Answer(joined.ALREADY, NAME)
+    assert binding(rig) is not None and claimfile.is_joined(claimfile.read(key))
+
+
+def test_an_adapter_killed_between_taken_and_marked_answers_failed_and_leaves_no_name(
+        rig, claude, gap):
+    start = gap("hold")
+    thread, said = join_in_thread(claude, start=start)
+    os.kill(start.held(), getattr(signal, "SIGKILL", signal.SIGTERM))
+    thread.join(PROC_WAIT_S * 2)
+    assert [s.state for s in said] == [joined.FAILED]
+    key = claimfile.joined_key(*claude)
+    assert all_let_go(key), "the pending claim is removed with the answer"
+    assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+    assert key not in dict(claimfile.gone_records()), "nothing replaces it"
+
+
+def test_a_marking_save_that_raises_leaves_nothing_behind(rig, claude, gap):
+    """The adapter can't save its claim joined: it doesn't live on bound with a pending
+    claim no leave takes, but ends as a failed join does."""
+    said = join_now(claude, start=gap("raise"))
+    assert said.state == joined.FAILED
+    key = claimfile.joined_key(*claude)
+    assert all_let_go(key)
+    assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+    assert not (session.sessions_dir() / key).exists()
+    if sys.platform != "win32":
+        assert not paths.claim_socket(key).exists(), "its claim socket is gone"
 
 
 # ------------------------------------------------------------------ leave

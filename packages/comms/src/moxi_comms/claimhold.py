@@ -230,11 +230,16 @@ class ClaimHolder:
 
     def mark_joined(self) -> None:
         """The handler took this joined adapter's word `bound`: the claim stops being
-        pending, and only now is the session joined."""
+        pending, and only now is the session joined. A save that raises leaves it pending
+        and raises."""
         with self.lock:
             if self.joined and self.pending:
                 self.pending = False
-                self.save()
+                try:
+                    self.save()
+                except BaseException:
+                    self.pending = True
+                    raise
 
     def save(self) -> None:
         with self.lock:

@@ -551,6 +551,14 @@ comms didn't answer; its adapter, finding the address closed, lets the name go, 
 its files and ends. Any word but `bound` (a refused name, a daemon that is not running)
 leaves no file and no name either.
 
+Once the handler has taken `bound`, what it answers is decided by the adapter's lock and
+the claim, never by how long it waited: joined once the claim is marked joined; nothing
+yet while it is pending and the adapter holds its lock; failed once the lock is free with
+the claim still pending, when the handler removes that claim. An adapter that holds its
+lock 30 seconds past the join's wait gets the answer that the join is still at work, and
+a join after it finds what is true. An adapter that can't save its claim joined lets the
+name go and removes its files, as for a word nobody took.
+
 A leave asks the adapter's claim socket for `leave`, which answers only a caller inside
 the session and only for a joined claim: the adapter lets the name go, removes its files
 and ends. The handler keeps its lock until the adapter has let go of its own, so a join
