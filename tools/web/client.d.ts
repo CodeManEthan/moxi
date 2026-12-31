@@ -674,6 +674,17 @@ export declare function gateway(): boolean;
  * mounts them, as it stood when the page loaded. Where it is false a component may label
  * an act "at the desk"; `confirm` then shows where to do it. */
 export declare function gatewayActs(): boolean;
+/**
+ * On the phone, sets the sentence `page` adds to the shell's line under the top line, after
+ * `This phone reads only here.`; null takes it away. Where the phone can act on the page
+ * and the line is absent, the sentence stands there alone, so it says what the phone
+ * doesn't do on the page either way; a sentence that is only about acts is not set there.
+ * `page` is the page's own element or any element inside it, its shadow roots included.
+ * The shell takes it only from the page it placed last, which it holds before it connects
+ * it, so a page may call this while it connects; it clears the sentence whenever the panel
+ * changes, so a call from a page left behind marks nothing. At the desk it does nothing.
+ */
+export declare function phoneLine(page: Element, text: string | null): void;
 /** Whether `module` is installed and present. */
 export declare function installed(module: string): boolean;
 /** The components `module` declares that the shell can place; empty when it is not

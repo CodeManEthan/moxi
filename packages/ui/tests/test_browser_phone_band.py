@@ -610,3 +610,116 @@ def test_each_not_signed_out_line_cuts_off_no_text(desk_shell, ui_contexts, ui_r
     line = band.locator("[data-line=not-signed-out]")
     expect(line).to_have_text(words.format(host=page.evaluate("location.hostname")))
     ui_render(page, module="ui")
+
+
+# --- a page's sentence on the reads-only line --------------------------------------------
+
+READS = "This phone reads only here."
+_FIXTURE_PAGE = re.compile(r"^https?://[^/]+/m/fixture/page\.js$")
+#: The fixture's page, served in place of its own: it sets a sentence while it connects,
+#: and keeps on the window an element inside a nested shadow root, one in no page, and
+#: `phoneLine`, so the test calls it as the page would.
+_SAYING_PAGE = """
+import { phoneLine } from "/m/ui/client.js";
+class SayingPage extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot !== null) return;
+    phoneLine(this, "Set while connecting.");
+    const inner = document.createElement("div");
+    this.attachShadow({ mode: "open" }).append(inner);
+    const deep = document.createElement("span");
+    inner.attachShadow({ mode: "open" }).append(deep);
+    deep.textContent = "fixture page";
+    window.__saying = { page: this, deep, loose: document.createElement("p"), phoneLine };
+  }
+}
+customElements.define("moxi-fixture-page", SayingPage);
+"""
+
+
+def saying_page(page) -> None:
+    """What `on_page` does so the fixture's page is `_SAYING_PAGE`."""
+    page.route(_FIXTURE_PAGE, lambda route: route.fulfill(status=200, content_type="text/javascript",
+                                                          body=_SAYING_PAGE))
+
+
+def say(page, who: str, text: str | None) -> None:
+    """`phoneLine` called with `text`, from the kept element `who` (`page`, `deep`, `loose`)."""
+    page.evaluate("([who, text]) => window.__saying.phoneLine(window.__saying[who], text)", [who, text])
+
+
+def reads_parts(page) -> list[str]:
+    return page.locator("#moxi-reads > span").evaluate_all("(spans) => spans.map((s) => s.dataset.line)")
+
+
+def fixture_open(page, url: str):
+    page.goto(url + "/m/fixture/")
+    expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
+    page.wait_for_function("() => window.__saying !== undefined")
+
+
+def test_on_the_phone_a_pages_sentence_follows_the_line_and_is_its_own_alone(ui_shell, ui_contexts, on_page):
+    on_page.extend([as_phone, saying_page])
+    page = ui_contexts(ui_shell, viewport={"width": 360, "height": 800}).pages[0]
+    fixture_open(page, ui_shell.url)
+    reads = page.locator("#moxi-reads")
+    # The page set it while connecting, before the shell had connected it.
+    expect(reads).to_have_text(f"{READS} Set while connecting.")
+    assert reads_parts(page) == ["reads", "sentence"]
+    # From an element inside a nested shadow root of the page.
+    say(page, "deep", "Read the rest at the desk.")
+    expect(reads).to_have_text(f"{READS} Read the rest at the desk.")
+    expect(reads.locator("[data-line=sentence]")).to_have_text("Read the rest at the desk.")
+    # From an element that isn't connected, nothing changes.
+    say(page, "loose", "Loose.")
+    say(page, "page", "  ")
+    page.evaluate("() => new Promise(requestAnimationFrame)")
+    expect(reads).to_have_text(READS)
+    say(page, "page", "From the page.")
+    expect(reads).to_have_text(f"{READS} From the page.")
+    # null takes it away; the line stands.
+    say(page, "page", None)
+    expect(reads).to_have_text(READS)
+    assert reads_parts(page) == ["reads"]
+
+
+def test_on_the_phone_a_page_left_behind_marks_no_other_page(ui_shell, ui_contexts, on_page):
+    on_page.extend([as_phone, saying_page])
+    page = ui_contexts(ui_shell, viewport={"width": 360, "height": 800}).pages[0]
+    fixture_open(page, ui_shell.url)
+    reads = page.locator("#moxi-reads")
+    expect(reads).to_have_text(f"{READS} Set while connecting.")
+    # Away to Modules within the document: the sentence goes with the panel.
+    page.evaluate("() => { window.__left = window.__saying; }")
+    page.evaluate("() => import('/m/ui/client.js').then((client) => client.navigate('ui', 'modules'))")
+    expect(page.locator("#moxi-panel moxi-ui-modules")).to_be_attached()
+    expect(reads).to_have_text(READS)
+    # A late call from the page left behind, or from inside it, marks Modules not at all.
+    page.evaluate("() => window.__left.phoneLine(window.__left.page, 'Late.')")
+    page.evaluate("() => window.__left.phoneLine(window.__left.deep, 'Late.')")
+    page.evaluate("() => new Promise(requestAnimationFrame)")
+    expect(reads).to_have_text(READS)
+
+
+def test_at_the_desk_phone_line_does_nothing(ui_shell, ui_contexts, on_page):
+    on_page.append(saying_page)
+    page = ui_contexts(ui_shell, viewport={"width": 1280, "height": 800}).pages[0]
+    fixture_open(page, ui_shell.url)
+    reads = page.locator("#moxi-reads")
+    seen = "() => [document.querySelector('#moxi-reads').outerHTML, document.querySelector('#moxi-panel').innerHTML]"
+    before = page.evaluate(seen)
+    say(page, "page", "From the page.")
+    say(page, "deep", "From deep.")
+    page.evaluate("() => new Promise(requestAnimationFrame)")
+    expect(reads).to_be_hidden()
+    assert page.evaluate(seen) == before
+    expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
+
+
+@pytest.mark.render
+def test_the_reads_line_with_a_pages_sentence_cuts_off_no_text(ui_shell, ui_contexts, ui_render, on_page):
+    on_page.extend([as_phone, saying_page])
+    page = ui_contexts(ui_shell, viewport={"width": 390, "height": 844}).pages[0]
+    fixture_open(page, ui_shell.url)
+    expect(page.locator("#moxi-reads")).to_have_text(f"{READS} Set while connecting.")
+    ui_render(page, module="fixture")
