@@ -139,7 +139,13 @@ class _Missing(lb.Refused):
 
 
 class _SessionMissing(_Missing):
-    """The live lookup did not find the requested session."""
+    """The live lookup did not find the requested session. `unknown` is sessions' reason
+    when a folder it asked couldn't be read, so the session may be there; None when every
+    folder answered."""
+
+    def __init__(self, text: str, unknown: str | None = None):
+        super().__init__(text)
+        self.unknown = unknown
 
 
 class _Offline(lb.Refused):
@@ -166,8 +172,20 @@ def _source(harness: str, session: str) -> Source:
     hits = found.hits
     if not hits:
         said = "; ".join(f"{probe.root}: {probe.outcome}" for probe in found.probes)
-        raise _SessionMissing(f"no {harness} session {session} was found ({said})")
+        raise _SessionMissing(f"no {harness} session {session} was found ({said})",
+                              _unknown(found))
     return _first_source(hits)
+
+
+def _unknown(found: Found) -> str | None:
+    """Why the folders that couldn't be read were not looked in, or None when every
+    folder answered."""
+    if not found.unknown:
+        return None
+    return " ".join(f"{probe.root} couldn't be read, so Moxi couldn't look there: "
+                    f"{probe.outcome.removeprefix(finding.UNREADABLE + ': ')}."
+                    for probe in found.probes
+                    if probe.outcome.startswith(finding.UNREADABLE))
 
 
 def _first_source(hits: tuple[finding.Hit, ...]) -> Source:
@@ -181,7 +199,7 @@ def _archive_keys() -> tuple[archived.ArchiveKey, ...]:
         raise _CantRead(f"sessions' config cannot be read: {exc}") from None
 
 
-def _archive_read(call: Any, handler: Callable, missing: str,
+def _archive_read(call: Any, handler: Callable, missing: _SessionMissing,
                   keys: tuple[archived.ArchiveKey, ...], at_root: Callable[[str], None]
                   ) -> dict[str, Any]:
     harness, session = call.query["harness"], call.query["session"]
@@ -212,9 +230,9 @@ def _archive_read(call: Any, handler: Callable, missing: str,
             raise _Offline(f"{root} isn't answering. The session is kept there; "
                              "try again when it is back.")
     if offline:
-        raise _Offline(missing + ". " + " ".join(
+        raise _Offline(missing.text + ". " + " ".join(
             f"{root} isn't answering, so Moxi couldn't look there." for root in offline))
-    raise _Missing(missing)
+    raise _SessionMissing(missing.text, missing.unknown)
 
 
 async def _open(call: Any, handler: Callable) -> dict[str, Any]:
@@ -239,13 +257,13 @@ async def _open(call: Any, handler: Callable) -> dict[str, Any]:
             try:
                 return await aio.offload(live)
             except _SessionMissing as exc:
-                missing = exc.text
+                missing = exc
             keys = tuple(key for key in await aio.offload(_archive_keys)
                          if key.harness == call.query["harness"])
     except TimeoutError:
         raise _Offline("The session lookup is slow to answer. Try again in a moment.") from None
     if not keys:
-        raise _Missing(missing)
+        raise _SessionMissing(missing.text, missing.unknown)
     cache_key = (handler, keys, tuple(sorted(call.query.items())))
     try:
         return await archivepool.shared.read(
@@ -328,6 +346,9 @@ async def window_route(call: Any) -> dict[str, Any]:
         return await _open(call, window)
     try:
         return {**await _open(call, window), "state": SHOWN}
+    except _SessionMissing as exc:
+        state, line = ((MISSING, MISSING_LINE) if exc.unknown is None
+                       else (UNREADABLE, exc.unknown))
     except _Missing:
         state, line = MISSING, MISSING_LINE
     except _Offline as exc:
