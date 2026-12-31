@@ -68,7 +68,7 @@ class FakeComms:
 
     def send(self, sender, to, text, *, posture, reply_to=None, **kwargs):
         self.sent.append(SimpleNamespace(sender=sender, to=to, text=text, posture=posture,
-                                         reply_to=reply_to))
+                                         reply_to=reply_to, options=kwargs))
         if self.send_raises is not None:
             raise self.send_raises
         if posture in self.refuse:
@@ -641,7 +641,7 @@ def test_the_first_word_decides(listed_on, comms, text, state):
 
 #: Replies that start with a yes and also say no or wait.
 BOTH = ["Yeah, no, don't launch it", "Okay, no.", "ok wait"]
-MORE_BOTH = ["Yeah, no, don\u2019t launch it", "yeah don`t", "yes, no problem", "OK, HOLD on",
+MORE_BOTH = ["Yeah, no, don\u2019t launch it", "yeah don`t", "OK, HOLD on",
              "yes... actually never mind", "ok, that won't do", "okay, one second", "ok (not yet)",
              "yep, later"]
 
@@ -661,7 +661,7 @@ def test_a_yes_that_also_says_no_or_wait_is_no_answer(reader, comms, text):
 def test_a_yes_that_also_says_no_is_told_once_and_a_plain_answer_then_counts(listed_on,
                                                                             comms):
     row = asked_row(comms)
-    both = reply(comms, row, "yes, no problem")
+    both = reply(comms, row, "yes, but wait")
     allow.answer_of(row)
     allow.answer_of(row)
     [told] = [s for s in comms.sent if s.reply_to == both["message_id"]]
@@ -679,6 +679,178 @@ def test_a_yes_with_words_that_only_look_like_a_no_counts(listed_on, comms, text
     assert allow.answer_of(row).state == allow.ALLOWED
 
 
+#: Each reply with its reading by a door (and typed in the session) and as a person's
+#: quoted words (a chat's words line and `--said`): yes, no, or asked again.
+YES, NO, AGAIN = "yes", "no", "again"
+READINGS = [
+    # A clear yes, with a harmless phrase in it or opened by a yes word or phrase.
+    ("yes, no problem", YES, YES), ("sure, go ahead", YES, YES), ("I agree", YES, YES),
+    ("no problem, launch it", YES, YES), ("Yes, no worries at all", YES, YES),
+    ("ok, no need to wait", YES, YES), ("yes, don\u2019t wait", YES, YES),
+    ("Sure.", YES, YES), ("Absolutely!", YES, YES), ("definitely", YES, YES),
+    ("Certainly", YES, YES), ("approved", YES, YES), ("Agreed.", YES, YES),
+    ("fine", YES, YES), ("Go ahead.", YES, YES), ("go for it", YES, YES),
+    ("Do it", YES, YES), ("launch it", YES, YES), ("start it", YES, YES),
+    ("of course", YES, YES), ("Sounds good", YES, YES), ("looks good to me", YES, YES),
+    ("I approve", YES, YES), ("I\u2019m fine with it", YES, YES), ("that's fine", YES, YES),
+    ("That works.", YES, YES), ("please do", YES, YES),
+    # The opening words that say nothing are passed over.
+    ("um, yes", YES, YES), ("Well, sure", YES, YES), ("I mean, go ahead", YES, YES),
+    ("please, launch it", YES, YES), ("oh, ok", YES, YES), ("hey so, yes", YES, YES),
+    # The eight words of before get no stricter.
+    ("yes, after lunch", YES, YES), ("ok?", YES, YES), ("yes, if you must", YES, YES),
+    ("Okay, fine", YES, YES),
+    # A no stays a no.
+    ("no", NO, NO), ("No.", NO, NO), ("no, go ahead and wait", NO, NO),
+    ("oh no", NO, NO), ("nope, no problem", NO, NO),
+    # The hold words still win.
+    ("sure, but wait", AGAIN, AGAIN), ("Yeah, no, don't launch it", AGAIN, AGAIN),
+    ("go ahead, not yet", AGAIN, NO), ("I agree but not now", AGAIN, NO),
+    ("fine, stop it", AGAIN, AGAIN), ("do it tomorrow, not today", AGAIN, NO),
+    ("why not wait", AGAIN, AGAIN), ("absolutely not", AGAIN, NO),
+    # A harmless phrase or an opening word alone is asked again.
+    ("no problem", AGAIN, AGAIN), ("No problem at all.", AGAIN, AGAIN),
+    ("not a problem", AGAIN, AGAIN), ("no worries", AGAIN, AGAIN),
+    ("No objection", AGAIN, AGAIN), ("no objections", AGAIN, AGAIN),
+    ("no concerns", AGAIN, AGAIN), ("no need to wait", AGAIN, AGAIN),
+    ("don't wait", AGAIN, AGAIN), ("why not", AGAIN, AGAIN), ("Why not?", AGAIN, AGAIN),
+    ("I don't mind", AGAIN, AGAIN), ("don\u2019t see why not", AGAIN, AGAIN),
+    ("um, no problem", AGAIN, AGAIN), ("well, oh, no worries", AGAIN, AGAIN),
+    ("please", AGAIN, AGAIN), ("", AGAIN, AGAIN),
+    # A yes of the new words that asks or sets a condition is asked again.
+    ("sure, if the tests pass", AGAIN, AGAIN), ("sounds good?", AGAIN, AGAIN),
+    ("sure?", AGAIN, AGAIN), ("go ahead once it's built", AGAIN, AGAIN),
+    ("fine, unless it's late", AGAIN, AGAIN), ("absolutely, after lunch", AGAIN, AGAIN),
+    ("do it before noon", AGAIN, AGAIN), ("start it until five", AGAIN, AGAIN),
+    ("sure, except the logs", AGAIN, AGAIN),
+    # A phrase counts only whole, and what the lists don't know is asked again.
+    ("go", AGAIN, AGAIN), ("do", AGAIN, AGAIN), ("go on then", AGAIN, AGAIN),
+    ("maybe yes", AGAIN, AGAIN), ("yesterday", AGAIN, AGAIN), ("yes-ish", AGAIN, AGAIN),
+    ("not sure", AGAIN, NO), ("don't", AGAIN, NO), ("please don't", AGAIN, NO),
+    ("I'm not fine with that", AGAIN, NO)]
+STATE_OF = {YES: allow.ALLOWED, NO: allow.REFUSED, AGAIN: allow.ASKED}
+#: The rows the lists don't know: no yes, no no, nothing that holds or asks. Quoted after a
+#: chat's own yes they say nothing against it, so the chat's yes counts, as it did.
+UNKNOWN = {"go", "do", "go on then", "maybe yes", "yesterday", "yes-ish"}
+
+
+@pytest.mark.parametrize("text, door, quoted", READINGS)
+def test_a_door_s_reply_reads_as_the_table_says(listed_on, comms, text, door, quoted):
+    row = asked_row(comms)
+    reply(comms, row, text)
+    answer = allow.answer_of(row)
+    assert answer.state == STATE_OF[door]
+    if door == AGAIN:
+        why = allow.NOT_PLAIN if allow.says_both(text) else allow.NOT_READ
+        assert any(why in line for line in answer.lines), answer.lines
+
+
+@pytest.mark.parametrize("text, door, quoted", READINGS)
+def test_a_chat_s_quoted_words_read_as_the_table_says(listed_on, comms, text, door, quoted):
+    on_line = asked_row(comms, door=CONNECTOR)
+    found = reply(comms, on_line, "The user answered.", author=CONNECTOR)
+    comms.said[found["message_id"]] = (text,)
+    assert allow.answer_of(on_line).state == STATE_OF[quoted]
+    in_quotes = asked_row(comms, door=CONNECTOR)
+    reply(comms, in_quotes, f'yes: "{text}"', author=CONNECTOR)
+    relayed = YES if door == YES or text in UNKNOWN else AGAIN
+    assert allow.answer_of(in_quotes).state == STATE_OF[relayed]
+
+
+@pytest.mark.parametrize("text, door, quoted", READINGS)
+def test_a_said_quote_reads_as_the_table_says(work, capsys, quoting, comms, text, door,
+                                             quoted):
+    row = asked_row(comms)
+    quoting.records = [message(text, after(row))]
+    code, err = run_cli(capsys, row.declaration_id, "--said", text)
+    now = row_of(row.declaration_id)
+    if quoted == YES:
+        assert code == exits.OK, err
+        assert (now.allow, now.allow_words) == (allow.ALLOWED, text)
+        return
+    refusal = ("[said-empty]" if not text else "[said-no]" if quoted == NO
+               else "[said-not-yes]")
+    assert code == exits.REFUSED and refusal in err and launches() == []
+    assert now.allow == allow.ASKED
+
+
+@pytest.mark.parametrize("text, door, quoted", [row for row in READINGS if row[0]])
+def test_a_yes_typed_in_the_session_reads_as_the_table_says(text, door, quoted):
+    since = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    typed = SimpleNamespace(kind="message", text=text, time=since.timestamp() + 60,
+                            sent=since.timestamp() + 60, writer="person", agent_id=None)
+    session = allow.Session("claude", SID, window=True)
+    if door == YES:
+        assert allow.check_typed(text, since, session,
+                                 sessions=FakeSessions([typed])) == typed.sent
+        return
+    with pytest.raises(allow.NotCounted) as caught:
+        allow.check_typed(text, since, session, sessions=FakeSessions([typed]))
+    assert caught.value.reason == allow.NOT_PLAIN_YES
+
+
+def test_the_words_that_say_how_to_answer_name_a_clear_yes(agent, comms):
+    row = asked_row(comms)
+    for words in (allow.NOT_READ, allow.NOT_PLAIN, allow.reply_line(row, ME),
+                  str(allow.SaidNotYes("sure, if the tests pass"))):
+        assert "clear yes" in words and "yes, no problem" in words, words
+    assert "sets a condition" in allow.reply_line(row, ME)
+
+
+# -- an uncounted reply, told -----------------------------------------------------------------
+
+
+def test_allow_request_says_why_a_reply_did_not_count(capsys, agent, comms):
+    write_config("")
+    row = change_row(comms, [["add", "x-lead"]])
+    reply(comms, row, "sure, if the tests pass")
+    capsys.readouterr()
+    assert cli.main(["allow", "--request", row.declaration_id]) == exits.TEMPFAIL
+    err = capsys.readouterr().err
+    assert "[change-held]" in err and allow.NOT_READ in err and PHONE in err
+    [told] = [s for s in comms.sent if s.reply_to is not None]
+    assert told.text.startswith(allow.NOT_READ)
+
+
+def test_the_tick_tells_the_asker_too_why_a_reply_did_not_count(listed_on, comms, work):
+    row = asked_row(comms)
+    maybe = reply(comms, row, "sounds good?")
+    tick_once(comms)
+    tick_once(comms)
+    [door] = [t for t in comms.told if t.key[2:3] == ("unread",)]
+    [asker] = [t for t in comms.told if t.key[2:3] == ("unread-asker",)]
+    assert door.to == [PHONE] and asker.to == [ME]
+    assert asker.key == ("allow", row.declaration_id, "unread-asker", maybe["message_id"])
+    assert asker.text == allow.asker_words(row, maybe, allow.NOT_READ)
+    assert allow.NOT_READ in asker.text and f"comms:{maybe['message_id']}" in asker.text
+
+
+# -- the request's thread stays open ----------------------------------------------------------
+
+
+def test_the_request_opens_its_thread_with_no_cap(capsys, agent, comms):
+    write_config("")
+    capsys.readouterr()
+    assert cli.main(["allow", "--add", "x-lead"]) == exits.TEMPFAIL
+    [sent] = comms.sent
+    assert sent.posture == "open" and sent.options.get("no_cap") is True
+
+
+def test_a_second_request_read_leaves_the_thread_open_for_the_answer(capsys, agent, comms):
+    write_config("")
+    row = change_row(comms, [["add", "x-lead"]])
+    reply(comms, row, "no problem")
+    for _ in range(2):
+        assert cli.main(["allow", "--request", row.declaration_id]) == exits.TEMPFAIL
+    in_thread = [s for s in comms.sent if s.reply_to is not None]
+    assert len(in_thread) == 1
+    assert all(s.posture != allow.POSTURE_NONE for s in in_thread)
+    reply(comms, row, "yes, no problem")
+    capsys.readouterr()
+    assert cli.main(["allow", "--request", row.declaration_id]) == exits.OK
+    assert row_of(row.declaration_id).allow == allow.ALLOWED
+
+
 def test_a_reply_that_is_neither_is_told_once_by_two_readers(listed_on, comms, work):
     row = asked_row(comms)
     maybe = reply(comms, row, "hmm, who is it for?")
@@ -686,7 +858,7 @@ def test_a_reply_that_is_neither_is_told_once_by_two_readers(listed_on, comms, w
     assert first.state == allow.ASKED
     assert any(allow.NOT_READ in line for line in first.lines)
     [told] = [s for s in comms.sent if s.reply_to == maybe["message_id"]]
-    assert (told.posture, told.to) == ("none", None)
+    assert (told.posture, told.to) == (None, None)
     assert told.text == f"{allow.NOT_READ}. Reply to message {row.allow_ask}, not to this one."
     tick_once(comms)
     allow.answer_of(row)
@@ -903,7 +1075,7 @@ def test_the_request_tells_a_chat_that_only_the_user_answers(capsys, agent, comm
     allow_on(door=PHONE)
     declare_cli(capsys)
     assert "Only the user" not in comms.sent[-1].text
-    assert "yes, or no, then anything you want kept" in comms.sent[-1].text
+    assert allow.CLEAR_YES in comms.sent[-1].text
 
 
 # -- a door that is the asking agent -------------------------------------------------------------
@@ -1281,7 +1453,7 @@ def test_a_quote_that_can_t_be_checked_is_recorded_unchecked(quoting, comms, mon
 @pytest.mark.parametrize("words, code", [
     ("", "[said-empty]"), ("   ", "[said-empty]"), ("No, don't", "[said-no]"),
     ("don't launch it", "[said-no]"), ("Don\u2019t launch it", "[said-no]"),
-    ("not yet", "[said-no]"), ("launch it", "[said-not-yes]"),
+    ("not yet", "[said-no]"), ("go", "[said-not-yes]"),
     ("maybe later", "[said-not-yes]")])
 def test_empty_words_and_a_no_are_refused_with_nothing_recorded(work, capsys, quoting, comms,
                                                                 words, code):

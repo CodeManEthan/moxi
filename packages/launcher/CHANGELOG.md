@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A held launch, a change of the allow list and a module's request take any clear yes:
+  "yes, no problem", "sure, go ahead", "I agree", and the other words and phrases the
+  README lists. Phrases that hold a no word and mean none ("no problem", "no worries",
+  "why not") are taken out before a reply is read, and one alone is asked again rather
+  than read as a no; opening words such as "um" or "well" are passed over. A yes that
+  starts with one of the new words and asks or sets a condition ("sure, if the tests
+  pass", "sounds good?") is asked again. A door's reply, a chat's quoted words, a
+  `--said` quote and a yes typed in the session are all read the same way; the eight
+  yes words of before read as they did.
+- A reply that isn't counted is now told to the agent that asked as well:
+  `moxi launcher allow --request ID` says why in its `change-held` refusal, and the
+  queue's read tells the asker through comms. The answer to the reply no longer closes
+  the request's comms thread, and a request goes out with no reply cap, so a later
+  reply still counts.
+
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
