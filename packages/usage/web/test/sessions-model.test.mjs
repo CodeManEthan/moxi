@@ -83,6 +83,14 @@ test("a folder's last segment is the folder itself when nothing follows its last
   assert.equal(lastSegment("/"), "/");
 });
 
+test("a Windows folder's last segment follows its last backslash or slash", () => {
+  assert.equal(lastSegment("C:\\work\\proj-a"), "proj-a");
+  assert.equal(lastSegment("C:\\work\\proj-a\\"), "proj-a");
+  assert.equal(lastSegment("C:/work/proj-a"), "proj-a");
+  assert.equal(lastSegment("\\\\server\\share\\proj-a"), "proj-a");
+  assert.equal(lastSegment("/work/a\\b"), "a\\b");
+});
+
 test("a read of /api/sessions is over its own days under the filters, or over the range", () => {
   const state = { ...START, harness: "codex", model: "m-a" };
   assert.equal(sessionsPath(state, TODAY, { since: TODAY, until: TODAY }, 2),

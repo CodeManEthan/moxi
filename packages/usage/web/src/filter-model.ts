@@ -231,9 +231,36 @@ const item = (key: string, label: string, picked: boolean, patch: Partial<PageSt
 const severalItem = (key: string, label: string, picked: boolean, patch: Partial<PageState>): MenuItem =>
   ({ ...item(key, label, picked, patch), several: true });
 
-/** A folder as the page writes it whole: under the home folder, `~/code/atlas-api`. */
+/**
+ * Whether `path` is written as Windows writes one: a drive (`C:\\work`, `C:/work`) or a
+ * UNC share (`\\\\server\\share`). Such a path is shown with `/` and compared without case.
+ */
+function windowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/** `path` with each backslash written `/`, when it is a Windows path; else as it is. */
+export function slashed(path: string): string {
+  return windowsPath(path) ? path.replace(/\\/g, "/") : path;
+}
+
+/**
+ * A folder as the page writes it whole: under the home folder, `~/code/atlas-api`. A
+ * Windows folder, on a drive or a UNC share, is written with `/` for each separator, and
+ * its home is matched without case, as Windows matches names: `~/code/atlas-api` for
+ * `C:\\Users\\alice\\code\\atlas-api` under `C:\\Users\\Alice`.
+ */
 export function tilde(path: string, home: string | null | undefined): string {
-  if (!home) return path;
+  const windows = windowsPath(path);
+  if (!home) return slashed(path);
+  if (windows || windowsPath(home)) {
+    const shown = slashed(path);
+    if (!windows || !windowsPath(home)) return shown;
+    const base = slashed(home).replace(/\/+$/, "").toLowerCase();
+    const folded = shown.toLowerCase();
+    if (folded.replace(/\/+$/, "") === base) return "~";
+    return folded.startsWith(`${base}/`) ? `~${shown.slice(base.length)}` : shown;
+  }
   const base = home.replace(/\/+$/, "");
   if (path === base) return "~";
   return base !== "" && path.startsWith(`${base}/`) ? `~${path.slice(base.length)}` : path;
