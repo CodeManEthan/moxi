@@ -10,7 +10,7 @@ A format is an object with:
 * `claims(member) -> bool`: whether it reads this `Member`, judged from its name, its
   size and its first 64 KiB (`Member.head`) alone;
 * `read(member) -> Iterator[MemberSession]`: the sessions in the member, read through
-  `member.open()`. Each is a `FileSession` or an `OpenCodeSession`.
+  `member.open()`. Each is a `ChatSession`, `FileSession` or `OpenCodeSession`.
 
 A format writes nothing: `moxi_sessions.uploads` checks, compares, writes and records
 what it hands back. The built-in formats (`moxi_sessions.builtin_formats`) come first, in
@@ -31,7 +31,7 @@ import io
 import re
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
@@ -117,10 +117,11 @@ class Member:
     """
 
     def __init__(self, name: str, size: int, opener: Callable[[], BinaryIO], *,
-                 position: int = 0, budget: Budget | None = None):
+                 position: int = 0, budget: Budget | None = None, archive: object = None):
         self.name = name
         self.size = size
         self.position = position
+        self.archive = archive
         self._opener = opener
         self._budget = budget
         self._head: bytes | None = None
@@ -183,8 +184,21 @@ class OpenCodeSession:
     export: Mapping[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ChatSession:
+    """One chat and its message objects in Moxi's chat line format."""
+
+    app: str
+    id: str
+    title: str | None
+    created_at: str
+    updated_at: str
+    messages: Iterable[Mapping[str, Any]]
+    dropped_messages: int = 0
+
+
 #: What a format's `read` yields.
-MemberSession = FileSession | OpenCodeSession
+MemberSession = ChatSession | FileSession | OpenCodeSession
 
 
 def first_line(exc: BaseException) -> str:
@@ -337,14 +351,39 @@ def route(members: Sequence[Member], fmts: Sequence[Any], *,
     order. A format whose `pick` or `claims` raises, or whose pick isn't one, is passed
     over for that call. A member whose head can't be read, whatever it raises, is refused
     with why."""
-    to_read, to_skip = picked([(m.name, m.size) for m in members], fmts)
+    from .claude_ai_export import CLAUDE_AI_EXPORT
+
+    listed = [(m.name, m.size) for m in members]
+    archives: dict[object, list[Member]] = {}
+    if CLAUDE_AI_EXPORT in fmts:
+        for member in members:
+            if member.archive is not None:
+                archives.setdefault(member.archive, []).append(member)
+    to_read: dict[int, Any] = {}
+    to_skip: dict[int, Any] = {}
+    for fmt in fmts:
+        if fmt is CLAUDE_AI_EXPORT:
+            for archive in archives.values():
+                reads, skips = picked([(m.name, m.size) for m in archive], (fmt,))
+                for member in archive:
+                    if member.name in reads:
+                        to_read.setdefault(member.position, fmt)
+                    if member.name in skips:
+                        to_skip.setdefault(member.position, fmt)
+        else:
+            reads, skips = picked(listed, (fmt,))
+            for member in members:
+                if member.name in reads:
+                    to_read.setdefault(member.position, fmt)
+                if member.name in skips:
+                    to_skip.setdefault(member.position, fmt)
     out: dict[int, Route] = {}
     for member in members:
-        if member.name in to_read:
-            out[member.position] = Route(READ, to_read[member.name])
+        if member.position in to_read:
+            out[member.position] = Route(READ, to_read[member.position])
             continue
-        if member.name in to_skip:
-            out[member.position] = Route(SKIP, to_skip[member.name])
+        if member.position in to_skip:
+            out[member.position] = Route(SKIP, to_skip[member.position])
             continue
         try:
             member.head  # noqa: B018 - read once here, so a failure refuses the member
@@ -379,7 +418,7 @@ def iter_lines(data: bytes, *, whole: bool) -> Iterator[bytes]:
 
 
 __all__ = ["GROUP", "STORED_GROUP", "HEAD_BYTES", "NAME_RE", "MAIN", "SUBAGENT", "WORKFLOW",
-           "PastBudget", "Budget", "Member", "Pick", "FileSession", "OpenCodeSession",
+           "PastBudget", "Budget", "Member", "Pick", "ChatSession", "FileSession", "OpenCodeSession",
            "MemberSession", "Installed", "installed", "formats", "Route", "picked", "route",
            "READ", "SKIP", "REFUSE", "not_readable", "first_line", "READ_ERRORS", "unread",
            "iter_lines"]

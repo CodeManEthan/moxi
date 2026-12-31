@@ -140,7 +140,7 @@ from .errors import Unreadable
 from .find import LISTED, NONE, subagents
 from .read import window
 from .resume import resume
-from .shape import CLAUDE, HARNESSES, OPENCODE, Message
+from .shape import CHAT, CLAUDE, HARNESSES, OPENCODE, Message
 from .source import ARCHIVE, LIVE
 
 #: How many rows a list carries for `recent`, for a day, and for `found` and `typed`.
@@ -496,6 +496,8 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
         "recent": (details.by_program is not True and entry.changed_ns is not None
                    and entry.changed_ns >= cutoff),
     }
+    if entry.harness == CHAT:
+        row.update(title=details.title, app=details.app)
     if typed is not None:
         row["typed"] = _typed(typed, entry.harness, entry.session)
     return row

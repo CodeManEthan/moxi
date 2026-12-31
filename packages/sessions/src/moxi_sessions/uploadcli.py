@@ -125,11 +125,15 @@ def _upload(args: Any, prog: str) -> int:
 def _member_line(member: Any) -> str:
     if member.skipped:
         return f"{member.name}: skipped ({member.format})"
-    if member.refused:
+    if member.refused and not member.counts:
         return f"{member.name}: refused: {member.refused}"
     counts = ", ".join(f"{key} {value}" for key, value in member.counts.items())
     line = f"{member.name}: {member.format}: {counts or 'no sessions'}"
+    if member.dropped_messages:
+        line += f", {member.dropped_messages} off-path messages skipped"
     reasons = [why for why in member.reasons if why]
+    if member.refused:
+        reasons.append(member.refused)
     return f"{line} ({'; '.join(reasons)})" if reasons else line
 
 

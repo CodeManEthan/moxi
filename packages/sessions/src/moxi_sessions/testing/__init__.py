@@ -6,6 +6,7 @@ as an argument and reads no environment variable, so a test decides where its fi
 No line a builder writes is cut from a real record; `research_pair` writes two real
 files' figures in lines of its own.
 
+* `ChatExport`: a Claude web `conversations.json` or a zip with its other members.
 * `ClaudeTranscript`: a Claude Code session's transcript, its subagent files with their
   sidecars, and workflow agent files.
 * `CodexRollout`: a Codex rollout, legacy versions, imported threads and spawned threads
@@ -30,6 +31,7 @@ files' figures in lines of its own.
   stand-in answer), and forgetting the answers this process kept.
 """
 
+from .chat import ChatExport
 from .claude import ClaudeRequest, ClaudeTranscript, usage
 from .codex import CodexRollout, rate_limits, spawn_meta, token_usage, write_imports
 from .copilot import CopilotSession, helper_run
@@ -41,7 +43,7 @@ from .opencode import OpenCode2Db, OpenCodeDb
 from .pi import PiSession, fork, pi_usage, research_pair
 from .today import today_at
 
-__all__ = ["ClaudeTranscript", "ClaudeRequest", "usage"]
+__all__ = ["ChatExport", "ClaudeTranscript", "ClaudeRequest", "usage"]
 __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spawn_meta"]
 __all__ += ["CopilotSession", "helper_run"]
 __all__ += ["GrokSession", "grok_usage"]

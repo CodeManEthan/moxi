@@ -179,7 +179,7 @@ from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+from .shape import (ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
                     PI, UNKNOWN, Malformed, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
@@ -361,6 +361,8 @@ class Head:
     size: int | None = None
     sidecar_stat: tuple[int, int, int, int] | None = None
     settled: bool = True
+    title: str | None = None
+    app: str | None = None
 
 
 @dataclass(frozen=True)
@@ -414,6 +416,8 @@ class Details:
     activity: Said | None = None
     prompt: Said | None = None
     prompts: int | None = None
+    title: str | None = None
+    app: str | None = None
 
 
 # --- reading one session ---------------------------------------------------------------------
@@ -522,7 +526,7 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
-            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT, CHAT):
                 header = file_header(source, fh, end)
                 name, spawn, settled = None, None, True
                 if source.harness == COPILOT and isinstance(header.title, str):
@@ -535,7 +539,9 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 by_program=(header.by_program if header.by_program is not UNKNOWN
                             else by_program(header.entrypoint)),
                 name=name, spawn=spawn, dev=st.st_dev, ino=st.st_ino, size=end,
-                sidecar_stat=listed.sidecar_stat, settled=settled)
+                sidecar_stat=listed.sidecar_stat, settled=settled,
+                title=_str(header.title) if source.harness == CHAT else None,
+                app=header.extra.get("app") if source.harness == CHAT else None)
 
 
 @dataclass(frozen=True)
@@ -1608,8 +1614,9 @@ class Catalog:
                     root_entries = _antigravity_entries(listing)
                 elif harness in (MUSE, GROK, PI):
                     root_entries = _grok_entries(listing)
-                elif harness == COPILOT:
-                    root_entries = [_entry(listed, None) for listed in listing
+                elif harness in (CHAT, COPILOT):
+                    root_entries = [_entry(listed, None, held_in=listing.held_in)
+                                    for listed in listing
                                     if listed.kind == "main"]
                 else:
                     raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1968,7 +1975,7 @@ class Catalog:
                        by_program=head.by_program,
                        name=((tail.name or head.name) if entry.harness == CLAUDE
                              else head.name if entry.harness == COPILOT else None),
-                       model=tail.model, activity=tail.activity,
+                       model=tail.model, activity=tail.activity, title=head.title, app=head.app,
                        prompt=None if kept is None else kept.prompt,
                        prompts=None if kept is None else kept.prompts)
 

@@ -885,9 +885,14 @@ def cmd_cache(args, ctx: Context) -> int:
 
 #: The adapter binaries `moxi comms doctor` looks for.
 DOCTOR_BINARIES = ("claude", "codex", "opencode")
-#: The doctor's line under `codex` on Windows, until a real machine has shown it.
-CODEX_SANDBOX_UNPROVED = ("on Windows, whether Codex's sandbox lets the agent's shell "
-                          "reach comms' named pipe is not proved yet")
+#: The doctor's Windows notes under `codex` describe how the agent sends and when its shell runs.
+CODEX_WINDOWS_SANDBOX = (
+    "On Windows, agents send with comms' tools. The unelevated sandbox blocks shell writes "
+    "to comms' named pipe. Keep comms' [mcp] enabled for replies.",
+    "With no Windows sandbox selected, Codex runs workspace-write sessions read-only and blocks "
+    "shell commands. See [windows] sandbox in Codex's config.toml "
+    '("unelevated" or "elevated") at https://learn.chatgpt.com/docs/windows/windows-sandbox',
+)
 #: How long one `<binary> --version` may take before doctor says so and moves on.
 DOCTOR_VERSION_TIMEOUT = 5.0
 
@@ -1005,7 +1010,8 @@ def cmd_doctor(args, ctx: Context) -> int:
                 row("", "moxi comms codex is refused here, as turns' Codex host can't "
                     f"start: {reason}")
             if sys.platform == "win32":
-                row("", CODEX_SANDBOX_UNPROVED)
+                for note in CODEX_WINDOWS_SANDBOX:
+                    row("", note)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:
