@@ -102,6 +102,9 @@ ON_IDEA = frozenset({
     "ruling.tagged",
     # keep-sorted end
 })
+#: The event type of an idea's go: what a write appends after it is held to no idea's
+#: set.
+GO = "round.started"
 #: The event type of a question, refused on an idea with words of its own.
 IDEA_QUESTION = "question.asked"
 
@@ -318,8 +321,7 @@ def record(where: Where, *, by: str,
     def append(view: View, result: object) -> Written:
         entries = _entries(event(view, result), where, with_project=with_project)
         if not opens:
-            unmet = _on_idea(view, (entry.type for entry in entries
-                                    if entry.log == ROUND))
+            unmet = _on_idea(view, _before_the_go(entries))
             if unmet:
                 raise Refused(unmet)
         return _append(view, entries, result, by=by, at=at, callbacks=callbacks)
@@ -507,6 +509,19 @@ def _on_idea(view: View, types: Iterable[str] | None, *,
     return unmet
 
 
+def _before_the_go(entries: Iterable[Entry]) -> list[str]:
+    """The types of the round's entries a write appends before its go, `round.started`:
+    the ones an idea's gate holds. What follows the go is written on a round."""
+    types = []
+    for entry in entries:
+        if entry.log != ROUND:
+            continue
+        types.append(entry.type)
+        if entry.type == GO:
+            break
+    return types
+
+
 def _entries(found: Entry | Iterable[Entry] | None, where: Where, *,
              with_project: bool) -> list[Entry]:
     """The verb's entries as a list, each checked before any is written: once the first
@@ -578,7 +593,7 @@ def _append(view: View, entries: list[Entry], result: object, *, by: str,
     return done
 
 
-__all__ = ["ON_IDEA", "IDEA_QUESTION", "WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
+__all__ = ["ON_IDEA", "GO", "IDEA_QUESTION", "WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
            "ROUND_RENDER_LOCKS_DIR", "PROJECT_RENDER_LOCKS_DIR", "ON_APPEND",
            "round_lock", "project_lock", "round_render_lock", "project_render_lock",
            "Where", "Entry", "View", "Written", "Gate", "record", "look", "watching"]
