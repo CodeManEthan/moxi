@@ -1032,13 +1032,19 @@ def press(locator: Any, *, wait_ms: int = WAIT_MS, **click_args: Any) -> None:
     locator.click(**click_args)
 
 
+def webkit_on_macos(page: Any) -> bool:
+    """Whether `page` runs in WebKit on macOS, which follows the system's ways with the
+    focus where every other engine and system agree: `tab` and `expect_focused` say how."""
+    browser = page.context.browser
+    return sys.platform == "darwin" and browser is not None and browser.browser_type.name == "webkit"
+
+
 def _focus_keys(page: Any) -> tuple[str, str]:
     """The keys that move the focus on and back on `page`. WebKit on macOS follows the
     system's keyboard navigation: a plain Tab there skips links, and buttons too unless
     Full Keyboard Access is on, and Option-Tab walks every control. Every other engine and
     system walks every control with Tab."""
-    browser = page.context.browser
-    if sys.platform == "darwin" and browser is not None and browser.browser_type.name == "webkit":
+    if webkit_on_macos(page):
         return "Alt+Tab", "Alt+Shift+Tab"
     return "Tab", "Shift+Tab"
 
@@ -1048,6 +1054,64 @@ def tab(page: Any, *, back: bool = False) -> None:
     keyboard user of its engine and system presses: Option-Tab (Option-Shift-Tab) in WebKit
     on macOS, Tab (Shift+Tab) elsewhere."""
     page.keyboard.press(_focus_keys(page)[1 if back else 0])
+
+
+#: The element that holds the page's focus, followed through each shadow root.
+_JS_FOCUSED = """() => {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  return at;
+}"""
+#: How long the last look at the focus may take: a look that has to wait for its element
+#: fails on its own timeout, which says nothing of where the focus is.
+_LAST_LOOK_MS = 1_000
+
+
+def _holds_focus(locator: Any, timeout_ms: int) -> bool:
+    """Whether the focus is on `locator`'s element; False when no element answers it in
+    `timeout_ms` (Playwright's `TimeoutError`)."""
+    try:
+        return locator.evaluate(f"(el) => ({_JS_FOCUSED})() === el", timeout=timeout_ms)
+    except Exception as exc:
+        if type(exc).__name__ == "TimeoutError":
+            return False
+        raise
+
+
+def expect_focused(locator: Any, *, pressed_in: Any = None, wait_ms: int = WAIT_MS) -> None:
+    """Wait until the page holds its focus on `locator`'s element (Playwright's sync API),
+    followed through each shadow root, and raise `AssertionError` saying where the focus is
+    after `wait_ms`. Unlike Playwright's `to_be_focused` it does not ask that the page's
+    window be the system's active one: where the page puts the focus is what it holds.
+
+    `pressed_in` is for the focus a mouse press on `locator`, a button, leaves, and is the
+    focusable element around it (a row). Every engine focuses a pressed button except WebKit
+    on macOS, which follows the system there: a press gives a button no focus, and the focus
+    goes to the nearest focusable element around it. There the check is that `locator` is
+    attached and that the focus is on `pressed_in`, so it stayed where the press was and was
+    not lost; everywhere else, that it is on `locator`."""
+    target = locator
+    if pressed_in is not None and webkit_on_macos(locator.page):
+        try:
+            locator.wait_for(state="attached", timeout=wait_ms)
+        except Exception as exc:
+            if type(exc).__name__ != "TimeoutError":
+                raise
+            raise AssertionError(f"{locator} is not attached after {wait_ms} ms") from None
+        target = pressed_in
+    page = target.page
+    deadline = time.monotonic() + wait_ms / 1000
+    while time.monotonic() < deadline:
+        if _holds_focus(target, max(1, int((deadline - time.monotonic()) * 1000))):
+            return
+        page.wait_for_timeout(_LOOK_MS)
+    if _holds_focus(target, _LAST_LOOK_MS):
+        return
+    held = page.evaluate(f"""() => {{
+      const at = ({_JS_FOCUSED})();
+      return at === null ? "nothing" : at.outerHTML.slice(0, 200);
+    }}""")
+    raise AssertionError(f"{target} never held the focus in {wait_ms} ms; it is on {held}")
 
 
 #: How many more times `fetch_read` sends a read whose connection was reset.
