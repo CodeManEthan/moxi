@@ -64,7 +64,8 @@ from moxi import doctor as moxi_doctor
 from . import claude_leg as leg
 from . import listeners as turns_listeners
 from .claude_endpoint import (Life, _opt_bool, _opt_str, _outcome, _stop_facts,
-                              after_tool_ask, guard_ask, load_table, mod_sock_path)
+                              after_tool_ask, guard_ask, load_table, mod_sock_path,
+                              refused_of)
 from .guards import seen as guards_seen
 from .guards.run import GuardRunner
 from .harness import CommandRequest, Delivery, Harness, Live
@@ -236,7 +237,7 @@ class PiHarness(Harness):
                                       launch_cwd=self.cwd,
                                       turn_started_at=ep.turn_started_at(),
                                       limit_start=ep.limit_started_at, harness=NAME)
-            return self.guards.ask(tc, ids, step).to_leg()
+            return self.guards.ask(tc, ids, step, refused=refused_of(body, step)).to_leg()
         if path == leg.PATH_AFTER_TOOL:
             return {"context": after_tool_ask(ep, body)}
         if path == leg.PATH_USAGE:

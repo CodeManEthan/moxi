@@ -1172,7 +1172,7 @@ class ClaudeHarness(Harness):
                                   launch_cwd=self.cwd,
                                   turn_started_at=ep.turn_started_at(),
                                   limit_start=ep.limit_started_at)
-        return self.guards.ask(tc, ids, step).to_leg()
+        return self.guards.ask(tc, ids, step, refused=refused_of(body, step)).to_leg()
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
         """`/ask/after-tool`: ask the rows the runner names about one call that ran.
@@ -1387,6 +1387,13 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
                   limit_started_at=limit_start() if limit_start is not None else None,
                   limit_start=limit_start)
     return tc, ids, step
+
+
+def refused_of(body: dict[str, Any], step: str) -> str | None:
+    """An `/ask/guard` call's `refused`: the reason the runner already refused it with, by
+    its own copy of the table, or None. Only a call at the call step carries one."""
+    refused = body.get("refused") if step == "call" else None
+    return refused if isinstance(refused, str) and refused else None
 
 
 def _drop(reason: str, kind: str | None) -> dict[str, Any]:
@@ -1708,7 +1715,7 @@ class GuardsOnly:
             tc, ids, step = guard_ask(body, session_id=session_id, record_path=None,
                                       env=self.env, launch_cwd=self.cwd,
                                       turn_started_at=turn_started_at)
-            return self.guards.ask(tc, ids, step).to_leg()
+            return self.guards.ask(tc, ids, step, refused=refused_of(body, step)).to_leg()
         if path == leg.PATH_REPORT:
             self._report(body)
             return {}

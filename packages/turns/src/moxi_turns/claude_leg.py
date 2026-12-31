@@ -396,7 +396,7 @@ person>"}`; the gate drops a `drop` with `text` and never calls `next`. A nonce 
 no open window reads `late`, and the endpoint logs the late entry.
 
 `/ask/guard` — `{call: {tool, tool_use_id, input, agentId, cwd?, prompts?}, guards: [id,
-...], step?}` for a tool call that judge entries of the table cover (`step` absent or
+...], step?, refused?}` for a tool call that judge entries of the table cover (`step` absent or
 `call`), or a permission ask that ask entries cover (`step` `ask`; the call then also
 carries `permission_mode` and `transcript_path` from the hook input, and an ask's answer
 carries no lines; a call at either step may carry `transcript_path`, which the endpoint
@@ -416,6 +416,12 @@ A trip that fails or overruns breaks every entry it asked: the runner refuses wi
 "turns could not check this call with guard <id> (<why>)" when one declared `on_error`
 `deny`, else adds the line "[turns] guard <id> could not check this call (<why>); it ran
 unchecked." per entry that is not `log_only`.
+`refused`, a string, comes on a call the runner refused by its own copy of the table (a
+data-only entry, an entry that broke with `on_error` `deny`, or a stand-in other than the
+run limit's) in a session stamped with a run limit whose table holds `turns.run-limit`,
+which alone it names in `guards`: the endpoint counts it among the turn's refused calls and
+answers `deny`, the run limit's words at its bound, else `refused` itself; the runner
+refuses with the answer's `deny`, or with its own reason when the trip fails.
 
 `/hook-times` — `{samples: [{event, ms}]}` from the runner or the gate, each at most
 once a minute: how long each of its hook handlers took, entry to return less the time in

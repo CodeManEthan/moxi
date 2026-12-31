@@ -932,7 +932,8 @@ class GuardRunner:
 
     def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call", *,
             interaction: bool = False, on_refused: Callable[[str], None] | None = None,
-            end: float | None = None, keep_ms: int = 0) -> Answer:
+            end: float | None = None, keep_ms: int = 0,
+            refused: str | None = None) -> Answer:
         """Judge `call` by the guards `ids` names, each bounded by its deadline from now.
         While `load_judges` imports, each guard waits for it, and its deadline counts from
         the end of the wait. `end` is the time on the runner's clock the answer is due: no
@@ -940,7 +941,10 @@ class GuardRunner:
         it. `on_refused` gets each judge's refusal the moment the judge returns, on its
         thread, while the others may still judge; the answer is the same with it or without.
         An id not on the table (it changed at a `ready`), or of another step, is skipped.
-        Never raises."""
+        `refused` is the reason the harness's own runner already refused the call with
+        (Claude's runner, by its copy of the table): the call stays refused with it, and
+        the run limit counts it and answers at its bound with its own words. Never
+        raises."""
         t0 = self._clock()
         wanted = list(dict.fromkeys(i for i in ids if isinstance(i, str)))
         fork_stamp = self.fork_list(call.agent_id) if step == "call" else None
@@ -1048,7 +1052,8 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {bound_ms[gid]} ms", clean=False)
-        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny,
+        prior = refused if isinstance(refused, str) and refused else fork_deny
+        return self._answer(call, chosen, outcomes, step, prior_deny=prior,
                             interaction=interaction)
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall, deadline: float,
@@ -1133,12 +1138,17 @@ class GuardRunner:
                     self._allow_at_ask(e.id)
                 elif o.allow:
                     lines.append(o.allow)
-        if step == "call" and deny is None:
+        if step == "call":
             from .. import run_limit
 
             limit_outcome = outcomes.get(run_limit.GUARD_ID)
-            if limit_outcome is not None and limit_outcome.why is None \
-                    and limit_outcome.deny is None:
+            judged_clean = limit_outcome is not None and limit_outcome.why is None
+            if judged_clean and limit_outcome.deny is not None:
+                # At a bound the run limit's words to finish come before any other reason.
+                deny = limit_outcome.deny
+            elif judged_clean and deny is not None:
+                run_limit.refuse(call)
+            elif judged_clean:
                 limit = run_limit.admit(call)
                 if isinstance(limit, Deny):
                     deny = limit.reason

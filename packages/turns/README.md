@@ -914,7 +914,17 @@ have turns' hooks. To turn the removal guard off, run
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
   `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts
   only after every guard admits it. At either bound every later call is refused with
-  `run limit reached (<calls> calls, <seconds> s): finish now`. A new turn starts both
+  `run limit reached (<calls> calls, <seconds> s): finish now`. With a calls limit, the
+  calls another guard refused have a count of their own, one a call even when the harness
+  asks twice about it, and its bound is the calls limit, never under 5: a child allowed
+  twenty calls may be refused twenty times, one allowed three five times. At that bound
+  every later call is refused with `run limit reached (<n> calls refused in this turn):
+  finish now`, so a child that keeps making refused calls is told to finish; the call
+  that reaches it keeps its own guard's reason. The run limit's own refusals, a call at
+  the ask step and the listed report command don't count, and refused calls still don't
+  count toward the calls limit. With no calls limit nothing is counted. Claude Code's
+  runner and Pi's extension tell the endpoint of a call they refuse by their own copy of
+  the table, so it counts too. A new turn starts the counts
   again, and a prompt the person typed, steered into a reporting child, can start the
   seconds again within its turn ("A child's report", below); the calls stay counted. A
   reporting child's listed `moxi turns report` shell command remains available

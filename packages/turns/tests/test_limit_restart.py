@@ -266,7 +266,7 @@ def test_each_harness_that_gives_the_turns_start_gives_the_restart_too(make_endp
     calls = []
 
     class Guards:
-        def ask(self, call, ids, step):
+        def ask(self, call, ids, step, **more):
             calls.append(call)
             return SimpleNamespace(to_leg=dict)
 

@@ -143,6 +143,12 @@
 // that MOXI_TURNS_GUARDS_SEEN names, else `guards_seen` in SETTINGS_FILE; with none to
 // read, the removal guard counts as on. REMOVAL_MATCH, SHELL_TOOLS and REMOVAL_DENY are
 // copies of the Python ones, which a test holds equal.
+// A call refused here by a covering data-only entry, or by an entry broken with
+// `on_error` deny, while a `turns.run-limit` judge entry covers it too (the table holds
+// one only in a session stamped with a run limit) is one more `/ask/guard` naming that
+// entry alone, with `refused` its reason: the endpoint counts it among the turn's refused
+// calls and answers `deny`, the run limit's words to finish at their bound, else the
+// reason. A trip that fails leaves the call refused with its own reason.
 //
 // Lines on a nested result. A codemode script's calls raise `tool_call` and `tool_result`
 // with `parentToolCallId`; a nested result reaches only the script. So every line the
@@ -850,12 +856,33 @@ function removalDeny(tool: string, input: Json, facts: { removal: boolean }): st
   return typeof input.command === 'string' && REMOVAL_RE.test(input.command) ? REMOVAL_DENY : null
 }
 
+/** The run-limit guard's table id. */
+const RUN_LIMIT_ID = 'turns.run-limit'
+
+/** A call refused here with `reason`, which the run-limit entry covers: one `/ask/guard`
+ *  naming that entry alone, with `refused`, so the endpoint counts it among the turn's
+ *  refused calls. The refusal to give: the answer's `deny`, else `reason`. */
+async function refusedHere(d: Decision, tool: string, input: Json, callId: string, ctx: ExtensionContext, reason: string): Promise<string> {
+  const limit = d.ask.find(g => g.id === RUN_LIMIT_ID)
+  if (limit === undefined || S.hello === null || S.ended) return reason
+  const call: Json = { tool, tool_use_id: callId, input, agentId: null }
+  if (typeof ctx.cwd === 'string' && ctx.cwd !== '') call.cwd = ctx.cwd
+  if (S.sessionFile !== null) call.transcript_path = S.sessionFile
+  try {
+    const answer = await post(S.hello.sock, '/ask/guard', { call, guards: [limit.id], refused: reason }, limit.deadlineMs + MARGIN_MS)
+    return typeof answer.deny === 'string' && answer.deny !== '' ? answer.deny : reason
+  } catch (err) {
+    log(`the refused call was not counted: ${String(err)}`)
+    return reason
+  }
+}
+
 /** What the guards say before the tool runs: a refusal, or the lines for after it. */
 async function judge(d: Decision, tool: string, input: Json, callId: string, ctx: ExtensionContext): Promise<{ deny: string } | { lines: string[] }> {
-  if (d.deny !== null) return { deny: d.deny.deny !== '' ? d.deny.deny : `guard ${d.deny.id} refused this call` }
+  if (d.deny !== null) return { deny: await refusedHere(d, tool, input, callId, ctx, d.deny.deny !== '' ? d.deny.deny : `guard ${d.deny.id} refused this call`) }
   const badWhy = (g: Guard): string => g.bad ?? 'its match does not compile here'
   const denied = d.broken.find(g => g.onError === 'deny')
-  if (denied !== undefined) return { deny: breakDeny(denied.id, badWhy(denied)) }
+  if (denied !== undefined) return { deny: await refusedHere(d, tool, input, callId, ctx, breakDeny(denied.id, badWhy(denied))) }
   const late = breakLines(d.broken, badWhy)
   if (d.ask.length === 0) return { lines: late }
   const boundMs = Math.max(...d.ask.map(g => g.deadlineMs)) + MARGIN_MS
