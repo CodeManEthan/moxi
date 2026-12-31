@@ -1,6 +1,7 @@
 // <moxi-launcher-queue>: the run queue, a block on the Modules page.
 // It reads `/api/queue` and follows the `queue` topic, showing rotation entries in rotation
-// order, then running jobs, waiting jobs in the exact order `queue list` gives them (never
+// order, each with the setup its runs start from and Edit to that setup's side sheet on Home
+// (Home lists no setup a lane uses, as the line under Rotation says), then running jobs, waiting jobs in the exact order `queue list` gives them (never
 // sorted here), and the last ended jobs. Clicking any job opens its settings, brief, runs,
 // hand-offs and events from `/api/queue-job`.
 //
@@ -17,9 +18,9 @@ import { api, gateway, installed, navigate, place, subscribe, times } from "./cl
 import { Feed, parseQueue } from "./feed.ts";
 import type { QueueEntry, QueueJob, QueueJobs } from "./feed.ts";
 import {
-  countsText, entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail,
-  parseQueueTick, placeHref, positionText, runBoundText, sessionLink, shortStamp,
-  wallClockText,
+  countsText, EDIT_SETUP, entryRoomText, groupJobs, jobKindText, LANES_UNLISTED, laneSetup, NO_SETUP,
+  parseQueueAct, parseQueueDetail, parseQueueTick, placeHref, positionText, runBoundText, sessionLink,
+  SETUP_WORD, shortStamp, wallClockText,
 } from "./queue-model.ts";
 import type { QueueCounts, QueueJobDetail, QueuePlace, QueueRun } from "./queue-model.ts";
 
@@ -348,6 +349,7 @@ export class LauncherQueue extends LitElement {
   #entriesPart(entries: QueueEntry[], presetsError: string | null) {
     return html`<section class="group" data-section="entries">
       <h3>Rotation</h3>
+      <p class="dim small" data-line="lanes-unlisted">${LANES_UNLISTED}</p>
       ${presetsError ? html`<p class="problem" data-line="presets-error">presets.toml can't be read: ${presetsError}</p>` : nothing}
       ${entries.length === 0
         ? html`<p class="dim small" data-line="no-entries">No rotation entries configured.</p>`
@@ -365,11 +367,30 @@ export class LauncherQueue extends LitElement {
         <span class="dim" data-field="running">running ${entry.running} of ${entry.max_running}</span>
         <span class="dim small" data-field="wall-clock">wall clock ${wallClockText(entry.wall_clock_s)}</span>
       </div>
+      ${this.#setupLine(entry)}
       <p class="dim small" data-field="room">${entryRoomText(entry)}</p>
       ${entry.refused.map((line) => html`<p class="problem small" data-field="refused">refused: ${line}</p>`)}
       ${entry.warnings.map((line) => html`<p class="warn small" data-field="warning">warning: ${line}</p>`)}
       ${entry.wrap_marks_note ? html`<p class="warn small" data-field="wrap-marks">${entry.wrap_marks_note}</p>` : nothing}
     </li>`;
+  }
+
+  /** The setup a lane's runs start from, with Edit to its side sheet on Home; `no setup`
+   * for a lane that names none, and the name alone for one that names no preset. */
+  #setupLine(entry: QueueEntry) {
+    const setup = laneSetup(entry);
+    if (setup === null) {
+      return html`<p class="dim small" data-field="setup">${entry.preset ? `${SETUP_WORD} ${entry.preset}` : NO_SETUP}</p>`;
+    }
+    return html`<p class="small" data-field="setup">${SETUP_WORD} <span data-field="setup-name">${setup.where}</span>
+      <a href=${`/m/ui/${setup.route}`} data-act="edit-setup" aria-label=${`${EDIT_SETUP} ${setup.where}`}
+        @click=${(event: MouseEvent) => this.#editSetup(event, setup.route)}>${EDIT_SETUP}</a></p>`;
+  }
+
+  #editSetup(event: MouseEvent, route: string): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("ui", route);
   }
 
   #runningPart(jobs: QueueJob[], counts: QueueCounts | null) {

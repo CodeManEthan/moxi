@@ -191,6 +191,10 @@ export interface Preset {
   values: PresetValue[];
   /** The preset's own child attachments, each with its override values. */
   children?: ChildAttachment[];
+  /** False where `/api/presets` says the lists of agents and setups leave the preset out:
+   * a lane of the run queue uses it, or it says `listed = false`. An older server sends
+   * none, read as listed. */
+  listed?: boolean;
 }
 
 /** One child attached under `[defaults]`, a seat or a project preset: its name and the
@@ -275,7 +279,7 @@ export function parsePresets(data: unknown): Presets | null {
   for (const item of presets) {
     if (!isTable(item) || typeof item.kind !== "string" || typeof item.name !== "string") continue;
     kept.push({ kind: item.kind, name: item.name, harness: text(item.harness), values: presetValues(item.values),
-                children: attachmentsOf(item.children) });
+                children: attachmentsOf(item.children), listed: item.listed !== false });
   }
   const found = (Array.isArray(problems) ? problems : [])
     .filter((row): row is Fields => isTable(row) && typeof row.problem === "string")

@@ -11,7 +11,8 @@
 // per preset with where it puts the launch, what it sets and `Launch`. The active row also
 // offers `Edit`. The Project palette
 // sorts by project, then by preset name, case folded, a preset that names no project after
-// those that do; the Seat palette sorts by name. Find keeps that order and matches a
+// those that do; the Seat palette sorts by name. Neither shows a preset `/api/presets` says
+// isn't listed, such as one a lane of the run queue uses. Find keeps that order and matches a
 // preset's name, its place and what it sets, case folded. A preset with a problem at level
 // `error` says `needs a fix`, and the file's own problems sit at the palette's foot.
 //
@@ -388,10 +389,11 @@ function projectKey(preset: Preset, projects: boolean): string | null {
   return place?.kind === "project" ? place.key : null;
 }
 
-/** The presets of one kind in a palette's order: project presets by project, then by
- * name, case folded, those that name no project after, by name; seats by name. */
+/** The listed presets of one kind in a palette's order: project presets by project, then
+ * by name, case folded, those that name no project after, by name; seats by name. A preset
+ * `/api/presets` says isn't listed (`listed` false) is left out. */
 export function paletteOrder(presets: readonly Preset[], kind: Kind, projects: boolean): Preset[] {
-  const mine = presets.filter((preset) => preset.kind === kind);
+  const mine = presets.filter((preset) => preset.kind === kind && preset.listed !== false);
   if (kind === "seat") return mine.sort((a, b) => folded(a.name, b.name));
   const keyed = mine.map((preset) => ({ preset, key: projectKey(preset, projects) }));
   return keyed.sort((a, b) => {

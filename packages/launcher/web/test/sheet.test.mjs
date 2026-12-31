@@ -13,6 +13,7 @@ import {
   problemText,
   reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, startOff,
   takeStartOff, toggleOpen, SAVE_PRESET, EDIT,
+  LISTED_LABEL, LISTED_NO, LISTED_UNSET, LISTED_YES, listedField,
 } from "../src/sheet-model.ts";
 import { PALETTES } from "../src/preset-model.ts";
 
@@ -110,10 +111,10 @@ test("the sheet draws the preset's own rows and every catalog group, including w
   assert.deepEqual(blocks.map((block) => block.title), [
     "Preset", "Harness", "Access", "Seat", "Lifecycle", "Config", "Recall",
   ]);
-  assert.deepEqual(names(leadLines(sheet)), ["name", "project", "home", "identity"]);
+  assert.deepEqual(names(leadLines(sheet)), ["name", "project", "home", "identity", "listed"]);
   const preset = blocks[0];
   assert.deepEqual(names(preset.subs[0].lines), [
-    "name", "project", "home", "identity", "cwd", "brief", "brief_file", "target", "slot",
+    "name", "project", "home", "identity", "listed", "cwd", "brief", "brief_file", "target", "slot",
   ]);
   // Identity is in the Preset group, not again under Seat. Handoff, which Options leaves out, is there.
   assert.deepEqual(names(blocks.find((block) => block.key === "seat").subs.flatMap((sub) => sub.lines)), ["handoff"]);
@@ -139,7 +140,7 @@ test("a project preset has no Home or Identity, and a hidden project row stays w
   const hidden = FIELDS.map((item) => (item.name === "project" ? { ...item, shown: false } : item));
   let sheet = openSheet(held);
   sheet = adoptForms(sheet, presentFields(hidden, filled, { kind: "project", name: "atlas" }), filled, filled, false);
-  assert.deepEqual(names(leadLines(sheet)), ["name", "project"]);
+  assert.deepEqual(names(leadLines(sheet)), ["name", "project", "listed"]);
   const omitted = FIELDS.map((item) => (item.name === "identity" ? { ...item, shown: false } : item));
   let seat = openSheet(preset("seat", "scout", { model: "haiku" }));
   const seatForm = form([row("identity", null, "shipped"), row("model", "haiku", "preset"), row("project", null, "shipped")]);
@@ -208,6 +209,50 @@ test("a save sends the preset's rows as shown, not the layers under it, and keep
   assert.equal(body.was.brief, "");
   assert.deepEqual(body.was_rows, ["harness", "model", "home", "brief", "handoff"]);
   assert.equal(SAVE_PRESET, "Save preset");
+});
+
+test("the Listed line sets and clears the preset's listed, and another edit keeps it", () => {
+  const listed = listedField();
+  assert.deepEqual([listed.label, listed.type, listed.values], [LISTED_LABEL, "enum", ["Not set", "Yes", "No"]]);
+  let sheet = seatSheet();
+  const line = leadLines(sheet).find((one) => one.name === "listed");
+  assert.equal(line.label, "Listed");
+  assert.equal(line.value, LISTED_UNSET);
+  assert.equal(line.clear, false);
+  assert.equal(presetSave(sheet).values.listed, undefined);
+  sheet = editField(sheet, listed, { name: "listed", value: LISTED_YES });
+  assert.equal(presetSave(sheet).values.listed, "true");
+  sheet = editField(sheet, listed, { name: "listed", value: LISTED_NO });
+  assert.equal(presetSave(sheet).values.listed, "false");
+  sheet = editField(sheet, listed, { name: "listed", value: LISTED_UNSET });
+  assert.equal(presetSave(sheet).values.listed, undefined);
+  assert.equal(presetSave(sheet).cleared.includes("listed"), false);
+
+  // A preset that holds it: shown, sent again on another edit, cleared by Not set or Clear.
+  const held = { ...seatSheet().held, values: [...seatSheet().held.values, { name: "listed", value: "true", items: null }] };
+  let kept = adoptForms(openSheet(held), seatSheet().fields, seatSheet().form, seatSheet().base, false);
+  assert.equal(fieldValue(kept, listed), LISTED_YES);
+  assert.equal(sheetSource(kept, "listed"), "preset");
+  assert.equal(leadLines(kept).find((one) => one.name === "listed").clear, true);
+  const effort = kept.fields.find((item) => item.name === "effort");
+  kept = editField(kept, effort, { name: "effort", value: "low" });
+  let body = presetSave(kept);
+  assert.equal(body.values.listed, "true");
+  assert.equal(body.was.listed, "true");
+  assert.equal(body.was_rows.includes("listed"), true);
+  body = presetSave(editField(kept, listed, { name: "listed", value: LISTED_UNSET }));
+  assert.equal(body.values.listed, undefined);
+  assert.equal(body.cleared.includes("listed"), true);
+  const clearedSheet = clearRow(kept, "listed");
+  assert.equal(fieldValue(clearedSheet, listed), LISTED_UNSET);
+  assert.equal(presetSave(clearedSheet).cleared.includes("listed"), true);
+  // A harness change keeps it: no harness has the row, and none needs to.
+  const moved = adoptForms(kept, kept.fields.filter((item) => item.name !== "effort"), kept.form, kept.base, true);
+  assert.equal(moved.cleared.includes("listed"), false);
+  assert.equal(fieldValue(moved, listed), LISTED_YES);
+  // It is no launch row: the count never sends it.
+  assert.equal(Object.hasOwn(sheetCount(kept).launch.values, "listed"), false);
+  assert.equal(sheetCount(kept).launch.leave_out.includes("listed"), false);
 });
 
 test("an edit is sent, a cleared preset row is named and not sent empty, and a rename sends the old name", () => {
