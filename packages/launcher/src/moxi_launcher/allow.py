@@ -136,8 +136,9 @@ NO_WORDS = frozenset({"no", "n", "nope", "nah", "deny", "refuse"})
 #: case and the mark for the apostrophe folded, before anything in it is judged. Matched
 #: longest first; one alone leaves nothing to read, so it is asked again.
 HARMLESS = (
-    "no problem", "no problem at all", "not a problem", "no worries", "no objection",
-    "no objections", "no concerns", "no need to wait", "don't wait", "why not",
+    "no problem", "no problem at all", "not a problem", "no worries",
+    "no worries at all",
+    "no objection", "no objections", "no concerns", "no need to wait", "don't wait", "why not",
     "i don't mind", "don't see why not")
 #: The opening words that say nothing, passed over before the first word is read.
 OPENERS = ("um", "uh", "oh", "well", "hey", "alright", "right", "so", "i mean", "please")
@@ -146,7 +147,10 @@ OPENERS = ("um", "uh", "oh", "well", "hey", "alright", "right", "so", "i mean", 
 MORE_YES = (
     "sure", "absolutely", "definitely", "certainly", "approved", "agreed", "fine",
     "go ahead", "go for it", "do it", "launch it", "start it", "of course", "sounds good",
-    "looks good", "i agree", "i approve", "i'm fine with", "that's fine", "that works",
+    "sounds good to me",
+    "looks good",
+    "looks good to me",
+    "i agree", "i approve", "i'm fine with", "that's fine", "that works",
     "please do")
 #: The words beside the yes words, the opening words and the harmless phrases that a yes
 #: may hold where the reading of the eight words alone would have been no answer: a yes

@@ -686,16 +686,21 @@ READINGS = [
     # A clear yes, with a harmless phrase in it or opened by a yes word or phrase.
     ("yes, no problem", YES, YES), ("sure, go ahead", YES, YES), ("I agree", YES, YES),
     ("no problem, launch it", YES, YES), ("Yes, no worries", YES, YES),
+    ("yes, no worries at all", YES, YES),
     ("ok, no need to wait", YES, YES), ("yes, don\u2019t wait", YES, YES),
     ("Sure.", YES, YES), ("Absolutely!", YES, YES), ("definitely", YES, YES),
     ("Certainly", YES, YES), ("approved", YES, YES), ("Agreed.", YES, YES),
     ("fine", YES, YES), ("Go ahead.", YES, YES), ("go for it", YES, YES),
     ("Do it", YES, YES), ("launch it", YES, YES), ("start it", YES, YES),
     ("of course", YES, YES), ("Sounds good", YES, YES), ("looks good", YES, YES),
+    ("looks good to me", YES, YES),
+    ("sounds good to me", YES, YES),
     ("I approve", YES, YES), ("I\u2019m fine with it", YES, YES), ("that's fine", YES, YES),
     ("That works.", YES, YES), ("please do", YES, YES),
     # Where every word has to be a known one, these are.
     ("sounds good, thanks", YES, YES), ("go ahead and launch it", YES, YES),
+    ("looks good to me, go ahead", YES, YES),
+    ("sounds good to me, thanks", YES, YES),
     ("sure, go ahead now, thank you", YES, YES), ("fine by me", YES, YES),
     ("yes, no problem, launch this one", YES, YES), ("I approve this session", YES, YES),
     # The opening words that say nothing are passed over.
@@ -710,12 +715,15 @@ READINGS = [
     ("oh no", NO, NO), ("nope, no problem", NO, NO),
     # The hold words still win.
     ("sure, but wait", AGAIN, AGAIN), ("Yeah, no, don't launch it", AGAIN, AGAIN),
+    ("looks good to me, but wait", AGAIN, AGAIN),
+    ("yes, no worries at all, but wait", AGAIN, AGAIN),
     ("go ahead, not yet", AGAIN, NO), ("I agree but not now", AGAIN, NO),
     ("fine, stop it", AGAIN, AGAIN), ("do it tomorrow, not today", AGAIN, NO),
     ("why not wait", AGAIN, AGAIN), ("absolutely not", AGAIN, NO),
     # A harmless phrase or an opening word alone is asked again.
     ("no problem", AGAIN, AGAIN), ("No problem at all.", AGAIN, AGAIN),
     ("not a problem", AGAIN, AGAIN), ("no worries", AGAIN, AGAIN),
+    ("no worries at all", AGAIN, AGAIN),
     ("No objection", AGAIN, AGAIN), ("no objections", AGAIN, AGAIN),
     ("no concerns", AGAIN, AGAIN), ("no need to wait", AGAIN, AGAIN),
     ("don't wait", AGAIN, AGAIN), ("why not", AGAIN, AGAIN), ("Why not?", AGAIN, AGAIN),
@@ -740,8 +748,9 @@ READINGS = [
     ("approved pending review", AGAIN, AGAIN), ("sure, as long as it's green", AGAIN, AGAIN),
     ("launch it tomorrow", AGAIN, AGAIN), ("yes, I don't mind if it slips", AGAIN, AGAIN),
     ("sounds good? thanks", AGAIN, AGAIN), ("yes, no problem?", AGAIN, AGAIN),
-    ("Yes, no worries at all", AGAIN, AGAIN), ("sure, then", AGAIN, AGAIN),
-    ("um, yes, launch the reader", AGAIN, AGAIN), ("looks good to me", AGAIN, AGAIN),
+    ("sure, then", AGAIN, AGAIN), ("um, yes, launch the reader", AGAIN, AGAIN),
+    ("sounds good to me if the tests pass", AGAIN, AGAIN),
+    ("yes, no worries at all if the tests pass", AGAIN, AGAIN),
     # A yes of the new words with a condition or a question in it is asked again.
     ("sure, if the tests pass", AGAIN, AGAIN), ("sounds good?", AGAIN, AGAIN),
     ("sure?", AGAIN, AGAIN), ("go ahead once it's built", AGAIN, AGAIN),
@@ -750,6 +759,8 @@ READINGS = [
     ("sure, except the logs", AGAIN, AGAIN),
     # A phrase counts only whole, and what the lists don't know is asked again.
     ("go", AGAIN, AGAIN), ("do", AGAIN, AGAIN), ("go on then", AGAIN, AGAIN),
+    ("go ahead to the next one", AGAIN, AGAIN),
+    ("sure, all of them", AGAIN, AGAIN),
     ("maybe yes", AGAIN, AGAIN), ("yesterday", AGAIN, AGAIN), ("yes-ish", AGAIN, AGAIN),
     ("not sure", AGAIN, NO), ("don't", AGAIN, NO), ("please don't", AGAIN, NO),
     ("I'm not fine with that", AGAIN, NO)]

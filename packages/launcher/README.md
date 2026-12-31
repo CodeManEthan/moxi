@@ -3633,15 +3633,16 @@ own terminal. While it is on:
   In this order:
   1. Phrases that hold a no word and mean none are taken out first, as whole words, case
      and the apostrophe's mark aside: "no problem", "no problem at all", "not a problem",
-     "no worries", "no objection", "no objections", "no concerns", "no need to wait",
-     "don't wait", "why not", "I don't mind", "don't see why not".
+     "no worries", "no worries at all", "no objection", "no objections", "no concerns",
+     "no need to wait", "don't wait", "why not", "I don't mind", "don't see why not".
   2. Opening words that say nothing are passed over: "um", "uh", "oh", "well", "hey",
      "alright", "right", "so", "I mean", "please".
   3. A yes is what then starts with `yes`, `y`, `yeah`, `yep`, `yup`, `allow`, `ok` or
      `okay`, or with "sure", "absolutely", "definitely", "certainly", "approved",
      "agreed", "fine", "go ahead", "go for it", "do it", "launch it", "start it", "of
-     course", "sounds good", "looks good", "I agree", "I approve", "I'm fine with",
-     "that's fine", "that works" or "please do", each whole: "go" or "do" alone is none.
+     course", "sounds good", "sounds good to me", "looks good", "looks good to me", "I
+     agree", "I approve", "I'm fine with", "that's fine", "that works" or "please do",
+     each whole: "go" or "do" alone is none.
   4. A yes with a word anywhere in what is left that says no or wait is no answer, and the
      request goes on waiting: "Yeah, no, don't launch it", "sure, but wait" and "go
      ahead, not yet" launch nothing. Those words are the no words, `not`, `never`,

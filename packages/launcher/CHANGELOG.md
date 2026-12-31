@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Held requests also accept "looks good to me", "sounds good to me" and
+  "yes, no worries at all" as clear yeses.
+
 - A held launch, a change of the allow list and a module's request take any clear yes:
   "yes, no problem", "sure, go ahead", "I agree", and the other words and phrases the
   README lists. Phrases that hold a no word and mean none ("no problem", "no worries",
