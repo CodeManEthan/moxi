@@ -11,9 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_page import get, write_presets
+from test_page import get, post, write_presets
 
-from moxi_launcher import agents_read, api, first, page, pagehandlers, presets, slots, store
+from moxi_launcher import (agents_read, api, first, page, pagehandlers, presets, slots, store,
+                           waiter)
 
 
 @pytest.fixture(autouse=True)
@@ -333,3 +334,340 @@ def test_the_log_is_read_in_as_many_queries_however_many_names_it_holds(log, nam
         conn.set_trace_callback(None)
     assert len(found) == names and all(one.again == one.request_id for one in found)
     assert len([text for text in seen if text.lstrip().upper().startswith("SELECT")]) == 1, seen
+
+
+# -- what the run queue uses isn't listed ------------------------------------------------------
+
+#: A project preset no lane names, a project preset a lane names, and the lane.
+QUEUE_FILE = ('[project.mine]\ncwd = "/work/mine"\n'
+              '[project.codex-queue]\ncwd = "/work/queue"\n'
+              '[rotation.codex]\nharness = "codex"\npreset = "project.codex-queue"\n')
+
+
+def through(preset: str, *, queued: bool | None = None, by: str | None = None,
+            **more) -> dict:
+    """A launch's columns and values as it went through the preset `kind.name`, the
+    queue's mark as given (none: a row from before the mark)."""
+    kind, _, name = preset.partition(".")
+    values = dict(more.pop("values", SOURCED))
+    if queued is not None:
+        values[waiter.QUEUED] = queued
+    return {"preset_kind": kind, "preset_name": name, "values": values,
+            **({"by": by} if by is not None else {}), **more}
+
+
+def listed_of() -> dict[str, bool]:
+    status, said, _ = get("/api/presets")
+    assert status == 200, said
+    return {f"{p['kind']}.{p['name']}": p["listed"] for p in said["presets"]}
+
+
+def test_a_setup_no_lane_names_is_listed_with_its_names_and_those_launched_through_it(log):
+    write_presets(QUEUE_FILE)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "mine-helper",
+             **through("project.mine", queued=False))
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "mine-worker-1",
+             **through("project.mine", queued=False, by="some-agent"))
+    rows = named(agents())
+    assert {"mine-lead", "mine-helper", "mine-worker-1"} <= set(rows)
+    assert rows["mine-lead"]["presets"] == [{"name": "mine", "project": None}]
+    assert listed_of()["project.mine"] is True
+
+
+def test_a_setup_a_lane_names_and_the_names_the_queue_starts_are_not_listed(log):
+    write_presets(QUEUE_FILE)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-lead",
+             **through("project.codex-queue", queued=True))
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "codex-queue-helper",
+             **through("project.codex-queue", queued=True))
+    rows = named(agents())
+    assert not {name for name in rows if name.startswith("codex-queue")}
+    # Every setup is still sent, saying whether it is listed.
+    assert listed_of() == {"project.codex-queue": False, "project.mine": True}
+
+
+def test_a_lane_counts_while_its_table_is_in_the_file_in_rotation_or_not(log):
+    write_presets(QUEUE_FILE.replace('preset = "project.codex-queue"\n',
+                                     'preset = "project.codex-queue"\nin_rotation = false\n'))
+    assert "codex-queue-lead" not in named(agents())
+    assert listed_of()["project.codex-queue"] is False
+
+
+def test_listed_true_keeps_a_lanes_setup_and_the_names_the_queue_starts(log):
+    write_presets(QUEUE_FILE.replace('cwd = "/work/queue"\n',
+                                     'cwd = "/work/queue"\nlisted = true\n'))
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-helper",
+             **through("project.codex-queue", queued=True))
+    rows = named(agents())
+    assert {"codex-queue-lead", "codex-queue-helper"} <= set(rows)
+    assert rows["codex-queue-lead"]["presets"] == [{"name": "codex-queue", "project": None}]
+    # Its row keeps no Run again on a launch of the queue's.
+    assert rows["codex-queue-helper"]["again"] is None
+    assert listed_of()["project.codex-queue"] is True
+
+
+@pytest.mark.parametrize("lane", [True, False], ids=["lane", "no-lane"])
+def test_listed_false_leaves_a_setup_out_with_a_lane_or_none(log, lane):
+    text = QUEUE_FILE.replace('cwd = "/work/mine"\n', 'cwd = "/work/mine"\nlisted = false\n')
+    if lane:
+        text += '[rotation.mine]\nharness = "codex"\npreset = "project.mine"\n'
+    write_presets(text)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "mine-helper",
+             **through("project.mine", queued=True))
+    rows = named(agents())
+    assert "mine-lead" not in rows and "mine-helper" not in rows
+    assert listed_of()["project.mine"] is False
+
+
+def test_a_listed_seat_keeps_a_name_of_a_setup_that_isnt_listed_without_its_line(log):
+    write_presets(QUEUE_FILE + '[seat.keeper]\nidentity = "codex-queue-lead"\n')
+    rows = named(agents())
+    row = rows["codex-queue-lead"]
+    assert (row["settings"], row["seat"], row["presets"]) == ("seat", "keeper", [])
+
+
+def test_a_name_the_person_launched_through_a_setup_that_isnt_listed_stays(log):
+    write_presets(QUEUE_FILE)
+    launched(log, "r-queue", "2026-01-01T09:00:00.000000Z", "codex-queue-helper",
+             **through("project.codex-queue", queued=True))
+    launched(log, "r-hand", "2026-01-01T08:00:00.000000Z", "codex-queue-lead",
+             **through("project.codex-queue", queued=False))
+    rows = named(agents())
+    assert "codex-queue-helper" not in rows
+    row = rows["codex-queue-lead"]
+    assert (row["sources"], row["presets"], row["again"]) == (["log"], [], "r-hand")
+
+
+def test_a_job_the_person_queued_is_not_their_own_launch_and_the_same_setup_by_hand_is(log):
+    write_presets(QUEUE_FILE)
+    me = first.actor()
+    # The queue's launch carries the name of the person who queued the job.
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-lead",
+             **through("project.codex-queue", queued=True, by=me))
+    assert "codex-queue-lead" not in named(agents())
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "codex-queue-lead",
+             **through("project.codex-queue", queued=False, by=me))
+    row = named(agents())["codex-queue-lead"]
+    assert (row["last_request"], row["again"]) == ("r2", "r2")
+
+
+def test_an_agents_launch_through_a_setup_that_isnt_listed_gives_no_name(log):
+    write_presets(QUEUE_FILE)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-lead",
+             **through("project.codex-queue", queued=False, by="some-agent"))
+    assert "codex-queue-lead" not in named(agents())
+
+
+def test_a_setup_that_isnt_listed_and_was_never_launched_gives_no_name(log):
+    write_presets(QUEUE_FILE)
+    rows = named(agents())
+    assert set(rows) == {"mine-lead"}
+
+
+def test_a_setup_no_lane_names_and_never_launched_gives_its_first_name_and_associated(
+        log, monkeypatch, tmp_path):
+    (tmp_path / "atlas").mkdir()
+    with_projects(monkeypatch, _project("atlas", tmp_path / "atlas",
+                                        associated=("atlas-review",)))
+    write_presets('[project.atlas]\nproject = "atlas"\n'
+                  '[project.atlas-queue]\nproject = "atlas"\nidentity = "atlas-runner"\n'
+                  '[rotation.atlas]\nharness = "codex"\npreset = "project.atlas-queue"\n')
+    rows = named(agents())
+    assert {"atlas-lead", "atlas-review"} <= set(rows) and "atlas-runner" not in rows
+
+
+def test_a_setup_only_a_queued_job_names_is_listed_and_the_queues_names_stay_out(log):
+    write_presets('[project.mine]\ncwd = "/work/mine"\n')
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "mine-helper",
+             **through("project.mine", queued=True))
+    rows = named(agents())
+    assert "mine-lead" in rows and "mine-helper" not in rows
+    assert listed_of()["project.mine"] is True
+
+
+@pytest.mark.parametrize("how", ["resume_of", "relaunch_of", "fork_of"])
+def test_a_resume_relaunch_or_fork_of_the_queues_agent_by_the_person_stays_out(log, how):
+    write_presets('[project.mine]\ncwd = "/work/mine"\n')
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "mine-helper",
+             **through("project.mine", queued=True))
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "mine-helper",
+             **through("project.mine", queued=True, **{how: "r1"}))
+    assert "mine-helper" not in named(agents())
+
+
+def test_a_lane_taken_away_lists_its_setup_again_and_the_queues_names_stay_out(log):
+    write_presets(QUEUE_FILE)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-helper",
+             **through("project.codex-queue", queued=True))
+    assert "codex-queue-lead" not in named(agents())
+    write_presets(QUEUE_FILE.split("[rotation.codex]")[0])
+    rows = named(agents())
+    assert "codex-queue-lead" in rows and "codex-queue-helper" not in rows
+    assert listed_of()["project.codex-queue"] is True
+
+
+def test_a_lane_and_its_setup_both_taken_away_leave_the_queues_names_out(log):
+    write_presets(QUEUE_FILE)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-helper",
+             **through("project.codex-queue", queued=True))
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "gone-helper",
+             **through("project.gone", queued=False))
+    write_presets('[project.mine]\ncwd = "/work/mine"\n')
+    rows = named(agents())
+    assert "codex-queue-helper" not in rows and "codex-queue-lead" not in rows
+    # A launch of the person's through a setup the file no longer has still counts.
+    assert "gone-helper" in rows
+    assert "project.codex-queue" not in listed_of()
+
+
+def test_a_lane_that_names_a_seat_leaves_it_out_and_listed_true_keeps_it(log):
+    text = ('[seat.runner]\nidentity = "runner"\n'
+            '[rotation.claude]\nharness = "claude"\npreset = "seat.runner"\n')
+    write_presets(text)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "runner",
+             **through("seat.runner", queued=True))
+    assert "runner" not in named(agents())
+    assert listed_of()["seat.runner"] is False
+    write_presets(text.replace('identity = "runner"\n', 'identity = "runner"\nlisted = true\n'))
+    row = named(agents())["runner"]
+    assert (row["seat"], row["sources"], row["again"]) == ("runner", ["seat", "log"], None)
+    assert listed_of()["seat.runner"] is True
+
+
+def test_a_presets_file_that_cant_be_read_leaves_the_queues_names_out(log):
+    write_presets("[project.mine\n")
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "mine-helper",
+             **through("project.mine", queued=True))
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "mine-lead",
+             **through("project.mine", queued=False))
+    said = agents()
+    assert said["unread"].startswith("the presets file can't be read")
+    assert set(named(said)) == {"mine-lead"}
+
+
+def test_a_row_from_before_the_mark_is_read_by_its_wall_clock_bound(log):
+    write_presets('[project.mine]\ncwd = "/work/mine"\n')
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "mine-helper",
+             **through("project.mine", values={**SOURCED, waiter.BOUND: 3600}))
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "mine-worker-1",
+             **through("project.mine"))
+    rows = named(agents())
+    assert "mine-helper" not in rows
+    assert rows["mine-worker-1"]["again"] == "r2"
+
+
+def test_again_is_never_a_launch_of_the_queues(log):
+    write_presets('[seat.keeper]\nidentity = "scout"\n')
+    launched(log, "r-hand", "2026-01-01T09:00:00.000000Z", "scout",
+             **through("seat.keeper", queued=False))
+    launched(log, "r-queue", "2026-01-01T10:00:00.000000Z", "scout",
+             **through("seat.keeper", queued=True))
+    row = named(agents())["scout"]
+    assert row["again"] == "r-hand"
+
+
+def test_listed_is_no_launch_setting_and_a_value_not_true_or_false_is_an_error(log):
+    write_presets('[project.mine]\ncwd = "/work/mine"\nlisted = "yes"\n'
+                  '[rotation.mine]\nharness = "codex"\npreset = "project.mine"\n'
+                  '[defaults]\nlisted = true\n')
+    problems = presets.check()
+    assert [(p.where, p.key, p.level) for p in problems if p.key == presets.LISTED] == [
+        ("defaults", presets.LISTED, presets.ERROR),
+        ("project.mine", presets.LISTED, presets.ERROR)]
+    # A value that is not true or false reads as unset: the lane leaves the setup out.
+    assert listed_of()["project.mine"] is False
+    write_presets('[project.mine]\ncwd = "/work/mine"\nlisted = true\n')
+    resolved = presets.resolve(api.LaunchRequest(project_preset="mine", cwd="/work"),
+                               available=lambda name: False)
+    assert presets.LISTED not in resolved.values
+    assert presets.LISTED not in resolved.sources
+
+
+@pytest.mark.parametrize("names", [3, 300])
+def test_the_rule_reads_the_log_in_as_many_queries_however_many_names_it_holds(log, names):
+    write_presets(QUEUE_FILE)
+    for number in range(names):
+        launched(log, f"r{number}", f"2026-01-01T10:00:00.{number:06d}Z", f"w-{number}",
+                 **through("project.codex-queue" if number % 2 else "project.mine",
+                           queued=bool(number % 3)))
+    log.commit()
+    found_presets = presets.read()
+    seen: list[str] = []
+    with store.reading(timeout=1.0) as conn:
+        conn.set_trace_callback(seen.append)
+        found = agents_read.logged(conn, first.actor(), found_presets)
+        conn.set_trace_callback(None)
+    # The queue's launches (number % 3) give no name, through either setup; the reader's
+    # own count through both.
+    assert {one.name for one in found} == {f"w-{n}" for n in range(names) if not n % 3}
+    assert len([text for text in seen if text.lstrip().upper().startswith("SELECT")]) == 1, seen
+
+
+def test_the_log_read_with_lanes_set_is_one_pass_over_a_large_log(log):
+    write_presets(QUEUE_FILE)
+    rows = [(f"r{n}", f"2026-01-01T00:00:{n % 60:02d}.{n:06d}Z", first.actor(), "codex",
+             "terminal", "/work", f"w-{n % 900}", "project",
+             "codex-queue" if n % 2 else "mine",
+             '{"queued": true}' if n % 3 else '{"queued": false}', "[]", "{}", "operator",
+             "started", f"2026-01-01T00:00:00.{n:06d}Z")
+            for n in range(15_000)]
+    log.executemany(
+        "INSERT INTO launches (request_id, created_at, actor, harness, target, cwd, identity,"
+        " preset_kind, preset_name, values_json, argv_json, env_json, posture, state,"
+        " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    log.commit()
+    found_presets = presets.read()
+    began = time.perf_counter()
+    found = agents_read.logged(log, first.actor(), found_presets)
+    took_s = time.perf_counter() - began
+    # Only the names of the launches by hand, w-0, w-3 and on, are given.
+    assert len(found) == 300
+    assert took_s < 2.0
+
+
+def test_a_running_queue_agent_keeps_its_line_while_all_agents_leaves_its_name_out(
+        log, monkeypatch):
+    write_presets(QUEUE_FILE)
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "codex-queue-helper",
+             **through("project.codex-queue", queued=True))
+    live = api.Running(request_id="r1", harness="codex", session_id="s1", target="terminal",
+                       slot=None, project_key=None, cwd="/work", name="codex-queue-helper",
+                       identity="codex-queue-helper", created_at="2026-01-01T09:00:00.000000Z",
+                       live=True)
+    monkeypatch.setattr(api, "running", lambda **kwargs: (live,))
+    assert "codex-queue-helper" not in named(agents())
+    status, said, _ = get("/api/running")
+    assert status == 200, said
+    assert [row["request_id"] for row in said["sessions"]] == ["r1"]
+
+
+def test_the_page_sets_and_clears_listed_and_another_edit_keeps_it(log):
+    write_presets(QUEUE_FILE)
+    status, saved = post("/api/preset", {
+        "kind": "project", "name": "codex-queue", "values": {"listed": "true"},
+        "was": {"cwd": "/work/queue"}})
+    assert status == 200 and saved["refused"] is None, saved
+    assert saved["preset"]["listed"] is True
+    assert presets.read().get("project", "codex-queue").values[presets.LISTED] is True
+    assert listed_of()["project.codex-queue"] is True
+    status, saved = post("/api/preset", {
+        "kind": "project", "name": "codex-queue", "values": {"model": "gpt-5"},
+        "was": {"cwd": "/work/queue", "listed": "true"}})
+    assert status == 200 and saved["refused"] is None, saved
+    assert presets.read().get("project", "codex-queue").values[presets.LISTED] is True
+    status, saved = post("/api/preset", {
+        "kind": "project", "name": "codex-queue", "cleared": ["listed"],
+        "was": {"cwd": "/work/queue", "listed": "true", "model": "gpt-5"}})
+    assert status == 200 and saved["refused"] is None, saved
+    assert saved["preset"]["listed"] is False
+    assert presets.LISTED not in presets.read().get("project", "codex-queue").values
+
+
+def test_the_page_is_refused_a_listed_that_is_not_true_or_false(log):
+    write_presets(QUEUE_FILE)
+    status, saved = post("/api/preset", {
+        "kind": "project", "name": "codex-queue", "values": {"listed": "yes"},
+        "was": {"cwd": "/work/queue"}})
+    assert status == 200 and saved["refused"] is not None, saved
+    assert [p["key"] for p in saved["problems"] if p["level"] == presets.ERROR] == ["listed"]
+    assert presets.LISTED not in presets.read().get("project", "codex-queue").values

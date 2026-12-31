@@ -27,6 +27,13 @@ scratch launch, a failed one, another user's and one that recorded no sources ca
 again. `logged` finds it in SQL (`AGAIN`), in the one query that finds each name's newest
 launch, so the read makes as many queries with 300 names as with 3.
 
+A setup the lists leave out (`presets.Presets.is_listed`: a lane of the run queue names it,
+or it says `listed = false`) gives no row and no line of its own, and a launch gives its name
+only as `COUNTS` says: one the queue made through a setup that says `listed = true`, any
+other through a setup that is listed, through none or through one the file no longer has, or
+one the reader made. `again` is never a launch the queue made. The rule reads the presets
+file as it stands, so nothing of it is stored.
+
 Nothing is joined, moved or rewritten on disk: each source keeps its own file. A source that
 can't be read costs its rows, and `unread` says why. Without projects there are no agent
 projects; comms is never read.
@@ -34,6 +41,7 @@ projects; comms is never read.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -41,7 +49,7 @@ from typing import Any
 
 from moxi.config import ConfigError
 
-from . import agent_names, api, first, presets, store
+from . import agent_names, api, first, presets, store, waiter
 
 #: The sources, in the order a row takes its settings from.
 SEAT, PRESET, LOG, AGENT = "seat", "preset", "log", "agent"
@@ -177,24 +185,47 @@ AGAIN = ("relaunch_of IS NULL AND resume_of IS NULL AND fork_of IS NULL AND acto
          " AND json_valid(values_json)"
          " AND json_type(values_json, '$.scratch') IS NOT 'true'"
          " AND json_type(values_json, '$.sources') IS 'object'")
+#: The setup a launch went through, as `presets.Preset.where` spells it, or '' for none.
+SETUP = "COALESCE(preset_kind || '.' || preset_name, '')"
+#: Whether a launch gives its name to the list, with three parameters: the setups that say
+#: `listed = true` and those `presets.Presets.is_listed` leaves out, each a JSON list of
+#: `seat.NAME` and `project.NAME`, and the reader. A launch the queue made
+#: (`waiter.QUEUED_SQL`) counts only through a setup of the first; any other through a setup
+#: not among the second, through none, or when the reader made it.
+COUNTS = (f"(CASE WHEN {waiter.QUEUED_SQL} THEN {SETUP} IN (SELECT value FROM json_each(?))"
+          f" ELSE {SETUP} NOT IN (SELECT value FROM json_each(?)) OR actor = ? END)")
 
 
-def logged(conn: Any, by: str) -> list[Logged]:
-    """Each comms name's newest launch that did not fail, newest first, with the newest
-    under the name that `by` may run again (`AGAIN`): one query, which groups the launch
-    log by name once for each of the two."""
+def setups(found: presets.Presets | None) -> tuple[list[str], list[str]]:
+    """The setups of `found` that say `listed = true`, and those it doesn't list
+    (`presets.Presets.is_listed`), as `COUNTS` takes them; both empty without a file."""
+    if found is None:
+        return [], []
+    every = found.all()
+    return ([one.where for one in every if one.values.get(presets.LISTED) is True],
+            [one.where for one in every if not found.is_listed(one.kind, one.name)])
+
+
+def logged(conn: Any, by: str, found: presets.Presets | None = None) -> list[Logged]:
+    """Each comms name's newest launch that did not fail and that gives its name by the
+    presets `found` (`COUNTS`), newest first, with the newest under the name that `by` may
+    run again (`AGAIN`) and the queue did not make: one query, which groups the launch log
+    by name once for each of the two. Without `found`, no launch of the queue's counts."""
     names = "identity IS NOT NULL AND identity != '' AND state != 'failed'"
+    listed, unlisted = setups(found)
     rows = conn.execute(
         "SELECT newest.identity, newest.at, newest.request_id, newest.harness,"
         " newest.project_key, newest.cwd, again.request_id, again.at FROM"
         " (SELECT identity, MAX(created_at) AS at, request_id, harness, project_key, cwd"
-        f" FROM launches WHERE {names} GROUP BY identity) AS newest"
+        f" FROM launches WHERE {names} AND {COUNTS} GROUP BY identity) AS newest"
         " LEFT JOIN (SELECT identity, MAX(created_at) AS at, request_id"
-        f" FROM launches WHERE {names} AND {AGAIN} GROUP BY identity) AS again"
-        " ON again.identity = newest.identity", (by,)).fetchall()
-    found = [Logged(*row) for row in rows]
-    found.sort(key=lambda one: one.at, reverse=True)
-    return found
+        f" FROM launches WHERE {names} AND {AGAIN} AND NOT {waiter.QUEUED_SQL}"
+        " GROUP BY identity) AS again"
+        " ON again.identity = newest.identity",
+        (json.dumps(listed), json.dumps(unlisted), by, by)).fetchall()
+    found_rows = [Logged(*row) for row in rows]
+    found_rows.sort(key=lambda one: one.at, reverse=True)
+    return found_rows
 
 
 def gather(found: presets.Presets | None, launches: Iterable[Logged],
@@ -203,7 +234,8 @@ def gather(found: presets.Presets | None, launches: Iterable[Logged],
     by_key = None if projects is None else {str(p.key).casefold(): p for p in projects}
     rows = Rows()
     if found is not None:
-        for preset in (found.seats[name] for name in sorted(found.seats)):
+        for preset in (found.seats[name] for name in sorted(found.seats)
+                       if found.is_listed("seat", name)):
             identity = _text(preset.values.get("identity"))
             row = rows.take(identity or preset.name, SEAT)
             row.seats.append(preset.name)
@@ -214,7 +246,8 @@ def gather(found: presets.Presets | None, launches: Iterable[Logged],
                 row.harness = _text(preset.harness)
                 row.placed(SEAT, _text(preset.values.get("project")),
                            _text(preset.values.get("cwd")) or _text(preset.values.get("home")))
-        for preset in (found.projects[name] for name in sorted(found.projects)):
+        for preset in (found.projects[name] for name in sorted(found.projects)
+                       if found.is_listed("project", name)):
             key = _text(preset.values.get("project"))
             project = None if by_key is None or key is None else by_key.get(key.casefold())
             for name in preset_names(preset, project):
@@ -324,7 +357,7 @@ def read(limit: int = LOG_SHOWN) -> dict[str, Any]:
     try:
         with store.reading(timeout=1.0) as conn:
             if conn is not None:
-                launches = logged(conn, first.actor())
+                launches = logged(conn, first.actor(), found)
         live = api.running(timeout_s=1.0)
     except store.Busy:
         problems.append("the launch log is busy")

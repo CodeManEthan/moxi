@@ -23,7 +23,7 @@ import launcher_starts as starts
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, catalog, first, job, page, pagehandlers, presets, slots, store,
-                           targets)
+                           targets, waiter)
 from moxi_launcher.api import ReplayRequest
 from moxi_dev.testing import toml_string
 
@@ -806,6 +806,37 @@ def test_recents_list_only_launches_this_user_made_afresh_that_ran(world, monkey
         said = recent(request=rid, target="terminal")
         assert said["refused"]["code"] == "no-recent", rid
         assert said["request"] is None and said["shows"] is None
+
+
+def _older(request_id: str, **values) -> None:
+    """Launch `request_id`'s row as a launcher from before the queue's mark wrote it, with
+    `values` over its own."""
+    conn = store.connect(create=False)
+    try:
+        held = {k: v for k, v in store.get(conn, request_id).values.items()
+                if k != waiter.QUEUED}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps({**held, **values}), request_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_recents_and_the_last_launch_leave_out_the_queues_and_launches_keeps_them(world):
+    work = str(world.work)
+    launch({"values": {"cwd": work, "model": "opus"}}, "mine")
+    launch({"values": {"cwd": work, "model": "sonnet"}}, "queued", queued=True)
+    launch({"values": {"cwd": work, "model": "fable"}}, "older")
+    _older("older", **{waiter.BOUND: 900})
+    assert stored("queued").values[waiter.QUEUED] is True
+    assert listed(cwd=work) == ["mine"]
+    said = last(cwd=work)
+    assert said["at"] == stored("mine").created_at
+    assert handed_values(said)["model"] == "opus"
+    # Launches keeps every launch, and the queue's keep their Run again there.
+    _, read, _ = get("/api/launches")
+    again = {row["request_id"]: row["again"] for row in read["launches"]}
+    assert again == {"mine": True, "queued": True, "older": True}
 
 
 def test_recents_are_the_seats_else_the_projects_else_the_dirs(world):
