@@ -78,7 +78,7 @@ def test_a_skipped_part_fails():
     jobs = ran(names)
     jobs[-1]["conclusion"] = "skipped"
     _lines, faults = EVERY.count(names, jobs)
-    assert faults == ["browser (launcher, firefox, 3 of 3): skipped"]
+    assert faults == ["browser (launcher, chromium, 3 of 3): skipped"]
 
 
 def test_a_part_listed_twice_fails():
@@ -98,7 +98,7 @@ def test_the_whole_browser_job_skipped_fails_for_every_row():
 
 def test_a_package_in_one_part_alone_is_counted_and_other_jobs_are_passed_over():
     names = names_of(["cache"])
-    assert names == ["browser (cache, chromium)", "browser (cache, firefox)"]
+    assert names == ["browser (cache, firefox)", "browser (cache, chromium)"]
     jobs = [*ran(["pick", "linux", PICK.EVERY_PART], "in_progress"), *ran(names)]
     lines, faults = EVERY.count(names, jobs)
     assert faults == [] and len(lines) == 2
