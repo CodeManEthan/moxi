@@ -124,6 +124,9 @@ export interface WindowAnswer {
   ended: string | null;
   /** What a stored cloud copy doesn't hold, a line each; absent from an older server. */
   lacks?: string[];
+  /** The folder kept for older sessions that the session was read from; absent for a
+   * session a live folder holds, and from an older server. */
+  archive_root?: string;
   records: Row[];
 }
 
@@ -191,6 +194,7 @@ export function parseWindow(data: unknown): WindowAnswer | null {
   if (!isRow(data.header) || !isList(data.records) || typeof data.has_earlier !== "boolean") return null;
   if (!isTextOrNull(data.before ?? null) || !isTextOrNull(data.agent ?? null)) return null;
   if (data.lacks !== undefined && !(isList(data.lacks) && data.lacks.every(isText))) return null;
+  if (data.archive_root !== undefined && !isText(data.archive_root)) return null;
   const rows = data.records;
   if (!rows.every((row) => isRow(row) && isText(row.kind) && isRow(row.at) && isList(row.unknown))) return null;
   setHarnessNames(data.harness_names);

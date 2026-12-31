@@ -3,7 +3,7 @@
 
 import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
-import type { Times } from "/m/ui/client.js";
+import type { ApiResult, Times } from "/m/ui/client.js";
 
 /** The harnesses whose sessions the page reads. */
 export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"] as const;
@@ -98,18 +98,96 @@ export function routeOf(target: Target): string {
 
 // -- the routes' queries --------------------------------------------------------------------
 
+/** The query key a read of an older session carries, which lets the page server look in
+ * the folders kept for older sessions, and its one value. */
+export const OLDER_KEY = "archived";
+export const OLDER_ASKED = "1";
+
+/** `path` with the older sessions' key when `older`, else as it is. */
+export function withOlder(path: string, older: boolean): string {
+  if (!older) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams({ [OLDER_KEY]: OLDER_ASKED })}`;
+}
+
 /** `/api/window`'s query for `target`, with `before` for the turns before an earlier
- * answer. */
-export function windowPath(target: Target, before: string | null = null): string {
+ * answer, and with the older sessions' key when `older`. */
+export function windowPath(target: Target, before: string | null = null, older = false): string {
   const query = new URLSearchParams({ harness: target.harness, session: target.session });
   if (target.agent !== null) query.set("agent", target.agent);
   if (before !== null) query.set("before", before);
-  return `api/window?${query}`;
+  return withOlder(`api/window?${query}`, older);
 }
 
-/** `/api/subagents`' query for `target`'s session. */
-export function subagentsPath(target: Target): string {
-  return `api/subagents?${new URLSearchParams({ harness: target.harness, session: target.session })}`;
+/** `/api/subagents`' query for `target`'s session, with the older sessions' key when
+ * `older`. */
+export function subagentsPath(target: Target, older = false): string {
+  return withOlder(`api/subagents?${new URLSearchParams({ harness: target.harness, session: target.session })}`, older);
+}
+
+/**
+ * One opening of a session on sessions' page, and whether its reads carry the older
+ * sessions' key.
+ *
+ * A read is asked as always. When the page server refuses it (a 422: no folder it reads
+ * for the list has the session), it is asked once more with the key, once per opening:
+ * the opening itself and each press on `Refresh` (`again`), never a later read on a
+ * timer. When that one answers, the session is an older one: every later read carries
+ * the key, and `found` is called so that the reads made without it are made again. When it
+ * is refused too, its own sentence stands, also for the later reads refused without the
+ * key; any other answer (an older server's 400, which knows no such key) keeps the first
+ * refusal. `kept` starts an opening that already knows the session is an older one.
+ */
+export class OlderAsk {
+  #older: boolean;
+  #again: boolean;
+  #refused: ApiResult | null = null;
+  #found: () => void;
+
+  constructor(found: () => void = () => {}, { kept = false }: { kept?: boolean } = {}) {
+    this.#older = kept;
+    this.#again = !kept;
+    this.#found = found;
+  }
+
+  /** Whether the reads carry the key. */
+  get older(): boolean {
+    return this.#older;
+  }
+
+  /** Whether the ask with the key was refused in the page server's own words: no live
+   * folder has the session, and a folder kept for older sessions was asked. */
+  get refused(): boolean {
+    return this.#refused !== null;
+  }
+
+  /** A press on `Refresh`: the next refused read asks once more with the key. */
+  again(): void {
+    if (!this.#older) this.#again = true;
+  }
+
+  /** One read through `ask`, which asks with the key when given true. */
+  async read(ask: (older: boolean) => Promise<ApiResult>): Promise<ApiResult> {
+    if (this.#older) return ask(true);
+    const first = await ask(false);
+    if (first.status !== 422) {
+      if (first.status === 200) this.#refused = null;
+      return first;
+    }
+    if (!this.#again) return this.#refused ?? first;
+    this.#again = false;
+    const second = await ask(true);
+    if (second.status === 200) {
+      this.#older = true;
+      this.#refused = null;
+      this.#found();
+      return second;
+    }
+    if (second.status === 422) {
+      this.#refused = second;
+      return second;
+    }
+    return first;
+  }
 }
 
 // -- numbers and times ----------------------------------------------------------------------

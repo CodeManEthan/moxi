@@ -199,6 +199,9 @@ export interface SessionAnswer extends Omit<ListRow, "subagents" | "typed"> {
   /** How many messages of the whole session a person wrote; null where the harness marks
    * none, and from an older server. */
   prompts: number | null;
+  /** The folder kept for older sessions that the session was read from; absent for a
+   * session a live folder holds, and from an older server. */
+  archive_root?: string;
 }
 
 /** One project the listed sessions ran in, as `/api/folders` gives it. */
@@ -293,6 +296,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
   if (!orNull(data.more, isNumber)) return null;
   if (!orNull(data.resume, (value) => isTable(value) && isText(value.command) && orNull(value.folder, isText))) return null;
   if (!orNull(data.home, isText) || !isDay(data.today) || !orNull(data.prompts, isNumber)) return null;
+  if (data.archive_root !== undefined && !isText(data.archive_root)) return null;
   return {
     ...(data as unknown as SessionAnswer),
     reply: (data.reply ?? null) as Message | null,

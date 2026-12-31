@@ -135,7 +135,8 @@ import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow
 import type { Clocks } from "./clocks.ts";
 
 import { COPIED, COPIED_MS, openedView, readAgain } from "./opened.ts";
-import { OLDER, olderView } from "./older.ts";
+import { OLDER, OLDER_HELD, olderShown, olderView } from "./older.ts";
+import { withOlder } from "./views.ts";
 import type { OlderView } from "./older.ts";
 import { heldOf } from "./switcher.ts";
 import { ROSTER_PATH, ROSTER_TOPIC } from "./thread.ts";
@@ -794,6 +795,7 @@ export class SessionsList extends LitElement {
         this.#readSession(row.harness, row.session, row.held_in ?? "live");
       }
     }
+    this.#readOpenedOlder();
     if (reader.state !== null && (change === "list" || change === "more")) void this.#walkPins(false);
     this.#write();
     this.#land();
@@ -818,10 +820,25 @@ export class SessionsList extends LitElement {
     }
   }
 
-  /** Reads the session a row was opened for. */
+  /** Reads the session of each opened row of the older sessions' group that has no read:
+   * one the address or the entry's memory opened before the group's answer came. A later
+   * answer reads none of them again. */
+  #readOpenedOlder(): void {
+    const reader = this.#reader;
+    const state = reader?.state ?? null;
+    if (reader === null || state === null) return;
+    for (const key of state.opened) {
+      if (this.#sessions.has(key)) continue;
+      const row = olderShown(reader.older.state, key);
+      if (row !== null) this.#readSession(row.harness, row.session, row.held_in ?? OLDER_HELD);
+    }
+  }
+
+  /** Reads the session a row was opened for; a row of the older sessions' group with
+   * their key, and without asking launcher whether it can be resumed. */
   #readSession(harness: string, session: string, heldIn = "live"): void {
-    const feed = new Feed<SessionAnswer>(() => api("sessions", sessionPath(harness, session)), parseSession,
-                                         () => this.requestUpdate());
+    const path = withOlder(sessionPath(harness, session), heldIn === OLDER_HELD);
+    const feed = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     const key = `${harness}/${session}`;
     this.#sessions.set(key, feed);
     this.#sessionReads.set(key, feed.refresh());
@@ -1009,6 +1026,8 @@ export class SessionsList extends LitElement {
         </span><span></span></div>` : nothing}
       ${session !== null ? html`<div class="r" data-line="session"><span class="k">${session.label}</span><span class="f">${
         session.lead}${session.rest !== null ? html` <span class="d">· ${session.rest}</span>` : nothing}</span><span></span></div>`
+        : nothing}
+      ${view.kept !== null ? html`<div class="r" data-line="kept"><span class="k"></span><span class="f d">${view.kept}</span><span></span></div>`
         : nothing}
       ${cache !== null ? html`<div class="r" data-line="cache"><span class="k">${cache.label}</span><span class="f">${
         cache.value}${cache.tail !== null ? html` <span class="d">· ${cache.tail}</span>` : nothing}</span>${cache.link !== null
