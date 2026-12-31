@@ -1,0 +1,41 @@
+{
+  "tip": "bd7a340fe331b806b5059b7ec7aa966c324cd744",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[mock]",
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[local]",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[mock]",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[local]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0
+  },
+  "failure_text": {
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[mock]": "E       AssertionError: held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:19).\nE       assert None\nE        +  where None = <function fullmatch at 0x7fd3dfd2ca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:19).\")\nE        +    where <function fullmatch at 0x7fd3dfd2ca40> = re.fullmatch\ntests/test_cold_sends.py:305: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[local]": "E       AssertionError: held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:19).\nE       assert None\nE        +  where None = <function fullmatch at 0x7fd3dfd2ca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:19).\")\nE        +    where <function fullmatch at 0x7fd3dfd2ca40> = re.fullmatch\ntests/test_cold_sends.py:305: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[mock]": "E       AssertionError: sent 1400000000002 to reviewer@proj-a in #names\nE         held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:20).\nE         NOTE: reviewer@proj-a reads this after its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\nE         \nE       assert None\nE        +  where None = <function fullmatch at 0x7fd3dfd2ca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:20).\")\nE        +    where <function fullmatch at 0x7fd3dfd2ca40> = re.fullmatch\ntests/test_cold_sends.py:1080: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[local]": "E       AssertionError: sent 4611686018427387906 to reviewer@proj-a in #names\nE         held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:20).\nE         NOTE: reviewer@proj-a reads this after its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\nE         \nE       assert None\nE        +  where None = <function fullmatch at 0x7fd3dfd2ca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 23:20).\")\nE        +    where <function fullmatch at 0x7fd3dfd2ca40> = re.fullmatch\ntests/test_cold_sends.py:1080: AssertionError"
+  },
+  "duration_s": 3715,
+  "notes": "The 3600 s bound cut the run during the rounds suite, so there is no summary line and the package list only covers suites that started; any later packages never ran. The 4 comms test_cold_sends failures look date-dependent: the held: regex rejects the '2026-12-31 23:19' form, which shows up when the last turn falls on another day. All 4 passed when rerun alone. git is 2.43.0 (the PPA was blocked) and Chromium 1248 is symlinked to the preinstalled 1243."
+}
