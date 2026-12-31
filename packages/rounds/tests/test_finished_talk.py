@@ -430,3 +430,161 @@ def test_with_offers_off_nothing_is_offered_and_the_list_stays(landed, capsys,
     assert said.startswith("offers are off (finished.offers is false)")
     assert stored() == {}
     assert f"notice {landed}" in run(capsys)
+
+
+# -- the connector -----------------------------------------------------------------------
+
+class Ctx:
+    """A connector call's context: its log fields and its after-answer callbacks."""
+
+    def __init__(self):
+        self.fields, self.after = {}, []
+
+    def log(self, **fields):
+        self.fields.update(fields)
+
+    def after_answer(self, fn):
+        self.after.append(fn)
+
+    def answered(self, *, written: bool) -> None:
+        for fn in self.after:
+            fn(written)
+
+
+TOKEN = "ghp_" + "A1b2C3d4" * 4 + "Z9y8"
+
+
+@pytest.fixture
+def host(monkeypatch):
+    """The connector's interface, and `finished.listed` giving three ready lines."""
+    from moxi import modules
+
+    found = modules.load("connector", interface=8)
+    if not found.ok:
+        pytest.skip(f"the connector module is not installed: {found.reason}")
+    ready_now = finished.Listed(project=None, lines=(
+        line("proj-a/one", notice(1), ready="2026-12-01T00:00:00Z"),
+        line("proj-a/two", notice(2), ready="2026-12-02T00:00:00Z",
+             text=f"The key {TOKEN} works now."),
+        line("proj-a/three", notice(3), ready="2026-12-03T00:00:00Z",
+             text="The board shows batches.")))
+    monkeypatch.setattr(finished, "listed", lambda *_a, **_kw: ready_now)
+    return found.api
+
+
+def provider_of(api, *, offers: bool = True, talk=None, **kw):
+    from moxi_rounds import connector
+
+    made = connector.Questions(api, items=lambda: {"open": [], "decisions": [],
+                                                   "waits": 0, "jobs": [],
+                                                   "unreadable": 0},
+                               now=lambda: AT, settings={finished_talk.SETTING: offers},
+                               finished=talk, **kw)
+    return made, made.provider()
+
+
+def call(provider, args=None):
+    import asyncio
+
+    from connector_kit import check
+    from moxi_rounds import connector
+
+    tool = next(one for one in provider.tools if one.name == connector.FINISHED_TOOL)
+    ctx = Ctx()
+    result = asyncio.run(tool.call(dict(args or {}), ctx))
+    check(tool, result)
+    return result, ctx
+
+
+def test_the_tool_offers_once_the_answer_went_out_and_not_when_it_failed(host):
+    _made, provider = provider_of(host)
+    result, ctx = call(provider)
+    shown = [one["notice"] for one in result.structured["lines"]]
+    # The line whose redaction changes it stays pending; the others are offered.
+    assert shown == [notice(1), notice(3)]
+    assert result.text.startswith("From Moxi rounds at ")
+    assert f"- proj-a/one: {SAYS} [{notice(1)}]" in result.text
+    assert TOKEN not in result.text
+    assert finished_talk.read() == {}
+    ctx.answered(written=False)
+    assert finished_talk.read() == {}
+    ctx.answered(written=True)
+    assert [one["route"] for one in finished_talk.read()[notice(1)]["offers"]] == [
+        "connector"]
+    # The next call acknowledges what it showed; the other is offered again and its
+    # second handoff tells it.
+    result, ctx = call(provider, {"acknowledge": [notice(1)]})
+    assert result.structured["acknowledged"] == [{"notice": notice(1),
+                                                  "told": "acknowledged"}]
+    assert [one["notice"] for one in result.structured["lines"]] == [notice(3)]
+    ctx.answered(written=True)
+    stored_now = finished_talk.read()
+    assert stored_now[notice(1)]["told"]["by"] == finished_talk.ACKNOWLEDGED
+    assert stored_now[notice(3)]["told"]["by"] == finished_talk.SECOND
+    result, _ctx = call(provider)
+    assert result.structured["lines"] == []
+    assert "No finished round waits to be told." in result.text
+
+
+def test_the_tool_refuses_an_id_of_no_line_and_records_nothing(host):
+    _made, provider = provider_of(host)
+    result, ctx = call(provider, {"acknowledge": ["fin-ffffffffff"]})
+    assert result.is_error and ctx.after == []
+    assert finished_talk.read() == {}
+
+
+def test_with_offers_off_the_tool_offers_nothing(host):
+    _made, provider = provider_of(host, offers=False)
+    result, ctx = call(provider)
+    assert result.structured["off"] and result.structured["lines"] == []
+    assert ctx.after == [] and finished_talk.read() == {}
+
+
+def test_without_redaction_the_tool_offers_nothing(host):
+    from moxi_rounds import connector
+
+    def broken():
+        raise connector.Off(connector.NO_SECRETS, "no secrets")
+
+    _made, provider = provider_of(host, secrets=broken)
+    result, ctx = call(provider)
+    assert result.is_error and ctx.after == [] and finished_talk.read() == {}
+
+
+class Hinting:
+    """finished_talk with a hint of its own."""
+
+    def __init__(self, said: str | None):
+        self.said = said
+
+    def __getattr__(self, name):
+        return getattr(finished_talk, name)
+
+    def hint(self, how, settings=None):
+        return None if self.said is None else f"2 finished rounds wait: {how}."
+
+
+def test_the_startup_section_and_every_answer_carry_the_hint(host, monkeypatch):
+    from moxi_rounds import connector
+
+    monkeypatch.setattr(connector, "_offers", lambda interface: True)
+    made, provider = provider_of(host, talk=Hinting("yes"))
+    reading = made.read()
+    assert reading.lines[0] == f"2 finished rounds wait: call {connector.FINISHED_TOOL}."
+    assert provider.reply_key == connector.FINISHED_KEY
+    assert provider.reply_line(None) == reading.lines[0]
+    # A hint offers nothing.
+    assert finished_talk.read() == {}
+    quiet, quiet_provider = provider_of(host, talk=Hinting(None))
+    assert quiet_provider.reply_line(None) is None
+    assert not any("finished" in one for one in quiet.read().lines)
+
+
+def test_an_older_host_keeps_the_startup_hint_and_the_tool(host, monkeypatch):
+    from moxi_rounds import connector
+
+    monkeypatch.setattr(connector, "_offers", lambda interface: interface < 9)
+    made, provider = provider_of(host, talk=Hinting("yes"))
+    assert getattr(provider, "reply_line", None) is None
+    assert any(one.name == connector.FINISHED_TOOL for one in provider.tools)
+    assert made.read().lines[0].startswith("2 finished rounds wait")

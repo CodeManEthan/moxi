@@ -337,6 +337,63 @@ def acknowledge(ids: Sequence[str], *, by: str, route: str = CLI, settings=None
     return acknowledged({one: known[one] for one in ids}, route)
 
 
+# -- the hints ---------------------------------------------------------------------------
+
+#: The connector tool that offers the lines, and the command a hosted session runs.
+TOOL = "finished_rounds"
+OFFER = "moxi rounds finished --offer"
+
+
+def waiting(settings=None) -> int:
+    """How many lines wait to be told, from the index and the store alone: the round
+    logs are not brought up to date, nothing is written, and a project whose first use
+    is not on record counts none. 0 when offers are off. Raises what the reads raise."""
+    from . import index, listing
+    from . import settings as own
+
+    settings = own.load() if settings is None else settings
+    if not offers_on(settings):
+        return 0
+    notices = read()
+    homes, _unplaced, settings = listing._homes(None, settings, refresh=False)
+    count = 0
+    for home in homes:
+        if not home.rounds_dir.is_dir():
+            continue
+        own_log = index.read(home.project, home.rounds_dir)
+        held = finished.historical_of(own_log)
+        if held is None:
+            continue
+        found = index.rounds(home.project, home.rounds_dir)
+        lines, _asks, _left, _quiet = finished.of_summaries(own_log, found,
+                                                             historical=held)
+        count += sum(1 for one in lines
+                     if one.notice is not None and told_of(notices, one.notice) is None)
+    return count
+
+
+def _rounds(count: int) -> str:
+    return f"{count} finished round{'' if count == 1 else 's'}"
+
+
+def hint(how: str, settings=None) -> str | None:
+    """One line saying that lines wait and how to get them (`how`, the tool's call or
+    the command), or None when none waits or they can't be counted. A hint offers
+    nothing and records nothing."""
+    from .errors import UnfencedTest
+
+    try:
+        count = waiting(settings)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a hint that can't be counted is left out
+        return None
+    if not count:
+        return None
+    return (f"{_rounds(count)} ready to use wait to be told to the operator: {how} "
+            "while answering them, and lead the reply with its lines.")
+
+
 # -- the bullets -------------------------------------------------------------------------
 
 def _short(body: Mapping, switch_id: str) -> str:
@@ -455,8 +512,44 @@ def as_text(bullets: Sequence[Bullet]) -> str:
     return "\n".join(out) + "\n"
 
 
-__all__ = ["ACKNOWLEDGED", "ALSO", "ANSWER_FIRST", "BULLET_MOST", "Bullet", "CLI",
-           "CONNECTOR", "EVIDENCE", "HANDOFFS", "ID", "LIST_WAITING", "MOST", "ROUTES",
-           "SECOND", "SETTING", "STORE_FILE", "StoreError", "TURNS", "VISIBLE", "acknowledged",
-           "acknowledge", "as_text", "bullet_text", "choose", "fits", "offer", "offered", "offers_on", "read", "seen",
-           "store_path", "told_of", "with_told"]
+__all__ = [
+    # keep-sorted start
+    "ACKNOWLEDGED",
+    "ALSO",
+    "ANSWER_FIRST",
+    "BULLET_MOST",
+    "Bullet",
+    "CLI",
+    "CONNECTOR",
+    "EVIDENCE",
+    "HANDOFFS",
+    "ID",
+    "LIST_WAITING",
+    "MOST",
+    "OFFER",
+    "ROUTES",
+    "SECOND",
+    "SETTING",
+    "STORE_FILE",
+    "StoreError",
+    "TOOL",
+    "TURNS",
+    "VISIBLE",
+    "acknowledge",
+    "acknowledged",
+    "as_text",
+    "bullet_text",
+    "choose",
+    "fits",
+    "hint",
+    "offer",
+    "offered",
+    "offers_on",
+    "read",
+    "seen",
+    "store_path",
+    "told_of",
+    "waiting",
+    "with_told",
+    # keep-sorted end
+]
