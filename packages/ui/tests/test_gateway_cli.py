@@ -31,6 +31,8 @@ from moxi_ui.gateway.devices import Devices
 from moxi_ui.gateway.doctor import Facts
 
 ROOT = Path(__file__).resolve().parents[1]
+#: The verbs' own way to tunnel's API, before a test's world replaces it.
+TUNNEL_API = verbs._tunnel_api
 
 
 @dataclass(frozen=True)
@@ -271,25 +273,89 @@ def test_log_prints_the_rows_plain_and_as_json(capsys, monkeypatch, clock, stamp
 # --- on, off ------------------------------------------------------------------------------------
 
 
+class Tunnel:
+    """A stand-in for tunnel's API in this process: `add` and `remove` call `confirm` with
+    their lines, as tunnel's acts do, and refuse on a no in tunnel's words. With `replan`,
+    the plan changes under the lock after a yes, and `confirm` is called again with its new
+    lines, as tunnel's acts call it."""
+
+    LINES = ["HTTPS certificates publish the machine name.", "Paired devices keep this address."]
+
+    def __init__(self, *, fails=None, replan=False, lines=None):
+        self.acts: list[tuple[str, str, str]] = []
+        self.fails = fails
+        self.replan = replan
+        self.lines = list(lines or self.LINES)
+        #: Interface 2's own name, which the verbs read tunnel's error family from.
+        self.NotReady = _tunnel_errors().NotReady
+
+    def _act(self, verb, module, name, confirm):
+        if self.fails is not None:
+            raise self.fails
+        if not confirm(list(self.lines)):
+            raise _tunnel_errors().Refused("not confirmed; nothing was changed",
+                                           "run it again and answer y, or add --yes")
+        if self.replan and not confirm([*self.lines, "Port 8462 now, since 8461 was taken."]):
+            raise _tunnel_errors().Refused("not confirmed; nothing was changed",
+                                           "run it again and answer y, or add --yes")
+        self.acts.append((verb, module, name))
+
+    def add(self, module, name, *, confirm):
+        self._act("add", module, name, confirm)
+        return Address(exposure="tailnet")
+
+    def remove(self, module, name, *, confirm):
+        self._act("remove", module, name, confirm)
+
+
+def _tunnel_errors():
+    return modules.load("tunnel", interface=2).api
+
+
 class World:
-    """The seams `on` and `off` reach, recorded."""
+    """The seams `on` and `off` reach, recorded. `exits` is the child's exit code, or one
+    per command (`config`, `tunnel`)."""
 
     def __init__(self, monkeypatch, env, *, address=None, kind="tcp", extra=True,
-                 state=("current", None), tty=True, answer=True, shell="up", person=True,
-                 exits=0, applied=()):
+                 state=("current", None), answer=True, shell="up", person=True,
+                 exits=0, applied=(), tunnel=None, switch_was=False, shell_was=False):
         self.ran: list[list[str]] = []
+        self.tunnel = tunnel or Tunnel()
+        self.person_tests = 0
         #: What the verbs set in this process: each call's arguments and its `by`.
         self.switched: list[tuple] = []
+        #: What the verbs unset in this process, each call's arguments and its `by`.
+        self.unset: list[tuple] = []
+        #: How many times a shell was stopped.
+        self.stopped = 0
         self.started = 0
         self.address = address
         runtime = Layout("ui").runtime_dir(env, create=True)
         self.runtime = runtime
-        monkeypatch.setattr(verbs, "_run", lambda argv: self.ran.append(list(argv)) or exits)
-        monkeypatch.setattr(verbs.terminal, "person", lambda: person)
+        self.exits = exits if isinstance(exits, dict) else {"config": exits, "tunnel": exits}
+        monkeypatch.setattr(verbs, "_run", self._run)
+        monkeypatch.setattr(verbs, "_tunnel_api", lambda: self.tunnel)
+
+        def person_test():
+            self.person_tests += 1
+            return person
+
+        monkeypatch.setattr(verbs.terminal, "person", person_test)
         monkeypatch.setattr(verbs.core_config, "set_value", lambda module, key, value, *, by: (
             self.switched.append((module, key, value, by)) or list(applied)))
-        monkeypatch.setattr(verbs, "_tty", lambda: tty)
-        monkeypatch.setattr(verbs, "_ask", lambda q: self.asked.append(q) or answer)
+        monkeypatch.setattr(verbs.core_config, "unset", lambda module, key, *, by: (
+            self.unset.append((module, key, by)) or []))
+        monkeypatch.setattr(verbs, "_switch_on", lambda: switch_was, raising=False)
+        monkeypatch.setattr(verbs, "_shell_up", lambda: shell_was, raising=False)
+        monkeypatch.setattr(verbs, "_stop_shell", self._stop, raising=False)
+
+        def ask(question):
+            self.asked.append(question)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(verbs, "_ask", ask)
         monkeypatch.setattr(verbs, "_layout", lambda: SimpleNamespace(
             runtime_dir=lambda e=None, create=False: runtime))
         monkeypatch.setattr(endpoint, "resolve_kind", lambda name, passed=(): kind)
@@ -304,6 +370,14 @@ class World:
         monkeypatch.setattr(verbs, "_doctor_text", lambda: "the doctor's text")
         monkeypatch.setattr(verbs, "HOLD_WAIT", 0.3)
         self.asked: list[str] = []
+
+    def _run(self, argv):
+        self.ran.append(list(argv))
+        return self.exits[argv[4]]
+
+    def _stop(self, say):
+        self.stopped += 1
+        say("the shell is stopping")
 
     def _start(self):
         self.started += 1
@@ -343,8 +417,10 @@ def test_on_sets_the_switch_starts_the_shell_waits_for_the_hold_then_adds_the_en
     said = []
     assert verbs.cmd_enable(_ns(), said.append, env=env) == 0
     assert world.switched == [SET]
-    assert world.words() == [["tunnel", "add", "ui/gateway"]]
+    # For the person the entry is added in this process: no child at all.
+    assert world.ran == [] and world.tunnel.acts == [("add", "ui", "gateway")]
     assert world.started == 1  # the socket held the port, so the unit was started
+    assert world.person_tests == 1
     world.address = Address()
     world.ran.clear()
     assert verbs.cmd_enable(_ns(), said.append, env=env) == 0
@@ -385,32 +461,258 @@ def test_on_stops_with_the_doctors_text_when_no_hold_comes(env, monkeypatch):
     assert ["tunnel", "add", "ui/gateway"] not in world.words()
 
 
-def test_off_clears_the_switch_and_asks_about_the_entry(env, monkeypatch):
+#: `on`'s and `off`'s children for the entry, for a run that isn't the person's.
+ADD_CHILD = ["tunnel", "add", "ui/gateway"]
+REMOVE_CHILD = ["tunnel", "remove", "ui/gateway"]
+UNSET_CHILD = ["config", "unset", "--", "ui", "gateway.enabled"]
+
+
+def _on(world, said=None, env=None) -> int:
+    endpoint.write_hold(world.runtime, 8461, pid=os.getpid())
+    return verbs.cmd_enable(_ns(), (said if said is not None else []).append, env=env)
+
+
+def test_on_for_the_person_shows_tunnels_lines_asks_once_and_says_the_address(
+        env, monkeypatch):
+    world = World(monkeypatch, env)
+    said = []
+    assert _on(world, said, env) == 0
+    assert world.asked == [verbs.ADD_QUESTION]
+    assert said[-3:-1] == Tunnel.LINES
+    # The address as tunnel gave it, with its exposure, not the reach the target declared.
+    assert said[-1] == "ui/gateway: https://box.example.ts.net:8461/ (tailnet)"
+    assert world.tunnel.acts == [("add", "ui", "gateway")] and world.ran == []
+    assert world.unset == [] and world.stopped == 0  # a yes acted on keeps what it turned on
+
+
+def test_on_for_the_person_and_a_no_changes_nothing_and_exits_as_tunnel_does(
+        env, monkeypatch, capsys):
+    world = World(monkeypatch, env, answer=False)
+    assert _on(world, env=env) == codes.REFUSED
+    assert world.asked == [verbs.ADD_QUESTION] and world.tunnel.acts == []
+    err = capsys.readouterr().err.splitlines()
+    assert err == ["moxi tunnel add: not confirmed; nothing was changed",
+                   "  fix: run it again and answer y, or add --yes"]
+    assert world.ran == []
+
+
+#: The switch as a no puts it back, when `enable` turned it on itself.
+UNSET = ("ui", "gateway.enabled", "moxi ui gateway enable")
+
+
+@pytest.mark.parametrize(("switch_was", "shell_was"), [(False, False), (True, False),
+                                                       (True, True)])
+def test_on_and_a_no_puts_back_only_what_this_command_turned_on(
+        env, monkeypatch, switch_was, shell_was):
+    world = World(monkeypatch, env, answer=False, switch_was=switch_was, shell_was=shell_was)
+    said = []
+    assert _on(world, said, env) == codes.REFUSED
+    assert world.switched == [SET] and world.tunnel.acts == []
+    assert world.unset == ([] if switch_was else [UNSET])
+    assert world.stopped == (0 if shell_was else 1)
+    assert ("ui: gateway.enabled unset again (by moxi ui gateway enable)" in said) != switch_was
+
+
+def test_on_stopped_at_the_question_puts_back_what_it_turned_on_and_stops(env, monkeypatch):
+    world = World(monkeypatch, env, answer=KeyboardInterrupt(), shell_was=True)
+    with pytest.raises(KeyboardInterrupt):
+        _on(world, env=env)
+    assert world.asked == [verbs.ADD_QUESTION] and world.tunnel.acts == []
+    assert world.unset == [UNSET] and world.stopped == 0
+
+
+def test_on_with_a_tunnel_refusal_before_its_question_leaves_the_switch_as_before(
+        env, monkeypatch):
+    # Only an act that asked and got no yes it could act on is put back.
+    refused = _tunnel_errors().Refused("port 8461 is taken", None)
+    world = World(monkeypatch, env, tunnel=Tunnel(fails=refused))
+    assert _on(world, env=env) == codes.REFUSED
+    assert world.asked == [] and world.unset == [] and world.stopped == 0
+
+
+def test_a_plan_that_changed_under_tunnels_lock_is_refused_and_never_asked_twice(
+        env, monkeypatch):
+    world = World(monkeypatch, env, tunnel=Tunnel(replan=True))
+    with pytest.raises(cli.Refused, match="run `moxi ui gateway enable` again") as no:
+        _on(world, env=env)
+    assert no.value.code == codes.TEMPFAIL
+    assert world.asked == [verbs.ADD_QUESTION] and world.tunnel.acts == []
+    # The yes went to another plan, so nothing tunnel did was asked for: put back.
+    assert world.unset == [UNSET] and world.stopped == 1
+    world = World(monkeypatch, env, address=Address(), tunnel=Tunnel(replan=True))
+    with pytest.raises(cli.Refused, match="run `moxi ui gateway disable` again") as no:
+        verbs.cmd_disable(_ns(), print)
+    assert no.value.code == codes.TEMPFAIL
+    assert world.asked == [f"{verbs.OFF_QUESTION} {verbs.OFF_PERSIST}"]
+    assert world.tunnel.acts == []
+
+
+@pytest.mark.parametrize("code", [0, codes.REFUSED, codes.TEMPFAIL])
+def test_on_from_another_run_adds_through_the_child_and_keeps_its_exit_code(
+        env, monkeypatch, code):
+    # The core lets the set pass, so the run reaches the entry; tunnel's child decides.
+    world = World(monkeypatch, env, person=False, exits={"config": 0, "tunnel": code})
+    said = []
+    assert _on(world, said, env) == code
+    assert world.words() == [SET_CHILD, ADD_CHILD]
+    assert world.tunnel.acts == [] and world.asked == [] and world.person_tests == 1
+    # A refusal is followed by the whole command for the person; other codes add nothing.
+    assert (verbs.ADD_PERSON in said) == (code == codes.REFUSED)
+    assert verbs.ADD_PERSON.endswith(": moxi ui gateway enable")
+
+
+def _errors():
+    api = _tunnel_errors()
+    return [(api.ApplyError("tailscale serve failed: access denied", "moxi tunnel repair"),
+             1, "tailscale serve failed: access denied", "moxi tunnel repair"),
+            (api.Refused("port 8461 is taken", None), codes.REFUSED, "port 8461 is taken",
+             None)]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_tunnel_error_for_the_person_is_said_as_tunnel_says_it(
+        env, monkeypatch, capsys, which):
+    error, code, reason, fix = _errors()[which]
+    world = World(monkeypatch, env, tunnel=Tunnel(fails=error))
+    assert _on(world, env=env) == code
+    wanted = [f"moxi tunnel add: {reason}"] + ([f"  fix: {fix}"] if fix else [])
+    assert capsys.readouterr().err.splitlines() == wanted
+    world = World(monkeypatch, env, address=Address(), tunnel=Tunnel(fails=error))
+    assert verbs.cmd_disable(_ns(), print) == code
+    wanted[0] = f"moxi tunnel remove: {reason}"
+    assert capsys.readouterr().err.splitlines() == wanted
+    assert world.words() == [UNSET_CHILD]
+
+
+def test_a_lock_held_past_the_wait_is_said_with_tunnels_fix(env, monkeypatch, capsys):
+    held = verbs.files.LockTimeout(Path("tunnel.lock"), 4242)
+    world = World(monkeypatch, env, tunnel=Tunnel(fails=held))
+    assert _on(world, env=env) == codes.TEMPFAIL
+    err = capsys.readouterr().err.splitlines()
+    assert err == [f"moxi tunnel add: {held}", "  fix: try again once it is done"]
+
+
+def test_any_other_error_in_tunnel_is_not_taken_for_its_own(env, monkeypatch):
+    world = World(monkeypatch, env, tunnel=Tunnel(fails=KeyError("entries")))
+    with pytest.raises(KeyError):
+        _on(world, env=env)
+
+
+class Unexpected(Exception):
+    """An error tunnel's own code could raise that is none of its family."""
+
+
+Unexpected.__module__ = "moxi_tunnel.acts"
+
+
+def test_tunnels_errors_are_told_by_their_family_wherever_the_class_lives(
+        env, monkeypatch, capsys):
+    class Derived(_tunnel_errors().ApplyError):
+        """A tunnel error whose class lives outside tunnel's package."""
+
+    world = World(monkeypatch, env, tunnel=Tunnel(fails=Derived("serve failed", "moxi tunnel "
+                                                                                "repair")))
+    assert _on(world, env=env) == 1
+    assert capsys.readouterr().err.splitlines() == ["moxi tunnel add: serve failed",
+                                                    "  fix: moxi tunnel repair"]
+    world = World(monkeypatch, env, tunnel=Tunnel(fails=Unexpected("entries")))
+    with pytest.raises(Unexpected):
+        _on(world, env=env)
+
+
+def test_off_clears_the_switch_and_asks_nothing_with_no_entry(env, monkeypatch):
     # Turning off is open to every run.
     world = World(monkeypatch, env, person=False)
     said = []
-    verbs.cmd_disable(_ns(), said.append)
-    assert world.words() == [["config", "unset", "--", "ui", "gateway.enabled"]]
-    assert world.asked == []  # no entry, no question
+    assert verbs.cmd_disable(_ns(), said.append) == 0
+    assert world.words() == [UNSET_CHILD]
+    assert world.asked == [] and world.person_tests == 1
+
+
+def test_off_for_the_person_removes_the_entry_here_with_one_question(env, monkeypatch):
     world = World(monkeypatch, env, address=Address())
-    verbs.cmd_disable(_ns(), said.append)
+    said = []
+    assert verbs.cmd_disable(_ns(), said.append) == 0
+    # One question, after tunnel's lines, and it says what OFF_PERSIST tells.
     assert world.asked == [f"{verbs.OFF_QUESTION} {verbs.OFF_PERSIST}"]
-    assert world.words()[-1] == ["tunnel", "remove", "ui/gateway"]
+    assert said[-3:-1] == Tunnel.LINES
+    assert said[-1] == verbs.REMOVED
+    assert world.tunnel.acts == [("remove", "ui", "gateway")]
+    assert world.words() == [UNSET_CHILD] and world.person_tests == 1
+
+
+def test_off_for_the_person_says_what_tunnel_removed_not_its_own_earlier_read(
+        env, monkeypatch):
+    # The earlier read gave another URL than the plan tunnel confirmed under its lock.
+    lines = ["ui/gateway: remove https://gw.example.com/", "Paired devices lose this address.",
+             "Its switch from Tailscale has not finished: its old Tailscale entry "
+             "https://box.example.ts.net:8461/ is removed too."]
+    world = World(monkeypatch, env, address=Address(port=8470), tunnel=Tunnel(lines=lines))
+    said = []
+    assert verbs.cmd_disable(_ns(), said.append) == 0
+    assert said[-4:] == [*lines, verbs.REMOVED]
+    assert not any("8470" in line for line in said)
+
+
+def test_off_for_the_person_and_a_no_keeps_the_entry_in_the_same_words(
+        env, monkeypatch, capsys):
     world = World(monkeypatch, env, address=Address(form="unix"), kind="unix", answer=False)
-    verbs.cmd_disable(_ns(), said.append)
+    said = []
+    assert verbs.cmd_disable(_ns(), said.append) == 0
     assert world.asked == [verbs.OFF_QUESTION]
-    assert ["tunnel", "remove", "ui/gateway"] not in world.words()
-    world = World(monkeypatch, env, address=Address(), tty=False)
-    verbs.cmd_disable(_ns(), said.append)
-    assert world.asked == [] and said[-1].endswith("To remove it: moxi tunnel remove ui/gateway")
-    assert verbs.OFF_PERSIST in said[-1]
+    assert said[-1] == verbs.OFF_KEPT and world.tunnel.acts == []
+    assert world.words() == [UNSET_CHILD] and capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("code", [0, codes.REFUSED, codes.TEMPFAIL])
+def test_off_from_another_run_removes_through_the_child_and_keeps_its_exit_code(
+        env, monkeypatch, code):
+    # A run that isn't the person's asks nothing here, terminal or none: the child decides.
+    world = World(monkeypatch, env, address=Address(), person=False, answer=False,
+                  exits={"config": 0, "tunnel": code})
+    said = []
+    assert verbs.cmd_disable(_ns(), said.append) == code
+    assert world.asked == [] and world.words() == [UNSET_CHILD, REMOVE_CHILD]
+    assert world.tunnel.acts == [] and verbs.OFF_KEPT not in said
+    # A refusal is followed by the whole command for the person; other codes add nothing.
+    assert (verbs.REMOVE_PERSON in said) == (code == codes.REFUSED)
+    assert verbs.REMOVE_PERSON.endswith(": moxi tunnel remove ui/gateway")
+
+
+def test_off_with_a_record_that_cant_be_read_names_the_command(env, monkeypatch):
     world = World(monkeypatch, env, address=REFUSED)
     monkeypatch.setattr("moxi_ui.gateway.listener.read_tunnel",
                         lambda: SimpleNamespace(address=REFUSED, reason="applied.json is newer"))
+    said = []
     assert verbs.cmd_disable(_ns(), said.append) == 0
     assert world.asked == [] and "applied.json is newer" in said[-1]
     assert "moxi doctor tunnel" in said[-1]
     assert said[-1].endswith("To remove it: moxi tunnel remove ui/gateway")
+    assert world.words() == [UNSET_CHILD] and world.tunnel.acts == []
+
+
+def test_the_person_beside_a_tunnel_without_interface_two_keeps_the_childs_road(
+        env, monkeypatch):
+    old = Tunnel()
+    world = World(monkeypatch, env, address=Address())
+    monkeypatch.setattr(verbs, "_tunnel_api", TUNNEL_API)
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: SimpleNamespace(
+        state=modules.PRESENT if interface == 1 else modules.ABSENT,
+        api=old if interface == 1 else None, reason="interface 2 is missing"))
+    assert verbs.cmd_disable(_ns(), print) == 0
+    assert world.asked == [f"{verbs.OFF_QUESTION} {verbs.OFF_PERSIST}"]
+    assert world.words() == [UNSET_CHILD, REMOVE_CHILD] and old.acts == []
+
+
+def test_with_no_tunnel_to_load_the_person_goes_through_the_child(env, monkeypatch):
+    world = World(monkeypatch, env)
+    monkeypatch.setattr(verbs, "_tunnel_api", lambda: None)
+    assert _on(world, env=env) == 0
+    assert world.words() == [ADD_CHILD]
+    world = World(monkeypatch, env, address=Address())
+    monkeypatch.setattr(verbs, "_tunnel_api", lambda: None)
+    assert verbs.cmd_disable(_ns(), print) == 0
+    assert world.words() == [UNSET_CHILD, REMOVE_CHILD]
 
 
 # --- the doctor's rows --------------------------------------------------------------------------
