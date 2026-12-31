@@ -370,7 +370,7 @@ def test_a_search_that_opened_the_old_generation_reads_it_to_the_end(monkeypatch
     run()
     os.remove(gone.path)
     old = index.current()
-    real = search._count
+    real = search._counted
 
     def rebuild_between(conn, table_name, filters):
         if table_name == "rows":
@@ -378,10 +378,10 @@ def test_a_search_that_opened_the_old_generation_reads_it_to_the_end(monkeypatch
             assert index.current() != old
         return real(conn, table_name, filters)
 
-    monkeypatch.setattr(search, "_count", rebuild_between)
+    monkeypatch.setattr(search, "_counted", rebuild_between)
     result = api.search("needle")
     assert result.generation == old and len(result.hits) == 2 and result.rows == 2
-    monkeypatch.setattr(search, "_count", real)
+    monkeypatch.setattr(search, "_counted", real)
     assert old in index.generations()        # left for the next child
     assert [h.snippet for h in api.search("needle").hits] == ["«needle» kept"]
     run()
@@ -609,7 +609,7 @@ def test_the_sets_give_todays_hits_in_todays_order(monkeypatch, filters, results
             new = api.search(query, results=results, limit=limit, **filters)
             old = today(monkeypatch, query, results=results, limit=limit, **filters)
             assert new.hits == old.hits, (query, limit)
-            assert new.widened == old.widened
+            assert (new.widened, new.rows) == (old.widened, old.rows)
     wide = {"scratch": True, "forks": True, "subagents": True, **filters}
     assert api.search("heron", results=results, **wide).hits, "the filters found none"
 
@@ -670,6 +670,12 @@ def test_a_relabelled_session_is_found_whole_under_its_new_project():
                                                          limit=50).hits}
     unfiltered = [h for h in api.search("heron", limit=50).hits if h.session_id == "a1"]
     assert unfiltered and {h.project for h in unfiltered} == {"delta"}
+    # its count and its page go with it: five rows (one is a subagent's) and six tails
+    assert api.search("heron", project="delta", results=True).rows == 11
+    assert len(api.search("heron", project="delta", results=True,
+                          limit=len(moved)).hits) == len(moved)
+    assert (api.search("heron", project="alpha", results=True).rows ==
+            before.rows - 11)
 
 
 @pytest.mark.parametrize("how", ["unknown", "no label"])
@@ -721,6 +727,7 @@ def test_an_index_of_an_older_schema_is_searched(steps):
     found = api.search("ibis", project="alpha", results=True, limit=10)
     assert sorted(h.key for h in found.hits) == ["k1", "k3", "t1"]
     assert found.rows == 3
+    assert api.search("ibis", counted=False).rows is None
 
 
 def big_index():
@@ -757,3 +764,29 @@ def test_the_ranking_reads_no_row_of_the_big_table(table, filters):
     scans = [step for step in plan if re.match(rf"SCAN (r|{table})( |$)", step)]
     assert scans == [], plan
     assert any("_by_session" in step and step.startswith("SEARCH") for step in plan), plan
+
+
+def test_a_search_not_asked_to_count_gives_the_same_hits_and_no_count(monkeypatch):
+    made_index()
+    counted = api.search("heron marsh", project="beta", results=True)
+    plain = api.search("heron marsh", project="beta", results=True, counted=False)
+    assert plain.hits == counted.hits and plain.rows is None and counted.rows > 0
+    assert today(monkeypatch, "heron", counted=False).rows is None
+
+
+@pytest.mark.parametrize("table", ["rows", "tails"])
+@pytest.mark.parametrize("filters", [
+    {}, {"project": "alpha"}, {"project": "alpha", "harness": "codex"},
+    {"since": 1.0}, {"harness": "claude", "since": 1.0}], ids=repr)
+def test_the_count_reads_no_row_of_the_big_table(table, filters):
+    big_index()
+    sets = search._Sets(table, subagents=False, kinds_out=("scratch", "fork", "child"),
+                        **{"project": None, "since": None, "harness": None, **filters})
+    sql, params = sets.counting()
+    with index.open_read(read_only=True) as reader:
+        reader.attach_state(search.STATE)
+        plan = plan_of(reader.conn, sql, params)
+    # with no set to count in, the count goes over the table itself, as `c`
+    big = rf"SCAN (r|{table}{'|c' if not filters else ''})( |$)"
+    scans = [step for step in plan if re.match(big, step) and "COVERING INDEX" not in step]
+    assert scans == [], plan
