@@ -218,6 +218,19 @@ def person(monkeypatch):
     return held
 
 
+@pytest.fixture(autouse=True)
+def launcher(monkeypatch):
+    """The launcher as tunnel's asking loads it: none, unless a test sets
+    `launcher["api"]` (a `fake_launcher.FakeLauncher`), so no test asks a real one."""
+    from moxi_tunnel import asking
+
+    held = {"api": None, "why": "no launcher at interface 12 is installed to ask the person "
+                                "through"}
+    monkeypatch.setattr(asking, "launcher",
+                        lambda: (held["api"], None if held["api"] else held["why"]))
+    return held
+
+
 @pytest.fixture
 def yes():
     """A confirm that says yes and keeps every list of lines it was shown."""

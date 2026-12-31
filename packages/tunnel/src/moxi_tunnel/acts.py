@@ -6,7 +6,9 @@ no lock held while the user is asked:
 1. plan, with no lock: read the record and the live config, choose the port, check the
    provider's prerequisites and build the warning lines. An add that is already on and
    matches the live config stops here and changes nothing;
-2. confirm, with no lock;
+2. confirm, with no lock. A confirm that has `take` (a request's yes, `asking.RequestUse`)
+   uses its yes in step 3 once the plan there is the one confirmed, and `give_back`
+   frees it when the act then fails before it changed anything;
 3. lock and plan again: take the locks the plan needs, read again and plan again. When
    what the user confirmed differs, tunnel lets the locks go and asks once more; when
    only the locks differ (the act now touches a Cloudflare entry), it takes both without
@@ -324,8 +326,16 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
                                    "run it again")
                     current = again
                     continue
+                take = getattr(ask, "take", None)
+                if take is not None:
+                    take(list(again.lines))
                 act = _Act(again.data["rec"])
                 return do(again, act)
+        except BaseException:
+            give_back = getattr(ask, "give_back", None)
+            if give_back is not None and (act is None or act.last is None):
+                give_back()
+            raise
         finally:
             if act is not None and act.last is not None:
                 changes.notify(act.before, act.last)
