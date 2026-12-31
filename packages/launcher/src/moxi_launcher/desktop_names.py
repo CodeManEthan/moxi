@@ -88,7 +88,8 @@ def default_runner() -> Runner:
     """The runner that asks the real user manager, through `moxi.proc.run` (its own
     process group, stdin closed, ended at its limit). Refuses in a test run
     (`moxi.paths.running_under_pytest`, or pytest imported in this process), as the
-    core's own supervisor calls do, so a test that forgot its stand-in fails loudly."""
+    core's own supervisor calls do; `read` then has no answer, so a launch in a test of
+    any package goes on as on a machine without systemd."""
     from moxi import paths
 
     if paths.running_under_pytest() is not None or "pytest" in sys.modules:
@@ -116,10 +117,14 @@ def _platform() -> str:
 def read(*, runner: Runner | None = None, platform: str | None = None) -> Answer | None:
     """The user manager's answer, or None when there is none to go by: not Linux
     (`platform`, else this one's), no `systemctl`, a call that fails, ends late or
-    answers what `shown_env` can't read. Makes no call off Linux."""
+    answers what `shown_env` can't read, or a test run with no stand-in, where
+    `default_runner` refuses the real call. Makes no call off Linux."""
     if not (platform or _platform()).startswith("linux"):
         return None
-    run = runner or RUNNER or default_runner()
+    try:
+        run = runner or RUNNER or default_runner()
+    except RealCallRefused:
+        return None
     try:
         done = run(ARGV, timeout_s=TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired):
