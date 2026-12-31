@@ -553,11 +553,14 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
 
 #: A round with builds in each timing state and five visible timing lines on phones.
 USUAL_ROUND = "kestrel/usual-times"
-USUAL_WORDS = ["branch-b1 started 20m ago, usual time not known yet",
-               re.compile(r"^branch-b3 commissioned .* ago, no start recorded$"),
-               "branch-b4 started 5m ago, usual time not known yet",
-               "branch-b5 started 12m ago, usual time not known yet",
-               "branch-b6 started 15m ago, usual time not known yet",
+USUAL_WORDS = ["branch-b1 started 20m ago, usual time not known yet · no guess was saved",
+               # Handed over: shown for the range saved for it.
+               "branch-b2 started 1h ago · no guess was saved",
+               re.compile(r"^branch-b3 commissioned .* ago, no start recorded, usual time not "
+                          r"known yet · no guess was saved$"),
+               "branch-b4 started 5m ago, usual time not known yet · no guess was saved",
+               "branch-b5 started 12m ago, usual time not known yet · no guess was saved",
+               "branch-b6 started 15m ago, usual time not known yet · no guess was saved",
                # The stage not yet commissioned: its repo's usual time and usage today.
                "branch-b7 not commissioned yet, usual time not known yet · usual usage not "
                "known yet"]

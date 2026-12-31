@@ -52,8 +52,9 @@ OPTIONAL = {
              "Saves the usual usage ranges of a build's repo as its guess at its "
              "commission, closes its group with the runs made for it at its landing or "
              "drop and saves what it used, and moxi rounds show prints an open build's "
-             "usual usage to a person, never to a launched agent. Without it nothing is "
-             "saved or printed.",
+             "usual usage to a person, never to a launched agent; the Rounds page shows "
+             "each repo's usual usage and the range saved for each open build. Without it "
+             "nothing is saved, printed or shown.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "

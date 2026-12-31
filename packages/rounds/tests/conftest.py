@@ -174,11 +174,20 @@ def add_project(fenced):
 
 
 @pytest.fixture(autouse=True)
-def page_usage_asked(fenced):
-    """The page's asks of usage end inside the test that started them, so none reads a
-    store once the test's fence is gone."""
+def page_usage_asked(fenced, monkeypatch):
+    """The page's asker of usage finds no usage unless a test gives it one, so a board is
+    the same whenever its gather runs; and its asks end inside the test that started them,
+    so none reads a store once the test's fence is gone."""
     import threading
 
+    from moxi_rounds import page_usage
+
+    made = page_usage.Asker.__init__
+
+    def without_usage(self, *, usage=lambda: None, **given):
+        made(self, usage=usage, **given)
+
+    monkeypatch.setattr(page_usage.Asker, "__init__", without_usage)
     yield
     for one in threading.enumerate():
         if one.name == "rounds page usage":

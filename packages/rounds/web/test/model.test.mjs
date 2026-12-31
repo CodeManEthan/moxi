@@ -11,7 +11,7 @@ import {
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  plannedWords, timeWord, usageOf, usualWords, waitingCounts, walkFoot, walkStep,
+  plannedWords, savedUsage, timeWord, usageOf, usualWords, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -944,7 +944,7 @@ test("an open build's words follow what its records hold, in every row", () => {
   assert.equal(words(building(300)), "B2 started 5h ago, usually built in 10m to 2h 30m");
   assert.equal(words(building(60, null, "wren")), "B2 started 1h ago, a guess: built in 5m to 45m");
   assert.equal(words(building(180, 30)), "B2 started 3h ago");
-  assert.equal(words(building(null)), "B2 commissioned 3h ago, no start recorded");
+  assert.equal(words(building(null)), "B2 commissioned 3h ago, no start recorded, usually built in 10m to 2h 30m");
   assert.equal(words({ ...building(20), building: null }), null);
   const { building: _left, ...older } = building(20);
   assert.equal(words(older), null);
@@ -1010,6 +1010,34 @@ test("a commissioned, skipped or child stage, and a line with a build or no repo
   const noCommission = planned();
   noCommission.cells[3] = null;
   assert.equal(plannedWords(noCommission, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+});
+
+/** A range saved for an open build, as the server words it. */
+const SAVED = { text: "usually 0.2 to 0.8 of the 100 points of Spare's week, if it all ran there; cloud checks not counted",
+                title: "Usual usage from 30 of the last 31 landed builds." };
+
+test("a commissioned build, started or not, reads the range saved for it after its time", () => {
+  const words = (one, saved = SAVED) => usualWords(one, { moxi: RANGE }, COLUMNS, LENGTHS, saved);
+  assert.equal(words(building(null)).text, "B2 commissioned 3h ago, no start recorded, usually built in 10m to 2h 30m · "
+    + SAVED.text);
+  assert.equal(words(building(20)).text, `B2 started 20m ago, usually built in 10m to 2h 30m · ${SAVED.text}`);
+  assert.equal(words(building(180, 30)).text, `B2 started 3h ago · ${SAVED.text}`);
+  assert.equal(words(building(180, 30)).title, SAVED.title);
+  assert.ok(words(building(20)).title.endsWith(`Fixes, checks and landing come after. ${SAVED.title}`));
+  // The server's words for a build with no guess, too few builds or no steady rate, as they are.
+  for (const text of ["no guess was saved", "usual usage not known yet", "Spare: rate not steady yet; cloud checks not counted"]) {
+    assert.equal(words(building(20), { text, title: "" }).text, `B2 started 20m ago, usually built in 10m to 2h 30m · ${text}`);
+  }
+  assert.equal(words(building(20), null).text, "B2 started 20m ago, usually built in 10m to 2h 30m");
+  assert.equal(words({ ...building(20), building: null }), null);
+});
+
+test("the range saved for a build is found by its round and stage", () => {
+  const board = { build_usage: { "kestrel/a:B2": SAVED } };
+  assert.equal(savedUsage(board, "kestrel/a", "B2"), SAVED);
+  assert.equal(savedUsage(board, "kestrel/a", "B3"), null);
+  assert.equal(savedUsage(board, "kestrel/a", null), null);
+  assert.equal(savedUsage({}, "kestrel/a", "B2"), null);
 });
 
 test("usage words are found by their key, a repo's in any letter case", () => {
