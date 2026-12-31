@@ -730,6 +730,24 @@ def test_with_state_a_session_nowhere_sessions_reads_is_missing(roots):
     assert "records" not in body and "header" not in body
 
 
+def _unlistable(root):
+    """A file where the harness's folder goes, so the folder can't be listed, for any
+    user on any system."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.write_text("", encoding="utf-8")
+    return (f"{root} couldn't be read, so Moxi couldn't look there: not a directory "
+            "(absent or unmounted?).")
+
+
+def test_with_state_a_live_root_that_cant_be_read_is_unreadable_with_why(roots):
+    why = _unlistable(roots["claude"])
+    said = refused("/api/window", "harness=claude&session=nothing")
+    assert said.startswith("no claude session nothing was found (") and why not in said
+    body = window("claude", "nothing", "&with_state=1")
+    assert body["state"] == "unreadable" and body["line"] == why
+    assert body["session"] == "nothing" and "records" not in body
+
+
 def test_with_state_a_subagent_the_listing_lacks_is_missing(roots):
     t = claude_turns(roots["claude"], 1)
     sub = t.subagent("child1")
@@ -1642,7 +1660,8 @@ def test_with_state_an_offline_archive_is_offline_with_the_refusals_words(older,
     assert f"{older} isn't answering, so Moxi couldn't look there." in unknown["line"]
 
 
-def test_with_state_an_archived_session_is_shown_and_one_nowhere_is_missing(older):
+def test_with_state_an_archived_session_is_shown_and_one_nowhere_is_missing(older, roots):
+    roots["claude"].mkdir(parents=True)
     t = claude_turns(older)
     t.write()
     _index_transcript(older, t)
@@ -1653,6 +1672,38 @@ def test_with_state_an_archived_session_is_shown_and_one_nowhere_is_missing(olde
     assert shown["state"] == "shown" and shown["archive_root"] == str(older)
     assert _texts(shown) and "line" not in shown
     assert missing["state"] == "missing" and missing["line"] == pagehandlers.MISSING_LINE
+
+
+def test_with_state_an_unreadable_live_root_and_no_archive_holding_it_is_unreadable(
+        older, roots):
+    why = _unlistable(roots["claude"])
+    older.mkdir()
+    query = "harness=claude&session=unknown&archived=1"
+    with core_archives.held_tests(stand_in=_answers):
+        said = refused("/api/window", query)
+        body = read("/api/window", query + "&with_state=1")
+    assert said.startswith("no claude session unknown was found (") and why not in said
+    assert body["state"] == "unreadable" and body["line"] == why and "records" not in body
+
+    def offline(root, **kwargs):
+        return core_archives.ArchiveAnswer(root, ok=False)
+
+    with core_archives.held_tests(stand_in=offline):
+        body = read("/api/window", query + "&with_state=1")
+    assert body["state"] == "offline"
+    assert f"{older} isn't answering, so Moxi couldn't look there." in body["line"]
+
+
+def test_with_state_an_unreadable_live_root_opens_what_an_archive_holds(older, roots):
+    _unlistable(roots["claude"])
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+    with core_archives.held_tests(stand_in=_answers):
+        shown = read("/api/window", f"harness=claude&session={t.session_id}&archived=1"
+                     "&with_state=1")
+    assert shown["state"] == "shown" and shown["archive_root"] == str(older)
+    assert _texts(shown) and "line" not in shown
 
 
 def test_archived_list_passes_shared_prompt_matches(older, monkeypatch):

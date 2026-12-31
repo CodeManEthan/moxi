@@ -2048,10 +2048,12 @@ reads and pages as it always has.
 
 The block tells the page that placed it whether the transcript can be shown: after each
 read that changes it, it sends `moxi-window-state`, which bubbles out of the block, with
-`{state, line}`. `state` is `shown` (line null), `missing` (`This session's transcript
-isn't in any folder Sessions reads.`), `offline` (an archive folder that has the
-session, or may have it, isn't answering, or the lookup is slow, in sessions' words) or
-`unreadable` (anything else, with sessions' reason); the block draws the same line.
+`{state, line}`. `state` is `shown` (line null), `missing` (every folder asked answered
+and none has the session: `This session's transcript isn't in any folder Sessions
+reads.`), `offline` (an archive folder that has the session, or may have it, isn't
+answering, or the lookup is slow, in sessions' words) or `unreadable` (anything else,
+a live folder that couldn't be read among them, with sessions' reason); the block draws
+the same line.
 
 `/api/window` answers both. With `at=` (and `kind=`, `earlier=` and `later=`, each up to
 480) it reads forward from the session's start and returns the records around the
