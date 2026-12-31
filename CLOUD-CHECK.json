@@ -1,0 +1,32 @@
+{
+  "tip": "32ff46f4a2bd7d9901af319aff851ca2b11ad2b5",
+  "base": "da7565c944532844c8d28bc18b16f7f2a4a31796",
+  "command": "uv run --locked moxi-dev check --base da7565c944532844c8d28bc18b16f7f2a4a31796",
+  "exit": 124,
+  "packages": {
+    "ui": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "launcher": "passed",
+    "repo": "passed",
+    "projects": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24,
+    "sessions": 24,
+    "turns": 0,
+    "cache": 0,
+    "comms": 0,
+    "usage": 0,
+    "launcher": 0,
+    "repo": 1
+  },
+  "duration_s": 3600,
+  "notes": "The 3600 s bound cut the run during the projects suite (cut, not a test failure); no summary line was printed, so packages after projects are unknown and never ran. Every completed suite passed with no failures. git 2.43.0 (git-core PPA blocked); Chromium linked from /opt/pw-browsers 1243 as 1248 and launched fine."
+}
