@@ -390,8 +390,8 @@ def hint(how: str, settings=None) -> str | None:
         return None
     if not count:
         return None
-    return (f"{_rounds(count)} ready to use wait to be told to the operator: {how} "
-            "while answering them, and lead the reply with its lines.")
+    return (f"{_rounds(count)} ready to use wait to be told to the operator: {how}, "
+            "and lead the reply with its lines.")
 
 
 # -- the bullets -------------------------------------------------------------------------
