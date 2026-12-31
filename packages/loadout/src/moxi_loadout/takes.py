@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from moxi_loadout import grok_calls, muse_calls
+from moxi_loadout import antigravity_calls, grok_calls, muse_calls
 
 
 @dataclass(frozen=True)
@@ -283,24 +283,29 @@ MUSE_TOOLS = (
 #: every agent, and the MCP tools where a server is set up. `manage_task` can type into a
 #: shell that is running.
 ANTIGRAVITY_TOOLS = (
-    Tool(("read_file",), ("Read", "Glob", "Grep"), allowed_by="read_file"),
-    Tool(("run_command",), ("Bash",), allowed_by="run_command"),
-    Tool(("manage_task",), allowed_by="manage_task"),
-    Tool(("write_file",), ("Write",), allowed_by="write_file"),
-    Tool(("edit_file",), ("Edit",), allowed_by="edit_file"),
-    Tool(("search_web",), ("WebSearch", "WebFetch"), allowed_by="search_web"),
-    Tool(("send_message",), ("SendMessage",), allowed_by="send_message"),
-    Tool(("schedule",), allowed_by="schedule"),
-    Tool(("invoke_subagent",), ("Agent",), allowed_by="invoke_subagent"),
-    Tool(("define_subagent",), allowed_by="define_subagent"),
-    Tool(("manage_subagents",), allowed_by="manage_subagents"),
-    Tool(("run_workflow",), allowed_by="run_workflow"),
-    Tool(("generate_image",), allowed_by="generate_image"),
-    Tool(("call_mcp_tool",), (MCP,)),
-    Tool(("list_resources", "read_resource"), ("ListMcpResourcesTool", "ReadMcpResourceTool")),
-    Tool(("update_steps",)),
-    Tool(("ask_question",), ("AskUserQuestion",), main_only=True),
-    Tool(("swarm",), main_only=True),
+    Tool(("read_file",), ("Read", "Glob", "Grep"), allowed_by="read_file", hook_names=("Read", "read_file")),
+    Tool(("run_command",), ("Bash",), allowed_by="run_command", hook_names=("Bash", "run_command")),
+    Tool(("manage_task",), allowed_by="manage_task", hook_names=("manage_task",)),
+    Tool(("write_file",), ("Write",), allowed_by="write_file", hook_names=("Write", "write_file")),
+    Tool(("edit_file",), ("Edit",), allowed_by="edit_file", hook_names=("Edit", "edit_file")),
+    Tool(("search_web",), ("WebSearch", "WebFetch"), allowed_by="search_web",
+         hook_names=("WebSearch", "search_web")),
+    Tool(("send_message",), ("SendMessage",), allowed_by="send_message",
+         hook_names=("SendMessage", "send_message")),
+    Tool(("schedule",), allowed_by="schedule", hook_names=("schedule",)),
+    Tool(("invoke_subagent",), ("Agent",), allowed_by="invoke_subagent",
+         hook_names=("Agent", "invoke_subagent")),
+    Tool(("define_subagent",), allowed_by="define_subagent", hook_names=("define_subagent",)),
+    Tool(("manage_subagents",), allowed_by="manage_subagents", hook_names=("manage_subagents",)),
+    Tool(("run_workflow",), allowed_by="run_workflow", hook_names=("run_workflow",)),
+    Tool(("generate_image",), allowed_by="generate_image", hook_names=("generate_image",)),
+    Tool(("call_mcp_tool",), (MCP,), hook_names=(MCP, "call_mcp_tool")),
+    Tool(("list_resources", "read_resource"), ("ListMcpResourcesTool", "ReadMcpResourceTool"),
+         hook_names=("ListMcpResourcesTool", "list_resources", "ReadMcpResourceTool", "read_resource")),
+    Tool(("update_steps",), hook_names=("update_steps",)),
+    Tool(("ask_question",), ("AskUserQuestion",), main_only=True,
+         hook_names=("AskUserQuestion", "ask_question")),
+    Tool(("swarm",), main_only=True, hook_names=("swarm",)),
 )
 
 #: Claude tool names that Grok 1.0.116 accepted in raw agent files without lifting
@@ -602,6 +607,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           scan_strays=True,
           presence_dirs=(".", OWN_DIR),
           tools=ANTIGRAVITY_TOOLS,
+          events=tuple(antigravity_calls.EVENTS),
           hide_absent_forms=True,
           borrows=_ANTIGRAVITY_BORROWS,
           kind_files={"hook": "hooks.json", "mcp": "mcp_config.json",
