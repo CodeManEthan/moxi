@@ -406,3 +406,55 @@ def test_a_job_that_calls_a_workflow_is_waited_for_whatever_its_condition(projec
     assert lines[3:] == ["call, in test.yml, is waited for even when its condition skips "
                          "it, since what decides it isn't all in this file, so a build "
                          "whose run skips it would be held for ever."]
+
+
+@pytest.mark.parametrize(("condition", "words"), [
+    ("contains(github.event.head_commit.message, '[deploy]')",
+     "its condition reads the commit message (github.event.head_commit.message)"),
+    ("Contains(GitHub.Event.Pull_Request.Labels.*.Name, 'deploy')",
+     "its condition reads the pull request's labels "
+     "(github.event.pull_request.labels.*.name)"),
+    ("github.event.forced", "its condition reads whether the push was forced, which a "
+     "build's rebase sets (github.event.forced)"),
+    ("toJSON(github) != ''", "its condition reads github, which Moxi can't tell apart from "
+     "what a build writes"),
+])
+def test_a_job_held_by_what_a_build_writes_is_named_with_its_field(project, gh, capsys,
+                                                                   condition, words):
+    deploy = EVERY + (f"  deploy:\n    if: {condition}\n    runs-on: x\n    steps: []\n"
+                      "  docs:\n    if: github.event.repository.fork == false\n"
+                      "    runs-on: x\n    steps: []\n")
+    flows(project, gh, test=deploy)
+    lines = looked(capsys)
+    assert lines[2].startswith("A build would wait for: test.yml. GitHub requires no check")
+    assert lines[3:] == [
+        "Not waited for when its own condition skips it: docs, in test.yml.",
+        f"A build is held whenever deploy, in test.yml, is skipped, since {words}.",
+        ci_look.NOT_COMPARED,
+    ]
+
+
+def test_a_job_held_through_a_job_it_reads_or_the_top_level_env_is_named(project, gh,
+                                                                         capsys):
+    fed = ("on: push\njobs:\n  test:\n    runs-on: x\n    outputs:\n"
+           "      go: ${{ steps.s.outputs.go }}\n"
+           "    steps: [{id: s, run: 'echo ${{ github.event.head_commit.message }}'}]\n"
+           "  deploy:\n    needs: test\n    if: needs.test.outputs.go == 'yes'\n"
+           "    runs-on: x\n    steps: []\n")
+    by_env = ("on: push\nenv:\n  WORDS: ${{ github.event.pull_request.title }}\n" + JOBS
+              + "  deploy:\n    if: github.ref == 'refs/heads/main'\n    runs-on: x\n"
+                "    steps: []\n")
+    flows(project, gh, fed=fed, env=by_env)
+    lines = looked(capsys)
+    assert ("A build is held whenever deploy, in fed.yml, is skipped, since test, a job its "
+            "condition reads, reads the commit message "
+            "(github.event.head_commit.message).") in lines
+    assert ("A build is held whenever deploy, in env.yml, is skipped, since the file's "
+            "top-level env reads the pull request's title "
+            "(github.event.pull_request.title).") in lines
+    assert not any(one.startswith("Not waited for") for one in lines)
+
+
+def test_what_is_not_compared_names_a_step_s_own_look_up_and_vars():
+    assert "what a step of such a job looks up by itself" in ci_look.NOT_COMPARED
+    assert "vars value" in ci_look.NOT_COMPARED

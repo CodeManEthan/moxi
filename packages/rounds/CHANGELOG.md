@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi rounds ci KEY` names each job that a skip would hold, since what decides it reads
+  a field of the run's event that a build may write: its commits' messages and authors, a
+  pull request's title, description, labels or draft state, whether the push was forced,
+  any other field outside a short list of the repo, branches, commits, number, who started
+  the run and how, and a read it can't tell apart (`toJSON(github.event)`). It reads the
+  job's `if:`, each job that `if:` reads with every job that one needs, and the file's
+  top-level `env`, in any letter case, and such a job is never excused. The look also says
+  that what a step looks up by itself and a `vars` value are not compared.
 - `moxi rounds ci KEY` looks at a project's CI on GitHub and says what it found: the
   repo and its visibility, the account gh is signed in as, each workflow file and what it
   runs for, the checks GitHub requires for the branch a build lands on (by branch

@@ -35,7 +35,14 @@ same `on`: the reader of a skipped job or a filtered workflow excuses it only th
 key that can't be tied to its lines, or an `if:` that reads a job the file doesn't have,
 decides nothing (None), so it is never alike, and so does a job that calls another
 workflow and every job of one `workflow_call` starts. `needs` and job names are read in
-any case. `speaks_of_pull_request(job)` says whether a job's `if:` may mean it for pull
+any case. **Nothing a build writes on GitHub excuses a job**: `held_by` names the field of
+`github.event` that decides a job where it is one a build may write, its commits'
+messages and authors, a pull request's title, description, labels or draft state, or
+any other field outside `ALLOWED_EVENT_FIELDS`, and a read it can't tell apart
+(`toJSON(github)`, `toJSON(github.event)`, an index that is not a plain name in quotes).
+It reads the job's `if:`, each job that `if:` reads with every job that one needs, and
+the file's top-level `env`, in any letter case. Such a job is never `alike` and never
+`skippable`. `speaks_of_pull_request(job)` says whether a job's `if:` may mean it for pull
 requests: it names them, or reads the run's event in any way but the one that shows a
 push alone. `skippable` gives the jobs an `if:` of their own may skip and that may be
 excused for it, and `skipped_with` the jobs that need one of them, all the way down.
@@ -92,6 +99,59 @@ _PULL_WORDS = re.compile(r"pull_request|refs/pull/|\bgithub\s*(?:\.\s*(?:head_re
                          r"\.\s*event\s*\.\s*number\b)", re.IGNORECASE)
 #: The one `if:` read of the event that shows a job is not meant for a pull request:
 #: the run's event is a push, with nothing else in the condition that could undo it.
+#: The fields of `github.event` an `if:` that decides a skipped job may read and still be
+#: excused, each as its names from `event` down; a field read is allowed where one of these
+#: begins it, in any letter case. No build writes any of them: everything else under
+#: `event` may be the build's own words, its commits' messages and authors or its pull
+#: request's title, description, labels and draft state.
+ALLOWED_EVENT_FIELDS = (
+    # The repo: which one it is and how it is set up, which a commit doesn't change.
+    ("repository",),
+    ("pull_request", "head", "repo"),
+    ("pull_request", "base", "repo"),
+    # The branches, commits and number: names and hashes, never what a build wrote
+    # into them.
+    ("ref",),
+    ("base_ref",),
+    ("before",),
+    ("after",),
+    ("head_commit", "id"),
+    ("number",),
+    ("pull_request", "number"),
+    ("pull_request", "head", "ref"),
+    ("pull_request", "head", "sha"),
+    ("pull_request", "base", "ref"),
+    ("pull_request", "base", "sha"),
+    # Who started it: the account a build acts as, which the build doesn't choose.
+    ("sender",),
+    ("pusher",),
+    ("pull_request", "user"),
+    # How it was started: the kind of act, never its words. `forced` is not here: a
+    # build that rebases after its first push sets it.
+    ("action",),
+    ("created",),
+    ("deleted",),
+    ("inputs",),
+    ("schedule",),
+    ("pull_request", "merged"),
+)
+#: Words for the fields a build writes most often, by the names that begin them.
+_FIELD_WORDS = (
+    (("commits",), "the commits' messages and authors"),
+    (("forced",), "whether the push was forced, which a build's rebase sets"),
+    (("head_commit", "message"), "the commit message"),
+    (("head_commit",), "the commit's message and author"),
+    (("label",), "a label"),
+    (("pull_request", "body"), "the pull request's description"),
+    (("pull_request", "draft"), "the pull request's draft state"),
+    (("pull_request", "labels"), "the pull request's labels"),
+    (("pull_request", "title"), "the pull request's title"),
+)
+_WORD = re.compile(r"[A-Za-z_][\w-]*")
+_INDEX = re.compile(r"\[\s*(?:'([^']*)'|\"([^\"]*)\")\s*\]")
+_STAR_INDEX = re.compile(r"\[\s*\*\s*\]")
+_PLAIN = re.compile(r"[A-Za-z_][\w-]*\Z")
+_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 _PUSH_ONLY = re.compile(r"(?:github\s*(?:\.\s*event_name|\[\s*'event_name'\s*\])\s*==\s*"
                         r"'push'|'push'\s*==\s*github\s*(?:\.\s*event_name|"
                         r"\[\s*'event_name'\s*\]))", re.IGNORECASE)
@@ -536,6 +596,166 @@ def decides(flow: Workflow, key: str) -> str | None:
                       sort_keys=True)
 
 
+@dataclass(frozen=True)
+class Held:
+    """What makes a skipped job owed by what a build writes: the `field` of `github.event`
+    that decides it (`github.event.head_commit.message`, or a read Moxi can't tell apart,
+    such as `toJSON(github.event)`), the `words` that say it, and `where` it is read
+    ("its condition", a job that condition reads, or the file's top-level `env`)."""
+
+    field: str
+    words: str
+    where: str
+
+
+def event_fields(text: str) -> tuple[tuple[str | None, ...], ...]:
+    """Each read of the `github` context in the expression `text`, as its names from
+    `github` down, in lower case: `github.event.head_commit.message` and
+    `GitHub['event']['HEAD_COMMIT'].message` are both `("event", "head_commit",
+    "message")`. `*` stands for `.*` and `[*]`, and None ends a read at an index that is
+    not a plain name in quotes. Text in quotes is left out, and so is a name that follows
+    a `.`."""
+    found: list[tuple[str | None, ...]] = []
+    position = 0
+    while position < len(text):
+        char = text[position]
+        if char == "'":
+            end = position + 1
+            while end < len(text):
+                if text.startswith("''", end):
+                    end += 2
+                    continue
+                if text[end] == "'":
+                    break
+                end += 1
+            position = end + 1
+            continue
+        word = _WORD.match(text, position)
+        if word is None:
+            position += 1
+            continue
+        before = text[:position].rstrip()
+        position = word.end()
+        if word[0].casefold() != "github" or before.endswith("."):
+            continue
+        names, position = _names_after(text, position)
+        found.append(names)
+    return tuple(found)
+
+
+def _names_after(text: str, position: int) -> tuple[tuple[str | None, ...], int]:
+    names: list[str | None] = []
+    while True:
+        at = position
+        while at < len(text) and text[at].isspace():
+            at += 1
+        if text.startswith(".", at):
+            at += 1
+            while at < len(text) and text[at].isspace():
+                at += 1
+            if text.startswith("*", at):
+                names.append("*")
+                position = at + 1
+                continue
+            word = _WORD.match(text, at)
+            if word is None:
+                names.append(None)
+                return tuple(names), at
+            names.append(word[0].casefold())
+            position = word.end()
+            continue
+        if text.startswith("[", at):
+            index = _INDEX.match(text, at)
+            if index is not None:
+                name = index[1] if index[1] is not None else index[2]
+                if _PLAIN.match(name):
+                    names.append(name.casefold())
+                    position = index.end()
+                    continue
+            elif _STAR_INDEX.match(text, at):
+                names.append("*")
+                position = _STAR_INDEX.match(text, at).end()
+                continue
+            names.append(None)
+            return tuple(names), at + 1
+        return tuple(names), position
+
+
+def _spelled(names: Sequence[str | None]) -> str:
+    out = "github"
+    for one in names:
+        out += "[...]" if one is None else f".{one}"
+    return out
+
+
+def _judged(names: tuple[str | None, ...]) -> tuple[str, str] | None:
+    """None where a read of `github` reads no field a build writes; else the field as
+    spelled and the words for it."""
+    if names and names[0] is not None and names[0] != "event":
+        return None
+    under = names[1:]
+    if any(under[:len(one)] == one for one in ALLOWED_EVENT_FIELDS):
+        return None
+    spelled = _spelled(names)
+    for start, words in _FIELD_WORDS:
+        if under[:len(start)] == start:
+            return spelled, f"{words} ({spelled})"
+    if not names or names[0] is None or not under or None in under or "*" in under:
+        return spelled, f"{spelled}, which Moxi can't tell apart from what a build writes"
+    return spelled, spelled
+
+
+def _expressions(value: object, *, whole: bool) -> list[str]:
+    """The expressions in a value of a workflow file: the value whole where `whole`, and
+    every `if:` below it whole; else what stands in each `${{ }}`."""
+    if isinstance(value, str):
+        return [value] if whole else _EXPRESSION.findall(value)
+    if isinstance(value, dict):
+        out = []
+        for key, one in value.items():
+            out += _expressions(one, whole=whole or key == "if")
+        return out
+    if isinstance(value, list):
+        return [text for one in value for text in _expressions(one, whole=whole)]
+    return []
+
+
+def _first_written(texts: Iterable[str]) -> tuple[str, str] | None:
+    for text in texts:
+        for names in event_fields(text):
+            judged = _judged(names)
+            if judged is not None:
+                return judged
+    return None
+
+
+def held_by(flow: Workflow, key: str) -> Held | None:
+    """The field a build may write that decides whether job `key` runs, where one does:
+    in its `if:`, in each job that `if:` reads with every job that one needs (the whole
+    job, where every `if:` is read whole and every other value by its `${{ }}`), and in
+    the file's top-level `env`. A field is allowed where it is outside `github.event` or
+    one of `ALLOWED_EVENT_FIELDS` begins it; a read of `github` or `github.event` whole, or
+    an index that is not a plain name in quotes, is one Moxi can't tell, and it holds the
+    job too. None for a job that reads none, and for one `decides` can't tie to its
+    lines."""
+    if decides(flow, key) is None:
+        return None
+    job = flow.job(key)
+    found = _first_written([job.condition or ""])
+    if found is not None:
+        return Held(found[0], found[1], "its condition")
+    whole = _closure(flow, reads_of(job) or ()) or {}
+    for one in flow.jobs:
+        if one.key in whole:
+            found = _first_written(_expressions(whole[one.key], whole=False))
+            if found is not None:
+                return Held(found[0], found[1], f"{one.name}, a job its condition reads,")
+    found = _first_written(_expressions(flow.raw.get("env"), whole=False))
+    if found is not None:
+        return Held(found[0], found[1], "the file's top-level env")
+    return None
+
+
 def _calls(flow: Workflow, key: str) -> bool:
     value = flow.raw.get("jobs", {}).get(key)
     return isinstance(value, dict) and "uses" in value
@@ -543,8 +763,9 @@ def _calls(flow: Workflow, key: str) -> bool:
 
 def alike(tip: Workflow, target: Workflow | None, key: str) -> bool:
     """Whether everything that decides whether job `key` runs reads the same in the
-    tip's file and the target's."""
-    if target is None:
+    tip's file and the target's, and none of it reads a field a build may write
+    (`held_by`)."""
+    if target is None or held_by(tip, key) is not None:
         return False
     here = decides(tip, key)
     return here is not None and here == decides(target, key)
@@ -625,11 +846,13 @@ def _top_level_and(text: str) -> list[str] | None:
 
 def skippable(flow: Workflow) -> tuple[Job, ...]:
     """The jobs of `flow` that an `if:` of their own may skip and that may be excused
-    when it does: each `decides` can tie to its lines. One it can't (a job that calls a
-    workflow, a job of one a call starts, an `if:` on a job it doesn't need) is waited
-    for whatever its condition says."""
+    when it does: each `decides` can tie to its lines and none `held_by` holds. One it
+    can't (a job that calls a workflow, a job of one a call starts, an `if:` on a job it
+    doesn't need), and one whose condition reads what a build may write, are waited for
+    whatever their condition says."""
     return tuple(one for one in flow.jobs
-                 if one.condition is not None and decides(flow, one.key) is not None)
+                 if one.condition is not None and decides(flow, one.key) is not None
+                 and held_by(flow, one.key) is None)
 
 
 def skipped_with(flow: Workflow) -> tuple[Job, ...]:
