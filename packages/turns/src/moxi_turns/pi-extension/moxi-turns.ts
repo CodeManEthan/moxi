@@ -143,12 +143,13 @@
 // that MOXI_TURNS_GUARDS_SEEN names, else `guards_seen` in SETTINGS_FILE; with none to
 // read, the removal guard counts as on. REMOVAL_MATCH, SHELL_TOOLS and REMOVAL_DENY are
 // copies of the Python ones, which a test holds equal.
-// A call refused here by a covering data-only entry, or by an entry broken with
-// `on_error` deny, while a `turns.run-limit` judge entry covers it too (the table holds
-// one only in a session stamped with a run limit) is one more `/ask/guard` naming that
-// entry alone, with `refused` its reason: the endpoint counts it among the turn's refused
-// calls and answers `deny`, the run limit's words to finish at their bound, else the
-// reason. A trip that fails leaves the call refused with its own reason.
+// A call refused here by a covering data-only entry, by an entry broken with `on_error`
+// deny, or by the removal stand-in a good table's line names, while a `turns.run-limit`
+// judge entry covers it too (the table holds one only in a session stamped with a run
+// limit) is one more `/ask/guard` naming that entry alone, with `refused` its reason:
+// the endpoint counts it among the turn's refused calls and answers `deny`, the run
+// limit's words to finish at their bound, else the reason. A trip that fails leaves the
+// call refused with its own reason.
 //
 // Lines on a nested result. A codemode script's calls raise `tool_call` and `tool_result`
 // with `parentToolCallId`; a nested result reaches only the script. So every line the
@@ -931,7 +932,13 @@ async function guardCall(event: Json, ctx: ExtensionContext): Promise<{ block: t
       const r = removalDeny(tool, input, { removal: true })
       if (r !== null) {
         S.blocked.add(callId)
-        return { block: true, reason: r }
+        let d: Decision | null = null
+        try {
+          d = decide(S.table, tool, input)
+        } catch (err) {
+          log(`the refused call was not counted: ${String(err)}`)
+        }
+        return { block: true, reason: d === null ? r : await refusedHere(d, tool, input, callId, ctx, r) }
       }
     }
     const verdict = await judge(decide(S.table, tool, input), tool, input, callId, ctx)

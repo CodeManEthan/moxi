@@ -617,6 +617,36 @@ def test_a_table_naming_the_removal_stand_in_refuses_with_no_trip(tmp_path, turn
     assert r.asked(leg.PATH_GUARD) == []
 
 
+
+def test_a_call_the_removal_stand_in_refuses_is_told_to_the_run_limit(tmp_path, turns_env):
+    removal = seen.STAND_IN_REASONS["removal"]
+    words = "run limit reached (5 calls refused in this turn): finish now"
+    r = run(tmp_path, """
+        pi.model = [{ tools: [{ name: 'bash', input: { command: 'rm -rf build' } }] },
+                    { tools: [{ name: 'bash', input: { command: 'rm -rf dist' } }] },
+                    { text: 'done' }]
+    """ + RESULTS_BY_ID, plan={
+        "hello": {"guards": [RUN_LIMIT], "stand_in": ["removal"]},
+        "answers": {"/ask/guard": [{"lines": []}, {"deny": words}]}})
+    got = r["result"]
+    # Under the bound the stand-in's own reason stays; at it, the words to finish.
+    assert got["call-1-bash"] == [f"blocked: {removal}"]
+    assert got["call-2-bash"] == [f"blocked: {words}"]
+    asked = r.asked(leg.PATH_GUARD)
+    assert [(b["call"]["tool_use_id"], b["guards"], b["refused"]) for b in asked] == [
+        ("call-1-bash", ["turns.run-limit"], removal),
+        ("call-2-bash", ["turns.run-limit"], removal)]
+
+
+def test_without_a_run_limit_the_removal_stand_in_makes_no_trip(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ tools: [{ name: 'bash', input: { command: 'rm -rf build' } }] },
+                    { text: 'done' }]
+    """ + RESULTS_BY_ID, plan={
+        "hello": {"guards": [{**JUDGE, "match": None}], "stand_in": ["removal"]}})
+    assert r["result"]["call-1-bash"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}"]
+    assert r.asked(leg.PATH_GUARD) == []
+
 # -- the Stop ----------------------------------------------------------------------------
 
 def test_a_refused_stop_continues_once_and_is_asked_again(tmp_path, turns_env):
