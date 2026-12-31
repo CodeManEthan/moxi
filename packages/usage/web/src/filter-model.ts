@@ -248,7 +248,7 @@ export function slashed(path: string): string {
  * A folder as the page writes it whole: under the home folder, `~/code/atlas-api`. A
  * Windows folder, on a drive or a UNC share, is written with `/` for each separator, and
  * its home is matched without case, as Windows matches names: `~/code/atlas-api` for
- * `C:\\Users\\alice\\code\\atlas-api` under `C:\\Users\\Alice`.
+ * `C:\\Users\\you\\code\\atlas-api` under `C:\\Users\\You`.
  */
 export function tilde(path: string, home: string | null | undefined): string {
   const windows = windowsPath(path);
