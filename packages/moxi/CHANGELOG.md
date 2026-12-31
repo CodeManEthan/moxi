@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `moxi guide <module>` prints the guide a module's announcement gives as the new
+  `GUIDE`, a few lines of plain text read from the announcement alone, so it prints
+  while the module's own code can't be imported. A module with no guide gives its
+  summary and names `moxi help <module>`; one that isn't installed, can't be read, or is
+  a command of the core says so on stderr and exits 2. `moxi guide` alone lists the
+  installed modules that have one. Like `moxi help`, it writes nothing. The core refuses
+  only a `GUIDE` that isn't text with something in it; `moxi modules --json` gives
+  `guide` for each module, empty when omitted.
+- `guide` is now a name of the core's, so no module may take it. A module of your own
+  named `guide` stops loading with this core, and `moxi uninstall guide` refuses the
+  name: rename the module, or remove it with the tool that installed it (such as `uv
+  pip uninstall moxi-guide`).
 - On macOS a second install whose unit changed no longer leaves the service stopped:
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no
