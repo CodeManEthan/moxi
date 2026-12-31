@@ -280,7 +280,7 @@ def test_ok_names_the_home_of_each_account_when_every_one_is_signed_in(accounts)
             f"{accounts['spare']} (spare), each signed in with claude.ai") in row.detail
 
 
-def test_the_accounts_are_read_from_the_config_folder_the_terminal_names(
+def test_the_accounts_are_read_where_the_terminal_places_the_core_config(
         ready, terminal_record, tmp_path, monkeypatch):
     """The terminal names a config folder of its own, which a timed pull's unit doesn't
     carry: the record's names place the core's `accounts` setting."""
