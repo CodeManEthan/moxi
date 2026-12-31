@@ -418,7 +418,11 @@ TYPES = _types(
     # (`checking.place_of`). In a project that names its places in order it names each one
     # it was not run at with the reason (`passed_over`, tables of `place` and `why`),
     # unless a person named the place. A run of the project's full check says so (`full`);
-    # one without it is the scoped check, or older than the field. A run of the repo's
+    # one without it is the scoped check, or older than the field. One by the cloud of a
+    # request run in two parts names both in `parts` (`cloud_split.outcome_parts`): each
+    # part's request line (`request`), `part`, `branch`, `result_commit` (None with none),
+    # `status` and `reason`; its own `branch` is the request's, and its `result_commit` a
+    # part's that is there. A run of the repo's
     # check here names the words the settings
     # gave for it before any placeholder or figure was filled in (`declared`), which is
     # what the check's gate compares; one without them is compared by its argv.
@@ -429,7 +433,8 @@ TYPES = _types(
                "output", "passed_over", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
-               "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings")),
+               "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings",
+               "parts")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
@@ -452,6 +457,19 @@ TYPES = _types(
     EventType("check.requested",
               ("stage", "commit", "merge_base", "branch", "again"),
               required=("stage", "commit", "merge_base", "branch")),
+    # A queue project's check in a cloud session was asked for in two parts, each run by
+    # a session of its own: what `check.requested` holds, its `branch` the one an ordinary
+    # request would take, to which nothing is pushed and which the outcome names; the
+    # record's `format` (1), the packages of the build's `pick`, the time by which both
+    # parts' results are waited for (`deadline`), and `parts`, two tables of `part`
+    # (`1/2`, `2/2`) and the `branch` that part's code and result are pushed to. Whoever
+    # asks whether a request stands reads it as one; the `check.ran` by the cloud or the
+    # `check.unfinished` for its `branch` answers it, with both parts in its `parts`. A
+    # reader that knows no such record keeps it in the history and takes it for no request.
+    EventType("check.split-requested",
+              ("stage", "commit", "merge_base", "branch", "again", "format", "pick",
+               "deadline", "parts"),
+              required=("stage", "commit", "merge_base", "branch", "format", "parts")),
     # A check's code is about to be pushed to its request's branch and a cloud session
     # started on it: the request's fields and the commit pushed (`push_commit`). Written
     # before the push, so a send that was cut is on record.
@@ -477,10 +495,11 @@ TYPES = _types(
     # without `place` and `cause` is a session whose result said that the check didn't run
     # to its end. For a machine those three are None: it ends no request, and names the
     # run's `output` file, and `full` as `check.ran` does. `pick` and `pick_folder` are as
-    # in `check.ran`, on a cut of a check that had read its pick.
+    # in `check.ran`, on a cut of a check that had read its pick. One of a request run in
+    # two parts names both in `parts`, as `check.ran` does.
     EventType("check.unfinished",
               ("stage", "commit", "merge_base", "branch", "result_commit", "result_exit",
-               "why", "place", "cause", "output", "full", "pick", "pick_folder"),
+               "why", "place", "cause", "output", "full", "pick", "pick_folder", "parts"),
               required=("stage", "commit", "merge_base", "branch", "result_commit", "why")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",

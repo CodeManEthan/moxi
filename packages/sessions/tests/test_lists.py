@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import calendar
 import dataclasses
+import json
 import os
 import shlex
 import time
@@ -108,6 +109,43 @@ def keys(answer) -> list[str]:
 
 def ids(rows) -> list[str]:
     return [row["session"] for row in rows]
+
+
+def test_live_list_json(roots):
+    transcript = claude(roots, 1, NOW - 10)
+    answer = listed(roots, find="proj-a", typed={(CLAUDE, sid(1)): (None, "matched")})
+    row = group(answer, FOUND)["rows"][0]
+    assert row["path"] == str(transcript.path)
+    row["path"] = "<transcript>"
+    assert json.dumps(answer, separators=(",", ":"), ensure_ascii=False) == (
+        '{"now":1794322800.0,"today":"2026-11-10","all":1,"total":1,"unreadable":0,'
+        '"roots":[],"harnesses":[{"harness":"claude","count":1},'
+        '{"harness":"codex","count":0},{"harness":"opencode","count":0}],"groups":'
+        '[{"key":"found","count":1,"rows":[{"harness":"claude",'
+        '"session":"0190b000-0000-7000-8000-000000000001","path":"<transcript>",'
+        '"held_in":"live","is_cloud":false,"link":null,"gaps":[],"changed":1794322790.0,'
+        '"size":1235,"subagents":0,"folder":"/work/proj-a","started":1793354400.0,'
+        '"by_program":false,"name":null,"model":"claude-model-x","activity":'
+        '{"at":1793354401.0,"who":"agent","text":"Done."},"prompt":'
+        '{"at":1793354400.0,"text":"Do the thing.","truncated":false},"recent":true,'
+        '"typed":{"at":null,"text":"matched"}}],"before":null},'
+        '{"key":"typed","count":0,"rows":[],"before":null}]}'
+    )
+
+
+def test_live_ids_include_the_compressed_rollouts_kept_in_the_listing(roots):
+    transcript = claude(roots, 1, NOW - 10)
+    rollout = codex(roots, 2, NOW - 10)
+    rollout.path.rename(rollout.path.with_name(rollout.path.name + ".zst"))
+    cat = catalog(roots)
+
+    assert cat.kept_gather() is None
+    gathered = cat.gather()
+    assert gathered.unreadable == 1
+    assert gathered.live_ids() == {(CLAUDE, sid(1)), (CODEX, tid(2))}
+    transcript.path.unlink()
+    assert cat.kept_gather() is gathered
+    assert cat.gather().live_ids() == {(CODEX, tid(2))}
 
 
 # --- filters and counts --------------------------------------------------------------------

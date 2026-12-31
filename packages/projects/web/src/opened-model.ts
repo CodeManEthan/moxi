@@ -298,8 +298,8 @@ export function mintJob(): string {
 /** What a press of `Remove from Moxi` came to, from the remove's own answer or, when it
  * was lost, the outcome kept under its `job`. */
 export type Pressed =
-  /** The project is gone from Moxi. */
-  | { outcome: "removed" }
+  /** The project is gone from Moxi; `warnings`, what it could not clear. */
+  | { outcome: "removed"; warnings: string[] }
   /** Refused for something that changed since the check: the check is read again, and
    * `reason` shows under the button when it then finds nothing to refuse. */
   | { outcome: "held"; reason: string }
@@ -310,7 +310,8 @@ export type Pressed =
 
 /** A kept remove outcome as a press's. */
 export function pressedOf(status: RemoveStatus): Pressed {
-  return status.state === "removed" ? { outcome: "removed" } : { outcome: "held", reason: status.reason ?? "" };
+  return status.state === "removed" ? { outcome: "removed", warnings: [...status.warnings] }
+    : { outcome: "held", reason: status.reason ?? "" };
 }
 
 /** `/api/add`'s body that puts a removed project back as the page held it: its key,

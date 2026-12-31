@@ -199,13 +199,13 @@ def _unreadable(root: Path) -> str | None:
         return str(exc)
 
 
-def probe_root(root: str | Path, session_id: str) -> RootProbe:
+def probe_root(root: str | Path, session_id: str, *, keep: bool = True) -> RootProbe:
     """Ask one root for one session's transcript, `<root>/<project>/<session_id>.jsonl`.
 
     Never raises: every OSError is a recorded outcome. When the id is in more than one
-    project directory, the newest by modification time is the hit. A hit is kept for the
-    process (see `_found`) and returned again while it is still a file. A pull's copy of a
-    cloud session (`cloud.is_pull_copy`) is no session: it is never a hit, kept or not.
+    project directory, the newest by modification time is the hit. With `keep`, a hit is
+    cached for the process (see `_found`) and returned again while it is still a file.
+    A pull's copy of a cloud session (`cloud.is_pull_copy`) never counts as a hit.
     """
     from . import cloud
 
@@ -219,21 +219,24 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
         return RootProbe(label, f"{UNREADABLE}: {why}")
     key = (label, session_id)
     try:
-        with _found_lock:
-            kept = _found.get(key)
-        if kept is not None and kept.is_file() and not cloud.is_pull_copy(kept):
-            return RootProbe(label, HIT, str(kept))
+        if keep:
+            with _found_lock:
+                kept = _found.get(key)
+            if kept is not None and kept.is_file() and not cloud.is_pull_copy(kept):
+                return RootProbe(label, HIT, str(kept))
         matches = [p for p in root.glob(f"*/{session_id}.jsonl")
                    if p.is_file() and not cloud.is_pull_copy(p)]
         if not matches:
-            with _found_lock:
-                _found.pop(key, None)
+            if keep:
+                with _found_lock:
+                    _found.pop(key, None)
             return RootProbe(label, MISS)
         path = max(matches, key=lambda p: p.stat().st_mtime)
     except OSError as exc:
         return RootProbe(label, f"{UNREADABLE}: {exc}")
-    with _found_lock:
-        _found[key] = path
+    if keep:
+        with _found_lock:
+            _found[key] = path
     return RootProbe(label, HIT, str(path))
 
 
