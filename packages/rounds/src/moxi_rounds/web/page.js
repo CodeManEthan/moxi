@@ -496,8 +496,9 @@ var Ft=globalThis,Kt=Ft.ShadowRoot&&(Ft.ShadyCSS===void 0||Ft.ShadyCSS.nativeSha
     .card .top { align-items: flex-start; }
     .card .top .slug { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .card .top .age { white-space: nowrap; }
-    .card .bottom { margin-top: 3px; flex-wrap: wrap; }
-    .card .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .card .bottom { margin-top: 3px; }
+    .card .bottom moxi-ui-rail { flex: none; }
+    .card .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; min-width: 0; }
 
     .head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
     .head .count { color: var(--moxi-text-dim); margin-right: 14px; }

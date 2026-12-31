@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The rounds page's Last acted on cards keep their state word on the dots' line at
+  every width: a long word wraps beside the dots instead of falling under them.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
