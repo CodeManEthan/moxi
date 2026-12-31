@@ -916,13 +916,19 @@ pages, with the same `theme-color` metas.
 | `disable` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
 
 `enable` and `disable` take the person test of `moxi.terminal.person()` once. At the
-operator's own terminal they add or remove the entry in their own process, through tunnel's
-`add` and `remove`: tunnel's lines show, then one question (`Go ahead?` for the add,
-`Remove the tunnel entry too?` for the removal), and a failure is said as `moxi tunnel` says
-it, with its exit code. A no to the removal keeps the entry. Any other run goes through
-`moxi tunnel add ui/gateway` or `moxi tunnel remove ui/gateway` as a child command, with no
-question of `disable`'s own when there is no terminal, and the command exits with the child's
-code: what tunnel does for a run that isn't the operator's is tunnel's.
+operator's own terminal, beside a tunnel that offers interface 2, they add or remove the
+entry in their own process, through tunnel's `add` and `remove`: tunnel's lines show, then
+one question (`Go ahead?` for the add, `Remove the tunnel entry too?` for the removal), and
+a failure is said as `moxi tunnel` says it, with its exit code. When what tunnel would do
+changes after the answer, the command asks nothing more: it changes nothing of it, says to
+run the command again, and exits 75. A no to the removal keeps the entry. A no to the add
+leaves the gateway as it was before the command: tunnel asks only once the shell holds the
+gateway's port, so `enable` turns the switch and the shell off again when it turned them on
+itself. Any other run, and the operator's beside an older tunnel, goes through `moxi tunnel
+add ui/gateway` or `moxi tunnel remove ui/gateway` as a child command, with no question of
+`disable`'s own, terminal or none, and the command exits with the child's code: what tunnel
+does for a run that isn't the operator's is tunnel's. When the child refuses (exit 3), the
+command then names the one for the operator to run at their own terminal.
 
 Each verb works on files: none calls the shell, so none needs a browser session.
 

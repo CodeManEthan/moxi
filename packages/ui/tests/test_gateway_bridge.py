@@ -113,7 +113,9 @@ def test_on_in_gateway_mode_passes_and_writes_no_unit(tmp_path_factory, fixture_
         done = shell.moxi("ui", "gateway", "disable")
         assert done.returncode == codes.REFUSED, done.stdout + done.stderr
         assert "the gateway is off" in done.stdout
-        assert "moxi tunnel remove" in done.stdout + done.stderr
+        # The whole command for the person, not only the child's own error name.
+        assert ("To remove it, run this at your own terminal: moxi tunnel remove ui/gateway"
+                in done.stdout.splitlines())
     finally:
         shell.stop()
 
