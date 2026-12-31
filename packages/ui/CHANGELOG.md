@@ -6,7 +6,12 @@
   remove the `ui/gateway` tunnel entry in their own process: tunnel's lines, then one
   question; `disable` no longer asks a second time. Any other run still goes through `moxi
   tunnel add` or `moxi tunnel remove`, and the command exits with its code; `disable` with no
-  terminal now runs the child too, where it printed the command and exited 0.
+  terminal now runs the child too, where it printed the command and exited 0. A no to the
+  add puts back the switch and the shell `enable` turned on itself; a plan tunnel changed
+  after the answer is refused with exit 75 and asked nothing more; a run that isn't the
+  operator's goes to the child whether or not it has a terminal, and the child's refusal is
+  followed by the command for the operator; beside a tunnel without interface 2 the operator's
+  removal goes through the child as before.
 - The phone's offline page shows when Moxi last answered as a row between rules, the
   key on the left and the day and time on the right, and leaves the row out when it
   isn't known. The retry line sits close under `Try again`, and a last line says that

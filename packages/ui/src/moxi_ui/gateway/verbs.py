@@ -14,16 +14,22 @@ key, which a command doesn't hold.
 - `enable` checks what the gateway needs, sets `gateway.enabled`, starts the shell, waits for it
   to hold a TCP endpoint, and adds the tunnel entry when there is none. Turning the gateway on
   is for the person at their own terminal: from any other run it is refused, as `moxi config
-  set` refuses it (exit 3), unless the gateway is on already.
+  set` refuses it (exit 3), unless the gateway is on already. tunnel plans the entry only
+  once the shell holds its endpoint, so its question comes after the switch and the shell:
+  when the person says no, or the act stops before a yes it can act on, the command puts
+  back the switch and the shell it turned on itself, and leaves on what was on before.
 - `disable` clears `gateway.enabled`, which ends every phone session within 2 s, and offers
   to remove the tunnel entry too.
 
 Each of the two takes the person test (`moxi.terminal.person()`) once. For the person, the
-tunnel entry is added or removed in this process, through tunnel's `add` and `remove`: its
-warning lines show, then one question, and its failure is said as `moxi tunnel` says it,
-with the same exit code. A run that isn't the person's runs `moxi tunnel add ui/gateway` or
-`moxi tunnel remove ui/gateway` as a child, which a Moxi command above it never lets read
-as the person's; the child's exit code is the command's.
+tunnel entry is added or removed in this process, through tunnel's `add` and `remove` in
+its interface 2: its warning lines show, then one question, and its failure is said as
+`moxi tunnel` says it, with the same exit code. A plan that changes under tunnel's lock
+after the question is refused with the words to try again, never answered with the earlier
+yes. A run that isn't the person's, or the person's beside a tunnel without interface 2,
+runs `moxi tunnel add ui/gateway` or `moxi tunnel remove ui/gateway` as a child, which a
+Moxi command above it never lets read as the person's; the child's exit code is the
+command's, and its refusal (exit 3) is followed by the command for the person.
 """
 
 from __future__ import annotations
@@ -63,6 +69,12 @@ OFF_KEPT = ("the tunnel entry stays; the shell keeps its endpoint and answers th
             "is off")
 #: tunnel's question before an add, asked here as `moxi tunnel add` asks it.
 ADD_QUESTION = "Go ahead?"
+#: What follows a refusal of `moxi tunnel add ui/gateway`'s child.
+ADD_PERSON = f"To add it, run this at your own terminal: {ENABLE}"
+#: What follows a refusal of `moxi tunnel remove ui/gateway`'s child.
+REMOVE_PERSON = "To remove it, run this at your own terminal: moxi tunnel remove ui/gateway"
+#: The closing line of a removal done here: tunnel's lines above say what it removed.
+REMOVED = "ui/gateway: removed, as the lines above say"
 
 Refused = cli.Refused
 
@@ -73,10 +85,6 @@ Refused = cli.Refused
 def _run(argv: Sequence[str]) -> int:
     """Run a command in this terminal, its output and questions shown as they come."""
     return subprocess.run(list(argv), check=False).returncode
-
-
-def _tty() -> bool:
-    return sys.stdin is not None and sys.stdin.isatty()
 
 
 def _ask(question: str) -> bool:
@@ -98,12 +106,24 @@ def _layout() -> Layout:
 
 
 def _tunnel_api() -> Any:
-    """tunnel's API for an act in this process (`add` and `remove` are in its interface 1),
-    or None when no tunnel offers it."""
+    """tunnel's API for an act in this process, or None when no tunnel offers interface 2.
+    An older tunnel's acts go through its child, as they did before the acts came here."""
     from moxi import modules
 
-    found = modules.load("tunnel", interface=1)
-    return found.api if found.state == modules.PRESENT else None
+    found = modules.load("tunnel", interface=2)
+    return found.api if found.state == modules.PRESENT and found.api is not None else None
+
+
+def _switch_on() -> bool:
+    return config.current()[SWITCH] is True
+
+
+def _shell_up() -> bool:
+    return cli.probe()[0] == "up"
+
+
+def _stop_shell(say: Callable[[str], Any]) -> None:
+    cli.cmd_stop(argparse.Namespace(), say)
 
 
 # --- reading ------------------------------------------------------------------------------
@@ -266,20 +286,50 @@ class _Kept(Exception):
     changes anything."""
 
 
-def _asking(say: Callable[[str], Any], question: str, *,
-            keep: bool = False) -> Callable[[list[str]], bool]:
-    """The `confirm` tunnel's act calls: it says tunnel's lines, then asks `question` once.
-    With `keep`, a no raises `_Kept` rather than letting tunnel refuse."""
-    def confirm(lines: list[str]) -> bool:
-        for line in lines:
-            say(line)
-        if _ask(question):
-            return True
-        if keep:
-            raise _Kept
-        return False
+class _Changed(Exception):
+    """tunnel asked a second time: what it would do changed after the person answered."""
 
-    return confirm
+
+class _Asking:
+    """The `confirm` tunnel's act calls: it says tunnel's lines, then asks `question` once.
+    With `keep`, a no raises `_Kept` rather than letting tunnel refuse. A second call, for
+    a plan that changed under tunnel's lock, raises `_Changed` and asks nothing."""
+
+    def __init__(self, say: Callable[[str], Any], question: str, *, keep: bool = False):
+        self.say, self.question, self.keep = say, question, keep
+        #: None until asked, then the answer; a question cut short stays False.
+        self.answer: bool | None = None
+        self.changed = False
+
+    def __call__(self, lines: list[str]) -> bool:
+        if self.answer is not None:
+            self.changed = True
+            raise _Changed
+        for line in lines:
+            self.say(line)
+        self.answer = False
+        self.answer = _ask(self.question)
+        if not self.answer and self.keep:
+            raise _Kept
+        return self.answer
+
+    @property
+    def unanswered(self) -> bool:
+        """Whether tunnel was asked and got no yes it could act on."""
+        return self.answer is not None and (not self.answer or self.changed)
+
+
+def _changed(verb: str) -> Refused:
+    return Refused(f"what tunnel would do changed after you answered, so nothing of it was "
+                   f"done; run `moxi ui gateway {verb}` again to see it and answer",
+                   codes.TEMPFAIL)
+
+
+def _family(api: Any) -> type:
+    """tunnel's own error family, read through its interface 2: the class `NotReady`
+    comes from just below `Exception`."""
+    line = api.NotReady.__mro__
+    return line[line.index(Exception) - 1]
 
 
 def _act_here(verb: str, act: Callable[[], Any], api: Any) -> tuple[int, Any]:
@@ -295,7 +345,7 @@ def _act_here(verb: str, act: Callable[[], Any], api: Any) -> tuple[int, Any]:
     except ConfigError as exc:
         reason, fix, code = str(exc), exc.fix, exc.exit_code
     except Exception as exc:
-        if type(exc).__module__.partition(".")[0] != api.__name__.partition(".")[0]:
+        if not isinstance(exc, _family(api)):
             raise
         reason, fix, code = exc.reason, exc.fix, exc.exit_code
     print(f"moxi tunnel {verb}: {reason}", file=sys.stderr)
@@ -304,37 +354,75 @@ def _act_here(verb: str, act: Callable[[], Any], api: Any) -> tuple[int, Any]:
     return code, None
 
 
-def _add_entry(say: Callable[[str], Any], *, person: bool) -> int:
-    """Add the `ui/gateway` entry: in this process for the person, else by the child."""
+def _put_back(say: Callable[[str], Any], *, switch: bool, shell: bool) -> None:
+    """Undo what `enable` itself turned on: the switch when it was off, the shell when none
+    ran. What was on before the command stays on."""
+    if not switch:
+        applied = core_config.unset(MODULE, SWITCH, by=ENABLE)
+        say(f"{MODULE}: {SWITCH} unset again (by {ENABLE})")
+        if any(not one.ok for one in applied):
+            say(f"applying the shell's unit failed; `moxi doctor {MODULE}` shows it")
+    if not shell:
+        _stop_shell(say)
+
+
+def _add_entry(say: Callable[[str], Any], *, person: bool, switch: bool,
+               shell: bool) -> int:
+    """Add the `ui/gateway` entry: in this process for the person, else by the child.
+    `switch` and `shell` say what was on before the command, put back when the person's
+    add ends with no yes tunnel acted on."""
     say("adding the tunnel entry ui/gateway:")
     api = _tunnel_api() if person else None
     if api is None:
-        return _run(_moxi("tunnel", "add", "ui/gateway"))
-    code, address = _act_here(
-        "add", lambda: api.add(MODULE, "gateway", confirm=_asking(say, ADD_QUESTION)), api)
+        code = _run(_moxi("tunnel", "add", "ui/gateway"))
+        if code == codes.REFUSED:
+            say(ADD_PERSON)
+        return code
+    confirm = _Asking(say, ADD_QUESTION)
+    try:
+        code, address = _act_here(
+            "add", lambda: api.add(MODULE, "gateway", confirm=confirm), api)
+    except _Changed:
+        _put_back(say, switch=switch, shell=shell)
+        raise _changed("enable") from None
+    except BaseException:
+        if confirm.unanswered:
+            _put_back(say, switch=switch, shell=shell)
+        raise
+    if confirm.unanswered:
+        _put_back(say, switch=switch, shell=shell)
     if code == codes.OK:
         say(f"ui/gateway: {address.url} ({address.exposure})")
     return code
 
 
-def _remove_entry(say: Callable[[str], Any], address: Any, question: str) -> int:
+def _remove_entry(say: Callable[[str], Any], question: str) -> int:
     """Remove the `ui/gateway` entry for the person, in this process, with one question: a
     no keeps it, as the question said."""
     api = _tunnel_api()
     if api is None:
         if _ask(question):
-            return _run(_moxi("tunnel", "remove", "ui/gateway"))
+            return _remove_child(say)
         say(OFF_KEPT)
         return codes.OK
-    confirm = _asking(say, question, keep=True)
+    confirm = _Asking(say, question, keep=True)
     try:
         code, _ = _act_here(
             "remove", lambda: api.remove(MODULE, "gateway", confirm=confirm), api)
     except _Kept:
         say(OFF_KEPT)
         return codes.OK
+    except _Changed:
+        raise _changed("disable") from None
     if code == codes.OK:
-        say(f"ui/gateway: {address.url} is removed")
+        say(REMOVED)
+    return code
+
+
+def _remove_child(say: Callable[[str], Any]) -> int:
+    code = _run(_moxi("tunnel", "remove", "ui/gateway"))
+    if code == codes.REFUSED:
+        say(REMOVE_PERSON)
     return code
 
 
@@ -360,13 +448,14 @@ def cmd_enable(args: argparse.Namespace, say: Callable[[str], Any], *,
             endpoint.check_socket_path(endpoint.socket_path(_layout(), env))
         except endpoint.PathRefused as exc:
             raise Refused(str(exc)) from None
+    switch, shell = _switch_on(), _shell_up()
     _set_switch(say, enabled=True, person=person)
     _start_shell(say)
     if kind == "tcp" and _wait_hold(_layout().runtime_dir(env)) is None:
         raise Refused(f"the shell didn't take the gateway's port within {HOLD_WAIT:g} s: "
                       f"{_doctor_text()}")
     if address is None:
-        return _add_entry(say, person=person)
+        return _add_entry(say, person=person, switch=switch, shell=shell)
     say(f"the gateway is on at {address.url}")
     return 0
 
@@ -391,12 +480,9 @@ def cmd_disable(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
                                                                       "http") == "http":
         question += f" {OFF_PERSIST}"
     if person:
-        return _remove_entry(say, address, question)
-    if _tty() and not _ask(question):
-        say(OFF_KEPT)
-        return 0
+        return _remove_entry(say, question)
     say("removing the tunnel entry ui/gateway:")
-    return _run(_moxi("tunnel", "remove", "ui/gateway"))
+    return _remove_child(say)
 
 
 # --- dispatch ---------------------------------------------------------------------------
