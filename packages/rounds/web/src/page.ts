@@ -48,7 +48,7 @@ import { api, duration, installed, kitStyles, navigate, setAddress, subscribe, t
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
-import { attributes, smallRail } from "./lines.ts";
+import { attributes, smallRail, StripFit } from "./lines.ts";
 import type { Board, Cell, Doing, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
   addressRoute, arrange, AT_DESK, CANT_READ, cardView, CLOSED_FOLD,
@@ -184,9 +184,14 @@ export class RoundsPage extends LitElement {
     .card .top { align-items: flex-start; }
     .card .top .slug { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .card .top .age { white-space: nowrap; }
-    .card .bottom { margin-top: 3px; }
+    /* The rail stands on the baseline of its state's first line, so in a row of cards the
+       rails stand at one height wherever a state takes two lines. Beside the rail a state
+       breaks only between its words; where a word of one card's state can't fit there,
+       StripFit marks the row under and every state of the row takes a line of its own. */
+    .card .bottom { margin-top: 3px; align-items: baseline; flex-wrap: wrap; row-gap: 2px; }
     .card .bottom moxi-ui-rail { flex: none; }
-    .card .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; min-width: 0; }
+    .card .on { color: var(--moxi-text-dim); flex: 1 1 0; min-width: 0; overflow-wrap: normal; }
+    .card.under .on { flex-basis: 100%; overflow-wrap: anywhere; }
 
     .head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
     .head .count { color: var(--moxi-text-dim); margin-right: 14px; }
@@ -327,6 +332,7 @@ export class RoundsPage extends LitElement {
   #notes: string[] = [];
   #slow = false;
   #phone = false;
+  #stripFit = new StripFit();
   #media: MediaQueryList | null = null;
   #timers: number[] = [];
   /** Whether the popover just opened, so its anchor may be scrolled into room once. */
@@ -375,6 +381,7 @@ export class RoundsPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.#stripFit.stop();
     this.#feed?.close();
     this.#feed = null;
     this.#stop?.();
@@ -409,6 +416,7 @@ export class RoundsPage extends LitElement {
   }
 
   protected updated(): void {
+    this.#stripFit.watch(this.renderRoot.querySelector<HTMLElement>(".strip"));
     this.#restorePin();
     this.#revealOpen();
     this.#place();
