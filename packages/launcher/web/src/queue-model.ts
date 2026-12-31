@@ -7,6 +7,7 @@
 
 import type { Times } from "/m/ui/client.js";
 
+import { boxRoute } from "../../../ui/web/src/box-address.ts";
 import type { Refusal } from "./feed.ts";
 
 /** usage's last room answer for one rotation entry. */
@@ -20,6 +21,37 @@ export interface QueueAnswer {
   room_at: string | null;
   room_expected: string | null;
   at: string | null;
+}
+
+/** What a lane's row says when it names no setup. */
+export const NO_SETUP = "no setup";
+
+/** The word before a lane's setup. */
+export const SETUP_WORD = "setup";
+
+/** The link to a lane's setup's side sheet. */
+export const EDIT_SETUP = "Edit";
+
+/** The line under the Rotation heading. */
+export const LANES_UNLISTED = "Home doesn't list a setup a lane uses. To list one, set Listed to Yes in it.";
+
+/** A lane's setup, as its row names it: `seat.NAME` or `project.NAME`, and the address under
+ * Home of its side sheet. */
+export interface LaneSetup {
+  where: string;
+  route: string;
+}
+
+/** The setup `entry`'s `preset` names, with the address of its side sheet
+ * (`box/edit-seat/NAME` or `box/edit-preset/NAME`); null for an entry that names none, or
+ * names one that is no seat or project preset. */
+export function laneSetup(entry: { preset: string | null }): LaneSetup | null {
+  const where = entry.preset ?? "";
+  const dot = where.indexOf(".");
+  const kind = dot < 0 ? "" : where.slice(0, dot);
+  const name = dot < 0 ? "" : where.slice(dot + 1);
+  if ((kind !== "seat" && kind !== "project") || name === "") return null;
+  return { where, route: boxRoute(kind === "seat" ? "edit-seat" : "edit-preset", name) };
 }
 
 /** One rotation entry in rotation order, from `queue list`'s data. */

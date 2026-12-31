@@ -175,6 +175,29 @@ test("the Project palette sorts by project, then by name, case folded, with thos
   assert.deepEqual(paletteOrder(presets, "seat", true).map((preset) => preset.name), ["amy", "Zed"]);
 });
 
+test("the palettes leave out what /api/presets says isn't listed, and every preset is still read", () => {
+  const read = parsePresets({
+    state: "up", detail: null, problems: [],
+    presets: [
+      { kind: "project", name: "mine", harness: null, values: [], listed: true },
+      { kind: "project", name: "codex-queue", harness: null, values: [], listed: false },
+      { kind: "project", name: "older", harness: null, values: [] },
+      { kind: "seat", name: "runner", harness: null, values: [], listed: false },
+      { kind: "seat", name: "planner", harness: null, values: [], listed: true },
+    ],
+  });
+  // An older server sends no `listed`: its presets read as listed.
+  assert.deepEqual(read.presets.map((preset) => [preset.name, preset.listed]),
+                   [["mine", true], ["codex-queue", false], ["older", true], ["runner", false], ["planner", true]]);
+  assert.deepEqual(paletteOrder(read.presets, "project", true).map((preset) => preset.name), ["mine", "older"]);
+  assert.deepEqual(paletteOrder(read.presets, "seat", true).map((preset) => preset.name), ["planner"]);
+  const rows = paletteRows("project", facts({ presets: read.presets }));
+  assert.deepEqual(rows.map((row) => row.name), ["mine", "older"]);
+  // With no other project preset the palette holds no row: only its New button is drawn.
+  const alone = read.presets.filter((preset) => preset.name !== "mine" && preset.name !== "older");
+  assert.deepEqual(paletteRows("project", facts({ presets: alone })), []);
+});
+
 test("each palette lists its kind with its place, what it sets and the tick on the applied one", () => {
   const projects = paletteRows("project", facts({ applied: { kind: "project", name: "proj-a" } }));
   assert.deepEqual(projects.map((row) => row.name), ["alt-a", "proj-a", "b-first", "b-second", "folder"]);
