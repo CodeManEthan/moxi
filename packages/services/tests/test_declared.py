@@ -95,12 +95,16 @@ def test_timers_carry_their_schedule_and_no_switch():
         assert "switch" not in entry and "stop" not in entry and "upgrade" not in entry
 
 
-def test_a_row_being_removed_and_adopted_rows_are_left_out():
+def test_adopted_rows_are_left_out_and_a_row_being_removed_until_its_last_step():
     add(**written("web"))
     add(**written("gone"))
     add(**adopted())
     store.write(lambda conn: store.set_removing(conn, "gone", by="test"))
-    assert set(units.declared()["daemons"]) == {"web"}
+    # Marked, its unit stays declared, so an install while its listeners run keeps it.
+    assert set(units.declared()["daemons"]) == {"gone", "web"}
+    with units.leaving("gone"):
+        assert set(units.declared()["daemons"]) == {"web"}
+    assert set(units.declared()["daemons"]) == {"gone", "web"}
 
 
 def test_a_row_of_another_system_names_that_system():

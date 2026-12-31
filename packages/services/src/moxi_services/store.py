@@ -45,6 +45,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TypeVar
 
+import moxi.files
 import moxi.paths
 import moxi.store
 
@@ -571,6 +572,61 @@ def stamp(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))  # noqa: MX7 -- a stored UTC stamp
 
 
+#: The file beside the store that keeps the last `created` stamp given, in microseconds
+#: since the epoch, so a row added after another of its name was removed never gets that
+#: row's stamp, even with a clock that stood still or went back.
+CREATED_FILE = "services.created"
+
+
+def created_stamp(conn: sqlite3.Connection) -> str:
+    """A new row's `created`: the time now to the microsecond, UTC, ISO 8601 with `Z`
+    (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), and always later than every `created` given before
+    in this store, whether its row is still there or not. Called inside the insert's
+    transaction, under its lock."""
+    us = int(clock() * 1_000_000)
+    floor = _created_floor(conn)
+    if floor is not None and us <= floor:
+        us = floor + 1
+    where = os.path.join(os.path.dirname(path()), CREATED_FILE)
+    try:
+        moxi.files.atomic_write(where, f"{us}\n")
+    except OSError as exc:
+        raise unreadable(where, exc) from exc
+    seconds, micro = divmod(us, 1_000_000)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)) + f".{micro:06d}Z"  # noqa: MX7 -- a stored UTC stamp
+
+
+def _created_floor(conn: sqlite3.Connection) -> int | None:
+    """The latest `created` given in this store, in microseconds: the larger of the file
+    `CREATED_FILE` keeps and the rows' own stamps; None when there is neither."""
+    found: list[int] = []
+    try:
+        with open(os.path.join(os.path.dirname(path()), CREATED_FILE),
+                  encoding="utf-8") as fh:
+            found.append(int(fh.read().strip()))
+    except (OSError, ValueError):
+        pass
+    for (text,) in conn.execute("SELECT created FROM services"):
+        us = _stamp_us(text)
+        if us is not None:
+            found.append(us)
+    return max(found) if found else None
+
+
+def _stamp_us(text) -> int | None:
+    """A stored stamp, whole seconds or with microseconds, in microseconds since the
+    epoch; None for one that doesn't read."""
+    from datetime import datetime, timezone
+
+    if not isinstance(text, str) or not text.endswith("Z"):
+        return None
+    try:
+        moment = datetime.fromisoformat(text[:-1]).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return int(moment.timestamp()) * 1_000_000 + moment.microsecond
+
+
 # --- errors -----------------------------------------------------------------------------
 
 def _is_busy(exc: sqlite3.Error) -> bool:
@@ -669,9 +725,11 @@ def _not_set_up(where: str, *, strict: bool) -> None:
                          f"{_INSTALL}", where)
 
 
-def get(name: str, where: str | None = None) -> UserRow | None:
-    """The user row named `name`, or None."""
-    for row in read_rows(where):
+def get(name: str, where: str | None = None, *, strict: bool = False) -> UserRow | None:
+    """The user row named `name`, or None. With `strict`, a store a first write has
+    made and not yet set up raises `Unreadable`, as `read_rows` says, so that only a
+    missing store or a missing row is None."""
+    for row in read_rows(where, strict=strict):
         if row.name == name:
             return row
     return None
@@ -798,12 +856,13 @@ def insert(conn: sqlite3.Connection, *, name: str, form: str, kind: str, by: str
         raise Refused(f"{name} is taken{where}; names are unique across projects",
                       _suggest(name, project))
     stamp = now()
+    created = created_stamp(conn)
     conn.execute(
         f"INSERT INTO services ({', '.join(COLUMNS)}) VALUES "
         f"({', '.join('?' for _ in COLUMNS)})",
         (name, form, kind, _json(argv), cwd, unit, every, _json(at), _json(days),
          int(bool(enabled)), 0, None, _json(health), project, int(bool(launches_session)),
-         platform, doc, stamp, stamp, by))
+         platform, doc, created, stamp, by))
     return fetch(conn, name)
 
 
@@ -823,8 +882,9 @@ def set_enabled(conn: sqlite3.Connection, name: str, *, enabled: bool, by: str) 
 
 
 def set_removing(conn: sqlite3.Connection, name: str, *, removing: bool = True, by: str) -> UserRow:
-    """Mark a row as being removed (its written unit is then no longer declared), or
-    clear the mark. Raises `Refused` when there is no such row."""
+    """Mark a row as being removed, or clear the mark. Its written unit stays declared
+    until the removal's last step (`moxi_services.units`). Raises `Refused` when there is
+    no such row."""
     return _set(conn, name, by, "removing", int(bool(removing)))
 
 

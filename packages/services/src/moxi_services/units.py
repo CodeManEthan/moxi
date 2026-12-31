@@ -5,8 +5,10 @@ imports and calls `declared()` whenever it reads services' declarations (`plan`,
 move, the settle step after an install or upgrade), and nothing else writes a user's
 unit. So a written row's unit changes only by changing the row and planning again.
 
-`declared()` returns one entry per written row that is not being removed, under
-`daemons` or `timers` by the row's kind:
+`declared()` returns one entry per written row, under `daemons` or `timers` by the row's
+kind. A row marked as being removed keeps its entry, so an install while its removal
+listeners run never takes its unit away; it loses it only while `leaving()` holds it,
+once its listeners have all said yes, for the removal's own plan under the core lock:
 
     argv         the row's command (never `command`)
     cwd          the row's working directory, when it has one
@@ -37,8 +39,30 @@ row is declared.
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from . import store
 from .rows import UserRow
+
+#: The rows whose removal is taking their unit away in this process, by name.
+_leaving: set[str] = set()
+_leaving_lock = threading.Lock()
+
+
+@contextmanager
+def leaving(name: str) -> Iterator[None]:
+    """Leave row `name` out of `declared()` in this process for the length of the block:
+    the removal's last step, which plans and applies its unit away under the core lock,
+    so no other process plans meanwhile."""
+    with _leaving_lock:
+        _leaving.add(name)
+    try:
+        yield
+    finally:
+        with _leaving_lock:
+            _leaving.discard(name)
 
 
 def entry(row: UserRow) -> dict[str, object]:
@@ -72,7 +96,7 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
 
     out: dict[str, dict[str, dict[str, object]]] = {}
     for row in store.read_rows(strict=True):
-        if row.form != "written" or row.removing:
+        if row.form != "written" or (row.removing and row.name in _leaving):
             continue
         out.setdefault(f"{row.kind}s", {})[row.name] = entry(row)
     for name, found in watch.declared().items():
@@ -80,4 +104,4 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
     return out
 
 
-__all__ = ["declared", "entry"]
+__all__ = ["declared", "entry", "leaving"]

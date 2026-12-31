@@ -37,13 +37,21 @@ Every act on a row terminates in every state. The rules that make it so:
   remains, or none can exist here (a row of another system, no supervisor, an editable
   install); the row stays, marked as being removed, only while a unit or drop-in the
   supervisor failed to take away remains, and `remove` again retries.
-- `remove`, of every form, takes three steps: under the core lock it marks the row as
-  being removed; with no lock held it calls each removal listener (`api.REMOVALS`); under
-  the core lock it takes the unit and the row away. A listener that raises or can't be
-  loaded stops it: the mark this run set comes off under the core lock, a written row's
-  unit is applied again, and it is refused (exit 3) with the listener's reason and fix. A
-  mark an earlier run left stays; a stop at any step leaves the row marked, and `remove`
-  again calls every listener again and finishes.
+- `remove`, of every form, takes three steps, all inside its claim on the row's name, a
+  lock file that a second removal of that name finds held and is refused on: under the
+  core lock it marks the row as being removed, and from then on acts on that row alone,
+  told by its `created`; with no lock held it calls each removal listener
+  (`api.REMOVALS`), each in a child process of its own with a limit
+  (`removals.call`); under the core lock, held to the row's end, it takes the unit and
+  the row away. A marked written row's unit stays declared until that last step. A
+  listener that refuses, can't be loaded or listed, or doesn't end in time stops it:
+  the mark this run set comes off under the core lock, and it is refused (exit 3) with
+  the listener's reason and fix. While something of a listener's call still runs the
+  mark stays. A mark an earlier run left stays; a stop at any step leaves the row
+  marked, and `remove` again calls every listener again and finishes.
+- An act that read a row before it took the core lock reads it again under the lock
+  (`_still`), so one that waited while a removal marked the row, or removed it and a
+  new one of its name came, is refused.
 - A row of another system, a row being removed, and every row while there is no
   supervisor allow `remove` and the reads, nothing else.
 - A turn-on of a timer or a daemon (`enable`, and `add_written` or `add_adopted` with
@@ -97,6 +105,7 @@ from moxi import units
 from . import approvals, asking, projects_link, rows, state, store, verdict
 from .errors import Busy, Refused, ServicesError, Usage
 from .rows import MODULE, ModuleRow, UserRow
+from .units import leaving
 
 #: Who a change is recorded as made by, unless the caller says otherwise.
 BY = approvals.BY_ACTS
@@ -255,6 +264,22 @@ def _refuse_unless_actable(row: Row) -> None:
     if units.backend() is None:
         raise Refused(f"{row.id}: no supervisor on this system, so there is nothing to "
                       "act on; only the reads and remove work", None)
+
+
+def _still(row: Row) -> Row:
+    """`row` as the store holds it now, for an act that read it before it took the core
+    lock: a user row gone, added again since, or marked as being removed meanwhile is
+    refused (exit 3). A module row is given back as it is. The caller holds the core
+    lock."""
+    if not isinstance(row, UserRow):
+        return row
+    now = store.get(row.name)
+    if now is None or now.created != row.created:
+        raise Refused(f"{row.id} was removed while this act waited for the core lock; "
+                      "nothing was done", "`moxi services list` shows every row's id")
+    if now.removing:
+        raise Refused(f"{row.id}: remove not finished", f"moxi services remove {row.name}")
+    return now
 
 
 # --- the core lock ----------------------------------------------------------------------
@@ -470,6 +495,7 @@ def _run_body(ident: str, act: str, *, by: str, lines: list[str]):
         ok = _acted(call(row.module, [row.name]), lines)
     else:
         with _locked():
+            row = _still(row)
             if row.kind == "daemon":
                 # A stop by hand is recorded; start and restart clear it.
                 when = store.now() if act == "stop" else None
@@ -690,6 +716,7 @@ def _turn_off(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
     pause is written only over an approval that still stands (approvals' rule)."""
     with _locked():
         row = resolve(ident)
+        _refuse_unless_actable(row)
         if caller.kind == approvals.OTHER_KIND:
             _settle(row, lines=lines)
         code, fix = _switch_row(row, enabled=False, by=by, lines=lines)
@@ -1157,6 +1184,7 @@ def _set_flag(row: UserRow, *, enabled: bool, by: str) -> None:
 
 def _switch_written(row: UserRow, *, enabled: bool, by: str, lines: list[str]):
     with _locked():
+        row = _still(row)
         _set_flag(row, enabled=enabled, by=by)
         changes = units.plan(MODULE, only=[row.name])
         code = _plan_refused(changes, row.name, lines)
@@ -1169,6 +1197,7 @@ def _switch_written(row: UserRow, *, enabled: bool, by: str, lines: list[str]):
 
 def _switch_adopted(row: UserRow, *, enabled: bool, by: str, lines: list[str]):
     with _locked():
+        row = _still(row)
         _set_flag(row, enabled=enabled, by=by)
         call = units.enable if enabled else units.disable
         ok = _acted(call(MODULE, [row.unit], foreign=True, kinds=_kinds(row)), lines)
@@ -1182,6 +1211,7 @@ def _switch_wrapped(row: UserRow, *, enabled: bool, by: str, lines: list[str]):
     `enable` also arms the schedule when it isn't."""
     retry = f"moxi services {'enable' if enabled else 'disable'} {row.name}"
     with _locked():
+        row = _still(row)
         _set_flag(row, enabled=enabled, by=by)
         if row.unit not in units.wraps(MODULE):
             if not _wrap(row, lines):
@@ -1346,16 +1376,26 @@ def _list(value) -> list | None:
     return None if value is None else list(value)
 
 
-def _forget(name: str) -> None:
+def _forget(name: str, *, created: str | None = None) -> None:
     """Delete row `name`, ending its approval and its waiting request in the same write;
     its decline stays on record, to show. A removal by a run that isn't the person's
-    of a row the operator approved records the message in the same write."""
+    of a row the operator approved records the message in the same write. With
+    `created`, only the row added at that time: another row of that name is left, and
+    `Refused` raised."""
     caller = getattr(_remover, "caller", None)
     row = store.get(name)
+    if created is not None and (row is None or row.created != created):
+        raise Refused(f"services/{name} is no longer the service this removal marked; it "
+                      "is left alone", f"moxi services remove {name}")
     if row is not None:
         _release(row, [])
 
     def change(conn):
+        if created is not None:
+            now = store.fetch(conn, name)
+            if now is None or now.created != created:
+                raise Refused(f"services/{name} is no longer the service this removal "
+                              "marked; it is left alone", f"moxi services remove {name}")
         store.delete(conn, name)
         if row is not None:
             approvals.forget(conn, row, caller=caller)
@@ -1829,11 +1869,16 @@ def note(ident: str, pointer: str, *, by: str) -> Outcome:
 
 
 def _note_body(ident: str, pointer: str, *, by: str, lines: list[str]):
-    row = resolve(ident)
     text = str(pointer).strip()
     if not text or "\n" in text or "\r" in text:
         raise Usage("--approval takes a pointer on one line, such as comms:<id>", None)
-    store.write(lambda c: store.set_note(c, row.id, text, by=by))
+    with _locked():
+        # Read under the lock a removal marks under: a row being removed takes no note.
+        row = resolve(ident)
+        if isinstance(row, UserRow) and row.removing:
+            raise Refused(f"{row.id}: remove not finished",
+                          f"moxi services remove {row.name}")
+        store.write(lambda c: store.set_note(c, row.id, text, by=by))
     lines.append(f"{row.id}: noted {approvals.escape(text)}; it approves nothing")
     return moxi.exit.OK, None
 
@@ -1898,114 +1943,188 @@ def _remove_body(ident: str, *, by: str, lines: list[str]):
     if isinstance(row, ModuleRow):
         _refuse_watch(row, "remove")
         raise Refused(f"{row.id} comes with its module", f"moxi uninstall {row.module}")
-    # 1. The mark, under the core lock: from here `api.service` gives None for the row,
-    # every other act refuses it, and no row of its name can be added.
-    marked_now = _mark_removing(row, by)
-    # 2. Each removal listener, with no lock held.
-    failed = _call_listeners(row)
-    if failed:
-        return _take_back(row, failed, marked_now=marked_now, by=by, lines=lines)
-    # 3. The unit and the row, under the core lock.
-    if row.form == "written":
-        return _remove_written(row, by, lines)
-    if state.is_wrapped(row):
-        return _remove_wrapped(row, by, lines)
-    with _locked():
-        _forget(row.name)
-    lines.append(f"{row.id} removed; {row.unit} is left as it is")
-    return moxi.exit.OK, None
+    with _claim(row):
+        # 1. The mark, under the core lock: from here `api.service` gives None for the
+        # row, every other act refuses it, and no row of its name can be added. `row` is
+        # the row as marked, read under that lock: its `created` names it to the end.
+        row, marked_now = _mark_removing(row, by)
+        # 2. Each removal listener, with no lock held.
+        failed, left = _call_listeners(row, earlier=not marked_now)
+        if failed or left:
+            return _take_back(row, failed, left=left, marked_now=marked_now, by=by,
+                              lines=lines)
+        # 3. The unit and the row, under the core lock, held to the row's end.
+        with _locked():
+            _same_row(row)
+            if row.form == "written":
+                with leaving(row.name):
+                    return _remove_written(row, by, lines)
+            if state.is_wrapped(row):
+                return _remove_wrapped(row, by, lines)
+            _forget(row.name, created=row.created)
+        lines.append(f"{row.id} removed; {row.unit} is left as it is")
+        return moxi.exit.OK, None
 
 
-def _mark_removing(row: UserRow, by: str) -> bool:
-    """Mark `row` as being removed, under the core lock. True when this run set the
-    mark, False when an earlier run left it."""
+@contextmanager
+def _claim(row: UserRow) -> Iterator[None]:
+    """This run's claim on removing `row`'s name, held from before the mark to the end:
+    a second removal of the same row while one runs is refused, so neither ever acts on
+    the other's row or on a row of that name added after. The claim is a lock file of
+    services' own that only a removal of that name ever tries, and never waits for; the
+    system lets it go when the process ends, however it ends, so a removal that died
+    leaves its mark and no claim, and `remove` again goes on."""
+    where = moxi.paths.Layout(MODULE).state_dir() / "removing"
+    where.mkdir(parents=True, exist_ok=True)
+    stack = ExitStack()
+    try:
+        stack.enter_context(moxi.files.lock(where / f"{row.name}.lock", timeout_s=0))
+    except (moxi.files.LockTimeout, RuntimeError) as exc:
+        # RuntimeError: another thread of this process holds it.
+        holder = getattr(exc, "holder", None)
+        who = f" (pid {holder})" if holder else ""
+        raise Refused(f"{row.id}: another removal of it is running{who}; this one is "
+                      "refused, so that it never acts on a service of this name added "
+                      "after", f"moxi services remove {row.name} once that one has "
+                      "ended") from None
+    with stack:
+        yield
+
+
+def _mark_removing(row: UserRow, by: str) -> tuple[UserRow, bool]:
+    """Mark `row` as being removed, under the core lock: the row as marked, and True
+    when this run set the mark, False when an earlier run left it."""
     with _locked():
         now = store.get(row.name)
-        if now is not None and now.removing:
-            return False
-        store.write(lambda c: store.set_removing(c, row.name, by=by))
-    return True
+        if now is None:
+            raise Refused(f"no service is named {row.name}",
+                          "`moxi services list` shows every row's id")
+        if now.removing:
+            return now, False
+        return store.write(lambda c: store.set_removing(c, row.name, by=by)), True
 
 
-def _call_listeners(row: UserRow) -> list[tuple[str, str | None]]:
+def _same_row(row: UserRow) -> UserRow:
+    """`row` as the store holds it now, still marked and with the same `created`;
+    `Refused` (exit 3) when it isn't. The caller holds the core lock."""
+    now = store.get(row.name)
+    if now is None or now.created != row.created or not now.removing:
+        raise Refused(f"{row.id} is no longer the service this removal marked; it is "
+                      "left alone", f"moxi services remove {row.name}")
+    return now
+
+
+def _tag(row: UserRow) -> str:
+    """What every process of a listener's call for `row` carries, as
+    `moxi.proc.RUN_TAG_ENV`."""
+    return f"moxi-services-removal:{row.name}:{row.created}"
+
+
+def _call_listeners(row: UserRow, *, earlier: bool,
+                    ) -> tuple[list[tuple[str, str | None]], tuple[int, ...]]:
     """Call every entry of `api.REMOVALS` with `row`'s id, in name order, with no lock
-    held, each even after one failed. A `(reason, fix)` for each one that raised or
-    couldn't be loaded; empty when each returned."""
-    import moxi.modules
+    held, each in a child process of its own (`removals.call`), each even after one
+    failed. A `(reason, fix)` for each one that refused, couldn't be loaded, didn't end
+    in time or couldn't be listed; and the pids of what of a call still runs, while which
+    the mark stays. After an `earlier` run's mark, nothing is called while something of
+    its calls still runs."""
+    from . import removals
 
-    from .api import REMOVALS
-
+    tag = _tag(row)
+    if earlier:
+        left = removals.running(tag)
+        if left:
+            return [("a removal listener's call from an earlier run still runs "
+                     f"(pid {', '.join(map(str, left))})", None)], left
+    found = removals.listing()
     failed: list[tuple[str, str | None]] = []
-    for entry in moxi.modules.extensions(REMOVALS):
-        try:
-            target = entry.load()
-            on_remove = getattr(target, "on_remove", None)
-            if not callable(on_remove):
-                raise moxi.modules.ExtensionError(
-                    entry.name, f"{entry.target} has no on_remove(service_id)")
-        except Exception as exc:  # noqa: BLE001 - a listener that can't be loaded stops it
-            failed.append((f"the removal listener of {entry.name} can't be loaded: "
-                           f"{getattr(exc, 'reason', None) or exc}",
-                           f"moxi install {entry.module}"))
+    if found.problem is not None:
+        failed.append((f"the list of removal listeners can't be read whole: "
+                       f"{found.problem}",
+                       "install the package whose metadata can't be read again, or "
+                       "uninstall it"))
+    left: tuple[int, ...] = ()
+    for entry in found.entries:
+        answer = removals.call(entry, row.id, tag=tag)
+        left += answer.left
+        if answer.ok:
             continue
-        try:
-            on_remove(row.id)
-        except Exception as exc:  # noqa: BLE001 - a listener's refusal stops the removal
-            reason = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
-            fix = getattr(exc, "fix", None)
-            failed.append((f"{entry.name} refused: {reason}",
-                           fix if isinstance(fix, str) and fix else None))
-    return failed
+        fix = answer.fix
+        if answer.broken:
+            fix = (f"install {entry.module} again (moxi install {entry.module}), or "
+                   f"uninstall it first: moxi uninstall {entry.module}")
+        elif fix is None and answer.left:
+            fix = f"moxi services remove {row.name} once it has ended"
+        failed.append((answer.reason or f"{entry.name} refused", fix))
+    return failed, tuple(sorted(set(left)))
 
 
-def _take_back(row: UserRow, failed: list[tuple[str, str | None]], *, marked_now: bool,
-               by: str, lines: list[str]):
+def _take_back(row: UserRow, failed: list[tuple[str, str | None]], *,
+               left: tuple[int, ...], marked_now: bool, by: str, lines: list[str]):
     """After a listener refused: the mark this run set comes off, under the core lock,
-    and a written row's unit is applied again, in case an install took it away while it
-    was marked; a mark an earlier run left stays. A refusal (exit 3) with each
-    listener's reason, and the first fix one gave as its fix."""
+    when nothing of a listener's call still runs; a mark an earlier run left stays. The
+    unit stayed declared while the row was marked, so an install meanwhile left it; one
+    missing now is said. A refusal (exit 3) with each listener's reason, and the first
+    fix one gave as its fix."""
     fix = next((f for _, f in failed if f), None)
     for reason, own_fix in failed:
         lines.append(f"{row.id} is not removed: {reason}"
                      + (f"; {own_fix}" if own_fix and own_fix != fix else ""))
+    if left:
+        lines.append(f"{row.id}: the removal is not finished, since something of a "
+                     f"listener's call still runs (pid {', '.join(map(str, left))}); it "
+                     f"stays marked, and `moxi services remove {row.name}` goes on once "
+                     "that has ended")
+        return moxi.exit.REFUSED, fix or f"moxi services remove {row.name}"
     if not marked_now:
         lines.append(f"{row.id}: remove not finished, from an earlier run; it stays "
                      "marked")
         return moxi.exit.REFUSED, fix
     with _locked():
+        now = _same_row(row)
         store.write(lambda c: store.set_removing(c, row.name, removing=False, by=by))
-        if row.form == "written" and _no_unit_here(row) is None:
-            try:
-                _applied(units.apply(units.plan(MODULE, only=[row.name]), say=_quiet),
-                         lines)
-            except Exception as exc:  # noqa: BLE001 - the row is back; its unit is reported
-                lines.append(f"{row.id}: its unit could not be applied again: {exc}")
+        missing = now.form == "written" and _no_unit_here(now) is None and \
+            _unit_missing(now)
+    if missing:
+        lines.append(f"{row.id} is kept, but its unit is not there; "
+                     "`moxi install services` writes it again")
+        return moxi.exit.REFUSED, fix
     lines.append(f"{row.id} is left as it was")
     return moxi.exit.REFUSED, fix
 
 
+def _unit_missing(row: UserRow) -> bool:
+    """Whether the supervisor reads written row `row`'s unit as missing."""
+    try:
+        st = state.read_one(row)
+    except Exception:  # noqa: BLE001 - a read that fails says nothing is missing
+        return False
+    return st is not None and st.state == "missing"
+
+
 def _remove_written(row: UserRow, by: str, lines: list[str]):
-    with _locked():
-        why = _no_unit_here(row)
-        if why is not None:
-            _forget(row.name)
-            lines.append(f"{row.id} removed: {why}")
-            return moxi.exit.OK, None
-        try:
-            changes = units.plan(MODULE, only=[row.name])
-        except Exception as exc:  # noqa: BLE001 - the row stays, marked, for a retry
-            lines.append(f"{row.id}: the core could not plan its removal: {exc}")
-            return moxi.exit.ERROR, f"moxi services remove {row.name}"
-        mine = [c for c in changes if c.name == row.name]
-        if any(c.action == "refuse" and c.cause == "editable" for c in mine):
-            _forget(row.name)
-            lines.append(f"{row.id} removed: this is an editable install, where no unit "
-                         "is written")
-            return moxi.exit.OK, None
-        _applied(units.apply(changes, say=_quiet), lines)
+    """A written row's unit, then the row. The caller holds the core lock and has left
+    the row out of services' declarations."""
+    why = _no_unit_here(row)
+    if why is not None:
+        _forget(row.name, created=row.created)
+        lines.append(f"{row.id} removed: {why}")
+        return moxi.exit.OK, None
+    try:
+        changes = units.plan(MODULE, only=[row.name])
+    except Exception as exc:  # noqa: BLE001 - the row stays, marked, for a retry
+        lines.append(f"{row.id}: the core could not plan its removal: {exc}")
+        return moxi.exit.ERROR, f"moxi services remove {row.name}"
+    mine = [c for c in changes if c.name == row.name]
+    if any(c.action == "refuse" and c.cause == "editable" for c in mine):
+        _forget(row.name, created=row.created)
+        lines.append(f"{row.id} removed: this is an editable install, where no unit "
+                     "is written")
+        return moxi.exit.OK, None
+    _applied(units.apply(changes, say=_quiet), lines)
     st = state.read_one(row)
     if st is None or st.state == "missing":
-        _forget(row.name)
+        _forget(row.name, created=row.created)
         lines.append(f"{row.id} removed")
         return moxi.exit.OK, None
     detail = f" ({st.detail})" if st.detail else ""
@@ -2030,19 +2149,21 @@ def _no_unit_here(row: UserRow) -> str | None:
 
 def _remove_wrapped(row: UserRow, by: str, lines: list[str]):
     """An adopted Linux timer: its key off means its schedule is disabled first, since
-    without the gate it would run; then the drop-in goes, then the key, then the row."""
+    without the gate it would run; then the drop-in goes, then the key, then the row.
+    Once the drop-in is gone the schedule is as it was before the adoption, and is left
+    alone: a run stopped after the drop-in went, its key gone or not, decides nothing
+    again. The caller holds the core lock."""
     if not row.here or units.backend() != "systemd":
         # No systemd here to reload a drop-in. With its key gone, the gate holds the
         # timer's runs off wherever the drop-in is left.
-        with _locked():
-            moxi.config.unset(MODULE, state.key(row.name), by=by)
-            _forget(row.name)
+        moxi.config.unset(MODULE, state.key(row.name), by=by)
+        _forget(row.name, created=row.created)
         where = row.platform if not row.here else "this system, which has no systemd"
         lines.append(f"{row.id} removed; its drop-in on {row.unit} stays on {where}, and "
                      f"with its key gone the gate holds its runs off there")
         return moxi.exit.OK, None
     retry = f"moxi services remove {row.name}"
-    with _locked():
+    if row.unit in units.wraps(MODULE):
         # The row is marked: a config file that can't be read or written is
         # a failure of the act (exit 1), and remove again retries.
         try:
@@ -2065,16 +2186,16 @@ def _remove_wrapped(row: UserRow, by: str, lines: list[str]):
                 if not _acted(acted, lines):
                     return moxi.exit.ERROR, retry
         _acted([units.unwrap(row.unit, module=MODULE)], lines)
-    if row.unit in units.wraps(MODULE):
-        lines.append(f"{row.id}: its drop-in on {row.unit} is still there; the row stays "
-                     "until it goes")
-        return moxi.exit.ERROR, retry
+        if row.unit in units.wraps(MODULE):
+            lines.append(f"{row.id}: its drop-in on {row.unit} is still there; the row "
+                         "stays until it goes")
+            return moxi.exit.ERROR, retry
     try:
         moxi.config.unset(MODULE, state.key(row.name), by=by)
     except moxi.config.ConfigError as exc:
         lines.append(str(exc))
         return moxi.exit.ERROR, retry
-    _forget(row.name)
+    _forget(row.name, created=row.created)
     lines.append(f"{row.id} removed; {row.unit} runs as it did before it was adopted")
     return moxi.exit.OK, None
 
