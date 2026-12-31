@@ -7904,17 +7904,19 @@ usual usage B3: usually 0.1 to 0.5 of the 100 points of acct-a's week, if it all
 
 It reads `usual usage not known yet` while the repo has too few complete builds,
 `<account>: rate not steady yet` where usage gives no figure, and `no guess was saved`
-for a build with none. The figure is in no data rounds gives: not in `--json`, its read
+for a build with none. A range whose ends read alike is one figure (`usually 0.3 of the
+100 points of acct-a's week`), and one whose ends are both under 0.1 reads `usually under
+0.1`. A repo whose landed builds all have a run uncounted reads `usual usage not known
+yet: builds made outside the queue are not counted`. The figure is in no data rounds gives: not in `--json`, its read
 API, the connector, a brief or a queue message. Without usage nothing is saved or printed.
 
 **On the Rounds page**, which people read, the same words follow the usual building time:
 under a stage not yet commissioned, its repo's range as it stands today
 (`B4 not commissioned yet, usually built in 20m to 2h 45m · usually 0.1 to 0.5 of the 100
 points of acct-a's week, if it all ran there; cloud checks not counted`); under an open
-build, started or not, the range saved for it at its commission, never today's. One part
-per account, never added across accounts; both ends under 0.1 read `under 0.1`. A repo
-whose landed builds all have a run uncounted reads `usual usage not known yet: builds made
-outside the queue are not counted`. The words' title says what the range rests on (`from 40
+build, started or not, the range saved for it at its own commission, found as `moxi
+rounds show` finds it, never today's. One part per account, never added across accounts.
+The words' title says what the range rests on (`from 40
 of the last 93 landed builds`), how many were left out and why, and that cloud checks are
 not counted. The page's route alone carries them, as `usual_usage` by repo and
 `build_usage` by `<round>:<stage>`, in words and never in usage's own size; the feed and

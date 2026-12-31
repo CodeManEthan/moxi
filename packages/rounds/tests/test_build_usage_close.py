@@ -36,13 +36,13 @@ def landed(*between: dict, end_at: str = AT_END) -> build_usage.Span:
 
 
 class Opening:
-    def __init__(self, opened_at, *, is_open=True):
-        self.opened_at, self.is_open = opened_at, is_open
+    def __init__(self, group, opened_at, *, is_open=True):
+        self.group, self.opened_at, self.is_open = group, opened_at, is_open
 
 
 class Record:
-    def __init__(self, opened_at, *, is_open=True, result=None):
-        self.opening, self.result = Opening(opened_at, is_open=is_open), result
+    def __init__(self, group, opened_at, *, is_open=True, result=None):
+        self.opening, self.result = Opening(group, opened_at, is_open=is_open), result
 
 
 class FakeUsage:
@@ -77,7 +77,7 @@ class FakeUsage:
 
     def close_group(self, group, closed_at, *, opened_at, outcome, missing_runs=0):
         self._call("close_group", group, closed_at, opened_at, outcome, missing_runs)
-        self.records[group, opened_at] = Record(opened_at, is_open=False)
+        self.records[group, opened_at] = Record(group, opened_at, is_open=False)
 
     def save_result(self, group, *, opened_at, repo, cloud_checks):
         self._call("save_result", group, opened_at, repo, cloud_checks)
