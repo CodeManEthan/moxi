@@ -99,7 +99,7 @@ from pathlib import Path
 from moxi import paths, place
 from moxi.exit import ERROR, REFUSED
 
-from moxi_loadout import borrowed, globalfile, grok_config
+from moxi_loadout import antigravity_settings, borrowed, globalfile, grok_config
 from moxi_loadout import harness as hz
 from moxi_loadout import hook_files, hook_reach, muse_calls, muse_servers, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
@@ -113,7 +113,8 @@ _MISSING = object()
 #: The kinds whose entry is one member of a list (or a line of a text file).
 MEMBERS = ("permission", "instructions", "global-line")
 #: The kinds whose entry is an MCP server that loadout writes into the harness's file itself.
-SERVERS = ("grok-mcp", muse_servers.KIND, "opencode-mcp", "pi-mcp")
+SERVERS = (antigravity_settings.SERVER_KIND, "grok-mcp", muse_servers.KIND, "opencode-mcp",
+           "pi-mcp")
 #: Each permission list and its decision in the Codex and OpenCode forms.
 DECISIONS = {"allow": ("allow", "allow"), "ask": ("prompt", "ask"),
              "deny": ("forbidden", "deny")}
@@ -449,6 +450,36 @@ def _muse_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
                   hook_files.muse_rule_group(command), partly=partly, runner_rules=limits)]
 
 
+def _antigravity_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    path, native = str(hz.kind_file(h, "permissions")), table.get(h) or {}
+    windows = sys.platform == "win32"
+    out = []
+    for lst in DECISIONS:
+        strings = [antigravity_settings.rule(r["shell"], windows=windows)
+                   for r in table.get(lst, ())]
+        for rule in native.get(lst, ()):
+            if problem := antigravity_settings.rule_problem(rule):
+                raise _Carry(f"permissions.{name}.{h}.{lst}: Antigravity ignores the rule "
+                             f"{rule!r} without a word: {problem}")
+            strings.append(rule)
+        partly = ("on Windows the prefix form, command(regex:...), is known from "
+                  "Antigravity's docs alone") if windows and table.get(lst) else ""
+        out += [Entry(item, h, path, "permission", [antigravity_settings.RULES_KEY, lst, s], s,
+                      partly=partly) for s in strings]
+    return out
+
+
+def _antigravity_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    if pending := antigravity_settings.migration_pending():
+        raise _Carry(f"mcp {name}: {pending}")
+    command, args, env, url, headers = _server(table, loadout_dir)
+    if problem := antigravity_settings.server_problem(command, args, env, url, headers):
+        raise _Carry(f"mcp {name}: {problem}")
+    value = antigravity_settings.server(command, args, env, url, headers)
+    return [Entry(item, h, str(hz.kind_file(h, "mcp")), antigravity_settings.SERVER_KIND,
+                  [antigravity_settings.SERVERS_KEY, name], value)]
+
+
 def _server(table, loadout_dir) -> tuple:
     """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
@@ -517,6 +548,8 @@ def _opencode_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
 #: The writer of each form of hook, permissions item and MCP server, by the form's name in
 #: the table (`moxi_loadout.takes`): the entries of one item for one harness.
 WRITERS = {
+    "antigravity-rules": _antigravity_permissions,
+    "antigravity-servers": _antigravity_mcp,
     "command-groups": _hook,
     "claude-lists": _claude_permissions,
     "codex-rules": _codex_permissions,
@@ -689,6 +722,8 @@ def read_file(path: Path, kind: str, harness: str = ""):
         return hz.Doc(path, "text")
     if kind == muse_servers.KIND or (harness == "muse" and kind == "hook"):
         return muse_servers.Settings(path)
+    if harness == antigravity_settings.NAME:
+        return hz.StrictJson(path)
     return TomlDoc(path) if path.suffix == ".toml" else hz.Doc(path, "json")
 
 

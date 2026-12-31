@@ -260,6 +260,43 @@ class Doc(harnessfile.Doc):
             raise Refused(f"{exc}{_LEFT.get(exc.cause, '')}", cause=exc.cause) from None
 
 
+class StrictJson(Doc):
+    """A harness file of plain JSON, for a harness that drops a whole file it can't read:
+    a comment, a trailing comma, `NaN` or a number out of range, or a value that isn't an
+    object, is refused (Muse's `settings.json`, each of Antigravity's files)."""
+
+    def __init__(self, path: Path):
+        super().__init__(path, "json")
+
+    def _json(self) -> dict:
+        import json
+
+        if self.raw is None:
+            return {}
+        try:
+            data = json.loads(self.raw.decode("utf-8"), parse_constant=_invalid_constant,
+                              parse_float=_float)
+        except ValueError as exc:
+            raise Refused(f"{self.path} needs plain JSON ({exc})",
+                          cause=harnessfile.NOT_JSON) from None
+        if not isinstance(data, dict):
+            raise Refused(f"{self.path} needs a JSON object", cause=harnessfile.NOT_OBJECT)
+        return data
+
+
+def _invalid_constant(value: str):
+    raise ValueError(f"{value} is outside JSON")
+
+
+def _float(text: str) -> float:
+    import math
+
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("number is out of range")
+    return value
+
+
 def write(doc: Doc, harness: str, keep: int, *, remove_empty: bool = False,
           keep_copy=None) -> str | None:
     """Write `doc` back once, or remove it when `remove_empty` and nothing is left in it.
@@ -286,4 +323,4 @@ def _backups(harness: str) -> Path:
 __all__ = ["HARNESSES", "STANDING", "present", "shown", "claude_home",
            "claude_json", "codex_home", "opencode_home", "opencode_xdg_home", "pi_home", "home",
            "place_dir", "settings_file", "kind_file", "where", "global_file", "rules_file", "entry_files", "Refused",
-           "Doc", "write", "backup"]
+           "Doc", "StrictJson", "write", "backup"]
