@@ -92,8 +92,9 @@ def test_places_holding_only_loadouts_things_say_nothing(loadout):
     assert (harness.home("antigravity") / "skills" / "review").exists()
 
 
-def test_the_kinds_not_built_read_off():
-    assert takes.ROWS["antigravity"].kind("hook").form is None
+def test_every_kind_is_built():
+    row = takes.ROWS["antigravity"]
+    assert all(row.kind(kind).form for kind in ("agent", "hook", "mcp", "permissions"))
 
 
 @pytest.mark.parametrize("place_at", [f"{takes.OWN_DIR}skills", "~/.gemini/skills"])
