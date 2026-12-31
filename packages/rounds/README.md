@@ -1780,9 +1780,13 @@ and `verify-build`, neither skipped for the stage, and a commit since the last l
 changes a file the recorded `render.paths` match, or, on a stage that names pages, any
 commit at all. Commits are read on the first-parent line as the render step reads them,
 each by the paths it changes against its first parent. The last look is the head of the
-build's newest report that lists one, else its base; a render verdict later on the line
-counts too, so what a judge read is not looked at again, and where the last look is off
-the line (the branch was rewritten), a look is owed. The report lists each page opened:
+build's newest report that lists one, else its base; the last render verdict that read a
+set, where it is later on the line, counts too, so what a judge read is not looked at
+again: a render report counts there only where it names its `set`, and a run read with
+no judge (an empty set or an equal one, while no render finding is open) as the render
+step counts it; a render report that names no set is passed over, and the newest one
+before it that names a set counts. Where the last look is off the line (the branch was
+rewritten), a look is owed. The report lists each page opened:
 
 ```toml
 [[look]]
