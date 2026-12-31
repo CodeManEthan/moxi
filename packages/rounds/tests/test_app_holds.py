@@ -1419,7 +1419,9 @@ def test_the_real_teller_leaves_its_next_retry_owed_when_the_drain_runs_out(
     app_holds.send_owed(comms=real.comms, budget_s=1.0)
 
     assert len(real.sends) == before + 1
-    assert sorted(one.state for one in real.api.told_records("rounds")) == ["sent", "trying"]
+    states = sorted(one.state for one in real.api.told_records("rounds")
+                    if one.key[0] == app_holds.TELL_KEY)
+    assert states == ["sent", "trying"]
 
     notice_timer._app_holds(settings=own_settings(), env=None, comms=real.comms)
 
