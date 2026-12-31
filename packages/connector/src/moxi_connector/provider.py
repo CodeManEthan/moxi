@@ -110,7 +110,8 @@ A provider gives:
 - `start(env)` and `stop()`, async, each run once by the connector's process. A provider
   whose start raises serves no tools and shows a `fail` status row; the others serve;
 - `status()`: rows of `(name, level, text)`, `level` one of `ok`, `warn` and `fail`, shown
-  by `moxi connector status` and the doctor;
+  by `moxi connector status` and the doctor; the control socket calls it in a thread of its
+  own, one call at a time for each provider, within `providers.STATUS_WAIT_S`;
 - `gate`, optional: the sign-in code's mint gate, a `Gate` whose `peer(peer)` runs on the
   control socket's peer before every mint and `shell(env)` in the verb, each answering a
   refusal text or None;
