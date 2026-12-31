@@ -43,8 +43,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -94,6 +96,13 @@ DESK_JS = textwrap.dedent('''\
 ''')
 
 #: Five projects with distinct `created` times out of key order, plus an odd key.
+def _noon_after_the_seed(zone: str | None) -> float:
+    """Noon of Dec 31, 2026 in `zone` (the process's own when None): the page's clock for
+    the seeded days, which the page words without their year only in that year."""
+    there = datetime(2026, 12, 31, 12, tzinfo=None if zone is None else ZoneInfo(zone))
+    return there.timestamp()
+
+
 SEED_ROWS = (
     ("alpha-old", "code/alpha-old", "2025-11-03T12:00:00Z"),
     ("delta.web", "code/delta.web", "2026-12-23T12:00:00Z"),
@@ -311,7 +320,7 @@ def test_the_projects_row_orders_by_last_activity_and_fits_one_row(desk_shell, u
     _seed_timed(desk_shell)
     page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900},
                        **ui_times.context_args).pages[0]
-    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    page.clock.set_fixed_time(_noon_after_the_seed(ui_times.zone))
     launcher_reqs: list[str] = []
     page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
     page.goto("/m/ui/")
@@ -904,7 +913,7 @@ def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two
     )
     page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900},
                        **ui_times.context_args).pages[0]
-    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    page.clock.set_fixed_time(_noon_after_the_seed(ui_times.zone))
     launcher_reqs: list[str] = []
     page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
     page.goto("/m/ui/")
@@ -926,6 +935,7 @@ def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two
 def test_failed_or_old_launcher_reads_fall_back_with_no_home_error(launcher_desk_shell, ui_contexts):
     _seed_timed(launcher_desk_shell)
     page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.clock.set_fixed_time(_noon_after_the_seed(None))
     page.route("**/m/launcher/api/running", lambda route: route.fulfill(status=404, body="{}"))
     page.route("**/m/launcher/api/launches*", lambda route: route.fulfill(status=500, body="{}"))
     page.goto("/m/ui/")
