@@ -8,9 +8,10 @@ index"): the PNGs and `index.json`, version 1, in `--out`. Which pages:
    `web/` or `src/<name>/web/` folder, or its `src/<name>/page.py` or `pagehandlers.py`,
    or a Python file under its `tests/` folder that holds a `render` mark at HEAD,
    names its package (`check.pick`) and so the modules it declares. Their pages are the
-   package's tests marked `render`, each shot by `ui_render`. A merge on the line
-   changes only the paths where it differs from the merged side as well
-   (`changed_since`), so a merge of the target brings in none of the target's changes.
+   package's tests marked `render`, each shot by `ui_render`. On HEAD's first-parent
+   line, a merge counts only paths that differ from every parent, so changes carried
+   in from any branch, including one other than the target, do not select pages on
+   their own. To shoot those pages, name them with `--pages`.
 2. **Shared kit.** A changed path under `packages/ui/web/` or
    `packages/ui/src/moxi_ui/web/` can move every page: a sample of the other modules'
    render tests in the band's order (`group`, then `order`, read from the module's
@@ -240,10 +241,9 @@ def _diff(root: Path, one: str, other: str) -> set[str]:
 def changed_since(root: Path, rev: str) -> list[str]:
     """The paths the commits from `rev` to HEAD change, sorted: those that differ between
     the two and that a commit of HEAD's first-parent line since `rev` changed on its own.
-    A commit's own change is its diff against its first parent; a merge's is only the
-    paths where it differs from each merged parent as well, so a merge of the target
-    brings none of the target's own changes, and a conflict it resolves in a path is its
-    own. Where `rev` is no ancestor of HEAD, the paths that differ between the two."""
+    A commit's own change is its diff against its first parent. For a merge, keep only
+    paths that also differ from every merged parent, regardless of the branch merged.
+    If `rev` is not an ancestor of HEAD, return the paths that differ between the two."""
     paths = _diff(root, rev, "HEAD")
     if not paths:
         return []
