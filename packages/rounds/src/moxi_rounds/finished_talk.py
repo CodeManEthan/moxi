@@ -273,6 +273,70 @@ def seen(reply_text: str | None, route: str = TURNS, *, at: str | None = None,
     return _update(path, change)  # type: ignore[return-value]
 
 
+# -- the terminal ------------------------------------------------------------------------
+
+#: The rounds setting that turns automatic offers off; on as shipped.
+SETTING = "finished.offers"
+
+
+def offers_on(settings) -> bool:
+    """Whether automatic offers are on in `settings` (rounds' own, loaded)."""
+    try:
+        return bool(settings[SETTING])
+    except (KeyError, TypeError):
+        return True
+
+
+def with_told(found: finished.Listed, notices: Mapping, *, told: bool | None
+              ) -> finished.Listed:
+    """`found` with each line's told receipt from `notices`, kept to the pending lines
+    (`told` False), the told ones (True), or all (None)."""
+    from dataclasses import replace
+
+    kept = []
+    for one in found.lines:
+        receipt = told_of(notices, one.notice)
+        if told is not None and (receipt is not None) != told:
+            continue
+        kept.append(replace(one, told=receipt))
+    return replace(found, lines=tuple(kept))
+
+
+def offer(project: str | None = None, *, write: Callable[[str], None], by: str,
+          route: str = CLI, settings=None, check: Callable[[str], str | None] | None = None,
+          core=None) -> tuple[list[Bullet], dict[str, str | None]]:
+    """Pick the pending lines of every project, or of `project`, hand their text to
+    `write` whole, and only then record the handoff by `route`. Returns the bullets and
+    each one's told evidence after the write. Nothing is recorded when `write` raises;
+    raises `StoreError` for a store that can't be read or written."""
+    notices = read()
+    found = finished.listed(project, settings=settings, by=by)
+    bullets = choose(found.lines, notices, check=check, core=core)
+    write(as_text(bullets))
+    if not bullets:
+        return [], {}
+    return bullets, offered(bullets, route)
+
+
+def acknowledge(ids: Sequence[str], *, by: str, route: str = CLI, settings=None
+                ) -> dict[str, str]:
+    """Record told by acknowledgement each notice of `ids`, each the ID of a line ready
+    now. Raises `BadArgument` naming an ID that is no such line, before anything is
+    written."""
+    from .errors import BadArgument
+
+    found = finished.listed(None, settings=settings, by=by)
+    known = {one.notice: one.name for one in found.lines if one.notice is not None}
+    for one in ids:
+        if not ID.fullmatch(one):
+            raise BadArgument(f"{one} is no notice ID (fin- and 10 hex digits)",
+                              "moxi rounds finished --json")
+        if one not in known:
+            raise BadArgument(f"{one} is the notice of no line ready now",
+                              "moxi rounds finished --json")
+    return acknowledged({one: known[one] for one in ids}, route)
+
+
 # -- the bullets -------------------------------------------------------------------------
 
 def _short(body: Mapping, switch_id: str) -> str:
@@ -393,6 +457,6 @@ def as_text(bullets: Sequence[Bullet]) -> str:
 
 __all__ = ["ACKNOWLEDGED", "ALSO", "ANSWER_FIRST", "BULLET_MOST", "Bullet", "CLI",
            "CONNECTOR", "EVIDENCE", "HANDOFFS", "ID", "LIST_WAITING", "MOST", "ROUTES",
-           "SECOND", "STORE_FILE", "StoreError", "TURNS", "VISIBLE", "acknowledged",
-           "as_text", "bullet_text", "choose", "fits", "offered", "read", "seen",
-           "store_path", "told_of"]
+           "SECOND", "SETTING", "STORE_FILE", "StoreError", "TURNS", "VISIBLE", "acknowledged",
+           "acknowledge", "as_text", "bullet_text", "choose", "fits", "offer", "offered", "offers_on", "read", "seen",
+           "store_path", "told_of", "with_told"]

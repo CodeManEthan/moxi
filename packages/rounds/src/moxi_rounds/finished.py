@@ -209,10 +209,28 @@ def write_line(name: str, text: str, *, by: str, settings=None,
     home = folders.home(project, settings)
     where = write.Where(home.project, home.rounds_dir, slug)
     written = write.record(
-        where, by=by, event=lambda view, result: write.Entry(
+        where, by=by, gates=[lambda view: _told_unmet(name, view.state)],
+        event=lambda view, result: write.Entry(
             EVENT, {"line": line, "by": by, "source": FINISHED}),
         wait_s=wait_s, at=at)
     return written.events[-1]
+
+
+def _told_unmet(name: str, state: states.State) -> Unmet | None:
+    """The refusal of a new line for a round whose line was told: a told line does not
+    change. A told store that can't be read refuses nothing: the line is pending as far
+    as this machine can tell."""
+    from . import finished_talk
+
+    try:
+        told = finished_talk.told_of(finished_talk.read(), notice_id(state))
+    except finished_talk.StoreError:
+        return None
+    if told is None:
+        return None
+    return Unmet(f"the line of {name} was told at {told.get('at')} "
+                 f"({told.get('by')}), and a told line does not change",
+                 f"moxi rounds finished --told")
 
 
 # -- when the line is due ----------------------------------------------------------------
@@ -494,12 +512,16 @@ class Line:
     #: operator chose off, `{"id", "what", "key"}`: what a bullet's switch words read.
     open: tuple = field(default=(), compare=False, repr=False)
     off: tuple = field(default=(), compare=False, repr=False)
+    #: Its told receipt from the told store (`finished_talk`), `{"at", "by",
+    #: "route"}`, None while it is pending or the store was not read.
+    told: dict | None = field(default=None, compare=False)
 
     def data(self) -> dict:
         return {"round": self.name, "text": self.text, "ready": self.ready,
                 "description": self.description, "source": self.source, "by": self.by,
                 "dropped": self.dropped, "also": self.also,
-                "switches": list(self.switches), "notice": self.notice}
+                "switches": list(self.switches), "notice": self.notice,
+                "told": None if self.told is None else dict(self.told)}
 
 
 @dataclass(frozen=True)
@@ -622,14 +644,15 @@ def listed(project: str | None = None, *, settings=None, by: str = "rounds",
                   quiet=quiet, unreadable=tuple(unreadable))
 
 
-def listed_as_text(found: Listed, *, historical: bool = False) -> str:
+def listed_as_text(found: Listed, *, historical: bool = False,
+                   title: str = "finished, ready to use") -> str:
     """The list as lines, ending in a line break."""
     from moxi import times
 
     where = "" if found.project is None else f" in {found.project}"
     current = [one for one in found.lines if not one.also]
     also = [one for one in found.lines if one.also]
-    out = [f"finished, ready to use{where}:"]
+    out = [f"{title}{where}:"]
     out += _lines_said(current, times) if current else ["  none"]
     if also:
         out += ["", "Also available:", *_lines_said(also, times)]
@@ -654,7 +677,11 @@ def _lines_said(lines: list[Line], times) -> list[str]:
     out = []
     for one in lines:
         out.append(f"  {one.name}: {one.text}")
-        out.append(f"    ready since {times.moment(one.ready)}")
+        notice = "" if one.notice is None else f", notice {one.notice}"
+        out.append(f"    ready since {times.moment(one.ready)}{notice}")
+        if one.told is not None:
+            out.append(f"    told {times.moment(str(one.told.get('at')))} by "
+                       f"{one.told.get('route')}: {one.told.get('by')}")
         for switch in one.switches:
             out.append(f"    still open: {switch}; moxi rounds list --waiting gives "
                        "its step")
@@ -662,11 +689,16 @@ def _lines_said(lines: list[Line], times) -> list[str]:
 
 
 def pending(found) -> int:
-    """How many lines the projects `found` (each a listing's `Project`) list now, from
-    the index alone and recording nothing; a project whose first use is not on record
-    counts none."""
-    from . import index
+    """How many lines the projects `found` (each a listing's `Project`) list now and
+    are not told, from the index and the told store alone and recording nothing; a
+    project whose first use is not on record counts none."""
+    from . import finished_talk, index
 
+    try:
+        told = {notice for notice, record in finished_talk.read().items()
+                if finished_talk.told_of({notice: record}, notice) is not None}
+    except finished_talk.StoreError:
+        told = set()
     count = 0
     for project in found:
         try:
@@ -679,7 +711,7 @@ def pending(found) -> int:
         if held is None:
             continue
         lines, _asks, _left, _quiet = of_summaries(own, project.rounds, historical=held)
-        count += len(lines)
+        count += sum(1 for one in lines if one.notice not in told)
     return count
 
 

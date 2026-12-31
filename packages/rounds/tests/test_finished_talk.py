@@ -9,6 +9,7 @@ import sys
 import threading
 
 import pytest
+from test_finish import CHECK, ROUND, configure, ready, repo  # noqa: F401
 
 from moxi_rounds import finished, finished_talk, switches
 from moxi_rounds import state as states
@@ -325,3 +326,107 @@ def test_the_list_text_carries_the_ids_and_says_to_record_an_answer_first():
     assert f"- proj/a: {SAYS} [{notice(1)}]" in text
     assert finished_talk.ANSWER_FIRST in text
     assert finished_talk.as_text([]) == ""
+
+
+# -- the terminal ------------------------------------------------------------------------
+
+@pytest.fixture
+def landed(ready, capsys):  # noqa: F811
+    """`test_finish`'s round, finished after the project's first use: one line ready."""
+    from moxi_rounds import finishing
+
+    run(capsys)
+    finishing.finish(ROUND, "B1", by="coder")
+    [found] = json.loads(run(capsys, "--json"))["lines"]
+    return found["notice"]
+
+
+def run(capsys, *argv: str, code: int = 0) -> str:
+    from moxi_rounds.cli import main
+
+    capsys.readouterr()
+    assert main(["finished", *argv]) == code
+    return capsys.readouterr().out
+
+
+def stored() -> dict:
+    return finished_talk.read()
+
+
+def test_the_terminal_offer_records_and_the_second_handoff_tells(landed, capsys):
+    plain = run(capsys)
+    assert f"notice {landed}" in plain
+    assert run(capsys, "--json") and stored() == {}
+    first = run(capsys, "--offer")
+    assert f"- {ROUND}: " in first and f"[{landed}]" in first
+    assert finished_talk.ANSWER_FIRST in first
+    assert [one["route"] for one in stored()[landed]["offers"]] == ["cli"]
+    # Reading the list again uses up nothing.
+    run(capsys)
+    run(capsys, "proj-a", "--json")
+    assert len(stored()[landed]["offers"]) == 1
+    assert f"[{landed}]" in run(capsys, "--offer")
+    assert stored()[landed]["told"]["by"] == finished_talk.SECOND
+    assert run(capsys, "--offer") == ""
+    assert run(capsys).startswith("finished, ready to use:\n  none\n")
+    told = run(capsys, "--told")
+    assert told.startswith("finished and told:\n") and f"notice {landed}" in told
+    assert "by cli: second-handoff" in told
+    [line] = json.loads(run(capsys, "--json"))["lines"]
+    assert line["told"]["by"] == finished_talk.SECOND
+
+
+def test_the_acknowledgement_by_id_in_the_terminal(landed, capsys):
+    assert run(capsys, "--ack", landed) == f"{landed}: told (acknowledged)\n"
+    assert run(capsys, "--ack", landed) == f"{landed}: told (acknowledged)\n"
+    assert stored()[landed]["told"]["route"] == "cli"
+    assert run(capsys, "--offer") == ""
+    run(capsys, "--ack", "fin-0000000000", code=2)
+    run(capsys, "--ack", "N1", code=2)
+    run(capsys, "--ack", landed, "--offer", code=2)
+
+
+def test_a_told_line_does_not_change(landed, capsys):
+    from moxi_rounds.cli import main
+
+    run(capsys, "--ack", landed)
+    assert main(["finished", ROUND, "--line", "Another sentence."]) != 0
+    [line] = json.loads(run(capsys, "--json"))["lines"]
+    assert line["text"] != "Another sentence."
+
+
+def test_a_line_not_told_still_changes_and_is_read_fresh_for_the_offer(landed, capsys):
+    from moxi_rounds.cli import main
+
+    assert main(["finished", ROUND, "--line", SAYS]) == 0
+    assert f"- {ROUND}: {SAYS} [{landed}]" in run(capsys, "--offer")
+
+
+def test_a_failed_handoff_records_nothing(landed, capsys):
+    def broken(_text: str) -> None:
+        raise OSError("the pipe closed")
+
+    with pytest.raises(OSError):
+        finished_talk.offer(write=broken, by="lead")
+    assert stored() == {}
+
+
+def test_the_waiting_list_counts_only_what_is_not_told(landed, capsys):
+    from moxi_rounds.cli import main
+
+    capsys.readouterr()
+    assert main(["list", "--waiting"]) == 0
+    assert "finished, ready to use: 1;" in capsys.readouterr().out
+    run(capsys, "--ack", landed)
+    assert main(["list", "--waiting"]) == 0
+    assert "finished, ready to use:" not in capsys.readouterr().out
+
+
+def test_with_offers_off_nothing_is_offered_and_the_list_stays(landed, capsys,
+                                                               write_config):
+    write_config(f"[finished]\noffers = false\n\n[projects.proj-a]\n"
+                 f"check = {{ command = {json.dumps(CHECK)} }}\n")
+    said = run(capsys, "--offer")
+    assert said.startswith("offers are off (finished.offers is false)")
+    assert stored() == {}
+    assert f"notice {landed}" in run(capsys)
