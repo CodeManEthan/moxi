@@ -1,5 +1,4 @@
-"""Processes: a process's ancestry, for `find(pid=…)`, the parent-death signal a
-host's children carry, and a child's stdin.
+"""Processes: a process's ancestry, for `find(pid=…)`, and a child's stdin.
 
 A command run inside a session finds its own endpoint by walking up from its own pid to
 the harness process the endpoint names. `ProcView` reads each parent through
@@ -8,35 +7,13 @@ the harness process the endpoint names. `ProcView` reads each parent through
 
 from __future__ import annotations
 
-import ctypes
 import os
 import shutil
-import signal
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 #: How long a child a host stops gets between SIGTERM and SIGKILL.
 TERM_GRACE = 5.0
-PR_SET_PDEATHSIG = 1                  # linux/prctl.h
-
-
-def die_with_parent(parent_pid: int) -> Callable[[], None] | None:
-    """A `preexec_fn` that asks the kernel to SIGTERM the child when the thread that
-    spawned it exits, and closes the race where that already happened before the ask.
-    Linux only; elsewhere it is None, and a child outlives a host that dies without
-    stopping it."""
-    if not sys.platform.startswith("linux"):
-        return None
-
-    prctl = ctypes.CDLL(None, use_errno=True).prctl    # dlopen here, never in the child
-
-    def _pre() -> None:
-        prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
-        if os.getppid() != parent_pid:
-            os._exit(0)
-
-    return _pre
-
 
 # Opens the file named first as fd 0, then becomes the program named next, with the
 # arguments after it (its own name first). The exec keeps the pid and the start time,
@@ -90,5 +67,4 @@ class ProcView:
 
 DEFAULT = ProcView()
 
-__all__ = ["DEFAULT", "PR_SET_PDEATHSIG", "ProcView", "TERM_GRACE", "die_with_parent",
-           "with_stdin"]
+__all__ = ["DEFAULT", "ProcView", "TERM_GRACE", "with_stdin"]

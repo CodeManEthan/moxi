@@ -504,5 +504,18 @@ def test_log_prints_the_rows_of_the_days_asked(config_file, capsys):
     assert cli.main(["log", "--days", "0"]) == 3
 
 
+def test_log_shows_the_codes_a_burn_dropped(config_file, capsys):
+    log = calllog.CallLog()
+    calllog.event(log, "code-burned", misses=20, dropped=["phone", None])
+    calllog.event(log, "code-burned", misses=20, dropped=[])
+    assert cli.main(["log"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "code-burned dropped=['phone', None] misses=20" in lines[0]
+    assert "code-burned dropped=[] misses=20" in lines[1]
+    assert cli.main(["log", "--json"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["dropped"] for r in rows] == [["phone", None], []]
+
+
 def test_an_unknown_verb_is_usage():
     assert cli.main(["frobnicate"]) == 2

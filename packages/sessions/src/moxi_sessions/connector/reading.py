@@ -71,13 +71,13 @@ from typing import Any
 
 from moxi import times
 
-from .. import cloud, view
+from .. import chat, cloud, view
 from ..claude import SAFE_ID_RE
 from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
-from ..shape import CLAUDE, HARNESSES, PI, Record, one_line
+from ..shape import CHAT, CLAUDE, HARNESSES, PI, Record, one_line
 from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
@@ -120,7 +120,7 @@ _PI_FILE_OPEN, _PI_FILE_CLOSE = '<file name="', "</file>\n"
 _PI_SKILL_OPEN, _PI_SKILL_CLOSE = '<skill name="', "\n</skill>"
 _PI_FILES = re.compile(r'(?<=</file>\n)(?=<file name=")')
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
-WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
+WHOLE_LISTINGS = {"chat": False, CLAUDE: True, "codex": False, "opencode": False, "muse": False,
                   "grok": False, "antigravity": False, "pi": False, "copilot": False}
 #: The most subagent listings one search for an `agent` reads.
 LISTINGS_MAX = 200
@@ -129,7 +129,7 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode, Muse Code, Grok Build, Antigravity, Pi, Copilot CLI): the last turns, or the "
+    "OpenCode, Muse Code, Grok Build, Antigravity, Pi, Copilot CLI, Chat): the last turns, or the "
     "turns "
     "around a time. What the person "
     "typed, the "
@@ -573,7 +573,10 @@ class Reader:
         except Off:
             return refused("redaction-off", OFF_TEXT)
         session = args.get("session")
-        if not isinstance(session, str) or not SAFE_ID_RE.match(session):
+        harness = args.get("harness")
+        valid = chat.valid_key(session) if harness in (None, CHAT) else (
+            isinstance(session, str) and SAFE_ID_RE.fullmatch(session) is not None)
+        if not valid:
             return refused("bad-session", "session is not a session id.")
         agent = args.get("agent")
         if agent is not None and (not isinstance(agent, str) or not SAFE_ID_RE.match(agent)):
@@ -589,9 +592,9 @@ class Reader:
         turns = int(args.get("turns", TURNS_DEFAULT))
         thoughts = args.get("thoughts") is True
 
-        found = self.locate(args.get("harness"), session)
+        found = self.locate(harness, session)
         if found.source is None:
-            return self._not_found(session, args.get("harness"), found, redact)
+            return self._not_found(session, harness, found, redact)
         harness = found.harness
         log["harness"] = harness
         source = found.source

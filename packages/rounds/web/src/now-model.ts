@@ -4,7 +4,7 @@
 // here is pure, so it is tested without a browser.
 
 import type { Board, Doing, Entry, Job, Switch } from "./feed.ts";
-import { ageWord, count, type Lengths, slugOf } from "./model.ts";
+import { ageWord, count, type Lengths, openCount, slugOf } from "./model.ts";
 import { type Line, type Round, splitRound, waitWords } from "./row-model.ts";
 
 /** How many asks and stuck builds show before `Show all N`. */
@@ -179,6 +179,47 @@ export function stuckSentence(one: Pick<Doing, "failed" | "last_at">, lengths: L
 /** Whether an open job of the operator's names the build without stopping it. */
 export function alsoJob(board: Board, one: Pick<Doing, "round" | "stage">): boolean {
   return one.stage !== null && board.waiting.waits.some((job) => job.round === one.round && job.stage === one.stage);
+}
+
+/** The three lists' numbers, as their headings show them: what waits on the operator,
+ * what is stuck and what is running. A list still being read is `null`: the asks while a
+ * partial board has none yet, the other two until the server has said where each build
+ * stands. */
+export interface NowCounts {
+  asks: number | null;
+  stuck: number | null;
+  running: number | null;
+}
+
+export function nowCounts(board: Board, reading: boolean): NowCounts {
+  const asks = asksOf(board).length;
+  return {
+    asks: asks === 0 && reading ? null : asks,
+    stuck: board.doing === null ? null : stuckOf(board.doing).length,
+    running: board.doing === null ? null : runningOf(board.doing).length,
+  };
+}
+
+export const OPEN_WORDS = "open";
+
+/** One number of the summary line and the words after it. */
+export interface SummaryPart {
+  n: string;
+  words: string;
+}
+
+/** The summary line under the page's title, for the board as narrowed to the picked
+ * project: `75 open · 5 waiting on you · 2 stuck · 12 running`. The open rounds count
+ * those that can't be read too and are left out while the board is still being read;
+ * each of the other three is its list's heading's number, left out while that list
+ * says `still reading`. */
+export function summaryParts(board: Board, reading: boolean): SummaryPart[] {
+  const counts = nowCounts(board, reading);
+  const parts: SummaryPart[] = reading ? [] : [{ n: openCount(board), words: OPEN_WORDS }];
+  const lists: [number | null, string][] = [[counts.asks, ASKS_HEAD], [counts.stuck, STUCK_HEAD],
+                                            [counts.running, RUNNING_HEAD]];
+  for (const [n, words] of lists) if (n !== null) parts.push({ n: String(n), words });
+  return parts;
 }
 
 /** A list's heading: its number, or `still reading` where the number isn't known yet. */

@@ -78,7 +78,9 @@ as built (`switches`): `switches = "listed"` with a `[[switch]]` row for each, o
 (`N<n>`, one of the round's or one no switch of the round has), its `key`
 (`MODULE:KEY`, empty for a keyless switch, whose `what` then says what it is), `how`
 it is turned on, and who it `needs`: `lead`, `operator`, or `none` for a switch found
-not to be one, with `what` saying why. `read(file, reread=True)` reads a build report
+not to be one, with `what` saying why. A row may give the lead's `pick`, `on` or `off`,
+its recommendation for the operator's answer; a row with none, as one written before
+picks has none, reads as a switch whose pick is still to come. `read(file, reread=True)` reads a build report
 written before the key was asked for, with no `switches`: every reader but a new
 verdict reads it so (a reread of its record, a fix's or re-check's brief); a new
 verdict still needs the key.
@@ -182,6 +184,8 @@ NO_SWITCHES = "none"
 SWITCHES = (LISTED, NO_SWITCHES)
 #: Who a switch row says owes it; `none` finds it is no switch.
 NEEDS = ("lead", "operator", "none")
+#: The lead's pick a switch row may give.
+PICKS = ("on", "off")
 
 #: A commit as a report names it: its whole hash.
 HEAD = re.compile(r"[0-9a-f]{40}")
@@ -253,13 +257,14 @@ class Decision(Entry):
 class Switch(Entry):
     """A switch a build report lists: its `id`, its `key` (None for a keyless one),
     `what` it is in words (None when the row leaves it empty), `how` it is turned on,
-    and who it `needs`."""
+    who it `needs` and the lead's `pick` (None when the row gives none)."""
 
     id: str
     key: str | None
     what: str | None
     how: str
     needs: str
+    pick: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -423,6 +428,8 @@ SWITCH = Table("switch", f"a build report only, one for each switch when switche
     line("how", "the command or step that turns it on, in one line"),
     word("needs", NEEDS, "lead when an agent can do it, operator when only the "
                          "operator can, none when it is not a switch"),
+    word("pick", PICKS, "the lead's recommendation for the operator's answer; give it "
+                        "for a new switch an agent can turn on", required=False),
 ))
 
 DECISION = Table(
@@ -572,7 +579,7 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
         switches=data.get("switches"),
         switch_rows=tuple(
             Switch(id=one["id"], key=one["key"] or None, what=one.get("what") or None,
-                   how=one["how"], needs=one["needs"],
+                   how=one["how"], needs=one["needs"], pick=one.get("pick") or None,
                    **_placed(found, ("switch", number), one))
             for number, one in enumerate(data.get("switch", ()))),
         done_when=_done_when(found), exists=data.get(exists.KEY),
@@ -819,9 +826,9 @@ __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLI
            "MINOR", "NOTE", "SEVERITIES", "OPEN", "FIXED", "NO_ACTION", "STATES",
            "WEIGHTS", "ANSWER_YES", "ANSWER_NO", "ANSWER_WAIT", "ANSWERS", "DONE_WHEN",
            "DoneWhen", "FINDING_ID", "WAIT_ID", "DECISION_ID", "SWITCH_ID", "SWITCH_KEY",
-           "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "HEAD", "SET_MARK", "STEP_NAME",
-           "RENDER", "FIX", "GOES_DESIGN", "GOES_QUESTION", "LATER", "GOES", "LEAD",
-           "BUILD_FINDING", "DESIGN_FINDING",
+           "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "PICKS", "HEAD", "SET_MARK",
+           "STEP_NAME", "RENDER", "FIX", "GOES_DESIGN", "GOES_QUESTION", "LATER", "GOES",
+           "LEAD", "BUILD_FINDING", "DESIGN_FINDING",
            "Finding", "Wait", "Decision", "Switch", "ReportBlock", "FINDING",
            "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "SWITCH", "MAJORS_DECISION",
            "SCHEMAS", "empty", "read"]

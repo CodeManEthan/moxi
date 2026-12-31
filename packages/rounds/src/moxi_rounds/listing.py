@@ -697,8 +697,10 @@ class SwitchRow:
         return switches.rule_line(self.round, self.id)
 
     def data(self) -> dict:
+        """The row as the page reads it, in its fixed shape; the listing's own data
+        adds the lead's pick (`_switches_data`)."""
         body = dict(self.body)
-        for field in ("answered_by", "install", "turned"):
+        for field in ("answered_by", "install", "landed", "pick", "turned"):
             body.pop(field, None)
         body["how"] = self.how
         if self.asks == ASKS_MARK:
@@ -707,12 +709,21 @@ class SwitchRow:
                 "once_done": self.once_done}
 
 
+def _settles(summary, body: Mapping) -> bool:
+    """Whether the open switch whose index body is `body`, of the round `summary`, is
+    listed: its round is open, or it is a switch of an ended round's landed work, which
+    that round still takes an answer and a mark for (`switches.takes_settling`)."""
+    return summary.status == states.OPEN or bool(body.get("landed"))
+
+
 def _switches(project: Project) -> Sequence:
     found = []
     for summary in project.rounds:
-        if summary.unreadable is not None or summary.status != states.OPEN:
+        if summary.unreadable is not None:
             continue
         for item in summary.of(index.SWITCH):
+            if not _settles(summary, item.body):
+                continue
             owed = operator_owes(item.body)
             if owed is not None:
                 found.append(SwitchRow(summary.name, item.id, item.body, _asks(owed),
@@ -726,13 +737,20 @@ def _shown_modules(readable: Sequence[Project]) -> list[str]:
     found = []
     for project in readable:
         for summary in project.rounds:
-            if summary.unreadable is not None or summary.status != states.OPEN:
+            if summary.unreadable is not None:
                 continue
             for item in summary.of(index.SWITCH):
                 one = switches.from_body("", item.body)
-                if one.step is not None and one.key is not None:
+                if (_settles(summary, item.body) and one.step is not None
+                        and one.key is not None):
                     found.append(one.module)
     return found
+
+
+def _switches_data(rows: Sequence) -> list[dict]:
+    """The rows as the listing gives them: each with the lead's pick, None while none is
+    on record."""
+    return [{**row.data(), "pick": row.body.get("pick")} for row in rows]
 
 
 def _switch_lines(rows: Sequence, now: str) -> list[str]:
@@ -747,6 +765,8 @@ def _switch_lines(rows: Sequence, now: str) -> list[str]:
         lines += [f"  {row.round} {row.id}: {said}",
                   *([] if row.asks == ASKS_MARK else
                     [f"    how: {row.how or 'not said'}"]),
+                  *([f"    {switches.pick_said(body)}"] if row.asks == ASKS_ANSWER
+                    else []),
                   f"    {waits_on}   stage: {stage}, {due}   by: {body.get('by')}   "
                   f"at: {times.moment(body.get('at'))}   age: {age(body.get('at'), now)}",
                   f"    {'answer' if row.asks == ASKS_ANSWER else 'once done'}: "
@@ -834,7 +854,7 @@ WAITING: tuple[Kind, ...] = (
     Kind("misfiled", _misfiled, _builds_data, _wait_lines),
     Kind("decisions", _decisions, _entries_data, _decision_lines),
     Kind("builds", _builds_to_look_at, _builds_data, _build_lines),
-    Kind("switches", _switches, _builds_data, _switch_lines))
+    Kind("switches", _switches, _switches_data, _switch_lines))
 
 
 def _job(row) -> bool:

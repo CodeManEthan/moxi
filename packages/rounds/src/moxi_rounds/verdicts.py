@@ -715,7 +715,8 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
         said["decisions"] = [_decision(one) for one in block.decisions]
     if block.switch_rows:
         said["switches"] = [{"id": one.id, "key": one.key or "", "what": one.what or "",
-                             "how": one.how, "needs": one.needs}
+                             "how": one.how, "needs": one.needs,
+                             **({} if one.pick is None else {"pick": one.pick})}
                             for one in block.switch_rows]
     return said
 
