@@ -16,7 +16,10 @@
   commissioned again once every fix it held is in another group is refused, with
   nothing to build. A round that is no group's takes the locks it took before.
 - The rounds page's Last acted on cards keep their state word on the dots' line at
-  every width: a long word wraps beside the dots instead of falling under them.
+  every width, its first line level with the dots, and a state of two words wraps
+  between them. Where a word can't fit beside a card's rail, every card of that row
+  puts its state on a line of its own under its rail, so no word breaks inside itself
+  and a row's rails and words each stand at one height.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its

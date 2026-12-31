@@ -235,6 +235,70 @@ export class BoardFit {
   }
 }
 
+/** Keeps each word of a strip card's state whole: marks a row of the strip's cards
+ * `under`, which puts each card's state on a line of its own under its rail, while one
+ * card of the row can't hold its state's longest word beside its rail. A row's rails and
+ * its words then stand at one height. It looks again on each `watch` (call it after
+ * every draw), whenever the strip's width changes and whenever the page's fonts finish
+ * loading. */
+export class StripFit {
+  #strip: HTMLElement | null = null;
+  #observer: ResizeObserver | null = null;
+  #width = -1;
+
+  /** Fits `strip`, or forgets the strip when none is drawn. */
+  watch(strip: HTMLElement | null): void {
+    if (strip !== this.#strip) {
+      this.stop();
+      this.#strip = strip;
+      if (strip === null) return;
+      // A fit inside the observer's callback would resize the strip it watches, so the
+      // fit waits for the next frame.
+      this.#observer = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width === this.#width) return;
+        this.#width = entry.contentRect.width;
+        requestAnimationFrame(() => this.#fit());
+      });
+      this.#observer.observe(strip);
+      void document.fonts?.ready.then(() => this.#fit());
+      document.fonts?.addEventListener("loadingdone", this.#onFonts);
+    }
+    this.#fit();
+  }
+
+  stop(): void {
+    document.fonts?.removeEventListener("loadingdone", this.#onFonts);
+    this.#observer?.disconnect();
+    this.#observer = null;
+    this.#strip = null;
+    this.#width = -1;
+  }
+
+  #onFonts = (): void => this.#fit();
+
+  #fit(): void {
+    const strip = this.#strip;
+    if (!strip?.isConnected) return;
+    const cards = [...strip.querySelectorAll<HTMLElement>(".card")];
+    for (const card of cards) card.classList.remove("under");
+    // Beside its rail a state breaks only between its words, so a word too long for the
+    // room left of the rail runs past the state's box.
+    const rows = new Map<number, { cards: HTMLElement[]; under: boolean }>();
+    for (const card of cards) {
+      const on = card.querySelector<HTMLElement>(".bottom .on");
+      const top = Math.round(card.offsetTop);
+      const row = rows.get(top) ?? { cards: [], under: false };
+      row.cards.push(card);
+      // A pixel's slack, as the box's shown width is a whole number of pixels.
+      row.under ||= on !== null && on.scrollWidth > on.clientWidth + 1;
+      rows.set(top, row);
+    }
+    for (const row of rows.values()) {
+      if (row.under) for (const card of row.cards) card.classList.add("under");
+    }
+  }
+}
+
 /** The styles of the lines, the labels over them and the board that holds them. The
  * board's grid has five columns: name, stage, rail, where it is and age. Every child of
  * the grid spans it as a `subgrid` row, so a line's cells sit in the board's columns.
