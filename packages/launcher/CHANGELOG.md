@@ -15,6 +15,28 @@
   rest, each with a check of its own, so Home's child form offers them; their refusals
   keep their words. Home's catalog answer also names a child's
   tables and its `slot` as a list (`table_fields`, `list_forms`).
+- Held requests also accept "looks good to me", "sounds good to me" and
+  "yes, no worries at all" as clear yeses.
+
+- A held launch, a change of the allow list and a module's request take any clear yes:
+  "yes, no problem", "sure, go ahead", "I agree", and the other words and phrases the
+  README lists. Phrases that hold a no word and mean none ("no problem", "no worries",
+  "why not") are taken out before a reply is read, and one alone is asked again rather
+  than read as a no; opening words such as "um" or "well" are passed over. The words that
+  put off or drop ("postpone", "skip", "forget", "leave", "put off" and the rest, in all
+  their forms) say wait for every yes: "yes, skip it" is asked again. Where the eight
+  yes words alone would have read no answer (a yes opened by a new word, or one a
+  harmless phrase was taken out of), every word has to be on a short list of known ones,
+  so a yes with a condition or a time in it ("sure, if the tests pass", "launch it
+  tomorrow", "yes, I don't mind if it slips") is asked again. A door's reply, a chat's
+  quoted words, a `--said` quote and a yes typed in the session are all read the same
+  way; the eight yes words of before read as they did, but for the words that put off
+  or drop.
+- A reply that isn't counted is now told to the agent that asked as well:
+  `moxi launcher allow --request ID` says why in its `change-held` refusal, and the
+  queue's read tells the asker through comms. The answer to the reply no longer closes
+  the request's comms thread, and a request goes out with no reply cap, so a later
+  reply still counts.
 
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.

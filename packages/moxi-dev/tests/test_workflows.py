@@ -440,6 +440,10 @@ ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6000"}
 #: How long a slow Windows runner took before rounds' tests started: about 6 minutes
 #: in main's full run of 2026-12-29.
 ROUNDS_WINDOWS_SETUP_S = 360
+#: ci.yml and queue.yml's rounds-macos limit and the bound of its `rest` leg.
+ROUNDS_MACOS_ROOM = {"limit": "105", "rest": "5400"}
+#: ci.yml's linux job limit and the bound of each package's run in its two checks.
+LINUX_ROOM = {"limit": "150", "bound": "2700"}
 
 
 def but_comments(block: str) -> str:
@@ -1907,10 +1911,6 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     other = ci["other"]
     for system, job in PICK.ROUNDS_JOBS.items():
         block = ci[job]
-        if job != "rounds-windows":
-            # `other` holds the launcher's suite on Windows, which needs the longer limit.
-            assert int(setting(block, "timeout-minutes")) <= int(
-                setting(other, "timeout-minutes"))
         assert needs_of(block) == needs_of(other) == ["pick"]
         assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
@@ -1979,10 +1979,33 @@ def test_rounds_windows_long_legs_have_room_past_the_hour_in_the_full_run_alone(
             name
 
 
+def test_rounds_macos_rest_leg_has_room_for_a_slow_runner():
+    # A slow runner cut the `rest` leg at 97 % of its tests at the job's 75 minutes, and
+    # again at a bound of 4140 s. The bound ends the run before the job's limit, after
+    # the setup, so the check names what failed and the evidence step runs.
+    for name in ("ci.yml", "queue.yml"):
+        block = jobs(name)["rounds-macos"]
+        assert setting(block, "timeout-minutes") == ROUNDS_MACOS_ROOM["limit"], name
+        bounds = {}
+        for step in steps(block):
+            leg = re.search(r"^        if: matrix\.leg == '(\w+)'$", step, re.MULTILINE)
+            bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', step,
+                              re.MULTILINE)
+            if leg and bound:
+                bounds[leg.group(1)] = bound.group(1)
+        assert bounds == {"first": "3240", "second": "3240",
+                          "rest": ROUNDS_MACOS_ROOM["rest"]}, name
+    assert int(ROUNDS_MACOS_ROOM["rest"]) + 2 * OUTSIDE_TESTS_S <= int(
+        ROUNDS_MACOS_ROOM["limit"]) * 60
+
+
 def test_the_linux_job_has_room_for_a_whole_run():
-    # On a slow GitHub runner a whole run's check took the linux job 80 minutes with
-    # rounds' tests cut at 71 %; with all of them it needs about 87.
-    assert int(setting(jobs("ci.yml")["linux"], "timeout-minutes")) >= 120
+    # On a slow GitHub runner a whole run's check took the linux job 115 minutes with
+    # rounds' tests cut at 97 % by a bound of 1800 s; the job's limit holds that check
+    # with rounds' run out to the longer bound.
+    limit = setting(jobs("ci.yml")["linux"], "timeout-minutes")
+    assert limit == LINUX_ROOM["limit"]
+    assert 115 * 60 - 1800 + int(LINUX_ROOM["bound"]) <= int(limit) * 60
 
 
 def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_default():
@@ -1990,7 +2013,7 @@ def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_defa
              if check_args(step) is not None]
     assert len(linux) == 2
     for step in linux:
-        assert f'          {check.SUITE_BOUND_ENV}: "1800"\n' in step
+        assert f'          {check.SUITE_BOUND_ENV}: "{LINUX_ROOM["bound"]}"\n' in step
 
     # The merge queue's job gets more: rounds' tests took 29 of 30 minutes there, and a
     # run cut at the bound turns a whole batch red.

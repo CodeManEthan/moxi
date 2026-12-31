@@ -94,7 +94,12 @@ test("a round at no step says its phrase", () => {
   assert.equal(said.state.mark, "");
 });
 
-test("a closed round is greyed and says closed as the Rounds page does, a dropped one how it ended", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-12-26T10:00:00Z");
+
+test("a closed round is greyed and says closed as the Rounds page does, a dropped one how it ended", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const said = roundPin(feed(route()), "kestrel/archive", UTC);
   assert.deepEqual(said.state, { label: "archive", mark: "off", count: 0, waits: false, words: "closed Dec 20",
                                  gone: false });
@@ -130,7 +135,8 @@ test("with rounds of two projects a round is named with its project", () => {
   assert.equal(roundPin(feed(value), "kestrel/archive", UTC).row.name, "kestrel/archive");
 });
 
-test("the finder offers the open rounds in the board's order, then the closed ones, newest first", () => {
+test("the finder offers the open rounds in the board's order, then the closed ones, newest first", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const options = pinOptions(feed(route()), UTC);
   assert.equal(options.error, "");
   assert.deepEqual(options.items.map((one) => one.key), [
@@ -144,7 +150,8 @@ test("the finder offers the open rounds in the board's order, then the closed on
                    ["kestrel/archive", "kestrel/older"]);
 });
 
-test("the finder names a closed round with its project when its label matches another option's", () => {
+test("the finder names a closed round with its project when its label matches another option's", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const value = route();
   value.rounds = ["one", "two", "three", "four", "five"].map((slug) => round(`kestrel/${slug}`));
   value.closed = [

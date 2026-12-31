@@ -94,7 +94,12 @@ test("his messages read you, a message to him reads to you, a withdrawn one take
   assert.equal(many.where, "to builder-1 and reviewer · not read yet, held until its next turn");
 });
 
-test("Today with Earlier today's count and cursor; no Today with no message today", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-12T12:00:00Z");
+
+test("Today with Earlier today's count and cursor; no Today with no message today", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const earlier = { day: "2026-11-11", count: 447, first_at: at("09:00", "2026-10-12"), before: "1000000000000000101" };
   const view = messagesView(day([message("1000000000000000200"), message("1000000000000000150")], 38, earlier), [],
                             readers(), when, TODAY, CLOCK);
@@ -109,7 +114,8 @@ test("Today with Earlier today's count and cursor; no Today with no message toda
   assert.equal(one.groups[0].more, "1 more message");
 });
 
-test("a day added sits under its own label, and Before moves down carrying the next earlier", () => {
+test("a day added sits under its own label, and Before moves down carrying the next earlier", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const first = { day: "2026-11-11", count: 447, first_at: at("09:00", "2026-10-12"), before: "1000000000000000101" };
   const next = { day: "2026-11-09", count: 400, first_at: at("09:00", "2026-10-12"), before: "1000000000000000051" };
   const yesterday = day([message("1000000000000000100", { at: at("21:15", "2026-11-11") })], 5, next, "2026-11-11");

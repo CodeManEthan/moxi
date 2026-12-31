@@ -34,9 +34,9 @@ the shown zone (`moxi.times`), `YYYY-MM-DD`. No answer holds a hash, secret, tok
 client id, and no route sets the switch on, adds a tunnel entry or makes a code or a key.
 
 The page's own files, built from `web/` beside the package, are served from `web/` in it.
-The module is not announced: the connector's announcement names no `PAGE` and no
-`COMPONENTS`, so the shell shows nothing of it. Only a page server and loopback's export
-command import it, each in a process of its own. The connector's distribution doesn't
+The connector's announcement names this declaration as its `PAGE`, and its page among
+`COMPONENTS`, so the shell lists it among the setup pages after Services. Only a page
+server and loopback's export command import it, each in a process of its own. The connector's distribution doesn't
 require ui, which comes with the `ui` extra, so this module reaches loopback, ui's
 page-server base, only through `moxi.modules.load("ui", interface=5)` and raises
 `ImportError` when that fails: interface 5 has the job runner, so an older ui reads as too
