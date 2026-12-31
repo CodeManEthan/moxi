@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A commission of a small fixes' group's round holds the project's lock as well as the
+  round's, as a claim of fixes does, so a claim of one of its fixes comes wholly before
+  or after it and no fix is left with two groups' builders. A dropped group's stage
+  commissioned again once every fix it held is in another group is refused, with
+  nothing to build. A round that is no group's takes the locks it took before.
 - The rounds page's Last acted on cards keep their state word on the dots' line at
   every width: a long word wraps beside the dots instead of falling under them.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
