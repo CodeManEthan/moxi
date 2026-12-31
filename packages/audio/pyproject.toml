@@ -19,7 +19,9 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Multimedia :: Sound/Audio",
 ]
-dependencies = ["moxi>=0.1.16,<0.2"]
+# The sound library, held below its next minor release: the loopback set-up reaches
+# names of its binding that a minor release may move.
+dependencies = ["miniaudio>=1.73,<1.74", "moxi>=0.1.16,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
