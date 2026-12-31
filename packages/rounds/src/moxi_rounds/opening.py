@@ -35,10 +35,10 @@ left as it is, so the two tools never claim one round.
 
 Where the project keeps small fixes on its list (`small_fixes = "grouped"`), a round
 whose flow has no design step, after any step up its checklist marks make, is opened
-only by a group (`small_fixes.make`) or with `broken` and its `proof`, for a fix to
-something broken in use, losing messages or data, or stopping other builds from landing
-now; `broken` and `proof` are recorded and told to the project's lead. `broken` with a
-flow that has a design step is refused, with the options that open the round
+only by a group (`small_fixes.make`), with `asked` for what the person asked to have now,
+or with `broken` and `proof` for a fix to something broken in use, losing messages or
+data, or stopping other builds from landing. The opening records the fields and
+tells the project's lead. A flow with a design step refuses `asked` and `broken`
 (`small_fixes.opening_unmet`). Every opening records the projects that keep small fixes
 on a list then, since a commission in the round goes by the project the build is in.
 
@@ -73,8 +73,7 @@ class Opened:
     None. `failed` pairs
     each after-append callback that raised with what it raised. `inherits` are the
     standing rulings of the project it starts from, by id. `untold` says why nobody
-    was told of an opening with `broken`, None when the lead was told and for an
-    opening without it."""
+    was told of an opening with `broken` or `asked`, and is None otherwise."""
 
     name: str
     round_dir: Path
