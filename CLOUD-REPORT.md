@@ -1,246 +1,140 @@
-# B1 build: refused calls get a limit of their own
+## Fix pass (rcl-b1-f1)
 
-Built in a cloud session on branch `claude/cloud-build-rcl-b1`, from base
-37e9325fad49866a9392a11d4d711753af851240. One slice.
+Fixer: a cloud session on branch `claude/cloud-build-rcl-b1-f1`, from
+f4e68aa33b262d4399ef9d47bacd91c47d7917d4 (the first builder's tip, the same files as
+39aeca6af7). One finding, L1 of verify-b1-rcl-b1-vb1.md.
 
-## Slice 1: the count of refused calls and its bound
+Merge: none. The brief says no merge of main, and none was made.
 
-Commit: f7ff49bfe `turns: refused calls get a limit of their own`.
+### L1 (major): fixed
 
-### What it built
+Commit 218f8fce0 `turns: Pi tells the run limit of its removal stand-in's refusals`.
 
-- `packages/turns/src/moxi_turns/run_limit.py`: a second per-turn count, `_refused`,
-  beside `_counts`, keyed the same way (`_turn_key`: session and turn start), kept to
-  `_KEPT` turns, under the same `_lock`, cleared by `_reset`. Each entry holds the count
-  and the `tool_use_id`s already counted. New: `refuse(call)` (count a call another
-  guard refused), `refused_bound(stamp)` (the calls limit, never under
-  `REFUSED_FLOOR` = 5; 0 with no calls limit), `REFUSED` = `run limit reached ({refused}
-  calls refused in this turn): finish now`. `judge` and `admit` share one helper,
-  `_reached`, which refuses with `REFUSAL` past the calls or seconds bound (as before)
-  and else with `REFUSED` at the refused bound; both still `_mark` the session.
-  `calls_spent` is also true at the refused bound (it feeds the endpoint's
-  `_limit_reached`, the report's search, and the restart line: after that bound a steer
-  that restarts the seconds admits no call either). The module docstring says the rule.
-- `packages/turns/src/moxi_turns/guards/run.py` (`GuardRunner._answer`, at the call
-  step): when the run-limit guard judged the call cleanly and admitted it, but another
-  guard refused it, `run_limit.refuse(call)` counts it; when the run-limit guard itself
-  refused, its reason is the answer (see decision 1); else `admit` as before. `ask` takes
-  `refused=`: the reason a harness's own runner already refused the call with, which
-  stands as the call's refusal ahead of any other and is counted by the same path.
-- `packages/turns/src/moxi_turns/claude_endpoint.py`: `refused_of(body, step)` reads the
-  optional `refused` of an `/ask/guard` body at the call step; both `/ask/guard` handlers
-  there (the full endpoint and the host's run endpoint) pass it on.
-  `pi_endpoint.py` does the same. `claude_leg.py` states the field.
-- Claude's runner (`claude/moxi-turns/hooks/register.ts`): a call the runner refuses by
-  its own copy of the table (a data-only entry, an entry broken with `on_error` deny,
-  the tool-list stand-in, a fact's stand-in), in a session stamped with a run limit whose
-  good table holds a `turns.run-limit` judge entry covering the call, makes one
-  `/ask/guard` trip naming that entry alone with `refused`: the endpoint counts it and
-  answers the words to finish at the bound, which then replace the runner's reason; a
-  failed trip keeps the runner's own reason. The run-limit stand-in's own refusal
-  (`NO_RUN_LIMIT_DENY`) sends none. New export `runLimitCounter`. The catch (1 s grace)
-  makes no trip, as before.
-- Pi's extension (`pi-extension/moxi-turns.ts`): the same for a data-only or broken-deny
-  refusal while a `turns.run-limit` judge entry covers the call (the table holds that
-  entry only in a stamped session, by its `sessions` function).
-- Docs: turns' README (the run-limit guard), launcher's README ("Run limits": the
-  sentence that such a child isn't bounded is replaced), the help (`doc`) of
-  `run_limit_calls` in `catalog/launcher.toml`, both changelogs. `git grep` found no
-  other copy of the old sentence and no generated file carrying the help text.
+- `packages/turns/src/moxi_turns/pi-extension/moxi-turns.ts`, `guardCall`: when the
+  removal stand-in refuses a call while a good table's line names `removal`
+  (`S.standInRemoval`), the call now goes through `refusedHere` with the stand-in's reason
+  (`REMOVAL_DENY`), the way the extension's other refusals do. When a `turns.run-limit`
+  judge entry covers the call, that is one `/ask/guard` trip naming that entry alone, with
+  `refused`. Under the bound the removal reason stays word for word. At the bound the
+  endpoint's `deny`, the words to finish, replaces it. With no run-limit entry,
+  `refusedHere` returns the reason and makes no trip.
+- The table's `decide` is run inside a try. If it throws, the call stays refused with the
+  removal reason, is not counted, and the problem is logged. Without that guard, an error
+  there would fall to the catch path, which can let the call through when no entry has
+  `on_error` deny.
+- The comment block on the guards says the stand-in is now told as well.
+- The extension gets no second road, no new field and no new setting.
 
-### Which refusals count
+Tests (`packages/turns/tests/test_pi_extension.py`):
 
-By "a call of the turn that a guard refused before the bound, whichever guard it was":
+- `test_a_call_the_removal_stand_in_refuses_is_told_to_the_run_limit`: two removal calls
+  in a session whose table holds `turns.run-limit` and whose hello names
+  `stand_in: ["removal"]`. Each is told once (one `/ask/guard` per call id, naming
+  `turns.run-limit` alone, `refused` = the removal reason). Under the bound the result
+  is the stand-in's own reason; at the bound it is the endpoint's words to finish. **Red
+  without the change**: run against the base extension, the second call reads the
+  removal reason instead of the words to finish.
+- `test_without_a_run_limit_the_removal_stand_in_makes_no_trip`: the same stand-in with
+  a covering judge entry that is not the run limit. The call is refused with the removal
+  reason and no `/ask/guard` trip is made. This pins behaviour that hasn't changed, so it
+  passes at the base as well.
 
-- a guard's deny (judge) — counts;
-- a data-only entry's deny — counts (through the GuardRunner where it decides it;
-  through `refused` where Claude's runner or Pi's extension decides it);
-- a guard that failed with `on_error = "deny"`, including a judge whose module didn't
-  load, and a guard's timeout (`STILL_JUDGING` / "took longer than") — counts, as long
-  as the run-limit guard itself judged the call cleanly;
-- the tool list (session's, and a fork's own list) — counts;
-- the cover stand-ins (removal, no-nested-agents, ask-step facts) and the tool-list
-  stand-in in Claude's runner — count, through `refused`;
-- the run limit's own refusals (`REFUSAL`, `REFUSED`, `BAD_STAMP`, `NO_TURN`, the
-  stand-in `NO_GUARD` in Python and `NO_RUN_LIMIT_DENY` in the runner) — don't count;
-- a call at the ask step — doesn't count (only the call step calls `refuse`);
-- the reporting child's listed `moxi turns report` command — doesn't count.
-- A call the run-limit guard did not judge cleanly (it broke or timed out itself) is not
-  counted: the run limit can't vouch for it.
-- Not counted, by where they are decided: refusals in the Claude runner's catch path
-  (no trip there), refusals the runner makes when its trip to the endpoint fails (the
-  endpoint can't be told), and data-only refusals decided in Python by the ACP host and
-  the guards-only ping before `GuardRunner.ask` (see questions). Launcher refuses run
-  limits on those paths today (`run-limit-unreachable`).
+### Every place Pi's extension ends a call refused
 
-### A call judged twice
+| Where | Told to the run limit? |
+|---|---|
+| `guardCall`, `!S.tableSeen \|\| !S.guardsOk`: removal by the record | No: the table isn't good, so a run limit can't be judged there (the same as Claude's `tableGood()` false) |
+| `guardCall`, `S.standInRemoval` with a good table: removal stand-in | **Told** (this fix) |
+| `judge`, a covering data-only entry (`d.deny`) | Told (already, `refusedHere`) |
+| `judge`, an entry broken with `on_error` deny | Told (already, `refusedHere`) |
+| `judge`, the trip failed or timed out: removal by the record, or `breakDeny` of an `on_error` deny entry | No: the trip to the endpoint failed, so the endpoint can't be told |
+| `judge`, the endpoint's `deny` answer | Counted by the endpoint itself (`GuardRunner._answer`); a second tell would count it twice |
+| `guardCall` catch: `CANNOT_CHECK` | No: an error path with no table decision to trust, the same as Claude's catch path, which makes no trip |
 
-A call is named by its `tool_use_id`; a refused call is counted once per id per turn.
-Claude: the permission ask after the tool hook is the ask step, which never counts; the
-runner's `/ask/guard` trips are not retried (only `/report` is). Pi: one `tool_call` a
-call, each nested one with its own id. A call with no `tool_use_id` counts each time it
-is refused: see question 1.
+### Claude's runner, looked at once
 
-### Tests
+From the list in the check's section "Ways a call ends refused": `earlyDenyNow` (the
+tool-list stand-in, the cover stand-ins by `coverDeny`, and `noTableDeny` without a good
+table, where `refusedHere` sends nothing) and `judge`'s `here` refusals all go through
+`refusedHere`. `NO_RUN_LIMIT_DENY` sends nothing, by design. The catch path, a failed
+main trip and the ask step make no trip. I found no stand-in that isn't told, the same
+as the check.
 
-New `packages/turns/tests/test_run_limit_refused.py` (13 tests), one or more per point
-of the done_when:
+### What stays as built
 
-- at the bound the next call is refused with the words to finish and the report command
-  runs: `test_at_the_bound_every_call_is_refused_and_marked_but_the_report_command_runs`,
-  `test_the_call_that_reaches_the_bound_keeps_its_guards_reason`;
-- under it nothing changes: `test_under_the_bound_nothing_changes`;
-- limits of 3 and 20 give bounds of 5 and 20:
-  `test_the_bound_is_the_calls_limit_and_never_under_five`;
-- a new turn starts at zero and a steer doesn't:
-  `test_a_new_turn_starts_at_zero_and_a_steer_does_not`;
-- with no call limit nothing counts: `test_with_no_calls_limit_nothing_counts`,
-  `test_with_no_calls_limit_the_runner_counts_nothing`;
-- the run limit's own refusals and the ask step don't count:
-  `test_the_run_limits_own_refusals_and_the_ask_step_do_not_count`,
-  `test_the_listed_report_command_counts_no_refusal`;
-- a call judged twice counts once: `test_a_call_judged_twice_counts_once`;
-- refused calls still don't use up the call limit:
-  `test_refused_calls_do_not_use_up_the_calls_limit`;
-- every kind of refusal counts: `test_every_guard_that_refuses_counts`;
-- the leg field: `test_the_leg_carries_the_runners_refusal_only_at_the_call_step`.
+The decisions M1 to M5 and the two questions (lead-notes.md #b1-questions) stay as
+built. The changelog's and README's sentences are still true, since they name no
+exception for Pi's stand-in, so I left them as they are. No Citations rows moved. No
+switch, no deploy step.
 
-With the source at the base (tests kept), 12 of the 13 fail; the one that passes at the
-base is `test_with_no_calls_limit_the_runner_counts_nothing`, which pins that nothing
-changes there.
+### Runs (Linux cloud sandbox, 4 cores, as an unprivileged user, Chromium)
 
-Pi: `test_pi_extension.py::test_a_call_refused_here_is_told_to_the_run_limit_whose_words_replace_its_reason`
-(fails with the base extension, passes now). Claude's runner: a new `describe` in
-`claude/moxi-turns/tests/guards.test.ts` (5 tests: `runLimitCounter`; a data-only refusal
-told with `refused` and the endpoint's words replacing it; a failed trip keeps the
-reason; an unstamped session tells none; the run-limit stand-in's refusal tells none).
-These run only under `claude plugin test`, which needs Claude Code: owed (below). Here
-they were only parsed (`bun build --no-bundle`, ok).
+- `test_pi_extension.py`, `-n 2`: 58 passed. The two new tests against the base
+  extension: 1 failed (the told test), 1 passed (the no-trip test), as described above;
+- turns' whole plain suite, `-n 2`: 8272 passed, 45 skipped, 722 s;
+- turns' browser tests, `-m browser`, Chromium, `-n 2`: 86 passed, 151 s;
+- `packages/turns/tests/test_contract.py`: 123 passed;
+- `ruff check` on the touched test file: pass. `ruff format --check` would reformat that
+  file at the base as well, since the repo doesn't use ruff's formatter, so I left it;
+- `moxi-dev check --only names packages/turns`: exit 0;
+- `moxi-dev check --only lint packages/turns`: sync pass, lint pass, exit 0;
+- `moxi-dev check --static` (local `main` pointed at 37e9325 for the run, then put
+  back; never pushed): exit 1. Every step passes except `machine`, which flags a home
+  path in the first builder's CLOUD-REPORT.md at that tip (line 217). This report
+  replaces that file and names no home path. The code commit passes every step.
 
-Changed: `test_limit_restart.py`, whose fake guard runner's `ask` now takes the new
-keyword.
+New tip: 218f8fce0 (the code), then this report's commit.
 
-Runs here (Linux, 4 cores, as user `checker`):
-
-- targeted turns run (run-limit, guard runner, restart, Pi extension, Claude plugin
-  files, Claude endpoint and leg tests), `-n 2`: 1343 passed, 10 skipped, 2 failed
-  before the fix to `test_limit_restart.py`'s fake; that file again: 22 passed;
-- `test_run_limit_refused.py`: 13 passed; Pi's new case: 1 passed;
-- launcher `test_run_limit.py test_tick_run_limit.py test_catalog.py
-  test_catalog_panel.py`, `-n 2`: 447 passed;
-- turns' whole suite, `-n 2`: 8270 passed, 45 skipped, 730 s (its plain run deselects `browser` and `slow`); `-m browser` in Chromium: 86 passed, 146 s;
-- launcher's whole suite: 15127 passed, 14 skipped, 858 s (launcher changed only in its README, changelog and the help text in `catalog/launcher.toml`);
-- launcher's browser tests in Chromium: 607 passed in two parts by file (372 in 1318 s, 235 in 712 s), `-n 2`; `--collect-only -m browser` counts 607, so the parts covered all of them;
-- `moxi-dev check --only names packages/turns packages/launcher`: pass;
-- `moxi-dev check --only lint packages/turns packages/launcher`: pass (import rules
-  kept, deptry clean);
-- `moxi-dev check --static` (local `main` pointed at the base for the run, then put
-  back): exit 0, every step pass;
-- `ruff check` on the touched Python: pass.
-
-### What the next slice must know
-
-There is no next slice in this stage.
-
-## Decisions the design left open
-
-1. **A run limit's refusal comes before another guard's.** Before, the answer's reason
-   was the first refusing guard in table order, and `turns.tool-list` sits before
-   `turns.run-limit`. A child refused again and again by its tool list would then never
-   read the words to finish, which the rule's point 3 requires. So when the run-limit
-   guard refuses a call, its reason is the answer, also at the other two bounds and for
-   `BAD_STAMP`/`NO_TURN`. Weight: small; it changes which reason a call refused by two
-   guards reads. Forecloses nothing.
-2. **The harness runners tell the endpoint with a field on `/ask/guard`**
-   (`refused`), not a new route or a leg version: an older endpoint ignores the field
-   and answers as before, and the runner keeps its own reason unless the answer denies.
-   Weight: small, internal leg. Forecloses nothing.
-3. **Pi's extension got the same rule** as Claude's runner: it keeps its own copy of the
-   table and refuses data-only and broken-deny calls without a trip, and the run-limit
-   guard covers Pi. Weight: small. Forecloses nothing.
-4. **`calls_spent` is true at the refused bound too**, so the endpoint's
-   `_limit_reached` (no report search) and the steer's restart line (left out) treat it
-   as the run limit reached. Weight: small; follows "at its bound the turn's run limit is
-   reached". Forecloses nothing.
-5. **A refused call the run-limit guard did not judge cleanly is not counted** (the
-   guard broke or timed out on it). Weight: small.
-
-## Questions
-
-1. (fleet-lead) A harness that names no call: a call with no `tool_use_id` is counted
-   each time it is refused, so where a harness asks about one call twice with no id,
-   it counts twice. The ACP host (Grok) judges a call at the call step again at its
-   permission request (`acp/host.py`, the request's `ToolCall` carries no
-   `tool_use_id` and no `turn_started_at`); whether the request's `toolCallId` is the
-   id its hook gave can't be told from here, so nothing was guessed. Run limits are
-   refused on that path by the launcher today.
-2. (fleet-lead) The ACP host and the guards-only ping decide a data-only refusal in
-   Python before `GuardRunner.ask`, so such a refusal is not counted there. Launcher
-   refuses run limits on both paths today; should they count once a run limit reaches
-   them?
-
-## Deploy steps for the lead
-
-None: no setting, stamp, variable, config or migration. No switch.
+The code commit's message lacks a blank line between its subject and body, so git reads
+the whole first paragraph as the subject. It was pushed before I saw it, and pushed
+commits are not amended. The lead may reword it when the branch is remade.
 
 ## The cloud session
 
-- The notes copy: `/home/user/moxi-notes`, beside the moxi checkout; 804M, 38,421
-  files. Its clone time can't be told from here (it was there at the first command).
-  Read: `notes/designs/refused-calls-limit/cloud-prompt-b1.md`, `brief-b1-build-1.md`,
-  `base-b1-1.md`, `note-b1.md`, `design.md`, `lead-notes.md`, `round-note.md`,
-  `slices-b1.txt`. Not read: `queue-rcl-b1-vb1.md` (the check's brief) and `versions/`.
-  Sent to and not there: none. The brief also names b1-build.md (written here as this
-  file), earlier stages' build reports (there are none: this is the only stage), the
-  commit and module-shaping skills (not files of the copy), and comms messages, which
-  are not files.
+- The notes copy: `moxi-notes`, beside the moxi checkout. 810M, 38,741 files. Its clone
+  time can't be told from here, since it was already there at my first command. Read:
+  `notes/designs/refused-calls-limit/cloud-prompt-rcl-b1-f1-fix.md`,
+  `cloud-brief-rcl-b1-f1-fix.md`, `verify-b1-rcl-b1-vb1.md`, `design.md`,
+  `lead-notes.md`, `b1-build.md`. Sent to and not there: the queue-keeper's question
+  notes (`~/tmp/queue-keeper/notes/rcl-b1-report.md`, named in lead-notes.md; not
+  needed, since the questions stay as built) and the comms messages the brief cites, which
+  are not files. I went on without both.
 - Not done here that a builder on the lead's computer does:
   - the rounds commands (`claim`, `next`, `check`, `merge-target`, `finish`, `switch`):
-    no round store; no switch was needed;
-  - the test machines: no Windows (mini-2) or macOS (mac-1) runs, and no `moxi remote
-    run`;
-  - the commit step: no `moxi repo rules`, so no Commit-Check trailer; commits end with
-    `[skip ci]` instead;
-  - skills: no commit or module-shaping skill. Without module-shaping I kept the new
-    public names in `run_limit` (`refuse`, `refused_bound`, `REFUSED`,
-    `REFUSED_FLOOR`) beside the ones they extend and in its `__all__`, and put the
-    harness-side helper (`refused_of`) in `claude_endpoint`, beside `guard_ask`, which
-    Pi's endpoint already imports from there;
-  - Claude Code's own plugin tests (`claude plugin test`), Firefox and WebKit runs, a
-    render set.
+    there is no round store here. No switch was needed, and no merge was made;
+  - the test machines: no mini-2, mac-1, mini-1 or mac1-vm runs, and no `moxi remote run`;
+    `vm-suite.sh` and `vm-static.sh` aren't here either, so the suite and the static check
+    ran in this sandbox;
+  - the commit step: there is no `moxi repo rules`, so there is no Commit-Check trailer;
+    commits end with `[skip ci]`;
+  - skills: there is no commit or module-shaping skill. The fix adds no public name and no
+    helper; it reuses `refusedHere` and `decide` in the same file, so module shaping
+    decided nothing here;
+  - Claude Code's plugin tests, Firefox and WebKit runs, a render set.
 - Installed or worked around:
-  - `native-tls = true` in `/etc/uv/uv.toml`; the user `checker`; `uv` and the CA bundle
+  - `native-tls = true` in `/etc/uv/uv.toml`; the `checker` user; `uv` and the CA bundle
     copied for it; ownership of the checkout given back before each run: about 1 min;
-  - `tini` from apt, in the background while I read: about 1 min, no wait;
-  - Playwright wants Chromium revision 1248 and 1243 is installed: symlinked
-    `/opt/pw-browsers/chromium-1243` and `chromium_headless_shell-1243` as `-1248`
-    under `/home/checker/.cache/ms-playwright`: about 1 min;
-  - `moxi-dev check --only` takes package paths, not names, and neither `--only` nor
-    `--static` takes `--base`, and local `main` is far behind the base: for `--static`
-    I pointed local `main` at the base for the run and put it back after (never
-    pushed): about 3 min;
-  - `uv run` re-synced the workspace while a background run used it; later runs used
-    `--no-sync`: no cost seen.
-- Times (UTC, 2026-12-31): first command 02:32:49; code pushed 02:47; last push 03:55 (this fix of the report; the report itself 03:54).
-  Test and check runs took about 75 min of wall time (turns whole 12 min, turns browser
-  2.5 min, launcher whole 14.5 min, launcher browser 34 min, static check 3 min,
-  targeted runs about 3 min, lint and names under 1 min).
-- Tokens, taken at 03:54 UTC from this session's transcript, once per message id:
-  input 247, cache read 21,354,819, cache creation 192,625, output 62,708; 130
-  requests.
+  - `tini` from apt, in the background while I read: no wait;
+  - Playwright wants Chromium revision 1248 and 1243 is installed, so I symlinked it under
+    that user's Playwright cache as `-1248`: under 1 min;
+  - `moxi-dev check --static` reads the diff from local `main`, which is far from the base:
+    I pointed it at the base for the run and put it back: no extra cost.
+- Times (UTC, 2026-12-31): first command 04:51:52; code pushed 04:59; last push: this
+  report's, at about 05:20. Test and check runs took about 22 min of the about 28 min of
+  wall time (turns whole 12 min, browser 2.5 min, static 3 min, the rest under 3 min).
+- Tokens, taken at 05:17 UTC from this session's transcript, once per message id:
+  input 66, cache read 2,821,895, cache creation 73,235, output 12,512; 35 requests.
 
 ## Hand-in
 
 state: done
 left: none
-owed: Windows run (mini-2) of the changed tests: `uv run --locked python -m pytest -n 2 packages/turns/tests/test_run_limit_refused.py packages/turns/tests/test_run_limit.py packages/turns/tests/test_guard_run.py packages/turns/tests/test_limit_restart.py packages/turns/tests/test_pi_extension.py`
-owed: macOS run (mac-1) of the same: `uv run --locked python -m pytest -n 2 packages/turns/tests/test_run_limit_refused.py packages/turns/tests/test_run_limit.py packages/turns/tests/test_guard_run.py packages/turns/tests/test_limit_restart.py packages/turns/tests/test_pi_extension.py`
-owed: Claude's runner tests, including the new ones in `claude/moxi-turns/tests/guards.test.ts`, which need Claude Code: `uv run --locked python -m pytest -m slow packages/turns/tests/test_claude_plugins.py`
-owed: launcher's browser tests in Firefox: `uv run --locked python -m pytest -n 2 -m browser --ui-browser firefox packages/launcher/tests`
+owed: Windows run (mini-2) of the changed test file: `uv run --locked python -m pytest -n 2 packages/turns/tests/test_pi_extension.py` (most of it skips on Windows, since Node can't open the leg's Unix socket there)
+owed: macOS run (mac-1) of the same: `uv run --locked python -m pytest -n 2 packages/turns/tests/test_pi_extension.py`
 owed: turns' browser tests in Firefox: `uv run --locked python -m pytest -n 2 -m browser --ui-browser firefox packages/turns/tests`
-owed: WebKit runs where CI has them, and the render set: none of the touched pages changed, so no render test was added
+owed: WebKit runs where CI has them; no page changed, so the render set has nothing new
+owed: the static check at the tip on the lead's machine (`vm-static.sh`), which here failed only on the first builder's report text that this report replaces
 
-The one slice is built and pushed in f7ff49bfe on `claude/cloud-build-rcl-b1`, with
-turns' and launcher's whole suites, their Chromium browser tests, names, lint and the
-static check passing here. Two questions on the design are above. The lead queues the
-check and the finish.
+L1 is fixed in 218f8fce0 on `claude/cloud-build-rcl-b1-f1`. Turns' whole suite, its
+Chromium browser tests, test_contract, names and lint pass here. The lead queues the
+re-check and the finish.
