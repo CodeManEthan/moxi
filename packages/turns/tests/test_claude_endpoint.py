@@ -2689,3 +2689,113 @@ def test_an_ask_record_is_cut_and_an_ask_that_is_none_is_left_out(claude):
     status, answer = post(runner.mod_sock, leg.PATH_REPORT,
                           {"seq": 99, "kind": leg.R_ASKS, "asks": "none"})
     assert status == 400
+
+
+# -- the reply stream ---------------------------------------------------------------------
+
+
+def _streaming(claude, *, can=("reply-stream",)):
+    """An endpoint whose runner's session report names `can`, and its session."""
+    ep, runner = claude(session=None)
+    runner.report(leg.R_SESSION, session_id="s-1", mod_version="0.3.25", can=list(can))
+    ep.open()
+    return ep, runner, turns.find(session_id="s-1")
+
+
+def _stream_watch(s):
+    w = s.watch(stream=True)
+    events: queue.Queue = queue.Queue()
+
+    def run():
+        for ev in w:
+            events.put(ev)
+
+    threading.Thread(target=run, daemon=True).start()
+    return w, events
+
+
+def test_an_older_runner_offers_no_stream_and_a_watch_that_asks_goes_on_as_before(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    assert "reply-stream" not in s.capabilities
+    w, events = _stream_watch(s)
+    assert w.streams is False and w.reply is None
+    assert runner.no_line()                       # the runner is told nothing
+    runner.turn_start("T1")
+    runner.turn_complete("T1", answer="hi back")
+    got = drain(events)
+    assert [type(e).__name__ for e in got] == ["TurnStarted", "TurnEnded"]
+    assert got[1].outcome == "answer"
+    w.close()
+
+
+def test_a_runner_that_names_it_offers_the_stream_and_hears_when_a_watch_wants_it(claude):
+    ep, runner, s = _streaming(claude)
+    assert "reply-stream" in s.capabilities
+    plain = s.watch()
+    assert plain.streams is False
+    assert runner.no_line()                       # a plain watch wants no stream
+    w, _ = _stream_watch(s)
+    assert w.streams is True
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    w.close()
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": False}
+    plain.close()
+
+
+def test_a_streaming_watch_gets_the_text_and_tools_in_order_and_the_end_once(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    plain = watcher(s)
+    assert runner.next_line()["op"] == leg.LINE_STREAM
+    runner.turn_start("T1")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "tool": "Read"})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
+    runner.post(leg.PATH_STEP, {"turn_id": "T0", "text": "another turn's"})
+    runner.turn_complete("T1", answer="Hello, there.")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "after its end"})
+    got = drain(events)
+    assert [type(e).__name__ for e in got] == ["TurnStarted", "ReplyText", "ReplyTool",
+                                               "ReplyText", "TurnEnded"]
+    assert [got[1].text, got[2].tool, got[3].text] == ["Hello, ", "Read", "there."]
+    assert {got[1].turn_id, got[2].turn_id, got[3].turn_id} == {"T1"}
+    assert got[4].outcome == "answer"
+    # A watch that didn't ask gets the turn as it always has.
+    assert [type(e).__name__ for e in drain(plain)] == ["TurnStarted", "TurnEnded"]
+    w.close()
+
+
+def test_a_late_watch_gets_the_text_so_far_and_then_the_rest(claude):
+    ep, runner, s = _streaming(claude)
+    runner.turn_start("T1")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})   # nobody streams yet
+    w, events = _stream_watch(s)
+    assert w.reply is not None and (w.reply.turn_id, w.reply.text) == ("T1", "Hello, ")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
+    got = drain(events)
+    assert [(type(e).__name__, getattr(e, "text", None)) for e in got] == [
+        ("ReplyText", "there.")]
+    w.close()
+
+
+def test_a_watch_that_goes_away_holds_up_neither_the_session_nor_another(claude):
+    ep, runner, s = _streaming(claude)
+    gone, _ = _stream_watch(s)
+    w, events = _stream_watch(s)
+    gone.close()
+    runner.turn_start("T1")
+    for n in range(50):
+        runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": f"{n} "})
+    runner.turn_complete("T1", answer="done")
+    got = drain(events)
+    texts = "".join(e.text for e in got if isinstance(e, turns.ReplyText))
+    assert texts == "".join(f"{n} " for n in range(50))
+    assert isinstance(got[-1], turns.TurnEnded)
+    w.close()
+
+
+def test_a_step_needs_text_or_a_tool(claude):
+    ep, runner, s = _streaming(claude)
+    status, _ = post(runner.mod_sock, leg.PATH_STEP, {"turn_id": "T1"})
+    assert status == 400

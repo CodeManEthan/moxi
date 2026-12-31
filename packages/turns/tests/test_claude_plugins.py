@@ -54,7 +54,7 @@ def test_the_runner_reports_the_version_its_manifest_names():
 #: runs a user-scope plugin from a cache kept per version, so a runner on a new leg, or a
 #: runner changed on the same leg, needs a new version, or an install made before it keeps
 #: running the old one.
-RUNNER_VERSION_OF_LEG = {6: "0.3.24"}
+RUNNER_VERSION_OF_LEG = {6: "0.3.25"}
 
 
 def test_the_runner_speaks_the_endpoints_leg_under_the_version_named_for_it():
@@ -75,6 +75,24 @@ def test_the_runner_names_no_event_an_older_claude_code_lacks():
     for name in ("session.state", "tool.run", "session.stop"):
         assert f"on('{name}'" not in source and f'on("{name}"' not in source
     assert "on('session.*', { status: ['busy', 'waiting', 'idle'] }" in source
+
+
+#: The oldest Claude Code read to know the event `turn.step`: its table of hook sites names
+#: it, and its changelog speaks of the hook at 2.1.290.
+TURN_STEP_SINCE = (2, 1, 296)
+
+
+def test_the_runner_names_turn_step_only_where_every_version_turns_passed_knows_it():
+    """Claude Code refuses a whole module that names an event it doesn't know, so the
+    runner names `turn.step` only while every version turns supports has it."""
+    from moxi_turns.claude_setup import PASSED_VERSIONS
+
+    source = (CLAUDE_DIR / "moxi-turns" / "hooks" / "register.ts").read_text()
+    assert "on('turn.step'" in source
+    oldest = min(tuple(int(part) for part in v.split(".")) for v in PASSED_VERSIONS)
+    assert oldest >= TURN_STEP_SINCE
+    for name in ("moxi-turns-gate", "moxi-turns-previous"):
+        assert "turn.step" not in (CLAUDE_DIR / name / "hooks" / MODULES[name]).read_text()
 
 
 def test_only_the_previous_plugin_names_a_pane_event():

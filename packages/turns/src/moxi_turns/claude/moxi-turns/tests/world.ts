@@ -76,6 +76,8 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     /** The endpoint's answer per path, or a function of the request's body; a default `{}`. */
     answers: {} as Record<string, Answer>,
     submits: [] as string[],
+    /** The chunks each `turn.step` streams, in order. */
+    steps: [] as Record<string, unknown>[],
     /** How the engine settles each prompt.submit: set before the line arrives. */
     settle: undefined as undefined | ((text: string) => Promise<Record<string, unknown>>),
     commands: [] as string[],
@@ -159,6 +161,11 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     return { turnId: e.turnId }
   })
   on('turn.complete', async ($, e) => ({ text: e.answer }))
+  // A model request's stream: the chunks the test sets, then the step's result.
+  on('turn.step', async function* ($, e) {
+    for (const chunk of w.steps) yield chunk as never
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as never
+  })
   on('classic.SessionStart', async () => {
     if (w.beneathSessionStart !== null) await w.beneathSessionStart
     return {}

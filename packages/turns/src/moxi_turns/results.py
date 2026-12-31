@@ -50,6 +50,7 @@ CAPABILITIES = (
     "only-if-idle",
     "options",
     "put-in",
+    "reply-stream",
     "reply-text",
     "shells",
     "stale-agents",
@@ -463,6 +464,29 @@ class ChatItems(_Notification):
     METHOD = "chat.items"
     items: tuple[dict[str, Any], ...] = ()
     cursor: int = 0
+
+
+@dataclass(frozen=True)
+class ReplyText(_Notification):
+    """More of the running main-loop turn's answer, as the model writes it: `text`
+    follows the text the turn's earlier `reply.text` notifications carried. Only a
+    watch that asked for the stream gets it. Thinking text is never in it."""
+
+    METHOD = "reply.text"
+    turn_id: str | None
+    session_id: str | None
+    text: str
+
+
+@dataclass(frozen=True)
+class ReplyTool(_Notification):
+    """The running main-loop turn started a tool call, by the tool's name; never its
+    input or output. Only a watch that asked for the stream gets it."""
+
+    METHOD = "reply.tool"
+    turn_id: str | None
+    session_id: str | None
+    tool: str
 
 
 # -- values -----------------------------------------------------------------------------
@@ -919,6 +943,8 @@ _METHODS: dict[str, type[_Notification]] = {
         InteractionClosed,
         InteractionOpened,
         Ready,
+        ReplyText,
+        ReplyTool,
         TurnEnded,
         TurnStarted,
         TurnSteered,
@@ -1010,6 +1036,8 @@ __all__ = [
     "Ran",
     "Ready",
     "Refused",
+    "ReplyText",
+    "ReplyTool",
     "SHELL_UNLISTED",
     "SHOWN_STATES",
     "STOP_SHELLS_WAIT_S",

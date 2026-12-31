@@ -74,7 +74,8 @@ from . import protocol
 from .procs import DEFAULT as DEFAULT_PROC, ProcView
 from .results import (COMMAND_WAIT_S, COMMANDS, ERROR_CAPABILITY, ERROR_GONE, FAILED_UNANSWERED,
                       LOST_UNANSWERED, LOST_UNKNOWN, MCP_SETTLE_S, REFUSED_GONE, STOP_SHELLS_WAIT_S, Agents, Ended,
-                      Facts, Failed, Gone, Lost, Passed, Ran, Refused, Started, StopFacts,
+                      Facts, Failed, Gone, Lost, Passed, Ran, Refused, ReplyText, Started,
+                      StopFacts,
                       check_ref, from_notification, from_wire)
 from .results import PutIn, Shown
 
@@ -1078,21 +1079,34 @@ class Session:
 
     # -- watching and the stop handler --------------------------------------------------
 
-    def watch(self) -> Watch:
+    def watch(self, *, stream: bool = False) -> Watch:
         """Watch the session: `.facts` as of the subscription, then iterate every
         `Ready`, `TurnStarted`, `TurnSteered` and `TurnEnded` as it happens, and one
         `Gone` at the end. No event falls between the facts and the first one. Raises
-        `TurnsError` when the watch cannot start."""
+        `TurnsError` when the watch cannot start.
+
+        With `stream`, on a session that offers `reply-stream`, the watch also gets
+        `ReplyText` as the main loop's answer is written and `ReplyTool` as a tool
+        starts, and `.reply` holds the open turn's text so far. On a session without it
+        (an older endpoint or runner) the watch goes on as without `stream`, and
+        `.streams` is False and says so."""
         try:
-            client, _, _ = _connect(self.address)
+            client, agreed, _ = _connect(self.address)
         except _NotWritten as exc:
             raise exc.error from None
+        can_stream = stream and "reply-stream" in agreed.capabilities
+        if stream and not can_stream:
+            log.info("the session at %s does not offer reply-stream; the watch goes on "
+                     "without the reply's text", self.address)
         try:
-            answer = _call(client, "watch", None, LIVE_READ_S)
+            answer = _call(client, "watch", {"stream": True} if can_stream else None,
+                           LIVE_READ_S)
             if not isinstance(answer, dict):
                 raise TurnsError(f"the endpoint at {self.address} answered watch with "
                                  f"{answer!r}", why="unreadable")
             facts = self._value(answer.get("facts"), "watch", Facts)
+            streams = can_stream and answer.get("stream") is True
+            reply = _reply_so_far(answer.get("reply")) if streams else None
         except _Unanswered as exc:
             client.close()
             raise TurnsError(f"the endpoint at {self.address} did not answer watch: "
@@ -1103,7 +1117,7 @@ class Session:
         except BaseException:
             client.close()
             raise
-        return Watch(client, facts)
+        return Watch(client, facts, streams=streams, reply=reply)
 
     def handle_stops(self, on_stop: Callable[[StopFacts], str | None]) -> StopHandler:
         """Become the session's one stop handler: `on_stop` is asked at each Stop of the
@@ -1371,13 +1385,30 @@ class Delivery:
                                        (Started, Ended, Refused, Lost))
 
 
+def _reply_so_far(raw: Any) -> ReplyText | None:
+    """A watch answer's `reply`: the open turn's streamed text so far, or None."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        reply = from_notification(ReplyText.METHOD, raw)
+    except ValueError:
+        return None
+    return reply if isinstance(reply.text, str) else None
+
+
 class Watch:
     """A session watched: `facts` as of the subscription, then iterate the events. The
     iteration ends after one `Gone`: the endpoint's own `session.gone`, or one this
-    makes when the connection ends without it. `close()` stops watching."""
+    makes when the connection ends without it. `close()` stops watching.
 
-    def __init__(self, client: ipc.Client, facts: Facts):
+    `streams` says whether the watch gets the reply stream (`ReplyText`, `ReplyTool`);
+    `reply` is the open turn's text as streamed before the subscription, or None."""
+
+    def __init__(self, client: ipc.Client, facts: Facts, *, streams: bool = False,
+                 reply: ReplyText | None = None):
         self.facts = facts
+        self.streams = streams
+        self.reply = reply
         self._client = client
         self._closed = False
 

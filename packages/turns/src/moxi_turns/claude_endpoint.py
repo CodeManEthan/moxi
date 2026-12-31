@@ -119,6 +119,12 @@ origin's kind and `opens` (no main-loop turn was open in the runner), which go o
 `prompt` event. A prompt with no origin asked while a window's prompt is admitted is that
 window's delivery, whose `by` and `senders` the event carries.
 
+The reply stream: a runner whose `session` report names `reply-stream` (`runner_can`)
+makes the session offer it. While a watch wants it the runner is told so (a `stream`
+line, `stream_changed`), and it posts `/report/step` with the main loop's answer text as
+the model writes it and each tool call's start; the endpoint tells the streaming watches.
+An older runner names nothing, and the session offers no stream.
+
 A steer reads `Started`, and its turn names it, once the runner reports `append.done`
 (`$.session.append` resolved without a deny); `append.failed` refuses it `idle`. A steer
 the runner reports `append.held` (its turn ended before any request carried the note, and
@@ -324,6 +330,9 @@ class ClaudeHarness(Harness):
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
                      "reply-text", "interactions",
                      "environ", "fork", "keep", "stale-agents"})
+    #: What a runner adds to `can` when its `session` report names it (`leg.RUNNER_CAN`):
+    #: an older runner does none of it, so a session it runs doesn't offer it.
+    runner_can = frozenset(leg.RUNNER_CAN)
     live_wait_s = LIVE_WAIT_S
     stop_ceiling_s = STOP_CEILING_S
     guards_read_restarts = True
@@ -356,6 +365,9 @@ class ClaudeHarness(Harness):
         #: The session id the lookup last looked for, so it looks once per id.
         self._looked_for: str | None = None
         self.mod_version: str | None = None
+        #: Whether the runner was last told that a watch wants the reply stream.
+        self._stream_told = False
+        self._stream_lock = threading.Lock()
         self._lines = leg.LineWriter(out, on_broken=on_end)
         self._lock = threading.RLock()
         self._window: _Window | None = None
@@ -473,6 +485,16 @@ class ClaudeHarness(Harness):
             if not isinstance(usage, dict):
                 raise leg.BadRequest('needs "usage", an object')
             self.endpoint.usage(usage)
+            return {}
+        if path == leg.PATH_STEP:
+            turn_id, text, tool = (_opt_str(body, "turn_id"), _opt_str(body, "text"),
+                                   _opt_str(body, "tool"))
+            if text is not None:
+                self.endpoint.reply_text(turn_id, text)
+            elif tool is not None:
+                self.endpoint.reply_tool(turn_id, tool)
+            else:
+                raise leg.BadRequest('a step needs "text" or "tool", a string')
             return {}
         if path == leg.PATH_GATE_ENTRY:
             return self._gate_entry(body)
@@ -686,6 +708,17 @@ class ClaudeHarness(Harness):
                                   "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
+    def stream_changed(self) -> None:
+        """Tell the runner whether a watch wants the reply stream, when that changed
+        since it was last told. Read and written under one lock, so the last line says
+        the state as it is now."""
+        with self._stream_lock:
+            on = self.endpoint.streaming
+            if on == self._stream_told or "reply-stream" not in self.can:
+                return
+            if self._lines.write({"op": leg.LINE_STREAM, "on": on}):
+                self._stream_told = on
+
     def command(self, request: CommandRequest) -> None:
         with self._lock:
             self._commands[request.id] = request
@@ -807,6 +840,9 @@ class ClaudeHarness(Harness):
             version = body.get("mod_version")
             if isinstance(version, str):
                 self.mod_version = version
+            runner_can = body.get("can")
+            if isinstance(runner_can, list):
+                self.can = type(self).can | (self.runner_can & set(runner_can))
             # A runner loaded again in a running session sends the path its last ready
             # named; one never loaded again, or an older one, sends none.
             record_path = _opt_str(body, "transcript_path")
@@ -1721,7 +1757,8 @@ class GuardsOnly:
             return {"context": None}
         if path == leg.PATH_STOP:
             return {"reason": None}
-        if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+        if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT,
+                    leg.PATH_STEP):
             return {}
         if path == leg.PATH_SESSION_END:
             return {"settled": True}

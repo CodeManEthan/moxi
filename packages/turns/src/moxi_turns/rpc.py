@@ -383,14 +383,22 @@ class Rpc:
         return {"result": result.to_wire()}
 
     async def _watch(self, conn, params: dict) -> dict:
+        stream = params.get("stream", False)
+        if not isinstance(stream, bool):
+            raise invalid("stream is a bool")
         first = self.ep.reading()
         live, why = await self.ep.live_read_async()
         # Then, with no await between: the facts and the subscription in one hold of the
         # endpoint's lock, and the answer queued before any notification after it.
-        facts = self.ep.watch(conn, first, live, live_error=why)
-        if facts is None:
+        watched = self.ep.watch(conn, first, live, live_error=why, stream=stream)
+        if watched is None:
             raise gone(self.ep.gone_reason)
-        return {"facts": facts.to_wire()}
+        answer: dict[str, Any] = {"facts": watched.facts.to_wire()}
+        if stream:
+            answer["stream"] = watched.streams
+            if watched.reply is not None:
+                answer["reply"] = watched.reply.to_params()
+        return answer
 
     async def _stops_handle(self, conn, params: dict) -> dict:
         self._needs("stop-handler")
