@@ -33,6 +33,7 @@ built again from the logs.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import threading
@@ -53,7 +54,7 @@ JOURNAL = "app-holds.jsonl"
 #: What the held set reads of each log, under rounds' cache folder.
 CACHE = "app-holds-cache.json"
 #: The cache's format; a cache of another is read as none.
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 #: A row of the record that lets holds go, and one that says a putter's message for a
 #: release was handed to comms' teller.
 RELEASE = "release"
@@ -69,12 +70,17 @@ LOCK_S = 30.0
 #: How long a put, a completed call's callback and a set-aside wait for it: a lock not
 #: had in that time leaves the work to the next pass (a set-aside says it was not taken).
 LOCK_SHORT_S = 2.0
-#: How long one drain of the messages owed may take, in seconds, well inside a
-#: connector call's limit; what doesn't fit stays owed for the next drain.
+#: How long a drain can start new attempts, in seconds. An attempt already in comms
+#: can finish after this time.
 DRAIN_S = 8.0
 #: The record's lock within this process: the connector's callbacks after two calls can
 #: run in two threads at once, and the file lock is not re-entrant.
 _APPENDING = threading.Lock()
+_SENDER_THREAD = "rounds-app-holds-sender"
+_sender_lock = threading.Lock()
+_sender: threading.Thread | None = None
+_send_requests: dict[Path, tuple[Mapping, Mapping | None]] = {}
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -244,7 +250,7 @@ def ended(journal: Iterable[Mapping]) -> set[tuple[str, str]]:
 def _summary(holder: str, events: list[dict]) -> dict:
     """What the held set needs of one log: its puts that name recipients, and each
     question's id with whether it is held at all (open, unanswered, in a round that has
-    not ended) and the other record of a move."""
+    not ended), plus the source and destination refs of its moves."""
     folded = states.fold(events)
     puts = []
     for event in events:
@@ -263,7 +269,10 @@ def _summary(holder: str, events: list[dict]) -> dict:
         moved = question.state == questions.MOVED or question.moved_to is not None
         holdable = (not moved and folded.ended is None and question.answered is None
                     and questions.current(question, folded) == questions.OPEN)
-        found[question.id] = {"open": holdable,
+        source = question.moved_from if isinstance(question.moved_from, str) else None
+        if source and ":" not in source:
+            source = f"{holder.partition('/')[0]}:{source}"
+        found[question.id] = {"open": holdable, "from": source,
                               "other": _other_record(holder, question) if moved else None}
     return {"holder": holder, "puts": puts, "questions": found}
 
@@ -349,7 +358,8 @@ class Read:
     """The held set as one read found it: each hold, keyed by `(ref, identity)`, what
     each question's record says (`open`, by ref: whether it can be held), the record
     each moved one became (`moves`), and every put that names recipients, by the
-    question's current ref (`puts`), whether a row ended it or not."""
+    question's current ref (`puts`), in move order and then log order, including puts
+    a row ended."""
 
     holds: Mapping[tuple[str, str], Hold]
     open: Mapping[str, bool]
@@ -359,22 +369,6 @@ class Read:
     def current(self, ref: str) -> str:
         """The record `ref` is now, following its moves."""
         return _current(ref, self.moves)
-
-    def order(self, ref: str, put: Put) -> tuple[int, int]:
-        """Where `put` stands among the puts of the question `ref` names: by the record
-        of its move chain the put is in, from `ref` on, then by the event's number. A
-        put in a record off that chain counts as one in the question's current record."""
-        chain = [ref]
-        while chain[-1] in self.moves and self.moves[chain[-1]] not in chain:
-            chain.append(self.moves[chain[-1]])
-        own = f"{put.holder}:{put.question}"
-        return (chain.index(own) if own in chain else len(chain) - 1, put.n)
-
-
-def _order(found: Read | None, ref: str, put: Put) -> tuple[int, int]:
-    """`found.order`, or by the event's number alone without a read."""
-    return found.order(ref, put) if found is not None else (0, put.n)
-
 
 def _current(ref: str, moves: Mapping[str, str]) -> str:
     seen = {ref}
@@ -386,6 +380,19 @@ def _current(ref: str, moves: Mapping[str, str]) -> str:
     return ref
 
 
+def _chain(ref: str, moves: Mapping[str, str], sources: Mapping[str, str]) -> list[str]:
+    """From the first record to the current one. Both records must name each move.
+    A cycle has no current record and contributes no puts."""
+    if ref in moves:
+        return []
+    chain = [ref]
+    while (source := sources.get(ref)) is not None and moves.get(source) == ref:
+        chain.append(source)
+        ref = source
+    chain.reverse()
+    return chain
+
+
 def read(identities: Iterable[str] | None, *, settings=None, env=None,
          journal: list[dict] | None = None) -> Read:
     """The questions `identities` hold now (see the module's text); None reads every
@@ -394,6 +401,7 @@ def read(identities: Iterable[str] | None, *, settings=None, env=None,
     wanted = None if identities is None else {str(one) for one in identities}
     logs = summaries(settings=settings, env=env)
     moves: dict[str, str] = {}
+    sources: dict[str, str] = {}
     status: dict[str, bool] = {}
     for one in logs:
         for qid, question in one["questions"].items():
@@ -401,27 +409,32 @@ def read(identities: Iterable[str] | None, *, settings=None, env=None,
             status[ref] = bool(question.get("open"))
             if question.get("other"):
                 moves[ref] = str(question["other"])
+            if question.get("from"):
+                sources[ref] = str(question["from"])
     gone = ended(read_journal(env=env) if journal is None else journal)
-    grouped: dict[tuple[str, str], list[Put]] = {}
-    every: dict[str, list[Put]] = {}
+    by_record: dict[str, list[Put]] = {}
     for one in logs:
         for raw in one["puts"]:
             put = Put(holder=one["holder"], question=raw["id"], n=int(raw["n"]),
                       record=raw["record"], to=tuple(raw["to"]), by=raw["by"],
                       at=raw["at"])
-            ref = _current(f"{put.holder}:{put.question}", moves)
-            every.setdefault(ref, []).append(put)
-            if not status.get(ref, False):
-                continue
-            for identity in dict.fromkeys(put.to):
-                if (wanted is None or identity in wanted) and (
-                        (put.key, identity) not in gone):
-                    grouped.setdefault((ref, identity), []).append(put)
-    holds = {key: Hold(ref=key[0], identity=key[1],
-                       puts=tuple(sorted(puts, key=lambda put: (put.at, put.holder, put.n))))
+            by_record.setdefault(f"{put.holder}:{put.question}", []).append(put)
+    every: dict[str, tuple[Put, ...]] = {}
+    grouped: dict[tuple[str, str], list[Put]] = {}
+    for ref in dict.fromkeys(_current(ref, moves) for ref in by_record):
+        puts = tuple(put for segment in _chain(ref, moves, sources)
+                     for put in sorted(by_record.get(segment, ()), key=lambda put: put.n))
+        if puts:
+            every[ref] = puts
+        if status.get(ref):
+            for put in puts:
+                for identity in dict.fromkeys(put.to):
+                    if (wanted is None or identity in wanted) and (
+                            (put.key, identity) not in gone):
+                        grouped.setdefault((ref, identity), []).append(put)
+    holds = {key: Hold(ref=key[0], identity=key[1], puts=tuple(puts))
              for key, puts in grouped.items()}
-    return Read(holds=holds, open=status, moves=moves,
-                puts={ref: tuple(puts) for ref, puts in every.items()})
+    return Read(holds=holds, open=status, moves=moves, puts=every)
 
 
 def _without(found: Read, gone: set[tuple[str, str]]) -> Read:
@@ -544,9 +557,8 @@ def _row(reason: str, identity: str | None, chosen: list[Hold], *, spell_id=None
     batches: dict[str, list[str]] = {}
     for hold in chosen:
         if hold.ref not in items:
-            known = list(found.puts.get(hold.ref, ())) if found is not None else []
-            known += hold.puts
-            last = max(known, key=lambda put: _order(found, hold.ref, put))
+            known = found.puts.get(hold.ref, ()) if found is not None else ()
+            last = (known or hold.puts)[-1]
             items[hold.ref] = {"ref": hold.ref, "ends": {}, "putters": [], "by": {},
                                "last": last.key}
         item = items[hold.ref]
@@ -791,11 +803,9 @@ def _left(row: Mapping, refs: Iterable[str], *, settings, env) -> list[str]:
         apps = {str(one) for one in ends}
         puts = found.puts.get(now, ())
         known = {str(item.get("last") or "")} | covered
-        last = max((found.order(ref, put) for put in puts if put.key in known),
-                   default=None)
-        if last is not None and any(
-                put.key not in covered and apps & set(put.to)
-                and found.order(ref, put) > last for put in puts):
+        last = next((index for index in range(len(puts) - 1, -1, -1)
+                     if puts[index].key in known), None)
+        if last is not None and any(apps.intersection(put.to) for put in puts[last + 1:]):
             continue
         named.append(now)
     return named
@@ -852,6 +862,10 @@ def _told(journal: list[dict], row: dict) -> dict | None:
     return row
 
 
+class _DrainStopped(Exception):
+    """Leave the teller key owed when this process can't start its next try."""
+
+
 def send_owed(*, settings=None, env=None, comms=LOAD, budget_s: float = DRAIN_S,
               timeout_s: float = LOCK_SHORT_S) -> list[dict]:
     """Send the message each putter is owed, from a process outside every session, and
@@ -861,12 +875,13 @@ def send_owed(*, settings=None, env=None, comms=LOAD, budget_s: float = DRAIN_S,
     Inside a session, or where comms can't tell, with comms older than `INTERFACE` or
     none, nothing is tried and each stays owed. With `notices.chat_quiet_minutes`,
     `asking.held_max` and `asking.set_aside` all off, nothing is sent. No lock is held
-    while it sends. One drain starts no try past `budget_s` and waits at most
-    `timeout_s` for the record's lock: what it doesn't get to stays owed for the next."""
+    while it sends. The deadline covers new keys and retries. A try already under way
+    can finish after the deadline. The record's lock waits at most `timeout_s`, and
+    each key this drain doesn't get to stays owed."""
     from . import settings as own
     from . import telling
 
-    ends = time.monotonic() + budget_s
+    deadline = time.monotonic() + budget_s
     settings = own.load() if settings is None else settings
     if quiet_minutes(settings) <= 0 and held_max(settings) <= 0 and not set_aside_on(settings):
         return []
@@ -877,15 +892,29 @@ def send_owed(*, settings=None, env=None, comms=LOAD, budget_s: float = DRAIN_S,
     written: list[dict] = []
     recheck = _recheck(settings, env, api)
 
+    def check_try() -> None:
+        if time.monotonic() >= deadline or not _outside(api) or time.monotonic() >= deadline:
+            raise _DrainStopped
+
+    def before_try(told, fields):
+        # The teller calls this for each attempt of a held key, including recipient
+        # resolution on a retry. Raising leaves the key owed, even during a bulk retry.
+        if time.monotonic() >= deadline:
+            raise _DrainStopped
+        fresh = recheck(told, fields)
+        check_try()
+        return fresh
+
     def note(row: dict) -> bool:
+        wait_s = min(timeout_s, max(0.0, deadline - time.monotonic()))
         try:
-            written.extend(append([row], env=env, wanted=_told, timeout_s=timeout_s))
+            written.extend(append([row], env=env, wanted=_told, timeout_s=wait_s))
         except Locked:
             return False
         return True
 
     for row, putter in pending:
-        if time.monotonic() >= ends:
+        if time.monotonic() >= deadline:
             return written
         refs = list(row["putters"][putter])
         fields = {"batch": row["batch"], "putter": putter, "refs": refs,
@@ -897,12 +926,15 @@ def send_owed(*, settings=None, env=None, comms=LOAD, budget_s: float = DRAIN_S,
                 return written
             continue
         try:
+            check_try()
             told = api.tell(telling.MODULE, telling.SENDER, (TELL_KEY, row["batch"], putter),
                             [putter], words(left, reason=str(row.get("reason") or ""),
                                             released_at=str(row.get("at") or ""),
                                             settings=settings),
-                            held=True, steer=False, retry_reserved=True, recheck=recheck,
+                            held=True, steer=False, retry_reserved=True, recheck=before_try,
                             expires="never", fields=fields)
+        except _DrainStopped:
+            return written
         except UnfencedTest:
             raise
         except Exception:  # noqa: BLE001 - not recorded: the next pass or call tries again
@@ -910,10 +942,11 @@ def send_owed(*, settings=None, env=None, comms=LOAD, budget_s: float = DRAIN_S,
         if not note({"event": TOLD, "batch": row["batch"], "putter": putter,
                      "state": str(getattr(told, "state", "") or "")}):
             return written
-    if time.monotonic() >= ends:
-        return written
     try:
-        api.retry_told(telling.MODULE, prefix=(TELL_KEY,), recheck=recheck)
+        check_try()
+        api.retry_told(telling.MODULE, prefix=(TELL_KEY,), recheck=before_try)
+    except _DrainStopped:
+        pass
     except UnfencedTest:
         raise
     except Exception:  # noqa: BLE001 - the teller's keys are tried again at the next pass
@@ -921,10 +954,50 @@ def send_owed(*, settings=None, env=None, comms=LOAD, budget_s: float = DRAIN_S,
     return written
 
 
+def _send_pending() -> None:
+    global _sender
+    try:
+        while True:
+            with _sender_lock:
+                if not _send_requests:
+                    _sender = None
+                    return
+                target = next(iter(_send_requests))
+                settings, env = _send_requests.pop(target)
+            try:
+                send_owed(settings=settings, env=env)
+            except UnfencedTest:
+                raise
+            except Exception:  # noqa: BLE001 - the next drain can take the durable work
+                _logger.exception("the messages owed for a chat app's questions were not sent")
+    finally:
+        with _sender_lock:
+            if _sender is threading.current_thread():
+                _sender = None
+
+
+def send_later(*, settings, env=None) -> None:
+    """Ask one sender thread to drain notices. Requests for the same journal coalesce
+    until the sender takes them. A request during a drain gives it another pass."""
+    global _sender
+    try:
+        target = journal_file(env)
+        with _sender_lock:
+            _send_requests[target] = (settings, env)
+            if _sender is None:
+                thread = threading.Thread(target=_send_pending, name=_SENDER_THREAD, daemon=True)
+                thread.start()
+                _sender = thread
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 - the next drain can take the durable work
+        _logger.exception("could not start the sender for a chat app's questions")
+
+
 __all__ = ["AT_CALL", "AT_PASS", "AT_PUT", "CACHE", "CACHE_VERSION", "COUNT", "DRAIN_S",
            "INTERFACE", "JOURNAL", "LOAD", "LOCK_S", "LOCK_SHORT_S", "QUIET", "REASONS",
            "RELEASE", "SET_ASIDE", "TELL_KEY", "TOLD", "Hold", "Put", "Read", "SetAside",
            "append", "cache_file", "comms_api", "currents", "ended", "held", "held_max",
            "journal_file", "owed", "quiet_minutes", "read", "read_journal", "release",
-           "send_owed", "set_aside", "set_aside_on", "spell", "summaries", "timer_on",
+           "send_later", "send_owed", "set_aside", "set_aside_on", "spell", "summaries", "timer_on",
            "words"]

@@ -61,7 +61,6 @@ import functools
 import hashlib
 import os
 import re
-import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -142,8 +141,6 @@ ANSWER_DESCRIPTION = (
 #: app held it.
 SET_ASIDE_DONE = "set aside; back on your list, still open"
 SET_ASIDE_IGNORED = "not held by the chat, so nothing changed; it is still on your list"
-#: The name of the thread that sends what a set-aside owes.
-SET_ASIDE_SENDER = "rounds-set-aside-tell"
 #: Why a set-aside is refused while `asking.set_aside` is off.
 SET_ASIDE_OFF = ("setting a question aside is turned off here, so nothing changed; the "
                  "question stays open on your list")
@@ -2078,7 +2075,7 @@ class Questions:
     def _set_aside(self, named: list[tuple[dict, str, str, str]], at: str) -> list[dict]:
         """Set aside the questions of one call together (`app_holds.set_aside`), so each
         putter is owed one message for the call; a receipt for each, once the row stands.
-        What is owed is sent afterwards, in a thread of its own, so the answer never
+        What is owed goes to the sender thread, so the answer never
         waits for a message. The call's pointer is the first entry's act through the
         connector."""
         record = pageacts.pointer(named[0][0]["act"], at, pageacts.CONNECTOR)
@@ -2096,7 +2093,7 @@ class Questions:
                      "line": f"{holder} {item}: refused: {why}", "reason": why}
                     for base, holder, item, _said in named]
         if done.rows:
-            self._send_later(settings)
+            app_holds.send_later(settings=settings, env=self.env)
         ignored = set(done.ignored)
         found = []
         for base, holder, item, _said in named:
@@ -2107,21 +2104,6 @@ class Questions:
                 found.append({**base, "state": pageacts.RECORDED, "set_aside": True,
                               "line": f"{where}: {SET_ASIDE_DONE}"})
         return found
-
-    def _send_later(self, settings) -> None:
-        """Send the messages owed (`app_holds.send_owed`) in a thread of its own; what it
-        doesn't send stays owed for the next completed call or notice pass."""
-        env = self.env
-
-        def send() -> None:
-            try:
-                app_holds.send_owed(settings=settings, env=env)
-            except UnfencedTest:
-                raise
-            except Exception:  # noqa: BLE001 - the notice pass sends what is still owed
-                pass
-
-        threading.Thread(target=send, name=SET_ASIDE_SENDER, daemon=True).start()
 
     def _same_question(self, parsed) -> bool:
         """Whether two entries of a call with a set-aside name one question, as its

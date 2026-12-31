@@ -2446,16 +2446,16 @@ A question whose text comms never handed to the app (pushed, cleared unread, or 
 counted in a ring) is never let go by quiet or count. Each agent that put a question
 let go is told once, in one message for that agent's questions of the release: the ids,
 why and when, and that they are open on the list. It asks nothing and takes no reply. It
-goes as comms' held mail under rounds' send-only name that never expires, so it wakes no
-cold session, and only from a process outside every session (the notice pass, the connector after a call,
-the connector at a set-aside); a release at a put, inside the putter's session, writes
-the message as owed and sends nothing. Before every try the questions are read again: one
-answered, closed or put again since is left out, and a message with none left is not
-sent; a question put to the app again after the release belongs to that later put. One
-message for the same delivery is one put, however often a send's record runs. No put,
-completed call or answer waits for a message: a drain stops starting tries after a few
-seconds, and a record it can't lock at once is left for the next. The record of the
-holds let go is `app-holds.jsonl` in rounds' state folder. It all
+goes as comms' held mail under rounds' send-only name and never expires, so it wakes no
+cold session. Only a process outside every session can try a send. The notice pass can
+send what's owed, and puts that release holds, completed calls and set-asides hand the
+work to one sender thread. Before every try, rounds reads the questions again and uses
+each question's current ref. It leaves out questions answered, closed or put again
+since the release. A message with none left is dropped. One message for the same
+delivery is one put, however often a send's record runs. Puts, completed calls and
+answers return without waiting for delivery. A drain starts attempts only within its
+time limit, including retries. The record of the holds let go is `app-holds.jsonl` in
+rounds' state folder. It all
 needs comms' interface 16; with an older comms, or none, nothing is let go by quiet or
 count, and set-aside still works.
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S
+from test_app_holds import Teller, wait_for_sender
 from test_page_acts import ROUND, PROJECT, kit  # noqa: F401 -- fixture
 
 from moxi import cli, times as moxi_times
@@ -909,6 +910,7 @@ def test_set_aside_ends_the_apps_hold_and_leaves_the_question_open(
         {"item": f"{ROUND} Q1", "kind": "set-aside", "said": "skip that one"},
         {"item": f"{ROUND} Q2", "kind": "set-aside", "said": "and that"},
         {"item": f"{ROUND} Q3", "kind": "set-aside", "said": "this too"}])
+    wait_for_sender()
 
     receipts = result.structured["receipts"]
     assert [one["state"] for one in receipts] == ["recorded", "recorded", "ignored"]
@@ -935,31 +937,41 @@ def test_set_aside_needs_the_users_words(kit, write_config):  # noqa: F811
 
 def test_set_aside_answers_before_its_messages_are_sent(
         kit, write_config, monkeypatch):  # noqa: F811
-    import threading
-
     from moxi_rounds import app_holds
 
     write_config("[asking]\nset_aside = true\n")
-    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    teller = Teller()
+    monkeypatch.setattr(app_holds, "comms_api", lambda: teller)
     held_by_the_app("Q1", 7010, by="first-agent")
-    sending, go = threading.Event(), threading.Event()
+    held_by_the_app("Q2", 7013, by="second-agent")
+    sending, go = Event(), Event()
+    tell = teller.tell
 
-    def slow(**_kwargs):
+    def slow(*args, **kwargs):
         sending.set()
         assert go.wait(PROC_WAIT_S)
-        return []
+        return tell(*args, **kwargs)
 
-    monkeypatch.setattr(app_holds, "send_owed", slow)
-    result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside",
-                               "said": "skip it"}])
+    def skip(item):
+        return answer(Comms(), [{"item": f"{ROUND} {item}", "kind": "set-aside",
+                                 "said": "skip it"}])
 
-    [receipt] = result.structured["receipts"]
-    assert receipt["state"] == "recorded"
-    assert sending.wait(PROC_WAIT_S) and not go.is_set()
-    go.set()
-    for one in threading.enumerate():
-        if one.name == connector.SET_ASIDE_SENDER:
-            one.join(PROC_WAIT_S)
+    monkeypatch.setattr(teller, "tell", slow)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(skip, "Q1")
+        try:
+            assert sending.wait(PROC_WAIT_S)
+            sender = app_holds._sender
+            assert sender is not None
+            for finished in (result, pool.submit(skip, "Q2")):
+                [receipt] = finished.result(timeout=PROC_WAIT_S / 2).structured["receipts"]
+                assert receipt["state"] == "recorded"
+            assert app_holds._sender is sender and teller.posted == []
+        finally:
+            go.set()
+    wait_for_sender()
+
+    assert [to for _key, to, _text in teller.posted] == ["first-agent", "second-agent"]
 
 
 def test_a_set_aside_that_cant_lock_the_record_says_it_was_not_taken(

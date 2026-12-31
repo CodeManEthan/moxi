@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Chat hold notices follow a question's full move history. Puts, completed calls and
+  set-asides hand notices to one sender thread, and each drain limits when it can start
+  an attempt, including retries.
 - A question put through comms now keeps whom it was put to, and a chat app identity of
   the Moxi connector holds the ones put to it. Three settings, each off as shipped, let
   those holds go back on the operator's list, still open: `notices.chat_quiet_minutes`

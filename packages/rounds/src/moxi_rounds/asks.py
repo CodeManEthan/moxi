@@ -13,10 +13,10 @@ three functions of `PROVIDER`, and its optional `completed`, each taking plain d
   with the same pointer. When the request named the send's recipients (`to`), each
   put carries them, and a new question gets a put of its own beside its `question.asked`,
   with the same pointer and `to`, so who it was put to is kept (`app_holds`).
-- `completed(call)`, after each completed call of comms' connector, in a thread of its
-  own: lets go of what the chat app holds past `asking.held_max` and sends the messages
-  owed (`app_holds`). A put whose request named its recipients lets go the same way,
-  and sends nothing.
+- `completed(call)`, after each completed call of comms' connector: lets go of what the
+  chat app holds past `asking.held_max` and schedules the sender (`app_holds`). A put
+  whose request named its recipients checks the same count and schedules the sender
+  when it writes a release.
 - `replied(reply)`, after a person's reply posts: finds the open questions the message
   it replies to put, and with none answers nothing and asks comms nothing. Else it asks
   comms about the reply, the person mark first (`attributed`) and the operator's words
@@ -430,31 +430,32 @@ def record(plan, message_id) -> dict:
             commands.append(_put_command(holder, question_id, pointer))
             continue
         lines.append(f"{_said(holder, question_id)} put by this message")
-    if to is not None:
-        _released(app_holds.AT_PUT, settings)
+    if to is not None and _released(app_holds.AT_PUT, settings):
+        app_holds.send_later(settings=settings)
     return {"lines": lines, "failed": "; ".join(failed) or None, "commands": commands}
 
 
-def _released(at: str, settings) -> None:
+def _released(at: str, settings) -> bool:
     """Let go of what a chat app holds past the count (`app_holds.release`), here at a
     put or after a completed call, waiting only briefly for the record's lock. Its
     failure changes no answer: it is logged, and the next put, call or notice pass looks
-    again."""
+    again. Returns whether a release row was written."""
     try:
-        app_holds.release(at=at, settings=settings, timeout_s=app_holds.LOCK_SHORT_S)
+        return bool(app_holds.release(at=at, settings=settings,
+                                      timeout_s=app_holds.LOCK_SHORT_S))
     except UnfencedTest:
         raise
     except Locked:
         _logger.info("the questions a chat app holds are being looked at elsewhere")
     except Exception:  # noqa: BLE001 - a release that fails changes no send
         _logger.exception("the questions a chat app holds were not looked at")
+    return False
 
 
 def completed(call: Mapping) -> None:
     """After a completed call of comms' connector: let go of what the chat app holds past
-    the count (`app_holds.release`), then send the messages owed from outside every
-    session (`app_holds.send_owed`), each bounded: a short wait for the record's lock and
-    a drain that takes what fits in its time. Never raises."""
+    the count (`app_holds.release`) with a short wait for the record's lock, then hand
+    the notices to the sender thread (`app_holds.send_later`)."""
     try:
         settings = own.load()
     except UnfencedTest:
@@ -466,12 +467,7 @@ def completed(call: Mapping) -> None:
             and not app_holds.set_aside_on(settings)):
         return
     _released(app_holds.AT_CALL, settings)
-    try:
-        app_holds.send_owed(settings=settings)
-    except UnfencedTest:
-        raise
-    except Exception:  # noqa: BLE001 - the notice pass sends what is still owed
-        _logger.exception("the messages owed for a chat app's questions were not sent")
+    app_holds.send_later(settings=settings)
 
 
 def put(holder: str, question_id: str, *, record: str, by: str, to=None, settings=None,
