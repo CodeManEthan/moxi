@@ -685,21 +685,26 @@ YES, NO, AGAIN = "yes", "no", "again"
 READINGS = [
     # A clear yes, with a harmless phrase in it or opened by a yes word or phrase.
     ("yes, no problem", YES, YES), ("sure, go ahead", YES, YES), ("I agree", YES, YES),
-    ("no problem, launch it", YES, YES), ("Yes, no worries at all", YES, YES),
+    ("no problem, launch it", YES, YES), ("Yes, no worries", YES, YES),
     ("ok, no need to wait", YES, YES), ("yes, don\u2019t wait", YES, YES),
     ("Sure.", YES, YES), ("Absolutely!", YES, YES), ("definitely", YES, YES),
     ("Certainly", YES, YES), ("approved", YES, YES), ("Agreed.", YES, YES),
     ("fine", YES, YES), ("Go ahead.", YES, YES), ("go for it", YES, YES),
     ("Do it", YES, YES), ("launch it", YES, YES), ("start it", YES, YES),
-    ("of course", YES, YES), ("Sounds good", YES, YES), ("looks good to me", YES, YES),
+    ("of course", YES, YES), ("Sounds good", YES, YES), ("looks good", YES, YES),
     ("I approve", YES, YES), ("I\u2019m fine with it", YES, YES), ("that's fine", YES, YES),
     ("That works.", YES, YES), ("please do", YES, YES),
+    # Where every word has to be a known one, these are.
+    ("sounds good, thanks", YES, YES), ("go ahead and launch it", YES, YES),
+    ("sure, go ahead now, thank you", YES, YES), ("fine by me", YES, YES),
+    ("yes, no problem, launch this one", YES, YES), ("I approve this session", YES, YES),
     # The opening words that say nothing are passed over.
     ("um, yes", YES, YES), ("Well, sure", YES, YES), ("I mean, go ahead", YES, YES),
     ("please, launch it", YES, YES), ("oh, ok", YES, YES), ("hey so, yes", YES, YES),
     # The eight words of before get no stricter.
     ("yes, after lunch", YES, YES), ("ok?", YES, YES), ("yes, if you must", YES, YES),
-    ("Okay, fine", YES, YES),
+    ("Okay, fine", YES, YES), ("yes, launch the reader for the notes design", YES, YES),
+    ("ok, run it in the other pane", YES, YES),
     # A no stays a no.
     ("no", NO, NO), ("No.", NO, NO), ("no, go ahead and wait", NO, NO),
     ("oh no", NO, NO), ("nope, no problem", NO, NO),
@@ -717,7 +722,27 @@ READINGS = [
     ("I don't mind", AGAIN, AGAIN), ("don\u2019t see why not", AGAIN, AGAIN),
     ("um, no problem", AGAIN, AGAIN), ("well, oh, no worries", AGAIN, AGAIN),
     ("please", AGAIN, AGAIN), ("", AGAIN, AGAIN),
-    # A yes of the new words that asks or sets a condition is asked again.
+    # The words that put off or drop say wait for every yes.
+    ("fine, forget it", AGAIN, AGAIN), ("fine, skip it", AGAIN, AGAIN),
+    ("fine, drop it", AGAIN, AGAIN), ("sure, postpone", AGAIN, AGAIN),
+    ("fine, delay it", AGAIN, AGAIN), ("sure, defer it", AGAIN, AGAIN),
+    ("sure, pause it", AGAIN, AGAIN), ("definitely pause it", AGAIN, AGAIN),
+    ("sure, leave it for now", AGAIN, AGAIN), ("sure, I'd prefer you held off", AGAIN, AGAIN),
+    ("yes, I don't mind postponing", AGAIN, AGAIN),
+    ("yes, no problem with holding", AGAIN, AGAIN), ("yes, skip it", AGAIN, AGAIN),
+    ("ok, postponed", AGAIN, AGAIN), ("yep, leaving it", AGAIN, AGAIN),
+    ("yes, put it off", AGAIN, AGAIN), ("okay, we're putting that off", AGAIN, AGAIN),
+    ("yeah, hold off", AGAIN, AGAIN), ("yes, forgot it", AGAIN, AGAIN),
+    # Where every word has to be a known one, a word that isn't, a condition, a time or a
+    # question, is asked again.
+    ("I agree with your concern", AGAIN, AGAIN), ("sure, as long as tests pass", AGAIN, AGAIN),
+    ("sure, when the tests pass", AGAIN, AGAIN), ("sure, provided it is green", AGAIN, AGAIN),
+    ("approved pending review", AGAIN, AGAIN), ("sure, as long as it's green", AGAIN, AGAIN),
+    ("launch it tomorrow", AGAIN, AGAIN), ("yes, I don't mind if it slips", AGAIN, AGAIN),
+    ("sounds good? thanks", AGAIN, AGAIN), ("yes, no problem?", AGAIN, AGAIN),
+    ("Yes, no worries at all", AGAIN, AGAIN), ("sure, then", AGAIN, AGAIN),
+    ("um, yes, launch the reader", AGAIN, AGAIN), ("looks good to me", AGAIN, AGAIN),
+    # A yes of the new words with a condition or a question in it is asked again.
     ("sure, if the tests pass", AGAIN, AGAIN), ("sounds good?", AGAIN, AGAIN),
     ("sure?", AGAIN, AGAIN), ("go ahead once it's built", AGAIN, AGAIN),
     ("fine, unless it's late", AGAIN, AGAIN), ("absolutely, after lunch", AGAIN, AGAIN),
@@ -789,12 +814,25 @@ def test_a_yes_typed_in_the_session_reads_as_the_table_says(text, door, quoted):
     assert caught.value.reason == allow.NOT_PLAIN_YES
 
 
+def test_no_yes_followed_by_two_known_words_reads_as_a_no_or_a_wait():
+    known = list(allow.SAFE_WORDS)
+    held = allow.HOLD_WORDS | allow.NO_WORDS | allow.PUT_WORDS | {"off", "then"}
+    assert not {word for phrase in known for word in phrase.split()} & held
+    for yes in sorted(allow.YES_WORDS) + list(allow.MORE_YES):
+        for first in known:
+            for second in known:
+                for text in (f"{yes}, {first} {second}", f"no problem, {yes} {first} {second}"):
+                    assert allow.verdict(text) == allow.ALLOWED, text
+                    assert allow.quoted_verdict(text) == allow.ALLOWED, text
+
+
 def test_the_words_that_say_how_to_answer_name_a_clear_yes(agent, comms):
     row = asked_row(comms)
     for words in (allow.NOT_READ, allow.NOT_PLAIN, allow.reply_line(row, ME),
                   str(allow.SaidNotYes("sure, if the tests pass"))):
         assert "clear yes" in words and "yes, no problem" in words, words
-    assert "sets a condition" in allow.reply_line(row, ME)
+    assert "sets a condition or a time" in allow.reply_line(row, ME)
+    assert "put it off" in allow.reply_line(row, ME)
 
 
 # -- an uncounted reply, told -----------------------------------------------------------------

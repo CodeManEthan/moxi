@@ -148,10 +148,16 @@ MORE_YES = (
     "go ahead", "go for it", "do it", "launch it", "start it", "of course", "sounds good",
     "looks good", "i agree", "i approve", "i'm fine with", "that's fine", "that works",
     "please do")
-#: The words that make a yes opened by one of `MORE_YES` unclear wherever they stand, as
-#: a question mark at its end does: it asks, or sets a condition.
-CONDITIONS = frozenset({"if", "unless", "once", "after", "before", "until", "but",
-                        "except"})
+#: The words beside the yes words, the opening words and the harmless phrases that a yes
+#: may hold where the reading of the eight words alone would have been no answer: a yes
+#: opened by one of `MORE_YES` or an opening word, or one a phrase of `HARMLESS` was taken
+#: out of. Any other word in it, or a question mark anywhere, and it is asked again: naming
+#: what is safe can't miss a refusal ("sure, if the tests pass", "launch it tomorrow").
+SAFE_WORDS = (
+    "it", "this", "that", "this one", "that one", "them", "the", "a", "launch", "start",
+    "run", "go", "ahead", "proceed", "now", "and", "you", "can", "with", "by", "for", "me",
+    "is", "good", "great", "perfect", "thanks", "thank you", "agent", "session",
+    "launcher")
 #: The words that make a person's quoted words a no wherever they stand, unless the words
 #: start with a yes of `YES_WORDS`.
 NEGATIONS = NO_WORDS | {"not", "don't", "dont", "never"}
@@ -161,7 +167,16 @@ NEGATIONS = NO_WORDS | {"not", "don't", "dont", "never"}
 HOLD_WORDS = NEGATIONS | {
     "abort", "cancel", "cannot", "cant", "couldnt", "decline", "didnt", "doesnt", "hang",
     "hold", "isnt", "later", "minute", "moment", "nevermind", "reject", "sec", "second",
-    "shouldnt", "stop", "wait", "waiting", "wont", "wouldnt"}
+    "shouldnt", "stop", "wait", "waiting", "wont", "wouldnt",
+    # The words that put off or drop, in all their forms.
+    "defer", "deferred", "deferring", "defers", "delay", "delayed", "delaying", "delays",
+    "drop", "dropped", "dropping", "drops", "forget", "forgets", "forgetting", "forgot",
+    "forgotten", "held", "holding", "holds", "leave", "leaves", "leaving", "left", "pause",
+    "paused", "pauses", "pausing", "postpone", "postponed", "postponement", "postpones",
+    "postponing", "skip", "skipped", "skipping", "skips"}
+#: The forms of "put" that say wait with an "off" after them, at most two words on: "put
+#: off", "put it off".
+PUT_WORDS = frozenset({"put", "puts", "putting"})
 #: The teller's record, the send-only name, and the first segment of this module's keys.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "allow"
 #: How long a notice's send is held for its record to read `sent`, in seconds.
@@ -181,12 +196,12 @@ UNREAD = "allow-unread"
 POSTURE_OPEN, POSTURE_NONE = "open", "none"
 #: How a door answers: the words of a request's answer line.
 CLEAR_YES = ("a clear yes, such as yes, no problem or sure, go ahead, or a no, then anything "
-             "you want kept (a yes that also says no or wait, asks something or sets a "
-             "condition isn't counted).")
+             "you want kept (a yes that also says no, wait or put it off, asks something or "
+             "sets a condition or a time isn't counted).")
 #: The words a reply that is neither yes nor no gets.
 NOT_READ = ("not read as yes or no: reply with a clear yes, such as yes, no problem or sure, "
-            "go ahead, or with a no; a yes that asks something or sets a condition is asked "
-            "again")
+            "go ahead, or with a no; a yes that asks something or sets a condition or a time "
+            "is asked again")
 #: The words a reply that starts with a yes and also says no or wait gets.
 NOT_PLAIN = ("not read as a yes, because it also says no or wait: reply with a clear yes, "
              "such as yes, no problem, or with a plain no")
@@ -263,14 +278,17 @@ _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 #: What opens a yes (`_opened`): a word of `YES_WORDS`, or one of `MORE_YES`.
 _PLAIN, _MORE = "plain", "more"
 #: The phrases of `HARMLESS` as whole words, longest first, the yes phrases and the
-#: opening words as words, longest first, and the marks a reply ends in.
+#: opening words as words, longest first.
 _HARMLESS = re.compile(r"(?<![\w'])(?:" + "|".join(
     r"\s+".join(map(re.escape, phrase.split()))
     for phrase in sorted(HARMLESS, key=len, reverse=True)) + r")(?![\w])(?!'\w)")
 _MORE_YES = tuple(sorted((tuple(phrase.split()) for phrase in MORE_YES), key=len,
                          reverse=True))
 _OPENERS = tuple(sorted((tuple(word.split()) for word in OPENERS), key=len, reverse=True))
-_END = re.compile(r"[\W_]*\Z")
+#: Everything a yes may hold where every word has to be a known one (`_known`), longest
+#: first.
+_KNOWN = tuple(sorted({tuple(phrase.split()) for phrase in (
+    *YES_WORDS, *MORE_YES, *OPENERS, *SAFE_WORDS)}, key=len, reverse=True))
 
 
 # -- refusals ------------------------------------------------------------------------------
@@ -382,7 +400,7 @@ class SaidNo(catalog.Refused):
 
 class SaidNotYes(catalog.Refused):
     """`--said` words that are no yes and no plain no: they don't start with a yes, they
-    do and also say no or wait, or the yes asks something or sets a condition."""
+    do and also say no or wait, or the yes holds a word that isn't a known one."""
 
     code = "said-not-yes"
 
@@ -396,8 +414,8 @@ class SaidNotYes(catalog.Refused):
         super().__init__("said", f"the words quoted are no clear yes: {words}",
                          "ask the user for a clear yes, such as yes, no problem or sure, "
                          "go ahead, or a no to this request, and quote their answer from "
-                         "its yes on; a yes that asks something or sets a condition is "
-                         "none")
+                         "its yes on; a yes that asks something or sets a condition or a "
+                         "time is none")
 
 
 class NotSaid(catalog.Refused):
@@ -1364,11 +1382,34 @@ def _opened(text: object) -> tuple[list[str], str | None]:
     return words, None
 
 
-def _asks(text: str) -> bool:
-    """Whether `text` ends in a question mark or holds a word of `CONDITIONS`."""
-    end = _END.search(text)
-    return (end is not None and "?" in end.group()) or bool(
-        CONDITIONS & _words_of(_cleared(text)))
+def _as_before(text: str) -> bool:
+    """Whether `text` reads as the eight words alone read it: its first word is one of
+    `YES_WORDS` and it holds no phrase of `HARMLESS`."""
+    first = next((folded for folded in (word.strip(string.punctuation + _QUOTES).casefold()
+                                        for word in text.split()) if folded), "")
+    return first in YES_WORDS and _HARMLESS.search(
+        text.translate(_APOSTROPHES).casefold()) is None
+
+
+def _known(text: str) -> bool:
+    """Whether every word of the yes `text` is a known one: a yes word or phrase, an
+    opening word, a phrase of `HARMLESS` or one of `SAFE_WORDS`, with no question mark
+    anywhere."""
+    if "?" in text:
+        return False
+    words, _ = _opened(text)
+    while words:
+        found = next((one for one in _KNOWN if tuple(words[:len(one)]) == one), None)
+        if found is None:
+            return False
+        words = words[len(found):]
+    return True
+
+
+def _unsafe(text: str) -> bool:
+    """Whether the yes `text` is asked again for what it holds: where the eight words
+    alone would have read no answer (`_as_before`), a word that isn't a known one."""
+    return not _as_before(text) and not _known(text)
 
 
 def _counts(reply: object, row: store.Declaration) -> tuple[bool, str]:
@@ -1453,9 +1494,12 @@ def _words_of(text: str) -> set[str]:
 
 def says_wait(text: object) -> bool:
     """Whether `text` holds, anywhere but in a phrase of `HARMLESS`, a word that says no or
-    wait (`HOLD_WORDS`)."""
-    return isinstance(text, str) and any(
-        word in HOLD_WORDS or word.endswith("n't") for word in _words_of(_cleared(text)))
+    wait (`HOLD_WORDS`), or puts off ("put it off", `PUT_WORDS`)."""
+    if not isinstance(text, str):
+        return False
+    words = _WORD.findall(_cleared(text))
+    return any(word in HOLD_WORDS or word.endswith("n't") for word in words) or any(
+        word in PUT_WORDS and "off" in words[at + 1:at + 4] for at, word in enumerate(words))
 
 
 def says_both(text: object) -> bool:
@@ -1467,12 +1511,13 @@ def verdict(words: object) -> str | None:
     """What `words` say: `allowed`, `refused`, or None for neither (module doc). Once the
     phrases of `HARMLESS` are out and the words of `OPENERS` passed over, a yes is what
     starts with a word of `YES_WORDS` or one of `MORE_YES`, and nothing else in it says no
-    or wait (`says_both`); one of `MORE_YES` that asks or sets a condition (`_asks`) is
-    none either. What starts with a word of `NO_WORDS` is a no. Every yes read from words,
-    a door's, a chat's, a quoted one or one typed in the session, is read here."""
+    or wait (`says_both`); where the eight words alone would have read no answer, a yes
+    with a word that isn't a known one (`_unsafe`) is none either. What starts with a word
+    of `NO_WORDS` is a no. Every yes read from words, a door's, a chat's, a quoted one or
+    one typed in the session, is read here."""
     rest, opened = _opened(words)
     if opened is not None:
-        if says_wait(words) or (opened == _MORE and _asks(str(words))):
+        if says_wait(words) or _unsafe(str(words)):
             return None
         return ALLOWED
     return REFUSED if rest and rest[0] in NO_WORDS else None
@@ -1490,13 +1535,14 @@ def quoted_verdict(words: str) -> str | None:
 
 def _unclear(words: object) -> bool:
     """Whether `words` are asked again by what they hold, not for want of a yes or a no:
-    a phrase of `HARMLESS` or a word of `OPENERS` and nothing more, or a yes of `MORE_YES`
-    that asks or sets a condition."""
+    a phrase of `HARMLESS` or a word of `OPENERS` and nothing more, or a yes with a word
+    that isn't a known one where the eight words alone would have read no answer
+    (`_unsafe`)."""
     if not isinstance(words, str):
         return False
     rest, opened = _opened(words)
-    if opened == _MORE:
-        return _asks(words)
+    if opened is not None:
+        return _unsafe(words)
     return opened is None and not rest and _WORD.search(words) is not None
 
 
@@ -2654,7 +2700,6 @@ __all__ = [
     "CHANGE_NAME",
     "CLEAR_YES",
     "COMMS_INTERFACE",
-    "CONDITIONS",
     "CONNECTOR",
     "ChangeExpired",
     "ChangeHeld",
@@ -2682,10 +2727,12 @@ __all__ = [
     "OPENERS",
     "PARTS_CAP",
     "PART_CAP",
+    "PUT_WORDS",
     "QUOTE_HARNESSES",
     "REFUSED",
     "RequestOver",
     "RequestUnknown",
+    "SAFE_WORDS",
     "SENT_INTERFACE",
     "SESSIONS_INTERFACE",
     "Said",

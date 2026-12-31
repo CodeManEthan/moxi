@@ -3647,13 +3647,26 @@ own terminal. While it is on:
      ahead, not yet" launch nothing. Those words are the no words, `not`, `never`,
      `cannot`, any word in `n't` (`don't`, and the common ones written without the
      apostrophe), `wait`, `waiting`, `hold`, `hang`, `stop`, `cancel`, `abort`, `reject`,
-     `decline`, `nevermind`, `later`, `moment`, `minute`, `sec` and `second`.
+     `decline`, `nevermind`, `later`, `moment`, `minute`, `sec` and `second`, and the
+     words that put off or drop, in all their forms: `postpone`, `delay`, `defer`,
+     `pause`, `skip`, `forget`, `drop`, `leave`, `hold off` and `put off` ("postponing",
+     "held off", "put it off"). They hold for every yes: "yes, skip it" is asked again.
   5. What starts with `no`, `n`, `nope`, `nah`, `deny` or `refuse` says no.
   6. A phrase of 1 alone, "no problem" or "why not", is asked again.
-  7. A yes that starts with one of the words or phrases of 3 past the first eight, and
-     ends in a question mark or holds "if", "unless", "once", "after", "before",
-     "until", "but" or "except", is asked again: "sure, if the tests pass", "sounds
-     good?". A yes that starts with one of the first eight is read as before.
+  7. Where the first eight words alone would have read no answer, every word has to be a
+     known one: in a yes opened by a word or phrase of 3 past the first eight or by an
+     opening word of 2, and in any yes a phrase of 1 was taken out of. Beside the words
+     and phrases of 1 to 3 these are known: "it", "this", "that", "this one", "that
+     one", "them", "the", "a", "launch", "start", "run", "go", "ahead", "proceed", "now",
+     "and", "you", "can", "with", "by", "for", "me", "is", "good", "great", "perfect",
+     "thanks", "thank you", "agent", "session", "launcher". Any other word, or a
+     question mark anywhere, and the yes is asked again: a yes with a condition or a time
+     in it, such as "sure, if the tests pass", "launch it tomorrow" or "yes, I don't mind
+     if it slips", launches nothing. "sounds good, thanks" and "go ahead and launch it"
+     count.
+  8. A yes that starts with one of the first eight and holds no phrase of 1 is read as
+     before, but for the words of 4 that put off or drop: "yes, launch the reader for the
+     notes design" counts.
   A reply that is no answer is answered once, saying why and what a clear yes looks like,
   and the agent that asked is told too: the command it runs prints it, and the queue's
   read tells it through comms. That answer is a reply in the request's thread that keeps
@@ -3669,8 +3682,8 @@ own terminal. While it is on:
   only you can answer, and its reply counts only when it starts with yes or no and gives
   your own words in quotation marks: `yes: "Yeah, launch it."`. Your words are read as
   above. Quoted words that say the opposite don't count, nor does a yes when anything in
-  the reply says no or wait, or when your words are a phrase of 1 alone or a yes of 7
-  that asks or sets a condition. A bare
+  the reply says no or wait, or when your words are a phrase of 1 alone or a yes that 7
+  asks again. A bare
   yes or no is no answer: the chat is told once per request to ask you and quote you, and
   the request goes on waiting. The words kept are the quoted ones, and the log and every
   command say `relayed by the chat as the user's words`. The same holds for each name in
