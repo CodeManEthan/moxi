@@ -41,6 +41,14 @@ was marked with is refused `brief-changed`.
 
 Without rounds, or when its list can't be read, the pull does nothing that tick: it
 neither adds nor removes.
+
+The end of a job that carries a build step, a cloud build's command among them, is the
+end of any round job: 0 is `done`, which the driver hands in and after which the check
+follows (`queued_check`); 75 queues the same job again (`requeue`), telling nobody; any
+other exit is `failed`, which the driver records, clearing the claim, and tells the
+notify name once. Where the command printed that its project's cloud now takes no build
+(`cloud_shut`), the notify name is told those lines as printed, whatever the end's own
+notice needs, a `done` end included.
 """
 
 from __future__ import annotations
@@ -50,7 +58,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import catalog, queue, queue_store, round_step
+from . import catalog, queue, queue_store, queued_check, round_step
 
 #: The `removed` reason of a job the pull took out; the pull queues its step again.
 PULL_REMOVED = "pull-removed"
@@ -65,6 +73,9 @@ StepKey = tuple[str | None, ...]
 RUNNING = ("launching", "running", "continuing")
 #: The `place` of a `build` row placed in the cloud, and the fifth part of its key.
 CLOUD = "cloud"
+#: The word of the line in which a cloud build's command says that its project's cloud
+#: takes no build: the flag of the command it prints to open it again.
+CLOUD_OPEN = "--cloud-open"
 
 
 def step_key(row: Mapping[str, Any]) -> StepKey:
@@ -89,6 +100,17 @@ def _unread(row: Mapping[str, Any]) -> bool:
     if _is_cloud_build(row):
         return not row.get("command")
     return _is_command(row) and not (row.get("tip") and row.get("command"))
+
+
+def cloud_shut(job: queue_store.Job, lines: Sequence[str]) -> list[str]:
+    """The lines of a run's log tail, `lines`, in which the command of a job carrying a
+    stage's build step said that its project's cloud takes no build and how to open it
+    again, as it printed them; none for any other job."""
+    mark = job.settings.get(round_step.ROUND_STEP)
+    if not job.is_command or not isinstance(mark, Mapping) \
+            or mark.get("step") != queued_check.BUILD:
+        return []
+    return [line for line in lines if CLOUD_OPEN in line.split()]
 
 
 def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
@@ -249,4 +271,5 @@ def _step_words(key: Sequence[str | None]) -> str:
     return f"{name} {step}" + (f" {stage}" if stage else "")
 
 
-__all__ = ["BRIEF_CHANGED", "BY", "CLOUD", "PULL_REMOVED", "RUNNING", "pull", "step_key"]
+__all__ = ["BRIEF_CHANGED", "BY", "CLOUD", "CLOUD_OPEN", "PULL_REMOVED", "RUNNING",
+           "cloud_shut", "pull", "step_key"]
