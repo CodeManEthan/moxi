@@ -1,229 +1,187 @@
-## Fix pass (lnh-b4-f1)
+## Fix pass (lnh-b4-f2)
 
-The fix pass for the open findings of `verify-b4-lnh-b4-vb1.md`, made in a cloud session
-on branch `claude/cloud-build-lnh-b4-f1` from `cfe39feec2488341e1869fea43fe03ef6e34409d`
-(the first builder's tip; it holds the same files as `9fde2a34ed`). Every run below was
-on this cloud machine (Linux, 4 cores), as the non-root user `checker`, one pytest run at
-a time, at most `-n 2`.
+The fix pass for the two open findings of `recheck-b4-lnh-b4-f1.md`, L16 and L20, made in
+a cloud session on branch `claude/cloud-build-lnh-b4-f1-lnh-b4-f2` from
+`fcd60c73aa6c7b69a4bd655996abb44ef8718946` (the first fix pass's tip; it holds the same
+files as `1705547c3f` without the merge of `tests-date-clock-web`). Every run below was on
+this cloud machine (Linux, 4 cores), as the non-root user `checker`, one pytest run at a
+time, at most `-n 2`.
 
-**Merge:** none. The prompt for this session forbids merging or fetching main, so no
-merge was made. Nothing new came in to touch a finding's code.
+**Merge:** none. The prompt for this session forbids merging or fetching main, and the
+brief's note says this fix takes no merge. Nothing new came in to touch a finding's code.
 
-**Commits:** `6cd0d0a6c` ("launcher: the catalog's limit plans come from usage's check":
-the four findings) and `f92adbb52` ("launcher: a limit test takes no fixture it does not
-use": a test I had just added asked for `capsys` and never read it). Both are inside
-`packages/launcher`, in files the build already changed, plus `tests/test_catalog.py`.
+**Commit:** `03a955c67` ("launcher: the child value tests ask every key with a closed
+list"), both findings in one commit. It changes two test files and nothing else:
+`packages/launcher/tests/test_page_child_preset.py` and
+`packages/launcher/tests/test_cli.py`. Nothing under `packages/launcher/src` changed:
+every test made whole is green against the source as it stands, so no real gap showed
+there.
 
-### L14: `limit.plan`'s values come from usage's check
+### L16: every key with a closed list is asked, in both directions
 
-- `rotation.LIMIT_KEYS["plan"]` no longer lists values itself. Its `KeySpec` has no
-  `values`, and its doc line says the values are the ones usage reads.
-- The new `rotation.plan_values(check_rule=None)` asks usage's public `check_rule`
-  through `room.rule_checker` (with `room.usage_api`). It asks once for each harness of
-  the catalog, with `{"plan": HARNESS}`, and keeps the harnesses that come back with no
-  problem. If usage isn't installed (`UsageMissing`), it returns no list with the reason
-  `needs usage, which is not installed`. If the check fails or times out, it returns no
-  list with `usage's check did not answer: ...`. It never raises. It reads no private
-  name of usage, and `packages/usage` is unchanged.
-- `cli._preset_keys` fills `limit.plan`'s `values` from that answer and adds an
-  `unlisted` field, the reason, or null. `cli._facts` prints
-  `values: not listed here (WHY)` when there is no list. With usage installed, the line
-  now reads `values: antigravity, claude, codex, grok, muse`; copilot, opencode and pi
-  are gone.
-- Speed: usage's check is pure and answers at once. `room.rule_checker` caps each ask at
-  `ASK_S` (10 s). A check that hangs ends the asking at its first timeout, so it costs
-  10 s at most, and the catalog still prints.
-- README (the catalog paragraph) and CHANGELOG (the Unreleased catalog entry) each gained
-  one sentence about it.
-- Tests, in `tests/test_cli.py`:
-  - `test_the_plans_printed_for_a_limit_are_those_usages_check_takes`: for every harness
-    of the catalog, printed if and only if usage's real `check_rule` takes it; `--json`
-    gives the same list with `unlisted` null.
-  - `test_the_plans_of_a_limit_are_not_listed_and_say_why_without_usage`:
-    `room.usage_api` patched to None, so the line says why. A check that raises
-    `TimeoutError` gives no list and the reason.
-  - `test_every_limit_value_and_bound_printed_is_one_usages_check_takes`: every
-    `LIMIT_KEYS` key is one usage knows, and a made-up key is refused as unknown. Every
-    printed value, both ends of every bound, every default, and every `marks` and
-    `wrap_marks` example (read as TOML) passes. One value outside the values or bounds
-    is refused.
-  - `test_every_rotation_value_and_bound_printed_is_one_the_rotation_check_takes`: the
-    same test, asked of `rotation.check_entry`. It covers each entry key with values or
-    bounds (`harness`, `in_rotation`, `max_running`, `target`, `wall_clock_s`) and
-    `fork_base.builds_per_day`.
-- These tests reach usage the way the launcher's tests already reach an optional module:
-  `pytest.importorskip("moxi_usage.api", reason="usage is not installed")`, then
-  `room.usage_api()`. They skip only where usage isn't installed. **They ran here; none
-  skipped.**
-- **Red before the fix:** the test files at the tip, run against the base source (`src`
-  stashed): 3 failed. One was
-  `AssertionError: ('copilot', ["plan: 'copilot' is not a harness whose plan limits usage reads"])`.
-  The limit-values test failed on `('plan', 'copilot')`, and the "without usage" test
-  failed because the line still printed all eight. The rotation-values test passed at
-  the base. It guards values that were already right.
-- They go through a bounded thread call, so I ran the four of them five times under
-  `-n 2`: 4 passed each time (0.69 to 0.72 s).
+In `tests/test_page_child_preset.py`:
 
-### L15: the look-up test's skip works
+- `closed_lists` no longer skips a key the start's whole preset holds (`if name not in
+  base:` is gone). `start`, `context`, `delivery`, `lifetime` and `target` are tried like
+  every other key, on each start, one value at a time on that start's whole preset.
+- New helpers `takes_list(harness, name)` (a key's `KeySpec.kind`, or its catalog row's
+  `type`, is `list`) and `given(harness, name, value)` (the value alone in a list for such
+  a key). `closed_lists` and `refused_as_no_value` give every value through `given`, so a
+  list-valued key (`target`) is tried with one word in a list, and so is `OUTSIDER`.
+- Home's reverse direction in `test_every_value_the_child_check_takes_is_in_homes_child_form`
+  now covers list fields too (it skipped `list` and `table`); a table field that shows
+  values is red as "a table's values are on the form and not tried" instead of being
+  skipped (none shows values today).
+- New `NOT_ASKED` (a dict of key to reason; empty today) and new test
+  `test_every_key_with_a_closed_list_is_asked_on_a_start[HARNESS]` (7 cases, one per
+  harness that runs children): every `KeySpec` of `children.KEYS` and `children.REPORT_KEYS`
+  with `values` is found by `closed_lists` on at least one start, or is named in
+  `NOT_ASKED` with its reason. This is the test that goes red if a key is skipped again:
+  with `if name in base: continue` put back it fails with
+  `['context', ..., 'start', 'target']`; with `given` giving the bare value it fails with
+  `['target']`.
+- New `OPEN_LISTS`: wrapping list values showed one key, `report.checklist`, that refuses
+  `OUTSIDER` and takes `assumptions` and `claims` yet is no closed list: it takes any
+  `Heading: what to check` beside its built-in items (turns' `checklist_item`). It is named
+  there with that reason and an example of the open form, and `closed_lists` leaves it
+  out. The new test also asserts that the named example is taken on both starts, so the
+  entry can't hide a closed list.
 
-- `names_of_modules()` now reads the core's public `modules.installed()`.
-- `module_of(command)` gives the module a `moxi` look-up belongs to. It uses
-  `names.is_module_name` and `names.is_reserved`, so it gives None for a core verb such
-  as `config`.
-- `ask_help` runs each look-up with `--help` and skips one whose module isn't installed.
-- `test_every_look_up_that_starts_with_moxi_answers_help` no longer takes the unused
-  `monkeypatch`.
-- New test: `test_a_look_up_of_a_module_not_installed_is_skipped_and_one_present_is_asked`.
-  With `projects` taken out of the installed set and `moxi.cli.main` patched to answer
-  0, it checks that `moxi projects list` is skipped and that `moxi slots list` and
-  `moxi config moxi` are asked.
-- **Red under the report's mutation:** with the old `names_of_modules` body put back
-  (`modules.known()`, which the core lacks, so an empty set), the new test fails with
-  `assert {'projects', 'slots'} <= set()`.
+In `tests/test_cli.py`, `test_every_value_the_child_check_takes_is_printed_with_its_key`:
 
-### L16: Home's form and the printed text hold every value the check takes
+- Forward direction: every value `closed_lists` finds taken must be printed in the key's
+  `values:` (now including the five keys).
+- Reverse direction: for every key and report key the check takes on that start
+  (`accepted`, minus `children.FORK_UNUSED` on a fork), every printed value must not be
+  refused as no value of the key, also where `closed_lists` found none. Printed `true` and
+  `false` are given to the check as booleans: done as text, the bool report keys and
+  `tracker_access` were red on values that are right.
 
-- `tests/test_page_child_preset.py` gains these helpers:
-  - `source_words`: every short word in `children`' source.
-  - `defined_values`: a key's `KeySpec` values, examples and default, or its catalog
-    row's values, retired values and default.
-  - `closed_lists(harness, start)`: each key, or `report.KEY`, that the real check
-    refuses `not-a-value-x` for but takes some value tried. It maps each such key to the
-    values taken, each tried one at a time on the whole preset of that start.
-  - `refused_as_no_value`: a value refused in the same words as the outsider, so a
-    refusal that comes from a rule between two keys doesn't count.
-- On claude fresh, 20 keys have closed lists, among them the enum rows, `status`,
-  `report.to` and `report.at_limit`.
-- New test: `test_every_value_the_child_check_takes_is_in_homes_child_form[START-HARNESS]`
-  (14 cases). Every value taken must be in the key's Home descriptor, and no value in a
-  descriptor may be refused as none of the key's.
-- `tests/test_cli.py`: `test_every_value_the_child_check_takes_is_printed_with_its_key`
-  is now parametrized the same way (14 cases: fork and fresh, on the harnesses the key
-  test covers). It reads the printed `values:` list and holds it against
-  `closed_lists`, in both directions. The values tried come from the definitions and
-  the check's source, not from the printed text.
-- **Red under mutation:**
-  - Home's `child_field` with `timed` dropped from a spec's values: 14 failed,
-    `hold: timed is taken, not on the form`.
-  - Home's `child_field` with `bogus` added to every spec's values: 14 failed (`context`
-    and `delivery`: `bogus is on the form, refused as no value of it`).
-  - `cli._facts` printing values without `timed`: 14 failed,
-    `hold: timed is taken, not printed`.
-  - `cli._facts` printing `bogus` with every list: 14 failed (`effort`,
-    `handoff_before_expiry`, `approval_judge`, ...).
-- Each mutation was put back by copying the file back, and `git diff` showed it clean.
+**Proof (the brief's five keys, Claude, both starts):** a probe test, removed before the
+commit, patched Home's `pagehandlers.child_fields` (form) or the catalog's printed text
+(`test_cli._printed`) to drop one value or add `bogus-value-q`, then called the two real
+tests. Dropped values: `start` fork, `context` prompt, `delivery` with-prompt, `lifetime`
+until-report, `target` slot.
 
-### L17: tests for `catalog._row`'s `look_up`
+| key | start | form drop | form bogus | catalog drop | catalog bogus |
+|---|---|---|---|---|---|
+| start | fork | red (`start: fork is taken, not on the form`) | red | red (`start: fork is taken, not printed`) | red |
+| start | fresh | green, see below | red | green, see below | red |
+| context | fork | green, see below | green, see below | green, see below | green, see below |
+| context | fresh | red (`context: prompt is taken, not on the form`) | red | red | red |
+| delivery | fork, fresh | red | red | red | red |
+| lifetime | fork, fresh | red | red | red | red |
+| target | fork, fresh | red (`target: slot is taken, not on the form`) | red (`target: bogus-value-q is on the form, refused as no value of it`) | red | red |
 
-- In `tests/test_catalog.py`:
-  - `test_a_look_up_that_is_not_one_line_of_a_command_is_refused`, in 5 cases: a
-    number, a list, blank, spaces only, and two lines. Each is refused with
-    `which is not one line of a command`.
-  - `test_a_look_up_of_one_line_is_taken_and_described`: a good one-line look-up is
-    taken onto the row and into `catalog.describe`, and a row without one has None.
-- **Red under mutation:** with the refusal's condition replaced by `if False:`, 5 failed
-  and 1 passed (the good one).
+The red test is `test_every_value_the_child_check_takes_is_in_homes_child_form` for the
+form and `test_every_value_the_child_check_takes_is_printed_with_its_key` for the
+catalog. 34 of 40 mutations went red; the 6 green ones are each caught on the other
+start: `context` is unused on a fork (it is asked on fresh, where all four go red), and
+`fork` is no value a fresh start's preset takes (it carries `context`, which a fork
+refuses), so dropping it goes red on the fork start. The same probe against the two
+test files at the base: 7 of 40 red (only bogus values on Home's form, for start, context,
+delivery and lifetime; never target, never the catalog).
 
-### Runs (all on this cloud machine)
+### L20: the look-up test holds without projects and slots
 
-- Launcher plain suite at `6cd0d0a6c`'s tree, `-n 2`: **15218 passed, 14 skipped**, 1
-  warning, 914.9 s. The 14 skips are tests that need a harness or a system this machine
-  lacks, the same 14 as the first builder's runs. `tests/test_contract.py` is in it.
-- Launcher browser tests (`-m browser`, Chromium 1243 linked under the revision 1248 that
-  Playwright asks for), in six parts of at most 125 tests, split by file:
-  - 88 passed (281 s)
-  - 124 passed (583 s)
-  - 107 passed (344 s)
-  - 116 passed (452 s)
-  - 125 passed (394 s)
-  - 47 passed (140 s)
+- `test_a_look_up_of_a_module_not_installed_is_skipped_and_one_present_is_asked` now
+  asserts only `"launcher" in names_of_modules()` (which still fails under the old
+  `modules.known()` body, whose set is empty) and passes its own set,
+  `{"launcher", "slots"}`, to `ask_help`, with `moxi.cli.main` patched to answer 0 as
+  before. The rest of its asserts are unchanged.
+- **Green without both extras:** a venv of its own (`UV_PROJECT_ENVIRONMENT`,
+  `uv sync --locked --package moxi-launcher --no-dev`, then pytest, pytest-xdist and
+  moxi-dev with `--no-deps`), holding only moxi, moxi-launcher and moxi-dev, tests run in
+  place: `-k look_up` gave 3 passed. With the test file at the base, the same run gave 1
+  failed (`assert {'projects', 'slots'} <= {'launcher'}`), 2 passed.
 
-  **607 passed, none failed.** They ran at the first commit's tree; the second commit
-  touches no browser test or code.
-- After `f92adbb52`: `test_cli.py` with `test_contract.py`, 243 passed. Ruff on
-  `test_cli.py`: clean.
-- Ruff on the five touched source and test files: clean. `moxi-dev check --only names
-  packages/launcher`: exit 0.
-- `moxi-dev check --static`: exit 1. The only failure is `tags`, on this report's
-  earlier notes file (`CLOUD-REPORT.md:4: tag 'L14'`, and the same for L15 to L17).
-  The prompt requires the report to name each finding by its id. No code, test or
-  commit message carries a tag. Every other step passed: refs, names, ruff, release,
-  pronouns, machine, times, reads, starts. Like this one, the final report names the
-  findings, so `tags` will flag it the same way.
-- `moxi-dev check --only lint packages/launcher`: sync pass, lint pass, exit 0.
+### Runs (all on this cloud machine, Linux)
 
-**Test files changed**, for the Windows and macOS runs: `tests/test_catalog.py`,
-`tests/test_cli.py` and `tests/test_page_child_preset.py`.
+- Touched tests while fixing: `test_page_child_preset.py -k "closed or value_the_child"`
+  21 passed; `test_cli.py -k "value_the_child or look_up"` 17 passed.
+- Whole plain suite of launcher, `-n 2`: **15225 passed, 14 skipped, 1 warning in
+  1050.87 s** (the warning is a test that returns a value; it predates this pass). It
+  includes `tests/test_contract.py`.
+- `moxi-dev check --only names packages/launcher`: pass. `ruff check` on both files: pass.
+- `moxi-dev check --static`: every step passes but `tags`, which fails only on
+  `CLOUD-REPORT.md` (the finding ids of this cloud report, in a file that is the same at
+  the base): `tags fail | refs pass | names pass | ruff pass | release pass | pronouns
+  pass | machine pass | times pass | reads pass | starts pass | exit 1`.
+- `moxi-dev check --only lint packages/launcher`: `sync pass | lint pass | exit 0`.
+- Browser tests of launcher in Chromium, `-m browser -n 2`, five parts one after
+  another (607 tests; the brief's four parts of at most 140 can't hold 607, so five):
+  part 1 (agents, components, home_added, home_agent_names, home_asks, home_band,
+  home_beside_usage, home_child_presets, home_clip, home_cloud) **140 passed in 514 s**;
+  part 2 (home_address, home_fill, home_launch, home_launch_names, home_name) **135
+  passed in 725 s**; part 3 (home_launches, home_line_seat, home_options,
+  home_panel_feed, home_plus, home_preset_names, home_presets, home_recent_sessions)
+  **134 passed in 540 s**; part 4 (home_preview, home_recents, home_running, home_sheet,
+  home_steady, home_title, home_where, project_facts) **135 passed in 529 s**; part 5
+  (phone_running, queue, queue_counts, slot, start_cost, title, tools) **63 passed in
+  245 s**. Browser code is untouched by this pass; they ran because the brief asks for
+  the touched package's whole suite.
+- After part 3 two `moxi-launcher-job launch` processes that tests had started (homes
+  inside that run's own temp root, not real state) outlived the run by a minute or two
+  and kept its temp root from being removed; both ended by themselves, unkilled, and I
+  removed that root by its exact path after the last part. Nothing of mine still runs.
 
-**What I decided without the skill:** there is no module-shaping or commit skill here.
-From CONTRIBUTING.md:
-- `plan_values` is a public name of `rotation`, documented where it is defined and added
-  to `__all__` in sorted order. The launcher's `cli` reads it, so it isn't a private
-  helper.
-- `unlisted` is a new field of one `--json` entry, `limit.plan`, and nothing else
-  changes shape.
-- The broad `except Exception` in `plan_values` carries a `noqa: BLE001` with its
-  reason, as the launcher's other such catches do.
+Test files changed, for the runs on Windows and macOS:
+`packages/launcher/tests/test_page_child_preset.py` and
+`packages/launcher/tests/test_cli.py`.
 
-No restriction is added, no switch, no deploy step. L18 and L19 stay no-action, and the
-decisions M1 and M2 are as they were.
+No timed test was added or changed, so no five repeats were owed. Citations moved: none.
+New tip: `03a955c67` (the code commit); the report commit sits on top of it.
+
+**Decisions without the skill:** there is no commit skill and no `moxi repo rules` here.
+I read CONTRIBUTING.md and `git log`, and wrote the message in the repo's style (`launcher:`
+subject, plain body, last line `[skip ci]`, no trailers, no Commit-Check line). No
+CHANGELOG entry: the change is to tests alone and changes nothing a user of the package
+sees; the static check's release step passes. The new helpers take no bool by position and
+add to no marked list.
 
 ## The cloud session
 
-- **The notes copy** was at `/home/user/moxi-notes`, beside the checkout: 840M, 39,942
-  files, all tracked. How long its clone took can't be told from here.
-- **Read in the copy**, in `notes/designs/launch-helper`:
-  - `cloud-prompt-lnh-b4-f1-fix.md`
-  - `cloud-brief-lnh-b4-f1-fix.md`
-  - `verify-b4-lnh-b4-vb1.md`
-  - `b4-build.md`
-- **Named but not in the copy**, each on the lead's computer. I went on without each:
-  - the helper scripts `vm-suite.sh`, `vm-static.sh` and `mini2-turn.sh`: the suite and
-    the checks ran here instead;
-  - the gate file `no-lane-here`: the prompt allows browser tests here;
-  - the comms messages the brief cites: I went by the brief's text.
-- **What this session could not do** that a builder on the lead's computer does:
-  - the rounds commands (`claim`, `next`, `check`, `merge-target`, `finish`, `switch`):
-    there is no round store here, and no switch was added;
-  - runs on mini-2 (Windows), mac-1 (macOS), mini-1 and mac1-vm: owed below;
-  - Firefox and WebKit browser runs, the render step and a look at its pictures: owed
-    below;
-  - the commit skill's step (`moxi repo rules` and its Commit-Check trailer): I
-    committed by hand under this place's identity, with `[skip ci]` as the last line;
-  - the module-shaping skill: none here; I read CONTRIBUTING.md instead (see above).
-- **Installed or worked around**, about 2 minutes in all:
-  - uv set to the system certificates;
-  - the user `checker`, with its copies of uv and the CA bundle;
-  - tini from apt;
-  - the checkout handed to `checker` before each run;
-  - Chromium 1243 linked under the name of revision 1248;
-  - a scratch-home wrapper for the one by-hand `moxi launcher catalog presets` run.
-
-  `uv run` rebuilt the workspace packages before each run, a few seconds each. The
-  10-minute limit on a foreground command meant the suite and the browser parts ran in
-  the background, each with a log.
-- **Times (UTC):** first command 19:20:23. Last push: this report's commit, just after
-  20:33. About 62 minutes of the wall time were test and check runs:
-  - the plain suite, 15.3 minutes;
-  - the browser parts, 36.9 minutes;
-  - `--static`, 3.3 minutes;
-  - lint, 0.3 minutes;
-  - short runs and mutations, about 6 minutes.
-- **Tokens**, from this session's transcript
-  (`/root/.claude/projects/-home-user/<session>.jsonl`), summed once per message id at
-  20:32:08: input 150; cache read 9,807,723; cache creation 131,789; output 39,842; 80
-  requests.
+- **The notes copy:** `/home/user/moxi-notes`, beside the moxi checkout; 841M, 39969
+  files outside `.git`. It was cloned before my first command (its `.git` was last
+  touched at 20:53:42 UTC, four seconds before it); how long the clone took I can't tell.
+- **Read in it:** `notes/designs/launch-helper/cloud-prompt-lnh-b4-f2-fix.md`,
+  `cloud-brief-lnh-b4-f2-fix.md` and `recheck-b4-lnh-b4-f1.md` whole; `b4-build.md`, its
+  headings and the first part of its section `Fix pass (lnh-b4-f1)`.
+- **Named and not there:** the helper scripts `/home/jpluto/tmp/rl-checks/vm-suite.sh`,
+  `vm-static.sh` and `/home/jpluto/tmp/queue-keeper/mini2-turn.sh` and the gate file
+  `/home/jpluto/tmp/rl-checks/gate/no-lane-here` (named in the brief; not needed: the
+  runs were made here as the prompt says); the comms messages the brief cites (not
+  needed: I went on from the brief's text). The commits `9fde2a34ed`, `c897860564` and
+  `1705547c3f` the brief names are not in this clone; the same repair is
+  `cfe39feec..fcd60c73a` here, and I read its tests where they touch the two findings
+  rather than the whole diff.
+- **Not done here that a builder on the lead's computer does:** the rounds commands
+  (claim, next, check, merge-target, finish, switch); runs on mini-2 (Windows), mac-1
+  (macOS), mini-1 and mac1-vm; Firefox and WebKit browser runs; a render set; the commit
+  skill and `moxi repo rules` (Commit-Check line); the moxi remote run.
+- **Installed or worked around:** uv's `native-tls` in `/etc/uv/uv.toml`, the user
+  `checker`, uv and the CA bundle copied for it, `tini` from apt (together about 1
+  minute); Playwright's chromium 1248 and headless shell 1248 symlinked to the
+  preinstalled 1243 under `/home/checker/.cache/ms-playwright` (under a minute); a venv
+  of launcher alone without extras for L20's proof (about 2 minutes); the plain suite and
+  the browser parts run detached with logs, as a foreground command ends at 10 minutes.
+- **Times (UTC):** first command 20:53:46; the fix pushed 21:04:40; last push: the report
+  commit, at 22:12. Test and check runs took about 70 of the 80 minutes of wall time
+  (plain suite 17.5 min, static check 4.5 min, browser parts 43 min, the rest short).
+- **Tokens** (this session's transcript, summed once per message id, taken at 22:12 UTC):
+  input 156, cache read 8,959,452, cache creation 113,060, output 34,105; 82 requests.
 
 ## Hand-in
 
 state: done
 left: none
-owed: a Windows run of the launcher suite on mini-2, the changed test files first: `uv run --locked python -m pytest packages/launcher/tests/test_catalog.py packages/launcher/tests/test_cli.py packages/launcher/tests/test_page_child_preset.py -n 2 -q`, then `uv run --locked python -m pytest packages/launcher/tests -n 2 -q`
-owed: a macOS run of the launcher suite on mac-1, the same two commands
-owed: the launcher browser tests in Firefox and WebKit: `uv run --locked python -m pytest packages/launcher/tests -m browser -n 2 -q --browser firefox --browser webkit`
-owed: the render step at the tip and a look at its pictures: `moxi rounds render moxi/launch-helper B4`
-owed: the scoped check in the cloud: `moxi rounds check moxi/launch-helper B4 --wait`
+owed: Windows run on mini-2 of the changed test files: `moxi remote run mini-2 -- uv run --locked python -m pytest -n 2 packages/launcher/tests/test_page_child_preset.py packages/launcher/tests/test_cli.py`
+owed: macOS run on mac-1 of the changed test files: `moxi remote run mac-1 -- uv run --locked python -m pytest -n 2 packages/launcher/tests/test_page_child_preset.py packages/launcher/tests/test_cli.py`
+owed: launcher's browser tests in Firefox and WebKit: `uv run --locked python -m pytest -n 2 -m browser packages/launcher --ui-browser firefox`, and the same with `--ui-browser webkit` (each in parts of at most 140 tests)
+owed: the render step at the tip: `moxi rounds render moxi/launch-helper B4`
+owed: the scoped cloud check: `moxi rounds check moxi/launch-helper B4 --wait`
+owed: `moxi-dev check --static` without this cloud report in the tree (its tags step fails only on `CLOUD-REPORT.md`)
 
-All four findings, L14 to L17, are fixed, each with tests that are red at the base or
-under the mutation named above. Nothing is uncommitted. The new tip is this report's
-commit, which follows `f92adbb52`. The finish is the lead's to queue.
+Both findings are fixed in `03a955c67`, tests only; nothing under `packages/launcher/src`
+changed. The whole plain suite (15225 passed, 14 skipped) and all 607 Chromium browser
+tests passed here, and names, ruff and lint pass. No question for the operator.
