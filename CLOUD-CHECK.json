@@ -1,0 +1,30 @@
+{
+ "tip": "f833c4adbbaadc0beb10aa43bb3fe82e10d52ddd",
+ "base": "da7565c944532844c8d28bc18b16f7f2a4a31796",
+ "command": "uv run --locked moxi-dev check --base \"da7565c944532844c8d28bc18b16f7f2a4a31796\" (as checker, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=3000, timeout -s INT -k 30 3600)",
+ "exit": 124,
+ "packages": {
+  "moxi-dev": "passed",
+  "ui": "passed",
+  "sessions": "passed",
+  "turns": "passed",
+  "cache": "passed",
+  "comms": "passed",
+  "usage": "passed",
+  "launcher": "failed"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [],
+ "skipped": {
+  "moxi-dev": 17,
+  "ui": 24,
+  "sessions": 24,
+  "turns": 0,
+  "cache": 0,
+  "comms": 0,
+  "usage": 0
+ },
+ "duration_s": 3600,
+ "notes": "BOUND 3600 cut the run during launcher's suite (~88% of 2362 tests, no failures seen so far); no summary line was printed, so packages after launcher (if any) never ran and are not listed. Static steps passed; suites that ended: moxi-dev, ui, sessions, turns, cache, comms, usage. git 2.43.0 (ppa blocked); Chromium 1243 symlinked as 1248."
+}
