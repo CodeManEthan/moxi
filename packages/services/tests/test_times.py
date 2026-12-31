@@ -4,8 +4,10 @@ the process's own, by exact text and by `assert_no_raw_times`."""
 
 from __future__ import annotations
 
+import calendar
 import io
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +77,8 @@ def test_a_failed_last_run_and_the_runs_are_shown_in_the_zone_and_clock(
         fake, no_modules, capsys, monkeypatch, clock, elsewhere):
     time_settings("Asia/Kolkata", clock)
     monkeypatch.setattr(store, "now", lambda: ISO)
+    monkeypatch.setattr(store, "clock", lambda: calendar.timegm(
+        time.strptime(ISO, "%Y-%m-%dT%H:%M:%SZ")))
     add(**written("job", kind="timer", at=["09:00", "17:30"], days=["mon", "fri"],
                   enabled=True))
     fake.written["job"] = Unit("timer", enabled=True, runs=[
