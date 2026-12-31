@@ -1,0 +1,911 @@
+{
+  "format": 1,
+  "request": 15,
+  "part": "2/2",
+  "receipt": {
+    "base": "84833db5b80aefafe7ee90ec7de4b481bbd3523e",
+    "complete": false,
+    "format": 1,
+    "packages": [
+      "turns",
+      "usage",
+      "ui"
+    ],
+    "part": "2/2",
+    "sessions": [
+      {
+        "agree": true,
+        "browser": "run",
+        "collected": 8387,
+        "cut": false,
+        "digest": "299a11dfa7ed7803db65fb042ad1e0b18e92e5c0b616c402ddca80fd18e333dd",
+        "empty": false,
+        "exit": 0,
+        "files": [],
+        "omitted": {},
+        "package": "turns",
+        "ran": 4193,
+        "role": "suite",
+        "selected": 4193,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [],
+          "marks": "not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": "run",
+        "collected": 3663,
+        "cut": false,
+        "digest": "3df04830f9e57b286c6043a587cfb9779898fbcc1fa2d971fe9f2e7bf794fa03",
+        "empty": false,
+        "exit": 0,
+        "files": [],
+        "omitted": {},
+        "package": "usage",
+        "ran": 1831,
+        "role": "suite",
+        "selected": 1831,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [],
+          "marks": "not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": "run",
+        "collected": 3086,
+        "cut": false,
+        "digest": "ecd9f403559809e6c8f41bc464c088dc87e93d60194dae3d9b255c923e1f0af8",
+        "empty": false,
+        "exit": 0,
+        "files": [],
+        "omitted": {},
+        "package": "ui",
+        "ran": 1543,
+        "role": "suite",
+        "selected": 1543,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [],
+          "marks": "not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 688,
+        "cut": false,
+        "digest": "3da7520be09b439b4d70ad57bd3b74eff1072468e2a990bd7bf06ad15c310dfa",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_archives.py",
+          "tests/test_chat.py",
+          "tests/test_cloud_reads.py",
+          "tests/test_copilot_harness.py",
+          "tests/test_guard.py",
+          "tests/test_guard_grok_antigravity.py",
+          "tests/test_helpers.py",
+          "tests/test_list_timed.py",
+          "tests/test_named_under.py",
+          "tests/test_page.py",
+          "tests/test_page_list.py",
+          "tests/test_page_names.py",
+          "tests/test_page_projects.py",
+          "tests/test_page_shells.py",
+          "tests/test_pi.py",
+          "tests/test_readguard.py",
+          "tests/test_setting_keys.py",
+          "tests/test_strictread.py",
+          "tests/test_upload_runs.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "sessions",
+        "ran": 343,
+        "role": "readers",
+        "selected": 344,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 47,
+        "cut": false,
+        "digest": "f6d9603019cf055320c7ba448f1333fa994116c9fa96ab462f848dcd2a3bebdd",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_page.py",
+          "tests/test_page_idle.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "cache",
+        "ran": 23,
+        "role": "readers",
+        "selected": 23,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 2287,
+        "cut": false,
+        "digest": "8dcb3138d8213e135cadb4ff1bda65a2474aa964b9007e29e7385359cb6539fc",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_acp_comms.py",
+          "tests/test_api.py",
+          "tests/test_asks.py",
+          "tests/test_claude_adapter.py",
+          "tests/test_claude_launch.py",
+          "tests/test_clean_home.py",
+          "tests/test_codex_adapter.py",
+          "tests/test_codex_outcomes.py",
+          "tests/test_codex_wrapper.py",
+          "tests/test_comms_path_line.py",
+          "tests/test_comms_tools_given.py",
+          "tests/test_delivered_read.py",
+          "tests/test_doctor.py",
+          "tests/test_frame.py",
+          "tests/test_info_line.py",
+          "tests/test_listener_start_text.py",
+          "tests/test_mcp_adapters.py",
+          "tests/test_mcp_launch.py",
+          "tests/test_mcp_tools.py",
+          "tests/test_opencode_hosted.py",
+          "tests/test_opencode_wrapper.py",
+          "tests/test_page.py",
+          "tests/test_page_acts.py",
+          "tests/test_page_ceilings.py",
+          "tests/test_page_mail_state.py",
+          "tests/test_page_messages.py",
+          "tests/test_page_notices.py",
+          "tests/test_page_queue.py",
+          "tests/test_page_senders.py",
+          "tests/test_page_thread.py",
+          "tests/test_page_words.py",
+          "tests/test_release.py",
+          "tests/test_roster_delta.py",
+          "tests/test_roster_snapshot.py",
+          "tests/test_scoped_roster.py",
+          "tests/test_spans.py",
+          "tests/test_start_preview.py",
+          "tests/test_start_text_off.py",
+          "tests/test_steer_told.py",
+          "tests/test_steer_word.py",
+          "tests/test_steered_acp.py",
+          "tests/test_steered_adapters.py",
+          "tests/test_steered_launch.py",
+          "tests/test_steered_rosters.py",
+          "tests/test_terminal_session.py",
+          "tests/test_wrapper_held_names.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "comms",
+        "ran": 1142,
+        "role": "readers",
+        "selected": 1143,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 6668,
+        "cut": false,
+        "digest": "99e67dda20210334cde6c93def1f0c8d69799e9e5717e9eb7094e4bc86d2cbda",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_agent_names_launch.py",
+          "tests/test_agents_read.py",
+          "tests/test_alive.py",
+          "tests/test_antigravity.py",
+          "tests/test_bind.py",
+          "tests/test_catalog.py",
+          "tests/test_catalog_panel.py",
+          "tests/test_child_composed.py",
+          "tests/test_child_feed.py",
+          "tests/test_child_firing.py",
+          "tests/test_codex_instructions.py",
+          "tests/test_compose.py",
+          "tests/test_compose_scratch.py",
+          "tests/test_connector.py",
+          "tests/test_copilot.py",
+          "tests/test_declare_guard.py",
+          "tests/test_exits.py",
+          "tests/test_fake_harness.py",
+          "tests/test_first.py",
+          "tests/test_fork.py",
+          "tests/test_handoffs.py",
+          "tests/test_lead_fleet.py",
+          "tests/test_listeners.py",
+          "tests/test_names.py",
+          "tests/test_new_agent.py",
+          "tests/test_notice_deadlines.py",
+          "tests/test_opencode.py",
+          "tests/test_option_rows.py",
+          "tests/test_page.py",
+          "tests/test_page_agent_names.py",
+          "tests/test_page_child_preset.py",
+          "tests/test_page_cloud.py",
+          "tests/test_page_joiner.py",
+          "tests/test_page_last.py",
+          "tests/test_page_launch.py",
+          "tests/test_page_name.py",
+          "tests/test_page_preset.py",
+          "tests/test_page_queue.py",
+          "tests/test_page_resume.py",
+          "tests/test_page_running.py",
+          "tests/test_page_start_count.py",
+          "tests/test_page_state.py",
+          "tests/test_page_title.py",
+          "tests/test_page_waits.py",
+          "tests/test_parent_refuse.py",
+          "tests/test_preview.py",
+          "tests/test_queue_foreground.py",
+          "tests/test_queue_marks.py",
+          "tests/test_queue_remove_usage.py",
+          "tests/test_queue_stop_end.py",
+          "tests/test_quiet.py",
+          "tests/test_recycle.py",
+          "tests/test_relaunch.py",
+          "tests/test_relaunch_asked.py",
+          "tests/test_relaunch_old_code.py",
+          "tests/test_replay.py",
+          "tests/test_reuse_pool_name.py",
+          "tests/test_run_labels.py",
+          "tests/test_run_sessions.py",
+          "tests/test_running.py",
+          "tests/test_scope_guard.py",
+          "tests/test_session_handoff.py",
+          "tests/test_setting_keys.py",
+          "tests/test_start_count.py",
+          "tests/test_start_kept.py",
+          "tests/test_start_text.py",
+          "tests/test_tick.py",
+          "tests/test_tool_limit.py",
+          "tests/test_usage_cli_row.py",
+          "tests/test_waits.py",
+          "tests/test_wake.py",
+          "tests/test_watch.py",
+          "tests/test_wrapup.py",
+          "tests/test_writing_rules.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "launcher",
+        "ran": 3334,
+        "role": "readers",
+        "selected": 3334,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 55,
+        "cut": false,
+        "digest": "2afe63abc864f1dc2c7057bcb067c243396e264edfdfee597355bd1e731f4a6a",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_page.py",
+          "tests/test_page_acts.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "repo",
+        "ran": 27,
+        "role": "readers",
+        "selected": 27,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 288,
+        "cut": false,
+        "digest": "ce5f2c37faed2c705c925d39aaa1cd9a6a184db00db3acb155b6092a0feb240e",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_browse.py",
+          "tests/test_packages.py",
+          "tests/test_page.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "projects",
+        "ran": 143,
+        "role": "readers",
+        "selected": 144,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 851,
+        "cut": false,
+        "digest": "d388ae4abed6f7ecac069891c2c2d5f6062bb60081c891d600610cb100b65d14",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_background_shell.py",
+          "tests/test_browser_add.py",
+          "tests/test_browser_approve.py",
+          "tests/test_browser_idle.py",
+          "tests/test_browser_log.py",
+          "tests/test_browser_page.py",
+          "tests/test_browser_phone.py",
+          "tests/test_browser_project_facts.py",
+          "tests/test_browser_put_back.py",
+          "tests/test_browser_run_sessions.py",
+          "tests/test_browser_slots_names.py",
+          "tests/test_browser_small.py",
+          "tests/test_browser_state_facts.py",
+          "tests/test_page.py",
+          "tests/test_page_act.py",
+          "tests/test_page_feed.py",
+          "tests/test_page_log.py",
+          "tests/test_page_slots.py",
+          "tests/test_page_table.py",
+          "tests/test_prompt_approval.py",
+          "tests/test_schedule_guard.py",
+          "tests/test_setting_keys.py"
+        ],
+        "omitted": {
+          "browser": 226
+        },
+        "package": "services",
+        "ran": 425,
+        "role": "readers",
+        "selected": 425,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 57,
+        "cut": false,
+        "digest": "58ade333c957f59ff2086d13fd653831acaf2a738d88bbb033fdcbaf119ddb50",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_home_guard.py",
+          "tests/test_listener.py",
+          "tests/test_setting_keys.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "notes",
+        "ran": 27,
+        "role": "readers",
+        "selected": 28,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 487,
+        "cut": false,
+        "digest": "9555579c881f772002938db7e71c8b972ba47c3663e5ea4639d53654d63abc90",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_entries.py",
+          "tests/test_homes.py",
+          "tests/test_muse_runner.py",
+          "tests/test_page.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "loadout",
+        "ran": 241,
+        "role": "readers",
+        "selected": 243,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 306,
+        "cut": false,
+        "digest": "a8d9c677d3cea613afe4ffa78819c1ea183a18ebebe98ffe0f3853f6fda07b70",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_seam.py",
+          "tests/test_uipage.py",
+          "tests/test_uipage_acts.py",
+          "tests/test_uipage_acts_server.py",
+          "tests/test_uipage_address.py",
+          "tests/test_uipage_calls.py",
+          "tests/test_uipage_door.py",
+          "tests/test_uipage_refused.py",
+          "tests/test_uipage_shut.py",
+          "tests/test_uipage_signins.py",
+          "tests/test_uipage_tunnel.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "connector",
+        "ran": 153,
+        "role": "readers",
+        "selected": 153,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 468,
+        "cut": false,
+        "digest": "0971452925708ae9c1e4ecf57ede1036fb45023a7232e5bae8fb7540607375af",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_api.py",
+          "tests/test_build_place.py",
+          "tests/test_build_placing.py",
+          "tests/test_module.py",
+          "tests/test_page.py",
+          "tests/test_page_name.py",
+          "tests/test_render_runner.py",
+          "tests/test_retest_real_pytest.py",
+          "tests/test_setting_keys.py",
+          "tests/test_settler.py",
+          "tests/test_start_lines.py",
+          "tests/test_start_preview.py",
+          "tests/test_sweep.py",
+          "tests/test_watched_paths.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "rounds",
+        "ran": 234,
+        "role": "readers",
+        "selected": 234,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 391,
+        "cut": false,
+        "digest": "86b87670907368020c0da076c28b817ae40802102bce734d46f3ac1d00d14b9e",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_contract.py",
+          "tests/test_doctor.py",
+          "tests/test_install_question.py",
+          "tests/test_listener.py",
+          "tests/test_prompt_notes.py",
+          "tests/test_recall_preset.py",
+          "tests/test_setting_keys.py",
+          "tests/test_setup.py",
+          "tests/test_snapshot_guard.py",
+          "tests/test_start_preview.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "memory",
+        "ran": 194,
+        "role": "readers",
+        "selected": 195,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 75,
+        "cut": false,
+        "digest": "9a3b2edf049acfa933e40b5011bce4851019afdf5c1297f9b5f330032291d1e8",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_offers.py",
+          "tests/test_page.py",
+          "tests/test_render.py",
+          "tests/test_structural.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "statusline",
+        "ran": 37,
+        "role": "readers",
+        "selected": 37,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 22,
+        "cut": false,
+        "digest": "69b39981b9783ce91fb0c2e70baac03ce56da79e589e2fc84df658f93e9f7c59",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_listener.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "directories",
+        "ran": 11,
+        "role": "readers",
+        "selected": 11,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 30,
+        "cut": false,
+        "digest": "4cf5e1642e185f59151c796b369da5146d60039d0e7ec0983bfc30a6877c77c1",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_line_packages.py",
+          "tests/test_start.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "fleet",
+        "ran": 15,
+        "role": "readers",
+        "selected": 15,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 253,
+        "cut": false,
+        "digest": "9c337845b61a113a4228e9718f5a7eceb196db2db8d1299be225b7f6de91d459",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_doctor.py",
+          "tests/test_guard.py",
+          "tests/test_ledger.py",
+          "tests/test_script.py",
+          "tests/test_setting_keys.py",
+          "tests/test_setup.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "cloud",
+        "ran": 126,
+        "role": "readers",
+        "selected": 126,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 44,
+        "cut": false,
+        "digest": "e7c761ffb8f3aa15ea6224296e4573167156cdcbbda158e2190b4b2d0211e8ed",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_setup.py",
+          "tests/test_start.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "machines",
+        "ran": 22,
+        "role": "readers",
+        "selected": 22,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 164,
+        "cut": false,
+        "digest": "a5822cbe7fdb804a6ba22966215909822bd3bd19a38aeded5969b9b379cf9224",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_antigravity_admission.py",
+          "tests/test_caller.py",
+          "tests/test_grok_admission.py",
+          "tests/test_guard_mcp.py",
+          "tests/test_guard_sh.py",
+          "tests/test_muse_admission.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "browsers",
+        "ran": 82,
+        "role": "readers",
+        "selected": 82,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      },
+      {
+        "agree": true,
+        "browser": null,
+        "collected": 28,
+        "cut": false,
+        "digest": "f4f1a727d9b696baee80ac861c8e595929d6825400cfb525e151e128f66ec63d",
+        "empty": false,
+        "exit": 0,
+        "files": [
+          "tests/test_setup.py",
+          "tests/test_start.py"
+        ],
+        "omitted": {
+          "browser": 0
+        },
+        "package": "tracker",
+        "ran": 14,
+        "role": "readers",
+        "selected": 14,
+        "selector": {
+          "changed": true,
+          "findings": [],
+          "leave_out": [
+            "browser"
+          ],
+          "marks": "not browser and not slow and not build and not live",
+          "part": "2/2",
+          "tiers": "plain",
+          "timed": "hold"
+        }
+      }
+    ],
+    "steps": {
+      "lint": "pass",
+      "lock": "pass",
+      "machine": "pass",
+      "names": "pass",
+      "pronouns": "pass",
+      "reads": "pass",
+      "refs": "pass",
+      "release": "pass",
+      "ruff": "pass",
+      "shown_times": "pass",
+      "stamps": "pass",
+      "starts": "pass",
+      "sync": "pass",
+      "tags": "pass",
+      "web": "pass"
+    },
+    "tip": "8b4014b0ac7097d01074137768610df763ea6e2d"
+  },
+  "tip": "8b4014b0ac7097d01074137768610df763ea6e2d",
+  "base": "84833db5b80aefafe7ee90ec7de4b481bbd3523e",
+  "command": "uv run --locked moxi-dev check --base 84833db5b80aefafe7ee90ec7de4b481bbd3523e --part 2/2 --receipt /tmp/receipt.json",
+  "exit": 0,
+  "packages": {
+    "turns": "passed",
+    "usage": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 26,
+    "usage": 3,
+    "ui": 12
+  },
+  "duration_s": 1690,
+  "notes": "Part 2/2 at tip; all static steps and suites passed, browser tests ran (Chromium 1243 symlinked as 1248). git 2.43.0 (PPA blocked), so repo runs in fallback mode; no failures."
+}
