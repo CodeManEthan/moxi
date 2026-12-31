@@ -82,12 +82,6 @@ export abstract class SessionView extends LitElement {
     return this.#older?.older === true;
   }
 
-  /** Whether the open session is taken for an older one: its reads carry the key, or the
-   * read with the key was refused in the page server's words (its folder isn't answering). */
-  protected get takenOlder(): boolean {
-    return this.isOlder || this.#older?.refused === true;
-  }
-
   /** The open session was found among the older ones: the reads made without the key are
    * made again with it. The turns' own read already answered. */
   protected olderFound(): void {

@@ -381,11 +381,11 @@ def reads_of(page) -> list[str]:
     return reads
 
 
-def resumable(page) -> None:
+def resumable(page, session: str = KEPT_SID) -> None:
     """launcher's answer, where launcher is installed: it could resume the session."""
     entry = {"request_id": "r-1", "created_at": "2026-11-08T09:00:00+00:00", "harness": "claude",
              "target": "slot", "slot": "3", "cwd": "/work/atlas", "project_key": None, "actor": "ann",
-             "identity": None, "state": "started", "session_id": KEPT_SID, "live": False, "resumable": True,
+             "identity": None, "state": "started", "session_id": session, "live": False, "resumable": True,
              "why": None, "hint": None, "unread": None, "held_by": None, "resume_of": None,
              "relaunch_of": None, "parked": None}
     page.route(PAST, lambda route: route.fulfill(json={"state": "up", "detail": None, "sessions": [entry]}))
@@ -543,7 +543,10 @@ def test_the_page_says_so_when_where_it_is_kept_is_not_answering(kept_shell, ui_
     page = ui_contexts(kept_shell, viewport={"width": width, "height": 900}).pages[0]
     panel = open_kept(page, KEPT_ROUTES[case])
     expect(panel.locator('section[data-part="window"] [data-line="refused"]')).to_contain_text(AWAY)
-    expect(panel.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    # A refusal is no knowledge that the session is an older one: the page draws it as it
+    # draws any other, as launcher says, and names no folder it is kept in.
+    expect(panel.locator('[data-line="kept"]')).to_have_count(0)
+    expect(panel.locator('[data-action="box"]')).to_have_count(1)
     page.wait_for_function("() => document.documentElement.scrollWidth <= innerWidth")
     ui_render(page, module="sessions", route=KEPT_ROUTES[case])
 
@@ -568,3 +571,149 @@ def test_the_window_block_never_asks_for_an_older_session(kept_shell, ui_context
     block.get_by_role("button", name="Refresh", exact=True).click()
     expect(view).to_have_attribute("data-state", "refused")
     assert reads and not any("archived=1" in url for url in reads), reads
+
+
+#: A session just started, whose transcript isn't written yet; one for each folder's case.
+NEW_SESSIONS = {"answering": 41, "away": 42}
+WINDOW_READS = re.compile(r"/m/sessions/api/window\?")
+
+
+def window_reads(reads: list[str]) -> list[str]:
+    return [url for url in reads if WINDOW_READS.search(url)]
+
+
+@pytest.mark.parametrize("place", NEW_SESSIONS)
+def test_a_session_with_no_transcript_yet_keeps_its_resume_link_and_message_box(kept_shell, ui_contexts, place):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    n = NEW_SESSIONS[place]
+    session = sid(n)
+    resumable(page, session)
+    if place == "away":
+        away = f"no claude session {session} was found. {ONE} isn't answering, so Moxi couldn't look there."
+
+        def fulfil(route):
+            if "archived=1" in route.request.url:
+                route.fulfill(status=422, json={"detail": away})
+            else:
+                route.fallback()
+
+        page.route(re.compile(r"/m/sessions/api/(window|session|subagents|shells)\?"), fulfil)
+    reads = reads_of(page)
+    with page.expect_response(lambda reply: WINDOW_READS.search(reply.url) is not None and "archived=1" in reply.url):
+        panel = open_kept(page, f"claude/{session}")
+    head = panel.locator('[data-part="head"]')
+    window = panel.locator('section[data-part="window"]')
+    expect(window).to_have_attribute("data-state", "refused")
+    if place == "away":
+        expect(window.locator('[data-line="refused"]')).to_contain_text("isn't answering")
+    # Two asks at the opening: as always, and once more with the key.
+    expect(head.locator('[data-action="box"]')).to_have_text("Resume")
+    windows = window_reads(reads)
+    assert len(windows) == 2, windows
+    assert "archived=1" not in windows[0] and "archived=1" in windows[1], windows
+    # Refused with the key too, it is no older session: the box and turns' message box stay.
+    expect(panel.locator("moxi-sessions-chat")).to_have_count(1)
+    expect(head.locator('[data-line="kept"]')).to_have_count(0)
+    # A read on the timer, or the tab shown again, asks as always and never once more.
+    with page.expect_response(WINDOW_READS):
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(head.locator('[data-action="box"]')).to_have_count(1)
+    expect(panel.locator("moxi-sessions-chat")).to_have_count(1)
+    windows = window_reads(reads)
+    assert len(windows) == 3 and "archived=1" not in windows[2], windows
+    # Its transcript written, Refresh reads its turns as always, and asks no more with the key.
+    claude(Path(kept_shell.env["CLAUDE_CONFIG_DIR"]) / "projects", n, time.time(), name="just started",
+           work_dir="atlas")
+    head.get_by_role("button", name="Refresh", exact=True).click()
+    expect(window).to_have_attribute("data-state", "up")
+    expect(head.locator('[data-action="box"]')).to_have_count(1)
+    expect(panel.locator("moxi-sessions-chat")).to_have_count(1)
+    assert all("archived=1" not in url for url in window_reads(reads)[2:]), window_reads(reads)
+
+
+def held_after_first(page, case: str, asked: list[str]) -> None:
+    """The group's first answer for each query, and every later ask held by the page server."""
+    answered: set[str] = set()
+
+    def fulfil(route):
+        url = route.request.url
+        asked.append(url)
+        if url in answered:
+            return
+        answered.add(url)
+        value = ANSWERS[case]
+        if value is None:
+            route.fulfill(status=404, json={"detail": "Not Found"})
+        else:
+            route.fulfill(status=200, json=value)
+
+    page.route(ARCHIVED, fulfil)
+
+
+@pytest.mark.parametrize("case", ["none", "no-route", "empty"])
+def test_the_empty_state_stays_while_a_later_ask_of_the_group_is_held(empty_shell, ui_contexts, case):
+    page = ui_contexts(empty_shell).pages[0]
+    asked: list[str] = []
+    held_after_first(page, case, asked)
+    view = open_list(page)
+    empty = view.locator('[data-line="empty"]')
+    expect(empty).to_contain_text("No sessions yet.")
+    with page.expect_request(ARCHIVED) as later:
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    assert later.value.url == asked[0], asked
+    expect(empty).to_contain_text("No sessions yet.")
+    expect(group(view, "archived")).to_have_count(0)
+
+
+@pytest.mark.parametrize("case", ["empty"])
+def test_no_sessions_match_stays_while_a_later_ask_of_the_group_is_held(older_shell, ui_contexts, case):
+    page = ui_contexts(older_shell).pages[0]
+    asked: list[str] = []
+    held_after_first(page, case, asked)
+    view = open_list(page, "?find=nothing-has-this-word")
+    empty = view.locator('[data-line="empty"]')
+    expect(empty).to_contain_text("No sessions match.")
+    with page.expect_request(ARCHIVED) as later:
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    assert later.value.url == asked[-1] and "find=" in later.value.url, asked
+    expect(empty).to_contain_text("No sessions match.")
+
+
+@pytest.mark.parametrize("case", ["deep"])
+def test_a_later_read_keeps_sixty_rows_of_the_group_and_its_opened_row(kept_shell, ui_contexts, case):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    at = time.time() - 50 * DAY_S
+    first = [older_row(1, at, session=KEPT_SID, name=KEPT_NAME,
+                       path=f"{kept_shell.kept_dir}/-work-atlas/{KEPT_SID}.jsonl", subagents=1),
+             *(older_row(n, at - n * DAY_S) for n in range(2, 31))]
+    deep = answer([kept(kept_shell.kept_dir, count=70)], count=70, rows=first, before="p1")
+    firsts: list[str] = []
+
+    def fulfil(route):
+        if "before=p1" in route.request.url:
+            rows = [older_row(100 + n, at - (80 + n) * DAY_S) for n in range(30)]
+            route.fulfill(json={**deep, "rows": rows, "before": "p2"})
+            return
+        firsts.append(route.request.url)
+        if len(firsts) == 1:
+            route.fulfill(json=deep)
+            return
+        # The later read finds the opened session's copy changed since.
+        route.fulfill(json={**deep, "rows": [{**first[0], "changed": at + 60}, *first[1:]]})
+
+    page.route(ARCHIVED, fulfil)
+    view = open_list(page, "?more=archived:2")
+    older = group(view, "archived")
+    expect(older.locator("moxi-ui-row")).to_have_count(60)
+    one, det = open_row(older, "claude", KEPT_SID)
+    expect(det.locator('[data-line="reply"]')).to_contain_text("older reply 11")
+    reread = page.expect_request(lambda request: "/m/sessions/api/session?" in request.url
+                                 and KEPT_SID in request.url and "archived=1" in request.url)
+    with reread, page.expect_response(ARCHIVED):
+        # The 30 s read: the tab shown again reads the list, and the group after it.
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(older.locator("moxi-ui-row")).to_have_count(60)
+    expect(one).to_have_attribute("open", "")
+    expect(det.locator('[data-line="kept"]')).to_have_text(kept_words(kept_shell))
+    expect(det.locator('[data-line="reply"]')).to_contain_text("older reply 11")
+    expect(page).to_have_url(re.compile(r"\?more=archived:2$"))

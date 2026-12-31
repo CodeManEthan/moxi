@@ -341,6 +341,8 @@ export class SessionsList extends LitElement {
   /** The read of each opened row's session, by the row's key, and the last refresh of it. */
   #sessions = new Map<string, Feed<SessionAnswer>>();
   #sessionReads = new Map<string, Promise<void>>();
+  /** The older sessions' group's answers taken when its opened rows were last looked at. */
+  #olderTaken = 0;
   /** Whether launcher can resume each opened row's session, by the row's key, as its last
    * answer said; and each opened row's session with the number of the read asked last for
    * it, so an older answer is dropped. */
@@ -480,6 +482,7 @@ export class SessionsList extends LitElement {
     for (const feed of this.#sessions.values()) feed.close();
     this.#sessions.clear();
     this.#sessionReads.clear();
+    this.#olderTaken = 0;
     this.#resumable.clear();
     this.#resumeAsked.clear();
     this.#runningKey = "";
@@ -821,16 +824,22 @@ export class SessionsList extends LitElement {
   }
 
   /** Reads the session of each opened row of the older sessions' group that has no read:
-   * one the address or the entry's memory opened before the group's answer came. A later
-   * answer reads none of them again. */
+   * one the address or the entry's memory opened before the group's answer came. A newer
+   * answer of the group reads one again as a newer list does a row of its own: when it
+   * shows the row changed, or the last read gave no answer. */
   #readOpenedOlder(): void {
     const reader = this.#reader;
     const state = reader?.state ?? null;
     if (reader === null || state === null) return;
+    const taken = reader.older.taken;
+    const newer = taken !== this.#olderTaken;
+    this.#olderTaken = taken;
     for (const key of state.opened) {
-      if (this.#sessions.has(key)) continue;
       const row = olderShown(reader.older.state, key);
-      if (row !== null) this.#readSession(row.harness, row.session, row.held_in ?? OLDER_HELD);
+      if (row === null) continue;
+      const feed = this.#sessions.get(key) ?? null;
+      if (feed === null) this.#readSession(row.harness, row.session, row.held_in ?? OLDER_HELD);
+      else if (newer && readAgain(feed, row)) this.#sessionReads.set(key, feed.refresh());
     }
   }
 
@@ -1108,10 +1117,11 @@ export class SessionsList extends LitElement {
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     // The older group gives the list's empty states way while it holds sessions or reads its
-    // folders for the first time, and both empty states wait for its first answer.
+    // folders for the first time, and both empty states wait for its first answer to the
+    // query; a later ask for the same query, at a read of the list, is not waited for.
     const older = reader !== null ? olderView(reader.older, state, { times }) : null;
     const holds = older !== null && (older.count !== null || older.lines.some((line) => line.key === "reading"));
-    const waiting = reader !== null && !reader.older.answers(state.query);
+    const waiting = reader !== null && !reader.older.hasAnswered(state.query);
     const empty = view.empty !== null && !holds ? view.empty : null;
     const filters = filterLine(holds && state.all === 0 ? { ...state, all: 1 } : state, this.#filters(),
                                { times, projects: this.#projects() });

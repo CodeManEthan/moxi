@@ -247,6 +247,42 @@ test("a 404 means there is no group, a 422's sentence stands and the rows stay, 
   assert.equal(older.state.rows.length, 2);
 });
 
+test("once a query has its answer, a later ask for it is not waited for; a new query's first answer is", async () => {
+  const waits = [];
+  const older = new OlderReader({ read: () => new Promise((done) => waits.push(done)), onChange: () => {} });
+  assert.equal(older.hasAnswered(NONE), false);
+  const first = older.ask(NONE);
+  assert.equal(older.hasAnswered(NONE), false);
+  waits[0]({ status: 200, data: answer() });
+  await first;
+  assert.equal(older.hasAnswered(NONE), true);
+  // The ask after a later read of the list, held by the page server: nothing waits for it.
+  void older.ask(NONE);
+  assert.equal(older.answers(NONE), false);
+  assert.equal(older.hasAnswered(NONE), true);
+  assert.equal(older.hasAnswered(FOUND), false);
+  // A find is a query of its own: its first answer is waited for.
+  const found = older.ask(FOUND);
+  assert.equal(older.hasAnswered(FOUND), false);
+  waits[2]({ status: 200, data: answer({ count: 1 }) });
+  await found;
+  assert.equal(older.hasAnswered(FOUND), true);
+});
+
+test("somebody with no folder for older sessions: once answered, a held ask changes nothing", async () => {
+  for (const reply of [{ status: 200, data: answer({ count: 0, rows: [], oldest: null, folders: [] }) },
+                       { status: 404, data: { detail: "Not Found" } }]) {
+    const waits = [];
+    const older = new OlderReader({ read: () => new Promise((done) => waits.push(done)), onChange: () => {} });
+    const first = older.ask(NONE);
+    waits[0](reply);
+    await first;
+    void older.ask(NONE);
+    assert.equal(older.hasAnswered(NONE), true);
+    assert.equal(olderView(older, LIST, { times: UTC }), null);
+  }
+});
+
 test("Show reads the next 30 and a program line's rows, each with the group's query", async () => {
   const asked = [];
   const replies = [answered(200, answer({ count: 31, before: "p1", program: { count: 1 } })),
