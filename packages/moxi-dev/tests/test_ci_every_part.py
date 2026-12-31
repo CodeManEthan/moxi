@@ -59,7 +59,7 @@ def test_every_part_there_and_green_passes_and_each_is_named():
 
 def test_a_part_that_failed_is_counted_and_passes():
     names = names_of(["launcher"])
-    failed = "browser (launcher, firefox, 1 of 3)"
+    failed = "browser (launcher, firefox, 1 of 4)"
     jobs = [*ran([name for name in names if name != failed]), *ran([failed], "failure")]
     lines, faults = EVERY.count(names, jobs)
     assert faults == []
@@ -68,9 +68,9 @@ def test_a_part_that_failed_is_counted_and_passes():
 
 def test_a_missing_part_fails():
     names = names_of(["launcher"])
-    jobs = [job for job in ran(names) if job["name"] != "browser (launcher, firefox, 2 of 3)"]
+    jobs = [job for job in ran(names) if job["name"] != "browser (launcher, firefox, 2 of 4)"]
     _lines, faults = EVERY.count(names, jobs)
-    assert faults == ["browser (launcher, firefox, 2 of 3): not in the run"]
+    assert faults == ["browser (launcher, firefox, 2 of 4): not in the run"]
 
 
 def test_a_skipped_part_fails():
@@ -78,12 +78,12 @@ def test_a_skipped_part_fails():
     jobs = ran(names)
     jobs[-1]["conclusion"] = "skipped"
     _lines, faults = EVERY.count(names, jobs)
-    assert faults == ["browser (launcher, chromium, 3 of 3): skipped"]
+    assert faults == ["browser (launcher, chromium, 4 of 4): skipped"]
 
 
 def test_a_part_listed_twice_fails():
     names = names_of(["launcher"])
-    duplicate = "browser (launcher, chromium, 1 of 3)"
+    duplicate = "browser (launcher, chromium, 1 of 4)"
     jobs = [*ran(names), *ran([duplicate])]
     _lines, faults = EVERY.count(names, jobs)
     assert faults == [f"{duplicate}: 2 jobs have this name"]
