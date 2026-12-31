@@ -89,11 +89,12 @@ from pathlib import Path
 from moxi import files
 
 from . import checklist as marks
-from . import (flows, folders, log, needs, on_hold, paths, pointers, questions, stepping,
-               telling, write)
+from . import (ending, flows, folders, log, needs, on_hold, paths, pointers, questions,
+               stepping, telling, write)
 from . import settings as own
 from . import state as states
-from .errors import BadArgument, Locked, NoLog, Refused, RoundsError, UnfencedTest, Unmet
+from .errors import (BadArgument, Locked, NoLog, NoRound, Refused, RoundsError,
+                     UnfencedTest, Unmet)
 
 # -- names -------------------------------------------------------------------------------
 
@@ -130,6 +131,13 @@ OPENED_ASKED = "asked"
 #: What `--broken` takes: broken in use, losing messages or data, or stopping other
 #: builds from landing.
 BROKEN_REASONS = ("use", "data", "landings")
+
+#: The event of a round's log that marks it, after its opening, as a fix for something
+#: broken: `broken`, one of `BROKEN_REASONS`, and `proof`.
+MARKED_BROKEN = "round.broken"
+#: The ids of the index's item of what is broken: from the opening, or a later mark.
+FROM_OPENING = "opening"
+FROM_MARK = "marked"
 
 #: The states of a fix, as data.
 WAITING = "waiting"
@@ -1319,11 +1327,22 @@ def opened_event(state: states.State) -> Mapping | None:
 
 
 def broken_of(state: states.State) -> dict | None:
-    """What the round's opening says is broken now, `{"broken", "proof"}`, or None."""
+    """What the round is marked as fixing, `{"broken", "proof"}`, at its opening or
+    by a later mark (`mark_broken`), or None."""
+    return _broken_and_where(state)[0]
+
+
+def _broken_and_where(state: states.State) -> tuple[dict | None, str | None]:
+    """What the round is marked as fixing, and where from: `FROM_OPENING` or
+    `FROM_MARK`; (None, None) for a round that is not marked."""
     event = opened_event(state)
-    if event is None or not isinstance(event.get(OPENED_BROKEN), str):
-        return None
-    return {"broken": event[OPENED_BROKEN], "proof": event.get(OPENED_PROOF)}
+    if event is not None and isinstance(event.get(OPENED_BROKEN), str):
+        return ({"broken": event[OPENED_BROKEN], "proof": event.get(OPENED_PROOF)},
+                FROM_OPENING)
+    for event in state.history:
+        if event.get("type") == MARKED_BROKEN and isinstance(event.get("broken"), str):
+            return {"broken": event["broken"], "proof": event.get("proof")}, FROM_MARK
+    return None, None
 
 
 def asked_of(state: states.State) -> str | None:
@@ -1336,11 +1355,96 @@ def asked_of(state: states.State) -> str | None:
 
 
 def broken_items(state: states.State) -> Iterable[tuple[str, Mapping]]:
-    """The index's item of a round opened with `--broken`, under `opening`, or with
-    `--asked`, under `asked`."""
-    found, asked = broken_of(state), asked_of(state)
-    return ([] if found is None else [("opening", found)]) + (
+    """The index's item of a round opened with `--broken`, under `opening`, or marked
+    so later, under `marked`, or opened with `--asked`, under `asked`."""
+    (found, where), asked = _broken_and_where(state), asked_of(state)
+    return ([] if found is None else [(where, found)]) + (
         [] if asked is None else [(OPENED_ASKED, {OPENED_ASKED: asked})])
+
+
+@dataclass(frozen=True)
+class Marked:
+    """A round marked as a fix for something broken after its opening: its `name`, the
+    `event` written, and each after-append callback that raised with what it raised
+    (`failed`)."""
+
+    name: str
+    event: dict
+    failed: tuple[tuple[Callable, Exception], ...] = ()
+
+
+def mark_broken(target: str, broken: str | None, proof: str | None, *, by: str,
+                settings=None, wait_s: float = write.WAIT_S,
+                at: str | None = None) -> Marked:
+    """Mark the open round `target`, `<project>/<slug>`, as a fix for something broken,
+    `broken` one of `BROKEN_REASONS`, with `proof`, the pointer that shows it; and
+    return it as marked. It sends no message, and opens no way past the small fixes'
+    list, which is decided at the opening and the commission (`commission_unmet`).
+
+    Raises `BadArgument` for `broken` without `proof` or a reason that is none of the
+    three, `BadName`, `UnknownProject`, `NoFolder` or `NoRound` for a round that can't
+    be found, and `Refused` when the round has ended, follows a flow that takes no mark
+    (`takes_mark`), is a small-fix group's, was opened with `--asked`, is marked
+    already, at its opening or later, or the proof has no shape a pointer has. A
+    refusal leaves the log as it was.
+    """
+    if not isinstance(target, str) or "/" not in target:
+        raise BadArgument(f"{target!r} is not a round",
+                          "name the round to mark, as <project>/<slug>")
+    if broken is None:
+        raise BadArgument("--proof goes with --broken",
+                          f"give both: --broken {'|'.join(BROKEN_REASONS)} --proof PTR")
+    check_broken(broken, proof)
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    again = f"moxi rounds mark {name} --broken {broken} --proof PTR"
+    shown = f"moxi rounds show {name}"
+
+    def takes_the_mark(view):
+        state = view.state
+        if takes_mark(state.flow, state.steps, settings):
+            return None
+        tiers = ", ".join(settings["tiers"])
+        return Unmet(f"{name} follows the flow {state.flow}, which takes no mark of a fix "
+                     f"for something broken: it has a {DESIGN} step and no level above "
+                     f"it in the tiers ({tiers})", shown)
+
+    def no_group_and_not_asked(view):
+        event = opened_event(view.state) or {}
+        if isinstance(event.get(OPENED_GROUP), list):
+            return Unmet(f"{name} is a small-fix group's round, and a group's fixes are "
+                         "no fix of something broken", shown)
+        if isinstance(event.get(OPENED_ASKED), str):
+            return Unmet(f"{name} was opened with --asked, for what the person asked to "
+                         "have now, and that is no fix of something broken", shown)
+        return None
+
+    def not_marked(view):
+        found, where = _broken_and_where(view.state)
+        if found is None:
+            return None
+        said = "at its opening" if where == FROM_OPENING else "already"
+        return Unmet(f"{name} was marked {said} ({broken_line(found)}), and a round is "
+                     "marked once", shown)
+
+    def proof_is_a_pointer(view):
+        return pointers.unmet(proof, again, names="what shows it broken")
+
+    def marked(view, result):
+        return write.Entry(MARKED_BROKEN, {"broken": broken, "proof": proof})
+
+    try:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[ending.takes_new_work(name, "a mark of a fix for something broken"),
+                   takes_the_mark, no_group_and_not_asked, not_marked,
+                   proof_is_a_pointer],
+            event=marked, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    return Marked(name=name, event=written.events[0], failed=written.failed)
 
 
 def broken_line(found: Mapping | None) -> str | None:
@@ -1714,11 +1818,13 @@ def preview_slugs(plan_: Plan, *, settings=None) -> dict[int, str]:
 
 
 __all__ = ["SETTING", "ANY", "GROUPED", "FILES", "MOST", "LEAST", "DAYS", "ADDED",
-           "CLAIMED", "BACK", "TAKEN_OFF", "BROKEN_REASONS", "WAITING", "IN_GROUP", "FIXED",
+           "CLAIMED", "BACK", "TAKEN_OFF", "BROKEN_REASONS", "MARKED_BROKEN", "FROM_OPENING",
+           "FROM_MARK", "WAITING", "IN_GROUP", "FIXED",
            "OFF", "FLOW", "NOTE_FILE", "Fix", "Claim", "Listing", "Changed", "Group",
            "Plan", "Made", "Making", "add", "take_off", "send_back", "read", "fold",
            "outcome", "plan", "make", "pass_due", "due_unmade", "rule_taken_off",
-           "broken_options", "opening_unmet", "opened_fields",
+           "broken_options", "takes_mark", "opening_unmet", "opened_fields", "Marked",
+           "mark_broken",
            "commission_unmet", "broken_of", "asked_of", "broken_items", "broken_line",
            "asked_line", "tell_broken", "tell_asked", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
            "add_command", "file_of", "check_broken", "is_grouped"]

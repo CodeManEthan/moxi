@@ -1295,6 +1295,7 @@ def with_rereads(state: State) -> Iterable[dict]:
 _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "round.opened": _round_opened,
     "flow.changed": _flow_changed,
+    "round.broken": _kept,
     "lead.changed": _lead_changed,
     "design.frozen": _design_frozen,
     "verdict.recorded": _verdict_recorded,
