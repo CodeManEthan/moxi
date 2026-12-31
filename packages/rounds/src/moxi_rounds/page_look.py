@@ -19,7 +19,7 @@ each commit read by the paths it changes itself, as the render step reads one
 commit since `S`. `S` is the later on the first-parent line of the last look and the
 last render verdict (`render_step.last_verdict`), so what a judge has read is not looked
 at again. The last look is the head of the build's newest report that lists a
-`[[look]]`, else the build's base. Where the last look is not on the line to `H` (the
+`[[look]]` (on a stage that names pages, one under each name), else the build's base. Where the last look is not on the line to `H` (the
 branch was rewritten), the commits can't be read and a look is owed.
 
 **What answers it.** A build report that lists a `[[look]]` for each page opened; on a
@@ -89,10 +89,13 @@ def out_of_scope(state: states.State, build: builds.Build) -> str | None:
 
 
 def last_look(state: states.State, build: builds.Build) -> states.Verdict | None:
-    """The newest verdict on a report of `build` itself that lists a look, or None."""
+    """The newest verdict on a report of `build` itself that lists a look, and on a
+    stage that names pages a look under each name; None with none."""
+    stage = stages.find(state, build.stage)
+    pages = set(stage.render_pages) if stage is not None else set()
     listed = [one for one in findings.verdicts_of(state, build)
               if findings.step_of(one) == findings.VERIFY_BUILD and one.looks
-              and one.head]
+              and one.head and pages <= {look["page"] for look in one.looks}]
     return listed[-1] if listed else None
 
 
