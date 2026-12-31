@@ -1,0 +1,8 @@
+# The places in src/ that write a file themselves rather than through moxi.files or
+# moxi.store. `moxi-dev contract` (check 8) fails on a write site not listed here, and on a line
+# that no longer matches one, so this list only shrinks. One line per site:
+# <path> <enclosing scope> <call>.
+#
+# A model's download is hundreds of megabytes, written as it arrives and checked against
+# its SHA-256 on the way, so it can't be handed to moxi.files as one value.
+src/moxi_voice/models.py _fetch open
