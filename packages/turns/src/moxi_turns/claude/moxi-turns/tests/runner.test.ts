@@ -12,7 +12,7 @@ import { absoluteCommand, helloWaitMs, noteReached, noteStands, replyFromMessage
 type E = any
 
 /** What the runner names in its session report beyond its leg. */
-const RUNNER_CAN = ['reply-stream']
+const RUNNER_CAN = ['cancel', 'reply-stream']
 
 const start = ($: E) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 const turnStart = ($: E, turnId: string) => $.turn.start({ text: '', turnId })
@@ -2193,5 +2193,49 @@ describe('the reply stream', () => {
     await step($, 't1')
     await w.clock.settle()
     expect(posted(w)).toEqual([])
+  })
+})
+
+describe('cancel', () => {
+  const done = (w: World) => w.reports().filter(r => r.kind === 'cancel.done')
+
+  test('the running turn is aborted, and cancel.done says so', async ($: E, on) => {
+    const w = world(on)
+    const aborted: unknown[] = []
+    on('turn.abort', async ($2, e) => { aborted.push(e.turnId) })
+    await attached($, w)
+    await turnStart($, 't1')
+    await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
+    await w.clock.settle()
+    expect(aborted).toEqual(['t1'])
+    expect(done(w)).toEqual([expect.objectContaining({ request: 'c1', state: 'cancelled', reason: null })])
+  })
+
+  test('a turn that ended, or another one, is refused and nothing is aborted', async ($: E, on) => {
+    const w = world(on)
+    const aborted: unknown[] = []
+    on('turn.abort', async ($2, e) => { aborted.push(e.turnId) })
+    await attached($, w)
+    await turnStart($, 't1')
+    await turnEnd($, 't1')
+    await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
+    await turnStart($, 't2')
+    await w.line({ op: 'cancel', request: 'c2', turn_id: 't1' })
+    await w.clock.settle()
+    expect(aborted).toEqual([])
+    expect(done(w)).toEqual([
+      expect.objectContaining({ request: 'c1', state: 'refused', reason: 'no turn is running' }),
+      expect.objectContaining({ request: 'c2', state: 'refused', reason: 'turn t1 is not the running turn' }),
+    ])
+  })
+
+  test("an abort Claude Code refuses reads refused with its words", async ($: E, on) => {
+    const w = world(on)
+    on('turn.abort', async () => { throw new Error('t1 is already ending') })
+    await attached($, w)
+    await turnStart($, 't1')
+    await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
+    await w.clock.settle()
+    expect(done(w)).toEqual([expect.objectContaining({ request: 'c1', state: 'refused', reason: 'Error: t1 is already ending' })])
   })
 })

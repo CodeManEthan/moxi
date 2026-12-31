@@ -140,7 +140,7 @@ CAPABILITIES = {
     # keep-sorted start
     "after-tool": (True, True, False),
     "agents": (True, True, True),
-    "cancel": (False, False, False),
+    "cancel": (True, False, False),
     "chat": (False, False, False),
     "clear": (True, True, True),
     "compact": (True, True, True),

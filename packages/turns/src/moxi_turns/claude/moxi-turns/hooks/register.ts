@@ -42,6 +42,9 @@
 //   floors   {op, rows}    every after-tool row's floor, at each change, including
 //            WAKE_FLOOR_ROW at 0 while hidden wake items wait and OLD_CODE_FLOOR_ROW
 //            at 0 while the old-code line is owed; replaces the map
+//   cancel   {op, request, turn_id}   end the running main-loop turn turn_id and no
+//            other with $.turn.abort; sent only to a runner whose session report names
+//            `cancel` (cancelTurn)
 //   stream   {op, on}   whether a watch wants the reply stream (below); sent only to a
 //            runner whose session report names `reply-stream`
 //   failed   {op, leg, error}   the endpoint could not start: its only line
@@ -103,6 +106,9 @@
 //              asks           {asks: [{ask, kind, title, detail: {kind, rawInput},
 //                             agent_id, opened_at}]}  the whole set of open asks, each
 //                             time it changes (the asks, below)
+//              cancel.done    {request, state: cancelled|refused, reason}  a cancel
+//                             line settled; refused: the turn is not the one held open,
+//                             or $.turn.abort refused it (words)
 //              relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
 //                             the terminal's /relaunch request after the launcher permits it.
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
@@ -549,7 +555,7 @@ const GATE_DROP = /^moxi-turns-gate: .*\(([a-z-]+)\)$/
 const NONCE_LINE = 'moxi-turns-window: '
 const LEG = 6
 /** What this runner does beyond its leg, named in its session report (`can`). */
-const RUNNER_CAN = ['reply-stream']
+const RUNNER_CAN = ['cancel', 'reply-stream']
 /** The longest the reply stream gathers a step's text before it posts it. */
 const STEP_EVERY_MS = 100
 const PLUGIN = 'moxi-turns'
@@ -2182,6 +2188,8 @@ async function onLine($: Dollar, line: string): Promise<void> {
     await recentTurns($, m.ask, num(m.count, 0))
   } else if (op === 'reply') {
     await replyText($, m.ask)
+  } else if (op === 'cancel' && str(m.request) !== undefined) {
+    await cancelTurn($, m.request as string, str(m.turn_id))
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -3127,6 +3135,25 @@ function syntheticReset(reading: Json): string | null {
 }
 
 /** Posts a reading on /report/usage, not waited for. */
+// -- cancel --------------------------------------------------------------------------------
+
+/** End the running main-loop turn `turnId` and no other: `$.turn.abort` when it is the turn
+ *  held open, and `cancel.done` says how it went. A turn that ended, or another one, is
+ *  refused with nothing aborted. */
+export async function cancelTurn($: Dollar, request: string, turnId: string | undefined): Promise<void> {
+  if (turnId === undefined || turnOpen !== turnId) {
+    const reason = turnOpen === null ? 'no turn is running' : `turn ${String(turnId)} is not the running turn`
+    void report($, 'cancel.done', { request, state: 'refused', reason })
+    return
+  }
+  try {
+    await $.turn.abort({ turnId })
+    void report($, 'cancel.done', { request, state: 'cancelled', reason: null })
+  } catch (err) {
+    void report($, 'cancel.done', { request, state: 'refused', reason: String(err) })
+  }
+}
+
 // -- the reply stream ------------------------------------------------------------------------
 
 /** What a main-loop step's stream tells the endpoint: its text, gathered for at most

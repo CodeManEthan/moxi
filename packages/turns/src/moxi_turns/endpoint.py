@@ -2891,6 +2891,12 @@ class Endpoint:
             for conn in self._streamers:
                 conn.notify_threadsafe(method, params)
 
+    def open_turn_id(self) -> str | None:
+        """The open main-loop turn's id, or None when none is open."""
+        with self._lock:
+            turn = self.ledger.open
+            return turn.turn_id if turn is not None else None
+
     @property
     def streaming(self) -> bool:
         """Whether a watch wants the reply stream now."""

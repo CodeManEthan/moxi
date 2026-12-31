@@ -20,7 +20,7 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
 from moxi_turns import claude_leg as leg
-from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask, results
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
@@ -2799,3 +2799,73 @@ def test_a_step_needs_text_or_a_tool(claude):
     ep, runner, s = _streaming(claude)
     status, _ = post(runner.mod_sock, leg.PATH_STEP, {"turn_id": "T1"})
     assert status == 400
+
+
+# -- cancel -------------------------------------------------------------------------------
+
+
+def _cancel_in_thread(s):
+    """`s.cancel()` on a thread of its own; the future of its answer."""
+    import concurrent.futures
+
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    future = pool.submit(s.cancel)
+    pool.shutdown(wait=False)
+    return future
+
+
+def test_an_older_runner_offers_no_cancel(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    assert "cancel" not in s.capabilities
+    with pytest.raises(turns.TurnsError) as caught:
+        s.cancel()
+    assert caught.value.code == results.ERROR_CAPABILITY
+
+
+def test_a_cancel_with_no_turn_running_is_refused_and_hands_the_runner_nothing(claude):
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    assert "cancel" in s.capabilities and "reply-stream" not in s.capabilities
+    assert s.cancel() == "refused"
+    assert runner.no_line()
+
+
+def test_a_cancel_ends_the_running_turn_as_aborted_and_the_next_goes_on(claude):
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    d = s.deliver("work")
+    line = runner.next_line()
+    runner.enter(line["nonce"], draft=False, agents=None)
+    runner.turn_start("T1")
+    runner.close(d.id, leg.END_RESOLVE)
+    assert bare(d.wait_started(2)) == turns.Started("T1")
+    answer = _cancel_in_thread(s)
+    cancel = runner.next_line()
+    assert cancel == {"op": leg.LINE_CANCEL, "request": cancel["request"], "turn_id": "T1"}
+    runner.report(leg.R_CANCEL_DONE, request=cancel["request"], state="cancelled",
+                  reason=None)
+    assert answer.result(5) == "sent"
+    runner.turn_complete("T1", reason="aborted", is_aborted=True, answer="")
+    ended = bare(d.wait_ended(2))
+    assert ended == turns.Ended("T1", "aborted", answer=None)
+    # The next turn is the person's own, as usual: the cancel ended T1 alone.
+    runner.turn_start("T2")
+    runner.turn_complete("T2", answer="fine")
+    assert s.facts().turn_number == 2 and not s.facts().turn_open
+
+
+def test_a_cancel_the_runner_refuses_reads_refused(claude):
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    runner.turn_start("T1")
+    answer = _cancel_in_thread(s)
+    cancel = runner.next_line()
+    runner.report(leg.R_CANCEL_DONE, request=cancel["request"], state="refused",
+                  reason="no turn is running")
+    assert answer.result(5) == "refused"
+
+
+def test_a_cancel_the_runner_never_answers_reads_sent(claude, monkeypatch):
+    monkeypatch.setattr(claude_endpoint, "CANCEL_WAIT_S", 0.2)
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    runner.turn_start("T1")
+    assert s.cancel() == "sent"
+    assert runner.next_line()["op"] == leg.LINE_CANCEL
