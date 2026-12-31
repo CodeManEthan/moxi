@@ -673,6 +673,53 @@ first while one fails, and its `Services` link opens this page filtered to the p
   row was settled is finished and told once by the next watch pass. A page without your
   mark has no button, and an agent can't do it; there is no command for it.
 
+## For other modules
+
+Another Moxi module reaches services through `moxi.modules.load("services",
+interface=1).api`, which is `moxi_services.api`. A services older than this has no
+interface 1: the caller treats it as too old and says to update it.
+
+`service(name)` gives one of your own services, one you added or adopted, by its name
+(`web`) or its id (`services/web`), as a `Service`: `id`, `kind` (`daemon`, `timer` or
+`triggered`), `is_on`, `is_here` (added on this system), `is_adopted`, `created` (when it
+was added, UTC; a new service under an old name has another) and `runs`, what services
+shows you for it: `runs.command` and `runs.cwd`, each on one line and escaped, `?` for an
+adopted unit whose definition can't be read. It gives None when there is no such
+service, while its removal has started and not finished, and for a module's own daemon
+or timer, which goes with its module. It reads the store alone, takes no lock and starts
+nothing; it raises `ServicesError` (with `reason` and `fix`) when the store can't be
+read.
+
+A module that must act before one of your services goes declares a removal listener, one
+entry named after itself in the extension group `moxi.services.removals`, whose target is
+a module with `on_remove(service_id)`:
+
+```toml
+[project.entry-points."moxi.services.removals"]
+mymodule = "moxi_mymodule.services_removal"
+```
+
+Every removal of one of your services, of every form, takes three steps. Under the core
+lock it marks the service as being removed: from then on `service()` gives None for it,
+every act but `remove` is refused and no service of its name can be added. Then, with no
+lock held (neither the core lock nor services' own), it calls every listener, in name
+order, with `services/<name>`; a listener may take its own locks, the core lock among
+them. Last, under the core lock, it takes the unit and the service away. `moxi services
+remove`, a remove on the page and the removals `moxi uninstall services` makes all take
+these steps, for a service of another system and on a computer with no supervisor too.
+
+A listener stops the removal by raising: the exception's `reason` and `fix`, when it has
+them, else its text, are what the refusal says (exit 3). One that can't be loaded, or
+whose target has no `on_remove`, stops it too, and the fix names `moxi install` of its
+module. Every listener is called even after one has failed. A stopped removal takes off
+the mark it set and applies the service's unit again, in case an install took it away
+meanwhile, so the service is left as it was. A mark an earlier run left stays.
+
+A removal stopped at any step (a crash, a refusal after an earlier run's mark) leaves the
+service marked, and the list, the doctor and every act say `remove not finished`. `moxi
+services remove NAME` again calls every listener again and finishes. So a listener with
+nothing left to do does nothing and returns: calling it twice is always safe.
+
 ## Uninstalling
 
 `moxi uninstall services` refuses while a command you added still has its unit, naming
