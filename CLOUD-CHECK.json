@@ -1,0 +1,20 @@
+{
+  "tip": "b76375de7317299134049bee18ebfece62e1e613",
+  "base": "f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "command": "uv run --locked moxi-dev check --base \"f621d796121235551e8f5f9aa79fc283b11cc64b\" (as checker under tini, timeout -s INT -k 30 3600, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=3000)",
+  "exit": 124,
+  "packages": {
+    "turns": "passed",
+    "comms": "passed",
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 45,
+    "comms": 76
+  },
+  "duration_s": 3692,
+  "notes": "The 3600 s bound cut the run during the launcher suite at about 98% with no failure seen; there was no summary line, so the package list comes from the lint steps (turns 8390 passed/45 skipped, comms 9156 passed/76 skipped). git 2.43.0: the git-core PPA was blocked by the proxy; Chromium 1243 was symlinked as 1248."
+}
