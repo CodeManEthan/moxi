@@ -96,13 +96,6 @@ DESK_JS = textwrap.dedent('''\
 ''')
 
 #: Five projects with distinct `created` times out of key order, plus an odd key.
-def _noon_after_the_seed(zone: str | None) -> float:
-    """Noon of Dec 31, 2026 in `zone` (the process's own when None): the page's clock for
-    the seeded days, which the page words without their year only in that year."""
-    there = datetime(2026, 12, 31, 12, tzinfo=None if zone is None else ZoneInfo(zone))
-    return there.timestamp()
-
-
 SEED_ROWS = (
     ("alpha-old", "code/alpha-old", "2025-11-03T12:00:00Z"),
     ("delta.web", "code/delta.web", "2026-12-23T12:00:00Z"),
@@ -111,6 +104,13 @@ SEED_ROWS = (
     ("long-project-name-that-wraps-cleanly-across-narrow-widths", "code/long-name",
      "2026-12-15T12:00:00Z"),
 )
+
+
+def _noon_after_the_seed(zone: str | None) -> float:
+    """Noon of Dec 31, 2026 in `zone` (the process's own when None): the page's clock for
+    the seeded days, which the page words without their year only in that year."""
+    there = datetime(2026, 12, 31, 12, tzinfo=None if zone is None else ZoneInfo(zone))
+    return there.timestamp()
 
 
 def _install_desk(site: Path) -> Path:
