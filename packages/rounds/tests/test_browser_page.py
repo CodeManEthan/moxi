@@ -404,6 +404,26 @@ def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(ins
     expect(nest).not_to_contain_text("check waits")
 
 
+@pytest.mark.parametrize("width", [1280, 1600, 1920])
+def test_a_strip_cards_state_word_stands_on_its_dots_line(shell, times_page, width):
+    page = times_page(shell, viewport={"width": width, "height": 900})
+    panel = open_panel(page)
+    cards = panel.locator(".strip .card")
+    expect(cards.first).to_be_visible()
+    # Each card's word starts beside its rail, never under it, so a row's words stand at
+    # one height whatever their length.
+    placed = cards.evaluate_all("""cards => cards.map(card => {
+      const rail = card.querySelector(".bottom moxi-ui-rail").getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(card.querySelector(".bottom .on"));
+      const first = range.getClientRects()[0];
+      return { word: card.querySelector(".on").textContent, beside: first.left >= rail.right,
+               level: first.top < rail.bottom && first.bottom > rail.top };
+    })""")
+    assert [one["word"] for one in placed if not (one["beside"] and one["level"])] == []
+    assert len(placed) > 1
+
+
 def test_an_open_strip_card_stays_with_its_build_when_the_strip_moves(ui_shells,
                                                                       ui_shell_options,
                                                                       times_page):
