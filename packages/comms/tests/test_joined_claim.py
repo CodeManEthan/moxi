@@ -21,7 +21,7 @@ from conftest import wait_until
 from moxi import files
 from moxi_comms import claimfile, paths
 from moxi_comms.adapters import joined, respawn, session, word
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, short_dir
 from moxi_comms.claimhold import ClaimHolder
 from moxi_comms.membership import DEFAULT_PROC, TREE, Root
 
@@ -404,14 +404,14 @@ class Gap:
     """`start(spec, env)` for a join whose adapter waits between "taken" and "marked"
     (`mode` "hold") or whose marking save raises ("raise")."""
 
-    def __init__(self, mode: str, where):
+    def __init__(self, mode: str, sock):
         import secrets
         from multiprocessing.connection import Listener
 
         self.mode = mode
         self.key = secrets.token_bytes(16)
-        # A pipe of a random name on Windows; a socket in the test's folder elsewhere.
-        address = None if sys.platform == "win32" else str(where / "gap.sock")
+        # A pipe of a random name on Windows; the socket `sock` elsewhere.
+        address = None if sys.platform == "win32" else str(sock)
         self.listener = Listener(address, authkey=self.key)
         self.conn = None
         self.procs = []
@@ -469,16 +469,21 @@ class Clock:
 
 
 @pytest.fixture
-def gap(tmp_path):
+def gap():
+    # A short folder, since tmp_path is too long for a Unix socket's path on macOS;
+    # it goes only once every Gap in it is closed.
     made = []
+    with short_dir("gap-") as where:
 
-    def make(mode: str):
-        made.append(Gap(mode, tmp_path))
-        return made[-1]
+        def make(mode: str):
+            made.append(Gap(mode, where / f"gap{len(made)}.sock"))
+            return made[-1]
 
-    yield make
-    for each in made:
-        each.close()
+        try:
+            yield make
+        finally:
+            for each in made:
+                each.close()
 
 
 def join_in_thread(claude, **kw):
