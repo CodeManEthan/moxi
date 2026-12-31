@@ -19,7 +19,9 @@
 //   confirm becomes the report, a line per step as it ends. Each press is one job; the page
 //   reads everything again when it ends. `Revoke` on a live sign-in's row opens its
 //   confirm under the row (the address `signed-in/<id>`); `Check again` on the opened
-//   Door's Checked line runs the check at once, as it only looks. No act is drawn on the
+//   Door's Checked line runs the check at once, as it only looks. What a press ended in
+//   stays readable until it is closed: under its row or line while the page draws that, else
+//   in its group, under the Door's row or at the foot of Signed in. No act is drawn on the
 //   phone.
 
 import { css, html, LitElement, nothing } from "lit";
@@ -27,8 +29,8 @@ import type { TemplateResult } from "lit";
 import { api, gateway, installed, kitStyles, navigate, setAddress, times, WaitClock } from "/m/ui/client.js";
 
 import {
-  CHECK_AGAIN, checkOutcome, KEEP_IT, LEAVE_IT_ON, MAYBE_DONE, reportLines, REVOKE, revokeConfirm, revokeOutcome,
-  Runner, SHUT_IT_OFF, SHUT_OFF, shutConfirm, shutOffered, TERMINAL_VERB, TO_REOPEN,
+  CHECK_AGAIN, checkOutcome, KEEP_IT, LEAVE_IT_ON, MAYBE_DONE, outcomePlace, reportLines, REVOKE, revokeConfirm,
+  revokeOutcome, Runner, SHUT_IT_OFF, SHUT_OFF, shutConfirm, shutOffered, TERMINAL_VERB, TO_REOPEN,
 } from "./acts.ts";
 import type { Act, Fix, Outcome, Press, ReportLine } from "./acts.ts";
 
@@ -164,6 +166,8 @@ export class ConnectorPage extends LitElement {
   #waited = new WaitClock(READING_AFTER_MS);
   #refreshTimer: ReturnType<typeof setInterval> | undefined;
   #acts: Runner | null = null;
+  /** The name of the sign-in Revoke was last pressed on, for its outcome once the row left. */
+  #revoking: string | null = null;
 
   #shown = (): void => {
     if (document.visibilityState === "visible") this.#refresh();
@@ -370,9 +374,11 @@ export class ConnectorPage extends LitElement {
   }
 
   /** A press's outcome under its row or line: running dim, a failure heavy with its fixes,
-   * then a refusal or that it may have been done. */
-  #outcome(press: Press, outcome: Outcome | null, part: string): TemplateResult {
-    return html`<div class="act" data-part=${part} data-state=${press.state}>${outcome !== null ? html`<p
+   * then a refusal or that it may have been done. Drawn apart from its row, `about` first
+   * names what it was about. */
+  #outcome(press: Press, outcome: Outcome | null, part: string, about: string | null = null): TemplateResult {
+    return html`<div class="act" data-part=${part} data-state=${press.state}>${about !== null ? html`<p class="dim"
+      data-line="about">${about}</p>` : nothing}${outcome !== null ? html`<p
       data-line="outcome" data-state=${outcome.state} class=${outcome.state === "running" ? "dim"
       : outcome.state === "failed" ? "said heavy" : "said"}>${outcome.text}</p>${this.#fixes(outcome.fixes,
       `${part}:fix`)}` : nothing}${this.#pressNotice(press)}${press.state !== "sending" && press.state !== "running"
@@ -383,21 +389,55 @@ export class ConnectorPage extends LitElement {
   /** `Check again` on the Checked line, and its outcome under it. */
   #checkAgain(): TemplateResult | typeof nothing {
     if (!this.#acting()) return nothing;
-    const press = this.#acts?.presses.get("check");
     return html` <button type="button" class="moxi-button moxi-small" data-action="check-again"
       ?disabled=${this.#acts?.busy("check") ?? false} @click=${() => this.#press("check")}>${CHECK_AGAIN}</button>
-      ${press !== undefined ? this.#outcome(press, checkOutcome(press), "check-outcome") : nothing}`;
+      ${this.#checkOutcome("here")}`;
+  }
+
+  /** Whether the opened Door draws its Checked line, where Check again's outcome goes. */
+  #checkedDrawn(): boolean {
+    const door = this.#door?.error === null ? this.#door.value : null;
+    return door !== null && door.elsewhere === null && this.#isOpen("door")
+      && doorLines(door, times, { services: installed("services") }).some((one) => one.key === "checked");
+  }
+
+  /** Check again's outcome, if it is drawn at `place`. */
+  #checkOutcome(place: "here" | "apart"): TemplateResult | typeof nothing {
+    const press = this.#acts?.presses.get("check");
+    if (press === undefined) return nothing;
+    const outcome = checkOutcome(press);
+    if (outcomePlace(press, outcome, this.#checkedDrawn()) !== place) return nothing;
+    return this.#outcome(press, outcome, "check-outcome");
+  }
+
+  /** The live rows the page draws, by id. */
+  #liveIds(): ReadonlySet<string> {
+    const signins = this.#signins?.error === null ? this.#signins.value : null;
+    return new Set(signins === null ? [] : liveRows(signins, times).map((row) => row.id));
+  }
+
+  /** Revoke's outcome, if it is drawn at `place`: under the row of `grant`, or apart. */
+  #revokeOutcome(place: "here" | "apart", grant: string | null = null): TemplateResult | typeof nothing {
+    const press = this.#acts?.presses.get("revoke");
+    if (press === undefined || (place === "here" && press.grant !== grant)) return nothing;
+    const outcome = revokeOutcome(press, this.#revoking ?? "");
+    const drawn = press.grant !== null && this.#liveIds().has(press.grant);
+    if (outcomePlace(press, outcome, drawn) !== place) return nothing;
+    return this.#outcome(press, outcome, "revoke-outcome", place === "apart" ? this.#revoking : null);
   }
 
   /** Revoke's confirm, under its row. */
-  #revokeConfirm(row: Signin): TemplateResult {
+  #revokeConfirm(row: Signin, name: string): TemplateResult {
     const confirm = revokeConfirm(row, times);
     return html`<div class="act" data-part="revoke-confirm">
       <p class="q" data-line="question">${confirm.question}</p>
       ${confirm.lines.map((one) => html`<p class="dim" data-line="will">${one}</p>`)}
       <div class="buttons">
         <button type="button" class="moxi-button warn" data-action="revoke-it"
-          @click=${() => this.#press("revoke", { grant: row.id })}>${REVOKE}</button>
+          @click=${() => {
+            if (!this.#acts?.busy("revoke")) this.#revoking = name;
+            this.#press("revoke", { grant: row.id });
+          }}>${REVOKE}</button>
         <button type="button" class="moxi-button" data-action="keep-it"
           @click=${() => this.#toggle("revoke", null, row.id)}>${KEEP_IT}</button>
       </div>
@@ -463,7 +503,7 @@ export class ConnectorPage extends LitElement {
           plain state=${stateMark(door)}></moxi-ui-mark>${line.heavy ? html`<strong>${line.text}</strong>`
           : line.text}</p>`}
       </header>
-      ${groups.map((key) => this.#group(key))}
+      ${groups.map((key) => this.#group(key, !groups.includes("signed-in")))}
     </section>`;
   }
 
@@ -492,7 +532,9 @@ export class ConnectorPage extends LitElement {
     return true;
   }
 
-  #group(key: GroupKey): TemplateResult {
+  /** A group with its heading. `revokeHere`: Signed in isn't shown, so the Door's group
+   * holds Revoke's outcome once its row left. */
+  #group(key: GroupKey, revokeHere = false): TemplateResult {
     const reader = this.#reader(key);
     const state = reader === null ? { kind: "waiting" as const }
       : groupState<unknown>(reader, this.#waited.waitedMs());
@@ -503,6 +545,8 @@ export class ConnectorPage extends LitElement {
         @click=${() => this.#toggle("add")}>${ADD_A_SIGNIN}</button></div>` : nothing}</div>
       ${add && this.#isOpen("add") ? this.#add(this.#door?.value?.address ?? "") : nothing}
       ${this.#body(key, state)}
+      ${key === "door" ? this.#checkOutcome("apart") : nothing}
+      ${key === "signed-in" || (key === "door" && revokeHere) ? this.#revokeOutcome("apart") : nothing}
     </section>`;
   }
 
@@ -671,15 +715,9 @@ export class ConnectorPage extends LitElement {
 
   #liveRow(row: SigninRow, signin: Signin | undefined): TemplateResult {
     const confirm = signin !== undefined && this.#open?.kind === "revoke" && this.#open.grant === row.id;
-    const press = this.#acts?.presses.get("revoke");
-    const mine = press !== undefined && press.grant === row.id ? press : undefined;
-    const outcome = mine === undefined ? null : revokeOutcome(mine, row.name);
-    // A revoke that took leaves the row at the next read; it says nothing more.
-    const pressed = mine !== undefined && (outcome !== null || mine.state === "maybe" || mine.state === "refused")
-      ? mine : undefined;
+    const outcome = this.#revokeOutcome("here", row.id);
     const acts = this.#acting() && signin !== undefined;
-    return html`<moxi-ui-row layout="table" name=${row.name} data-signin=${row.id} ?open=${confirm || pressed
-      !== undefined}>
+    return html`<moxi-ui-row layout="table" name=${row.name} data-signin=${row.id} ?open=${confirm || outcome !== nothing}>
       <div slot="cell" role="cell" data-label=${NAME}><span class="moxi-state"><moxi-ui-mark plain
         state=${row.mark}></moxi-ui-mark></span> <span data-line="name">${row.name}</span></div>
       <div slot="cell" role="cell" data-label=${ABOUT} data-line="about">${row.phrases.join(" · ")}</div>
@@ -687,8 +725,8 @@ export class ConnectorPage extends LitElement {
         type="button" class="moxi-button moxi-small warn" data-action="revoke" aria-expanded=${confirm ? "true"
         : "false"} ?disabled=${this.#acts?.busy("revoke") ?? false}
         @click=${() => this.#toggle("revoke", null, row.id)}>${REVOKE}</button>` : nothing}</div>
-      ${confirm && signin !== undefined ? this.#revokeConfirm(signin) : nothing}
-      ${pressed !== undefined ? this.#outcome(pressed, outcome, "revoke-outcome") : nothing}
+      ${confirm && signin !== undefined ? this.#revokeConfirm(signin, row.name) : nothing}
+      ${outcome}
     </moxi-ui-row>`;
   }
 

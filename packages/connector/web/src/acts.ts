@@ -454,6 +454,15 @@ export function revokeOutcome(press: Press, name: string): Outcome | null {
   return { state: "failed", ...revokeFailure(status.code, { one: true }) };
 }
 
+/** Where a press's outcome is drawn: `here`, under the row or line it is about, while the
+ * page draws that; else `apart`, in a place of its group that outlives the row or line, so
+ * what the press ended in stays readable until it is closed. Null when there is nothing to
+ * say: a revoke that took, whose row leaves. */
+export function outcomePlace(press: Press, outcome: Outcome | null, drawn: boolean): "here" | "apart" | null {
+  if (outcome === null && press.state !== "maybe" && press.state !== "refused") return null;
+  return drawn ? "here" : "apart";
+}
+
 // -- Check again ----------------------------------------------------------------------------
 
 export const CHECK_AGAIN = "Check again";
