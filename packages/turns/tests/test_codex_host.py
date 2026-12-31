@@ -20,12 +20,12 @@ from moxi_turns import codex_protocol as proto
 from moxi_turns import codex as codex_module
 from moxi_turns import doctor
 from moxi_turns import protocol
-from moxi_turns.client import Session
+from moxi_turns.client import Session, TurnsError
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.results import Ended, Lost, Refused, Started, StopFacts
 from conftest import bare, end_endpoint, write_config
-from fake_codex import LIMITS
+from fake_codex import DEFAULT_MODEL, LIMITS, MODELS
 
 class FakeAppServer:
     def __init__(self, socket_path, **kwargs):
@@ -84,12 +84,23 @@ class FakeClient:
                 for key in self.harness.hook_keys
             ]}]}
         if method == "thread/start":
-            return {"thread": {"id": "thread-1"}}
+            return {"thread": {"id": "thread-1"}, "model": self.model()}
         if method == "thread/resume":
-            return {"thread": {"id": "thread-1", "status": {"type": "idle"}}}
+            return {"thread": {"id": "thread-1", "status": {"type": "idle"}},
+                    "model": self.model()}
         if method == "thread/fork":
             # The new thread is `thread-1`, as every other answer here names it.
-            return {"thread": {"id": "thread-1", "status": {"type": "idle"}}}
+            return {"thread": {"id": "thread-1", "status": {"type": "idle"}},
+                    "model": self.model()}
+        if method == "model/list":
+            # What each model takes, as the fake Codex lists it; a test may set its own
+            # list, or an error to raise.
+            models = getattr(self.harness, "fake_models", MODELS)
+            if isinstance(models, BaseException):
+                raise models
+            if isinstance(models, dict):
+                return dict(models)                 # a whole answer, as the test gave it
+            return {"data": [dict(model) for model in models]}
         if method == "thread/inject_items":
             assert params["items"], "Codex refuses an empty item list"
             return {}
@@ -138,6 +149,11 @@ class FakeClient:
             return {"data": data}
         raise AssertionError(f"unexpected app-server call {method}")
 
+    def model(self):
+        """The model a load answer names: the harness's `fake_model`, else the fake
+        Codex's default."""
+        return getattr(self.harness, "fake_model", DEFAULT_MODEL)
+
     def complete(self, status="completed", *, error=None, error_info=None):
         turn_id, self.live_turn = self.live_turn, None
         turn = {"id": turn_id, "status": status}
@@ -177,7 +193,7 @@ def _watching(session):
     return events, watcher
 
 
-def _host(turns_env, *, supervised=True):
+def _host(turns_env, *, supervised=True, model=None, models=None):
     harness = None
 
     def clients(**kwargs):
@@ -192,6 +208,10 @@ def _host(turns_env, *, supervised=True):
     )
     if not supervised:
         _unsupervised(harness)
+    if model is not None:
+        harness.fake_model = model
+    if models is not None:
+        harness.fake_models = models
     endpoint = Endpoint(harness, session_id=None).open()
     harness.start()
     return endpoint, harness, made[0]
@@ -2083,3 +2103,138 @@ def test_a_window_that_closes_before_the_launch_finds_its_session(turns_env, mon
         assert endpoint.gone_reason == "the Codex window closed with status -9"
     finally:
         end_endpoint(endpoint)
+
+
+# -- a sound file beside the text ---------------------------------------------------------
+
+def _wav(path: Path) -> Path:
+    """A short silent WAV file the test makes itself."""
+    import wave
+
+    with wave.open(str(path), "wb") as fh:
+        fh.setnchannels(1)
+        fh.setsampwidth(2)
+        fh.setframerate(16000)
+        fh.writeframes(b"\0\0" * 160)
+    return path
+
+
+def _turn_inputs(app):
+    """The input lists of the turns a client started."""
+    return [params["input"] for method, params in app.calls if method == "turn/start"]
+
+
+def _settings_notice(model, shape):
+    """`thread/settings/updated` naming `model`, at the top or under `settings`."""
+    if shape == "top":
+        return {"threadId": "thread-1", "model": model}
+    return {"threadId": "thread-1", "settings": {"model": model}}
+
+
+def test_a_model_that_takes_sound_gets_the_file_as_local_audio(turns_env, tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    before = sound.read_bytes()
+    endpoint, harness, app = _host(turns_env, model="fake-ear-1")
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    try:
+        assert "sound" in endpoint.session()["capabilities"] and session.takes_sound()
+        assert "sound" not in CodexHarness.can       # the class offers none of its own
+        delivery = session.deliver("what do you hear?", sound=sound)
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
+        assert _turn_inputs(app) == [[{"type": "text", "text": "what do you hear?"},
+                                      {"type": "localAudio", "path": str(sound)}]]
+        assert sound.read_bytes() == before         # left where it was, as it was
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_model_that_takes_no_sound_refuses_it_and_starts_nothing(turns_env, tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    endpoint, harness, app = _host(turns_env)       # the default model takes none
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    try:
+        assert not session.takes_sound()
+        with pytest.raises(TurnsError) as caught:
+            session.deliver("what do you hear?", sound=sound)
+        assert caught.value.data == {"capability": "sound"}
+        assert _turn_inputs(app) == []
+    finally:
+        end_endpoint(endpoint)
+
+
+@pytest.mark.parametrize("models", [
+    proto.CodexError(proto.METHOD_NOT_FOUND, "method not found: model/list"),
+    [{"id": "fake-ear-1", "model": "fake-ear-1"}],     # no inputModalities
+    {"data": "unreadable"},
+], ids=["no-model-list", "no-modalities", "unreadable"])
+def test_a_codex_that_says_nothing_of_sound_takes_none_and_works_as_before(turns_env,
+                                                                          models):
+    endpoint, harness, app = _host(turns_env, model="fake-ear-1", models=models)
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    try:
+        assert not session.takes_sound()
+        delivery = session.deliver("hello", only_if_idle=True)
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
+        assert _turn_inputs(app) == [[{"type": "text", "text": "hello"}]]
+    finally:
+        end_endpoint(endpoint)
+
+
+@pytest.mark.parametrize("shape", ["top", "settings"])
+def test_the_capability_follows_the_model_as_codex_names_it(turns_env, shape):
+    endpoint, harness, app = _host(turns_env, model="fake-ear-1")
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    try:
+        assert session.takes_sound()
+        app.on_notification("thread/settings/updated",
+                            _settings_notice("fake-eye-1", shape), None)
+        assert not session.takes_sound()
+        app.on_notification("model/rerouted", {"threadId": "thread-1", "turnId": "t",
+                                               "fromModel": "fake-eye-1",
+                                               "toModel": "fake-ear-1"}, None)
+        assert session.takes_sound()
+        # Another thread's settings say nothing of this session's model.
+        app.on_notification("thread/settings/updated",
+                            {"threadId": "thread-9", "model": "fake-eye-1"}, None)
+        assert session.takes_sound()
+        app.on_notification("thread/settings/updated",
+                            _settings_notice("a-model-codex-did-not-list", shape), None)
+        assert not session.takes_sound()
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_delivery_that_waited_is_judged_by_the_model_at_its_hand_over(turns_env,
+                                                                         tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    endpoint, harness, app = _host(turns_env, model="fake-ear-1")
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    try:
+        first = session.deliver("first", only_if_idle=True)
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
+        waiting = session.deliver("what do you hear?", sound=sound)
+        app.on_notification("thread/settings/updated",
+                            _settings_notice("fake-eye-1", "settings"), None)
+        app.complete()
+        assert bare(waiting.wait_started(PROC_WAIT_S)) == Refused("no-sound")
+        assert bare(waiting.wait_ended(PROC_WAIT_S)) == Refused("no-sound")
+        assert _turn_texts(app) == ["first"]        # the text went in no more than the file
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_sound_file_gone_at_its_hand_over_refuses_sound_gone(turns_env, tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    endpoint, harness, app = _host(turns_env, model="fake-ear-1")
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    try:
+        first = session.deliver("first", only_if_idle=True)
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
+        waiting = session.deliver("what do you hear?", sound=sound)
+        sound.unlink()
+        app.complete()
+        assert bare(waiting.wait_started(PROC_WAIT_S)) == Refused("sound-gone")
+        assert _turn_texts(app) == ["first"]
+    finally:
+        end_endpoint(endpoint)
+

@@ -777,3 +777,17 @@ def test_with_no_window_a_delivery_that_refuses_drafts_goes_in(clearing):
     delivery = s.deliver("nudge", only_if_idle=True, refuse_draft=True)
     assert delivery.wait_started(2).turn_id == "turn-1"
     made[0].complete()
+
+
+def test_a_clear_follows_the_model_its_new_thread_names(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    assert not s.takes_sound()                     # the first thread's answer names none
+
+    def start(params):
+        app.threads.append(f"thread-{len(app.threads) + 1}")
+        return {"thread": {"id": app.threads[-1]}, "model": "fake-ear-1"}
+
+    app.on_call["thread/start"] = start
+    assert s.command("clear", timeout_s=5) == Ran("thread-2")
+    assert s.takes_sound()

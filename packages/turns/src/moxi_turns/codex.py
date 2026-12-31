@@ -125,6 +125,13 @@ token counts; each reading goes to the ``codex_limits`` rows unparsed, and
 compaction's two) and on ``mcp.reload`` the host settles the MCP servers its thread
 config names, reloading them once when one reads ``failed`` (``codex_mcp``).
 
+Sound. Each load reads ``model/list``, which says for each model what it takes
+(``inputModalities``), and the model the load answer names. The session offers ``sound``
+while that model takes ``audio``; ``model/rerouted`` and ``thread/settings/updated`` name a
+new model, and a clear's answer its new thread's. A Codex without ``model/list`` takes no
+sound. A delivery with a sound file is judged again when it is handed over, by the model
+then, and goes in as a ``localAudio`` item with the file's path after the text.
+
 The ending form: once a Stop is answered unblocked, Codex may complete the turn
 at any moment, and a steer it takes in that gap can be written into the turn and never
 answered. So the turn is marked ending: it stays open, but no ``turn/steer`` for it goes
@@ -163,12 +170,14 @@ from .guards.run import GuardRunner, decide
 from .guards.seen import STAND_IN_PREFIX
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .results import (SHELL_UNLISTED, Agent, Agents, Failed, LeftShell, Refused,
-                      Shells, StopFacts)
+                      Shells, StopFacts, check_sound)
 
 log = logging.getLogger("moxi.turns.codex")
 
 BINARY = "codex"
 STEER_ATTEMPTS = 5
+#: The most `model/list` pages a load reads; models past them take no sound.
+MODEL_LIST_PAGES = 20
 TURN_STARTED_WAIT = 10.0
 #: How long the ledger keeps a turn open after Codex reports the thread no longer active
 #: without a ``turn/completed`` for it (an Interrupt whose completion was lost).
@@ -480,6 +489,11 @@ class CodexHarness(Harness):
         #: The process ids whose buffers or joins predate that gap: the only ones
         #: that reconcile may drop, since a start seen since is the host's own.
         self._shells_in_doubt: set[str] = set()
+        #: Whether each model takes sound, from the last load's `model/list`, and the
+        #: thread's model as its load answer or a later notice named it. `sound` is in
+        #: the instance's `can` while that model takes sound.
+        self._hears: dict[str, bool] = {}
+        self._model: str | None = None
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
@@ -864,6 +878,7 @@ class CodexHarness(Harness):
                         thread_id, self.instructions, self.options,
                     ))
                 self._shell_session(thread_id)
+                hears = self._read_models(ws)
                 warning = self._verify_answer(result)
                 if warning and not starting:
                     raise _VerifyFailed(warning)
@@ -917,6 +932,8 @@ class CodexHarness(Harness):
                         # before the reconnect no longer speaks for it.
                         self._cancel_grace()
                     generation.thread_id = thread_id
+                    self._hears = hears
+                    self._follow_model(proto.load_model(result))
                     published = True
                     self._unwritten = starting
                     self._unturned = unturned
@@ -981,6 +998,45 @@ class CodexHarness(Harness):
                 if self._stop.is_set() and spawned:
                     self.app_server.stop()
                 raise
+
+    def _read_models(self, ws) -> dict[str, bool]:
+        """Whether each model takes sound, from `model/list`. A Codex that has no
+        `model/list`, or answers it in a shape turns can't read, takes no sound and
+        loads as before."""
+        hears: dict[str, bool] = {}
+        cursor = None
+        try:
+            for _ in range(MODEL_LIST_PAGES):
+                page, cursor = proto.model_page(
+                    ws.call("model/list", proto.models_params(cursor)))
+                hears.update(page)
+                if cursor is None:
+                    break
+        except proto.AppServerOffline:
+            raise
+        except Exception as exc:  # noqa: BLE001 - no list is a Codex that takes no sound
+            log.info("the Codex models could not be listed; the session takes no "
+                     "sound: %s", exc)
+            return {}
+        return hears
+
+    def _follow_model(self, model: str | None) -> None:
+        """Under the lock: the thread's model is `model` from here (None: unknown), and
+        `sound` is offered while it takes sound."""
+        self._model = model
+        hears = bool(model) and self._hears.get(model, False)
+        self.can = type(self).can | {"sound"} if hears else type(self).can
+
+    def _sound_refusal(self, sound: str) -> str | None:
+        """Why a delivery's sound file can't go in now: `no-sound` when the thread's model
+        takes none, `sound-gone` when the file no longer passes its check."""
+        if "sound" not in self.can:
+            return "no-sound"
+        try:
+            check_sound(sound)
+        except ValueError:
+            return "sound-gone"
+        return None
 
     def _inject_ready_item(self, ws, thread_id: str) -> None:
         """Write a fresh thread's rollout with `READY_ITEM`. A Codex without the call
@@ -1160,11 +1216,15 @@ class CodexHarness(Harness):
             elif delivery.refuse_draft and (live.draft or self.window_requested):
                 # What is typed in a Codex window can't be read, so it may be a draft.
                 reason = "draft"
+        if reason is None and delivery.sound is not None:
+            # Judged by the model at this moment: it can have changed while the
+            # delivery waited for the running turn.
+            reason = self._sound_refusal(delivery.sound)
         if reason is not None:
             self.endpoint.on_refused(delivery.id, reason)
             return
         try:
-            turn_id = self._start_turn(delivery.text, delivery.id)
+            turn_id = self._start_turn(delivery.text, delivery.id, delivery.sound)
         except proto.NoReply as exc:
             # The request went out and Codex may have taken it: not a refusal.
             if not self._drop_pending(delivery.id):
@@ -1324,7 +1384,7 @@ class CodexHarness(Harness):
             generation = self.generation
             self._start_notices = []
         try:
-            new, path = self._open_cleared(ws)
+            new, path, model = self._open_cleared(ws)
             with self._lock:
                 if (self.ws is not ws or self.generation is not generation
                         or generation is None or generation.ended.is_set()):
@@ -1334,6 +1394,7 @@ class CodexHarness(Harness):
                 else:
                     result = None
                     self._move(generation, new, path)
+                    self._follow_model(model)
                     notices, self._start_notices = self._start_notices, None
         except Exception as exc:  # noqa: BLE001 - the command settles on every road
             if isinstance(exc, proto.AppServerOffline) and not isinstance(exc, proto.NoReply):
@@ -1360,8 +1421,9 @@ class CodexHarness(Harness):
         threading.Thread(target=self._leave_thread, args=(request, ws, old, new, listed),
                          daemon=True, name="turns-codex-leave-thread").start()
 
-    def _open_cleared(self, ws) -> tuple[str, str | None]:
-        """A new thread with its opening item taken: its id and its rollout's path."""
+    def _open_cleared(self, ws) -> tuple[str, str | None, str | None]:
+        """A new thread with its opening item taken: its id, its rollout's path and the
+        model its answer names."""
         answer = ws.call("thread/start", proto.start_thread_params(
             self.cwd, self.instructions, self.options, source=proto.SOURCE_CLEAR))
         thread = answer.get("thread") or {}
@@ -1378,7 +1440,7 @@ class CodexHarness(Harness):
         except proto.AppServerOffline as exc:
             # The thread was opened, so this is no clear that was never sent.
             raise proto.NoReply(str(exc)) from exc
-        return thread_id, _text(thread.get("path"))
+        return thread_id, _text(thread.get("path")), proto.load_model(answer)
 
     def _move(self, generation: Generation, thread_id: str, path: str | None) -> None:
         """Under the lock: the session is on `thread_id` from here, a thread with no turn
@@ -1755,7 +1817,8 @@ class CodexHarness(Harness):
             f"the active Codex turn changed through {STEER_ATTEMPTS} steer attempts"
         )
 
-    def _start_turn(self, text: str, delivery_id: str) -> str | None:
+    def _start_turn(self, text: str, delivery_id: str,
+                    sound: str | None = None) -> str | None:
         with self._lock:
             thread_id, ws = self.session_id, self.ws
             self._pending_delivery = delivery_id
@@ -1766,7 +1829,7 @@ class CodexHarness(Harness):
             raise RuntimeError("the Codex app-server is not connected")
         # A raise here leaves the request unsent (AppServerOffline), unanswered (NoReply)
         # or answered with an error (CodexError); the caller reads which.
-        result = ws.call("turn/start", proto.start_params(thread_id, text))
+        result = ws.call("turn/start", proto.start_params(thread_id, text, sound))
         with self._lock:
             if self._pending_delivery == delivery_id:
                 self._pending_answered = True
@@ -1883,6 +1946,11 @@ class CodexHarness(Harness):
             self._track_shell(method, params)
         elif method == "thread/tokenUsage/updated":
             self._token_usage(params)
+        elif method in proto.MODEL_NOTICES:
+            model = proto.notice_model(method, params)
+            with self._lock:
+                if model and params.get("threadId") in (None, self.session_id):
+                    self._follow_model(model)
         elif method == LIMITS_UPDATED:
             if isinstance(params, dict):
                 self._limits_seen(params, "updated")

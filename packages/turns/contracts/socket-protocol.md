@@ -377,9 +377,9 @@ A shell left over does not make the command a failure: the command ran.
 - `no-sound`: the delivery carries a `sound` file and the session took no sound when the
   delivery was handed over (a Codex model that changed while it waited); nothing went in,
   the text neither.
-- `sound-gone`: the session reads the `sound` file's content when the delivery is handed
-  over (ACP), and it was gone or could not be read then; nothing went in, the text
-  neither.
+- `sound-gone`: the `sound` file no longer passed its check, or could not be read, when
+  the delivery was handed over (a Codex session checks it again then, an ACP session
+  reads its content); nothing went in, the text neither.
 
 A command's refusal `reason` is one of `busy-turn`, `stale-turn`, `draft`, `busy-agents`,
 `not-allowed` (no consent), `in-flight` (one is already running), `rate` (one was accepted
@@ -633,9 +633,9 @@ it records anything: one that is missing, a folder, empty or not a WAV (its firs
 are not `RIFF`, a size and `WAVE`) is invalid params, each with its own sentence, which
 names the path. turns adds no size limit of its own. The file stays where it is: turns
 never copies, moves or removes it, and its content goes to the session alone, into no log,
-error or record. A Codex session gets the path (`localAudio`); an ACP agent gets the
-file's content, read when the delivery is handed over (an `audio` block, `audio/wav`),
-so the file must still be there then (else `refused` `sound-gone`). The delivery waits
+error or record. A Codex session gets the path (`localAudio`), checked again when the
+delivery is handed over; an ACP agent gets the file's content, read then (an `audio`
+block, `audio/wav`). So the file must still be there then (else `refused` `sound-gone`). The delivery waits
 for the running turn as any other, and where it takes effect the session is judged
 again: one that takes no sound then settles it `refused` `no-sound`. A session that does not offer `sound` answers the
 `capability` error, and nothing is recorded. An endpoint older than `sound` would ignore
