@@ -10,6 +10,8 @@ Every rig test here runs on the mock and on the local backend (`BOTH_BACKENDS`).
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from conftest import cursor_of, queued, wait_for_queue, wait_until
 from moxi_dev.testing import assert_no_raw_times, time_settings
@@ -229,7 +231,7 @@ def test_any_socket_caller_may_ask_and_every_caller_gets_the_same_answer(rig):
     assert held == attributed_message(msg.id)
 
 
-def test_the_read_answers_no_more_than_history_already_shows(rig):
+def test_the_read_answers_no_more_than_history_already_shows(rig, monkeypatch):
     """It widens nothing: the answer is the message, its author as attributed, and its
     recipients. No posting credential, slot, webhook id or binding fact rides it."""
     time_settings("Asia/Kolkata", "12-hour")
@@ -241,6 +243,8 @@ def test_the_read_answers_no_more_than_history_already_shows(rig):
     answer = raw(msg.id)
     assert set(answer) == set(ATTRIBUTED_FIELDS)
     assert set(answer["author"]) == {"name", "tier", "attribution"}
+    # History leaves the year out only in the year of the clock: hold it a month on.
+    monkeypatch.setattr(time, "time", lambda: rig.clock.t + 30 * 86400)
     code, out = rig.cli(["history", R], **REVIEWER)
     assert code == 0
     assert (f"{msg.id}  Nov 8 7:33:09 PM  "

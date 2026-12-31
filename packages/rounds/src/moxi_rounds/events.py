@@ -154,9 +154,10 @@ TYPES = _types(
     # answer this one: its `id`, the pointer to the reply (`record`) and who was
     # `told` to pair it. The question stays in the operator's list.
     EventType("question.replied", ("id", "record", "told"), required=("id", "record")),
-    # A message put a question already recorded to the user: the question's `id` and
-    # the pointer to the message (`record`). The question changes in no other way.
-    EventType("question.put", ("id", "record"), required=("id", "record")),
+    # A message put a question to the user: the question's `id`, the pointer to the
+    # message (`record`) and, where comms said them, every name the message went to
+    # (`to`). The question changes in no other way.
+    EventType("question.put", ("id", "record", "to"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, the builds of other rounds it
     # needs, its slices, the pages its build's shots always take in (`render_pages`,
@@ -305,9 +306,11 @@ TYPES = _types(
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the
     # act (`sole`: no subagent of the session was busy, by a complete list), and the
-    # launcher's request id (`launch`) when the launcher's stamp is set.
+    # launcher's request id (`launch`) when the launcher's stamp is set. A claim for a
+    # build sent to a cloud session names that session's link (`cloud`).
     EventType("build.claimed",
-              ("stage", "build", "role", "harness", "session", "act", "sole", "launch"),
+              ("stage", "build", "role", "harness", "session", "act", "sole", "launch",
+               "cloud"),
               required=("stage", "build", "role", "act")),
     # A build's kind, level or rank was set or changed: the stage, the build's id
     # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
@@ -380,6 +383,26 @@ TYPES = _types(
               ("stage", "place", "why", "line", "brief", "week", "branch", "at_once",
                "here_marked", "record"),
               required=("stage", "place", "why")),
+    # A build placed in the cloud is about to be sent to a cloud session: the `stage`, its
+    # cloud `branch`, the build's `base` and the start commit pushed (`push_commit`).
+    # Written before the push, so a send that was cut is on record.
+    EventType("build.sending", ("stage", "branch", "base", "push_commit"),
+              required=("stage", "branch", "base", "push_commit")),
+    # What became of the send before it, the same fields with the `outcome`, `started`,
+    # `unclear` or `refused`, the `session`'s link, `why` in a line and `retry`, as for a
+    # check's send.
+    EventType("build.sent",
+              ("stage", "branch", "base", "push_commit", "outcome", "session", "why",
+               "retry"),
+              required=("stage", "branch", "base", "push_commit", "outcome")),
+    # A cloud build's commits were taken in from its `branch`: the `start` commit, the
+    # branch's `tip`, the `commits` made here, the build's `report` file in the round's
+    # folder, the `state` its hand-in block gives and the `connectors` its report says
+    # the session was given (None where it says nothing of them).
+    EventType("build.taken_in",
+              ("stage", "branch", "start", "tip", "commits", "report", "state",
+               "connectors"),
+              required=("stage", "branch", "start", "tip", "commits")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's

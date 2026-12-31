@@ -8,7 +8,15 @@ services' units then re-reads the rows, so an upgrade rewrites the written units
 a daemon's new unit takes effect at its next start, since an upgrade never restarts a
 user's daemon.
 
-`teardown()` runs before `moxi uninstall services` removes anything. It refuses while a
+`teardown()` runs before `moxi uninstall services` removes anything, and calls no
+removal listener: the core holds its lock through it, and a listener runs with no lock
+held. So while a package declares an entry in `moxi.services.removals` (by its entry,
+whether it loads or not; a list of entries that can't be read whole counts as one), it
+refuses as long as any of the user's services is on the list, written or adopted, of
+this system or another, before it changes anything, naming the `moxi services remove`
+for each, and that a package whose listener can't be loaded is installed again or
+uninstalled first. The ordinary removal then calls every listener. A purge, which runs
+after the teardown, so finds no such row. Without such a package: it refuses while a
 row services wrote a unit for remains on this system with a supervisor, naming the
 `moxi services remove` for each: uninstalling would take the user's services away
 without asking. Rows of another system, or with no supervisor here, have no unit here
@@ -27,7 +35,7 @@ import sys
 import moxi.modules
 from moxi import units
 
-from . import acts, state, store, watch
+from . import acts, removals, state, store, watch
 from .errors import ServicesError
 
 
@@ -55,6 +63,7 @@ def teardown() -> None:
         raise moxi.modules.Refused(
             f"services' rows can't be read, so whether a service still runs can't be "
             f"told: {exc.reason}" + (f"; {exc.fix}" if exc.fix else "")) from None
+    _refuse_for_listeners(found)
     if units.backend() is not None:
         held = [row for row in found if row.form == "written" and row.here]
         if held:
@@ -78,6 +87,30 @@ def teardown() -> None:
                    if outcome.fix else ""))
     for line in end_pauses():
         print(line)
+
+
+def _refuse_for_listeners(found) -> None:
+    """`moxi.modules.Refused` while a package declares a removal listener and `found`,
+    the user's services, holds any."""
+    listed = removals.listing()
+    if not found or (not listed.entries and listed.problem is None):
+        return
+    packages = sorted({entry.module for entry in listed.entries})
+    who = ", ".join(packages) if packages else "a package"
+    names = ", ".join(row.name for row in found)
+    steps = "; ".join(f"moxi services remove {row.name}" for row in found)
+    text = (f"services still holds {len(found)} of your service"
+            f"{'s' if len(found) != 1 else ''} ({names}), and {who} must hear of each "
+            f"removal, which an uninstall can't let it; remove "
+            f"{'them' if len(found) != 1 else 'it'} first: {steps}")
+    if packages:
+        text += ("; if a removal is refused because a listener can't be loaded, install "
+                 "its package again, or uninstall it first: "
+                 + "; ".join(f"moxi uninstall {name}" for name in packages))
+    if listed.problem is not None:
+        text += (f"; the list of removal listeners can't be read whole ({listed.problem}): "
+                 "install the package whose metadata can't be read again, or uninstall it")
+    raise moxi.modules.Refused(text)
 
 
 def end_pauses() -> list[str]:

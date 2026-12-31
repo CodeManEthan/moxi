@@ -104,7 +104,7 @@ jobs:
     needs: pick
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -137,17 +137,20 @@ jobs:
           fi
           echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
       # The check's default bound (900 s a package) cuts rounds' tests on a slow runner,
-      # and the job then ends with no test failed and no result.
+      # and the job then ends with no test failed and no result. rounds' tests took 1056
+      # to 1671 s here by how fast the runner was, and were cut at 97 % by a bound of
+      # 1800 s, so a package gets 2700 s, as in queue.yml's scoped job. A whole check took
+      # 115 minutes with rounds cut, so the job's 150 minutes hold it with rounds run out.
       - name: check everything
         if: needs.pick.outputs.whole == 'true'
         env:
-          MOXI_TEST_SUITE_BOUND_S: "1800"
+          MOXI_TEST_SUITE_BOUND_S: "2700"
         run: uv run --locked moxi-dev check --full
       - name: check the change since its base, with every package that depends on it
         if: needs.pick.outputs.whole != 'true'
         env:
           BASE: ${{ needs.pick.outputs.base }}
-          MOXI_TEST_SUITE_BOUND_S: "1800"
+          MOXI_TEST_SUITE_BOUND_S: "2700"
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE"
       # comms' end-to-end run with fake harnesses, as in the every-os job: a real
       # daemon, two shims, send, inject, reply and the doctor, on this system.
@@ -165,9 +168,9 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.other) }}
     name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
-    # Longer than rounds-macos's hour: the launcher's group, whole on macOS, takes about
-    # 52 minutes there, and its suite may take about 9 more. On Windows it runs split
-    # (tools/ci/pick.py's SPLITS). rounds on macOS has room in the hour.
+    # The launcher's group, whole on macOS, takes about 52 minutes there, and its suite
+    # may take about 9 more. On Windows it runs split (tools/ci/pick.py's SPLITS). rounds
+    # runs in jobs of its own, with limits of their own.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -291,8 +294,12 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.rounds_macos) }}
     name: rounds-macos (${{ matrix.leg }})
     runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
-    # The `rest` leg's tests took 50 minutes on 2026-12-25 and were cut at 54 in another run.
-    timeout-minutes: 75
+    # The `rest` leg's tests took 50 minutes on 2026-12-25 and were cut at 54 in another
+    # run; on 2026-12-31 a slow runner cut them at 97 % twice, once at the job's 75
+    # minutes and once at a bound of 4140 s. `rest` now stops at 5400 s, and the job's
+    # 105 minutes hold that with the setup, so a slow run ends itself, names its failures
+    # and leaves its evidence before the job is cut.
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -325,7 +332,7 @@ jobs:
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
-          MOXI_TEST_SUITE_BOUND_S: "4140"
+          MOXI_TEST_SUITE_BOUND_S: "5400"
         run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
       - name: a cut rounds run's evidence
         if: failure()
