@@ -491,3 +491,203 @@ def test_the_build_s_kind_is_the_count_s_and_never_a_check_s():
     assert (built.sending, built.sent, built.sessions_dir) == (
         cloud_build.SENDING, cloud_build.SENT, build_place.SESSIONS_DIR)
     assert built.result_of is cloud_build.result_of
+
+
+# -- the take-in -------------------------------------------------------------------------------
+
+REPORT = """# B1 build
+
+It is built.
+
+## Hand-in
+
+state: {state}
+left: none
+owed: the Windows run, `pytest tests/test_x.py` on a Windows machine
+owed: the macOS run of the same
+"""
+
+
+def session(sent, tmp_path, *, files=("one.txt", "two.txt"), state="done", base=None,
+            merge=False, message="build {name} [skip ci]", report_with=None,
+            notes=False):
+    """Push to the build's branch what a cloud session would: a code commit for each of
+    `files` on the start commit (on `base` where given), a merge where `merge`, then the
+    report alone (with `report_with` beside it)."""
+    clone = tmp_path / f"session-{len(list(tmp_path.glob('session-*')))}"
+    sent.git.git("clone", "-q", str(sent.bare), str(clone))
+    work = type(sent.git)(clone)
+    work.git("config", "user.name", "a session")
+    work.git("config", "user.email", "session@example.test")
+    work.git("checkout", "-q", "-B", "build", base or f"origin/{BRANCH}")
+    if notes:
+        work.commit(cloud_build.REPORT_FILE, "# notes so far")
+    for name in files:
+        (clone / name).write_text(f"{name}\n", encoding="utf-8")
+        work.git("add", name)
+        work.git("commit", "-q", "-m", message.format(name=name))
+    if merge:
+        work.git("checkout", "-q", "-b", "side", "HEAD~1")
+        work.commit("side.txt", "side")
+        work.git("checkout", "-q", "build")
+        work.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+    (clone / cloud_build.REPORT_FILE).write_text(REPORT.format(state=state), encoding="utf-8")
+    work.git("add", cloud_build.REPORT_FILE)
+    if report_with:
+        (clone / report_with).write_text("more\n", encoding="utf-8")
+        work.git("add", report_with)
+    work.git("commit", "-q", "-m", "cloud report [skip ci]")
+    work.git("push", "-q", "--force", "origin", f"build:refs/heads/{BRANCH}")
+    return work
+
+
+def at_base(sent) -> bool:
+    tree = type(sent.git)(Path(sent.worktree))
+    return (tree.git("rev-parse", "HEAD") == sent.git.git("rev-parse", "main")
+            and tree.git("status", "--porcelain") == "")
+
+
+def test_a_build_sent_reported_and_taken_in_has_an_equal_tree_and_is_handed_in(
+        waiting, clock, tmp_path, monkeypatch, capsys):
+    from moxi_rounds import hand_in, rebuilding
+
+    monkeypatch.setattr(rebuilding, "commit_line", lambda place: ("Commit-Check: ok", None))
+    clock.at[1] = lambda: session(waiting, tmp_path)
+
+    assert waiting.run("--wait") == 0
+
+    tree = type(waiting.git)(Path(waiting.worktree))
+    session_head = waiting.git.git("rev-parse", f"{remote_head(waiting)}^")
+    assert tree.git("rev-parse", "HEAD^{tree}") == waiting.git.git(
+        "rev-parse", f"{session_head}^{{tree}}")
+    assert tree.git("rev-parse", "HEAD~2") == waiting.git.git("rev-parse", "main")
+    for n in (0, 1):
+        assert tree.git("log", "-1", "--format=%an <%ae> %aI", f"HEAD~{n}") == (
+            waiting.git.git("log", "-1", "--format=%an <%ae> %aI", f"{session_head}~{n}"))
+        message = tree.git("log", "-1", "--format=%B", f"HEAD~{n}")
+        assert "[skip ci]" not in message
+        assert message.splitlines()[-1] == "Commit-Check: ok"
+    assert not (Path(waiting.worktree) / cloud_build.REPORT_FILE).exists()
+    report = waiting.round_dir / "b1-build.md"
+    assert report.read_text() == REPORT.format(state="done")
+    [taken] = records(waiting.round_dir, cloud_build.TAKEN_IN)
+    assert (taken["state"], len(taken["commits"]), taken["report"]) == ("done", 2,
+                                                                       "b1-build.md")
+    assert BRANCH not in rows(waiting), "the place is freed"
+    [handed] = records(waiting.round_dir, hand_in.HANDED_IN)
+    assert hand_in.owed_lines(handed) == [
+        "the Windows run, `pytest tests/test_x.py` on a Windows machine",
+        "the macOS run of the same"]
+    freed = records(waiting.round_dir, "step.worker")[-1]
+    assert (freed["worker"], freed["queued"]) == (None, False), "its own claim is cleared"
+    assert placings(waiting)[-1][0] == "cloud"
+    assert "handed in" in capsys.readouterr().out
+    assert waiting.run("--wait") == 0, "run again, it is taken in already"
+    assert len(records(waiting.round_dir, cloud_build.TAKEN_IN)) == 1
+
+
+def test_run_by_the_queue_no_hand_in_is_recorded_by_the_command(
+        waiting, clock, tmp_path, monkeypatch):
+    from moxi_rounds import acts, hand_in
+
+    monkeypatch.setattr(acts, "launch_id", lambda *args, **options: "req-q-1")
+    clock.at[1] = lambda: session(waiting, tmp_path)
+
+    assert waiting.run("--wait") == 0
+
+    assert len(records(waiting.round_dir, cloud_build.TAKEN_IN)) == 1
+    assert records(waiting.round_dir, hand_in.HANDED_IN) == []
+    assert records(waiting.round_dir, "build.claimed")[-1]["launch"] == "req-q-1"
+
+
+def test_notes_of_the_session_below_the_tip_are_not_taken_in(waiting, clock, tmp_path):
+    clock.at[1] = lambda: session(waiting, tmp_path, notes=True)
+
+    assert waiting.run("--wait") == 0
+
+    [taken] = records(waiting.round_dir, cloud_build.TAKEN_IN)
+    assert len(taken["commits"]) == 2
+    assert not (Path(waiting.worktree) / cloud_build.REPORT_FILE).exists()
+
+
+def test_a_partial_report_is_taken_in_and_the_build_placed_here_after(
+        waiting, clock, tmp_path):
+    from moxi_rounds import hand_in
+
+    clock.at[1] = lambda: session(waiting, tmp_path, state="left")
+
+    assert waiting.run("--wait") == 0
+
+    assert placings(waiting)[-1][0] == "here"
+    assert "stopped early" in placings(waiting)[-1][1]
+    assert records(waiting.round_dir, hand_in.HANDED_IN)[-1]["state"] == "left"
+
+
+@pytest.mark.parametrize("shape, why", [
+    ({"merge": True}, "is a merge commit"),
+    ({"report_with": "extra.txt"}, "is not the report alone"),
+    ({"base": f"origin/{BRANCH}~1"}, "does not sit on the start commit"),
+])
+def test_a_branch_the_proof_refuses_leaves_the_worktree_at_its_base_and_the_build_here(
+        waiting, clock, tmp_path, shape, why):
+    clock.at[1] = lambda: session(waiting, tmp_path, **shape)
+
+    assert waiting.run("--wait") == 1
+
+    assert at_base(waiting)
+    assert placings(waiting)[-1][0] == "here"
+    assert why in placings(waiting)[-1][1]
+    assert records(waiting.round_dir, cloud_build.TAKEN_IN) == []
+    assert not (waiting.round_dir / "b1-build.md").exists()
+
+
+def test_a_tree_that_differs_is_refused_and_the_worktree_put_back(
+        waiting, clock, tmp_path, monkeypatch):
+    real = cloud_build.Sender._apply
+
+    def apply_and_more(self, worktree, commits):
+        made, why = real(self, worktree, commits)
+        tree = type(waiting.git)(worktree)
+        tree.commit("not-theirs.txt", "added here")
+        return made, why
+
+    monkeypatch.setattr(cloud_build.Sender, "_apply", apply_and_more)
+    clock.at[1] = lambda: session(waiting, tmp_path)
+
+    assert waiting.run("--wait") == 1
+
+    assert at_base(waiting)
+    assert "the tree taken in differs" in placings(waiting)[-1][1]
+
+
+def test_a_commit_a_hook_refuses_is_refused_and_the_worktree_put_back(
+        waiting, clock, tmp_path):
+    hooks = Path(waiting.git.git("rev-parse", "--git-common-dir"))
+    hooks = (hooks if hooks.is_absolute() else waiting.git.root / hooks) / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "commit-msg"
+    hook.write_text('#!/bin/sh\nif grep -q refuse-me "$1"; then echo "no, by hook" >&2; '
+                    'exit 1; fi\ntouch "$(dirname "$1")/hook-ran"\nexit 0\n')
+    hook.chmod(0o755)
+    clock.at[1] = lambda: session(waiting, tmp_path, files=("one.txt", "two.txt"),
+                                  message="{name} refuse-me")
+
+    assert waiting.run("--wait") == 1
+
+    assert at_base(waiting)
+    assert "was refused: no, by hook" in placings(waiting)[-1][1]
+
+
+def test_each_commit_taken_in_passes_the_repo_s_hooks(waiting, clock, tmp_path):
+    hooks = Path(waiting.git.git("rev-parse", "--git-common-dir"))
+    hooks = (hooks if hooks.is_absolute() else waiting.git.root / hooks) / "hooks"
+    hooks.mkdir(exist_ok=True)
+    ran = tmp_path / "hook-ran.txt"
+    hook = hooks / "commit-msg"
+    hook.write_text(f'#!/bin/sh\necho ran >> "{ran.as_posix()}"\nexit 0\n')
+    hook.chmod(0o755)
+    clock.at[1] = lambda: session(waiting, tmp_path)
+
+    assert waiting.run("--wait") == 0
+
+    assert ran.read_text().split() == ["ran", "ran"]
