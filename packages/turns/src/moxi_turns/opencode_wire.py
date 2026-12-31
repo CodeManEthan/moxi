@@ -309,8 +309,6 @@ class Wire2(Wire1):
     routes it does not name here are `Wire1`'s."""
 
     major = 2
-    #: Clear and compact are not offered on OpenCode 2.
-    can = Wire1.can - {"clear", "compact"}
     #: Three of 2.x's 15 s heartbeats.
     silence = 45.0
     health = HEALTH_2
@@ -409,6 +407,13 @@ class Wire2(Wire1):
         """Always `queue`: a prompt the person typed in the same instant finishes
         first and gets its own answer (OpenCode's own default is `steer`)."""
         return {"id": mid, "text": text, "delivery": "queue"}
+
+    @staticmethod
+    def compact(sid: str) -> str:
+        return f"/api/session/{sid}/compact"
+
+    #: A compaction needs no model on OpenCode 2.
+    compact_body: dict = {}
 
     @staticmethod
     def permission_reply_2(sid: str, request_id: str, decision: str,

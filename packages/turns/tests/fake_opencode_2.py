@@ -48,7 +48,9 @@ An execution: `session.execution.started`, then for each delivered item a step
 `.interrupted` (with `reason`). With `auto` False an execution waits at its first step
 for `release`. A control call on the server itself drives the rest: `interrupt`,
 `fail_next`, `type_prompt` (the person's prompt, `steer` by default as 2.x's own),
-`child`, `shell`. A stopped server, a killed one too, writes nothing more to the
+`child`, `shell`. `POST /api/session/:id/compact` puts a `compaction` item in the inbox,
+which runs as no step of its own and ends with `session.compaction.ended`, or
+`.failed` after `fail_compact`; it writes no message. A stopped server, a killed one too, writes nothing more to the
 sessions it shares with the next.
 
 Where 2.7.0's description says more than a run showed, the fake follows it: a page
@@ -280,6 +282,7 @@ class FakeOpenCode2:
         self._go = threading.Event()
         self._fail_next: dict = {}         # session -> how many executions fail
         self._finish_next: dict = {}       # session -> the next step's finish
+        self._fail_compact: dict = {}      # session -> the next compaction's failure
         self._interrupt: dict = {}         # session -> the interrupt's reason
         self._release = threading.Event()
         self._stop = threading.Event()
@@ -608,6 +611,9 @@ class FakeOpenCode2:
             if item is None:
                 break
             self.emit("session.inbox.delivered", {"sessionID": sid, "inboxID": item["id"]})
+            if item["type"] == "compaction":
+                self._compaction(sid)
+                continue
             with self.lock:
                 self.store[sid]["messages"].append(
                     {"id": item["id"], "time": {"created": now_ms()},
@@ -652,6 +658,33 @@ class FakeOpenCode2:
         if error is not None:
             data["error"] = dict(error)
         self.emit(f"session.execution.{outcome}", data)
+
+    def _compaction(self, sid: str) -> None:
+        """A compaction item delivered: it runs as no step of its own, waits for
+        `release` with `auto` False, and ends (`session.compaction.ended`) or fails
+        (`.failed`, after `fail_compact`)."""
+        if not self.auto:
+            self._release.wait()
+            self._release.clear()
+        else:
+            time.sleep(self.step_s)
+        if self._stop.is_set():
+            return
+        with self.lock:
+            failing = self._fail_compact.pop(sid, None)
+        if failing is not None:
+            self.emit("session.compaction.failed", {
+                "sessionID": sid, "reason": "manual",
+                "error": {"type": "CompactionError", "message": failing}})
+        else:
+            self.emit("session.compaction.ended", {"sessionID": sid, "reason": "manual",
+                                                   "text": "(the summary)"})
+
+    def fail_compact(self, sid: str, message: str = "the context could not be summarized"
+                     ) -> None:
+        """The next compaction of `sid` fails with `message`."""
+        with self.lock:
+            self._fail_compact[sid] = message
 
     # ------------------------------------------------------------- HTTP
     def handle(self, h: BaseHTTPRequestHandler, method: str) -> None:
@@ -830,6 +863,13 @@ class FakeOpenCode2:
                                            "resource": body["id"]})
             item = self._item(sid, body.get("id") or mint("msg"), "user",
                               body.get("delivery") or "steer", body.get("text") or "")
+            self.post(sid, item)
+            return self.reply(h, 200, {"data": item})
+        if rest == ["compact"] and method == "POST":
+            body = body or {}
+            item = {"id": body.get("id") or mint("msg"), "sessionID": sid,
+                    "time": {"created": now_ms()}, "type": "compaction", "payload": {},
+                    "delivery": body.get("delivery") or "steer"}
             self.post(sid, item)
             return self.reply(h, 200, {"data": item})
         if rest == ["synthetic"] and method == "POST":
