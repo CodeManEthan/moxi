@@ -649,7 +649,8 @@ def test_the_desk_with_three_boxes_its_states_meters_a_note_and_launches_renders
             page.screenshot(path=str(shot), full_page=True)
             shots.append(str(shot))
             if scheme == "light" and size is WIDE:
-                ui_render(page, module="ui")
+                # Home under an address of its own, beside the other pictures of Home.
+                ui_render(page, module="ui", route="#tools")
             page.close()
     assert len(shots) == 5
 
