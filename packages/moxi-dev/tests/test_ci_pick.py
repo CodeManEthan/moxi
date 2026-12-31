@@ -151,7 +151,8 @@ def test_windows_splits_group_2_and_group_3_and_macos_runs_them_whole():
     assert windows["group-3"] == ("usage", "moxi-dev", "secrets", "projects", "loadout",
                                   "tunnel")
     assert windows["group-5"] == ("publishing", "memory", "directories", "fleet", "cloud",
-                                  "machines", "remote", "browsers", "tracker")
+                                  "machines", "remote", "browsers", "tracker",
+                                  "voice")
     for source in ("group-2", "group-3"):
         split = [group for group, (named, _moved) in PICK.SPLITS["windows-latest"].items()
                  if named == source]

@@ -1,0 +1,9 @@
+[speech_model]
+type = "enum"
+values = ["parakeet"]
+default = "parakeet"
+doc = "The row of the models table that turns speech into text."
+read = "use"
+label = "Speech model"
+line = "The model that turns your speech into text on this computer."
+choices = { parakeet = "NVIDIA Parakeet TDT 0.6B v3, 25 European languages, on the processor" }

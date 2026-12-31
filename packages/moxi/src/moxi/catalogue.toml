@@ -11,7 +11,7 @@
 # modules its package's own `[project] dependencies` name, an extra's left out. `[]` says
 # none; a row without the key leaves them unknown. `moxi modules --available --json` follows
 # it to say what installing a module would bring beside it.
-version = 17
+version = 18
 
 [[module]]
 name = "browsers"
@@ -176,3 +176,10 @@ name = "usage"
 distribution = "moxi-usage"
 summary = "How much of each plan window is used, how full a session's context is, and what the tokens cost"
 requires = ["sessions"]
+
+[[module]]
+name = "voice"
+distribution = "moxi-voice"
+summary = "Talk with your agent session by voice: your words become text on your own computer"
+unreleased = true
+requires = ["turns"]

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -37,6 +37,7 @@ members = [
     "moxi-turns",
     "moxi-ui",
     "moxi-usage",
+    "moxi-voice",
 ]
 
 [manifest.dependency-groups]
@@ -1179,6 +1180,7 @@ dev = [
     { name = "moxi-turns" },
     { name = "moxi-ui" },
     { name = "moxi-usage" },
+    { name = "moxi-voice" },
     { name = "pytest" },
     { name = "pyyaml" },
 ]
@@ -1230,6 +1232,7 @@ dev = [
     { name = "moxi-turns", editable = "packages/turns" },
     { name = "moxi-ui", editable = "packages/ui" },
     { name = "moxi-usage", editable = "packages/usage" },
+    { name = "moxi-voice", editable = "packages/voice" },
     { name = "pytest" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
@@ -2342,6 +2345,33 @@ dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-voice"
+version = "0.1.0"
+source = { editable = "packages/voice" }
+dependencies = [
+    { name = "moxi" },
+    { name = "moxi-turns" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-turns", editable = "packages/turns" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "pytest" },
 ]
 

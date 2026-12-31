@@ -40,6 +40,7 @@ repository holds all of them.
 | `packages/turns` | `moxi-turns` | One interface to a harness session's turns |
 | `packages/ui` | `moxi-ui` | The browser shell: one local web address for every module's page |
 | `packages/usage` | `moxi-usage` | How much of each plan window is used, how full a session's context is, and what the tokens cost |
+| `packages/voice` | `moxi-voice` | Talk with your agent session by voice: your words become text on your own computer |
 | `packages/moxi-dev` | `moxi-dev` | The contributor tools and the module contract check; not a module, and nothing depends on it at run time |
 
 Each package's README says how to install and use it. `packages/moxi/README.md` is the

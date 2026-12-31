@@ -36,6 +36,7 @@ members = [
     "packages/remote",
     "packages/browsers",
     "packages/tracker",
+    "packages/voice",
 ]
 
 [tool.uv.sources]
@@ -68,6 +69,7 @@ moxi-machines = { workspace = true }
 moxi-remote = { workspace = true }
 moxi-browsers = { workspace = true }
 moxi-tracker = { workspace = true }
+moxi-voice = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -93,6 +95,7 @@ dev = ["moxi-dev"]
 not-ready = [
     "moxi-browsers",
     "moxi-tracker",
+    "moxi-voice",
 ]
 ready = [
     "moxi",

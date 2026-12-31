@@ -81,6 +81,7 @@ dev = [
     "moxi-turns",
     "moxi-ui",
     "moxi-usage",
+    "moxi-voice",
     "pytest",
     "pyyaml>=6.0,<7",
 ]
