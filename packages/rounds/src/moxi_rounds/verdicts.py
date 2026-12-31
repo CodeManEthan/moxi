@@ -702,10 +702,10 @@ def _traced(state: states.State, block: report_block.ReportBlock, *,
 
 
 def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
-    """The findings, waiting items, decisions and switches of a report's block as its
-    verdict's event holds them, each list its kind carries; a design or build report's
-    findings even when it has none, and its waiting items, decisions and switches only
-    when it lists some."""
+    """The findings, waiting items, decisions, switches and looks of a report's block as
+    its verdict's event holds them, each list its kind carries; a design or build
+    report's findings even when it has none, and its waiting items, decisions, switches
+    and looks only when it lists some."""
     said: dict[str, list[dict]] = {}
     if block.kind != report_block.MAJORS:
         said["findings"] = [_finding(one) for one in block.findings]
@@ -718,6 +718,8 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
                              "how": one.how, "needs": one.needs,
                              **({} if one.pick is None else {"pick": one.pick})}
                             for one in block.switch_rows]
+    if block.looks:
+        said["looks"] = [{"page": one.page, "saw": one.saw} for one in block.looks]
     return said
 
 

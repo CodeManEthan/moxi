@@ -106,12 +106,14 @@ TYPES = _types(
     # adds, and a finding of one may carry `missed`, the existing feature the design's
     # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
     # recorded it, set only when recorded inside a launch. A render report's `set` is the
-    # mark of the set its judge read, written only when the report names one.
+    # mark of the set its judge read, written only when the report names one. A build
+    # report's `looks` are its `[[look]]` entries, each `{page, saw}`, written only when
+    # it lists one.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "exists", "launch", "set")),
+               "done_when", "exists", "launch", "set", "looks")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -284,7 +286,9 @@ TYPES = _types(
     # commission ran in, `{harness, session, act, sole}` as a claim records them,
     # written only when turns found one. `render` is the repo's render settings as they
     # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
-    # command_set}`, `command_set` saying whether the project gave a render command.
+    # command_set, config_keys}`, `command_set` saying whether the project gave a render
+    # command and `config_keys` naming, sorted, the keys the project's own render table
+    # set; a build commissioned before `config_keys` was recorded has none.
     # `self_start` is true when the self-start commissioned it, written only then.
     # `project_hold` is the pointer of the project's hold the stage was under, which the
     # commission takes it out of, written only when it was under one. A commission with
