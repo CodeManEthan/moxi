@@ -18,6 +18,8 @@ answered to any local caller too (`mail`): the replies it owes and the last refu
 daemon gave it, with message ids, authors and times, never a body or the token. A
 headless session's adapter also answers `end` to any local caller: it ends the session,
 as `moxi comms exit-session` asks. An adapter whose claim is not headless refuses it.
+A joined session's adapter (`adapters.joined`) answers `leave` to a caller inside its
+session: it lets the name go, removes its files and ends. Any other adapter refuses it.
 There is no other op.
 
 The sender's verdict is here too (`sender_verdict`): who a send from this process would go
@@ -74,13 +76,14 @@ OLD_ADAPTER = ("this session's comms adapter is from comms 0.2 and speaks the ol
                "relaunch the session. Nothing was sent.")
 
 #: The claim socket's methods, beside the hello: `claim` answers only inside the session,
-#: `state` and `mail` any local caller, and `end` any local caller of a headless
-#: session's adapter.
+#: `state` and `mail` any local caller, `end` any local caller of a headless
+#: session's adapter, and `leave` only a caller inside a joined session.
 CLAIM_OPS = ("claim",)
 STATE_OPS = ("state",)
 MAIL_OPS = ("mail",)
 END_OPS = ("end",)
-OPS = CLAIM_OPS + STATE_OPS + MAIL_OPS + END_OPS
+LEAVE_OPS = ("leave",)
+OPS = CLAIM_OPS + STATE_OPS + MAIL_OPS + END_OPS + LEAVE_OPS
 
 #: The threads one claim socket's methods run on.
 WORKERS = 4
@@ -97,6 +100,8 @@ CLAIM_KEYS = ("name", "scope", "global", "qualified", "tier", "directors",
 NOT_INSIDE = ("this process is not inside the session that holds this socket's identity")
 #: The refusal `end` gets from an adapter whose claim is not headless.
 NOT_HEADLESS = "not a headless session"
+#: The refusal `leave` gets from an adapter whose claim is not a joined session's.
+NOT_JOINED = "not a joined session"
 
 
 # --------------------------------------------------------------------------- lines
@@ -176,6 +181,9 @@ class ClaimHolder:
         #: What `end` runs on a headless claim: the adapter's end of its session, called
         #: on a thread of its own. None answers `end` as on a claim that is not headless.
         self.on_end = None
+        #: What `leave` runs on a joined claim: the adapter lets the name go, removes its
+        #: files and ends, on a thread of its own. None answers `leave` with `NOT_JOINED`.
+        self.on_leave = None
         self._host: wire.Host | None = None
         self._stop = threading.Event()
         self._file_removal_claimed = False
@@ -398,6 +406,16 @@ class ClaimHolder:
         threading.Thread(target=on_end, daemon=True, name="comms-claim-end").start()
         return {"ok": True, "ending": True}
 
+    def leave_answer(self) -> dict:
+        """`leave`: a joined session's adapter answers `leaving` and lets its name go on
+        a thread of its own; any other refuses with `NOT_JOINED`."""
+        with self.lock:
+            on_leave = self.on_leave if self.joined and not self.pending else None
+        if on_leave is None:
+            return {"ok": False, "error": NOT_JOINED, "not_joined": True}
+        threading.Thread(target=on_leave, daemon=True, name="comms-claim-leave").start()
+        return {"ok": True, "leaving": True}
+
     # ------------------------------------------------------------------ membership
     def caller_sessions(self, pid) -> list:
         if pid is None:
@@ -471,6 +489,8 @@ class ClaimHolder:
                 return self.end_answer()
             if self.key not in self.caller_sessions(pid):
                 return {"ok": False, "error": NOT_INSIDE, "not_inside": True}
+            if method == "leave":
+                return self.leave_answer()
             return self.claim_answer()
         except Exception as exc:                                   # noqa: BLE001
             log.exception("claim method %s failed", method)
@@ -1186,6 +1206,7 @@ __all__ = ["AdapterMismatch",
            "LANE_AGENT",
            "LANE_NONE",
            "LANE_OPERATOR",
+           "LEAVE_OPS",
            "MAIL_OPS",
            "MethodUnknown",
            "Refused",
@@ -1197,6 +1218,7 @@ __all__ = ["AdapterMismatch",
            "ClaimServer",
            "NOT_HEADLESS",
            "NOT_INSIDE",
+           "NOT_JOINED",
            "OLD_ADAPTER",
            "OPS",
            "STATE_OPS",

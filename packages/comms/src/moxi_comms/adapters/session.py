@@ -1148,7 +1148,7 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
                      ready_fd: int, *, respawned: bool = False,
                      on_word=None, launched=None,
                      stdin_lifeline: bool = False, tell=None, joined_with=None,
-                     on_shim=None) -> int:  # pragma: no cover - forked
+                     on_shim=None, leave=None) -> int:  # pragma: no cover - forked
     """The forked adapter: the session's environment, standard streams to its log, then
     `claude_adapter.serve` until `claude` has ended. `respawned` is a new adapter for a
     session whose adapter is gone (`respawn`). `on_word(code, reason)` is called with
@@ -1164,7 +1164,8 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
 
     A joined session's adapter (`joined`) gives its word through `tell(code, reason)`
     instead of `ready_fd`, and its claim carries `joined_with`; `on_shim(shim)` is called
-    with its shim before it serves."""
+    with its shim before it serves. Its `leave` event, once set, ends it as the end of
+    `claude` would."""
     import logging
 
     log_path = session.log_path()
@@ -1192,10 +1193,12 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
         return claude_adapter.serve(shim, harness_pid, handle, say=say,
                                     respawned=respawned, brief=session.brief,
                                     exit_rule=session.exit_rule, launched=launched,
-                                    unplaced=lambda line: write_note(session.dir, line))
+                                    unplaced=lambda line: write_note(session.dir, line),
+                                    leave=leave)
     finally:
         say(FAILED, "the adapter ended")
-        if not respawned or claude_adapter.ended(handle):
+        if (not respawned or claude_adapter.ended(handle)
+                or (leave is not None and leave.is_set())):
             # The session has ended: its directory goes with it, and its claim socket
             # if the adapter did not close it.
             from ..claimhold import remove_socket

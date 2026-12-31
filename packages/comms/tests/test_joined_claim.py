@@ -223,8 +223,8 @@ def claude():
 def join_now(claude, **kw):
     pid, start = claude
     kw.setdefault("wait_s", PROC_WAIT_S)
-    return joined.join(NAME, harness_pid=pid, harness_start=start,
-                       env=dict(os.environ), **kw)
+    kw.setdefault("env", dict(os.environ))
+    return joined.join(NAME, harness_pid=pid, harness_start=start, **kw)
 
 
 def all_let_go(key) -> bool:
@@ -368,3 +368,124 @@ def test_an_adapter_killed_before_its_word_was_taken_leaves_no_name(rig, claude)
     assert key not in dict(claimfile.gone_records()), "nothing replaces it"
     assert respawn.sweep_pending() == [key]
     assert join_now(claude).state == joined.JOINED, "a join after it starts clean"
+
+
+# ------------------------------------------------------------------ leave
+#
+# The leave is answered only inside the session, and the handler runs in the session's
+# endpoint, a child of `claude`: here this process stands in for `claude` itself.
+
+
+@pytest.fixture
+def own_claude():
+    """This process as the session's `claude`: `(pid, start)`. Its adapter is let go
+    after the test."""
+    found = (os.getpid(), DEFAULT_PROC.start_time(os.getpid()))
+    yield found
+    joined.leave(harness_pid=found[0], harness_start=found[1], wait_s=PROC_WAIT_S)
+
+def adapter_pid(key) -> int:
+    """The pid of the adapter that holds the session's lock, as the lock file names it."""
+    text = respawn.lock_path(key).read_text().split()
+    return int(text[0])
+
+
+def leave_now(claude, **kw):
+    pid, start = claude
+    kw.setdefault("wait_s", PROC_WAIT_S)
+    return joined.leave(harness_pid=pid, harness_start=start, **kw)
+
+
+def test_leave_frees_the_name_and_a_join_right_after_starts_clean(rig, own_claude):
+    claude = own_claude
+    assert join_now(claude).state == joined.JOINED
+    key = claimfile.joined_key(*claude)
+    assert leave_now(claude) == joined.Answer(joined.LEFT, NAME)
+    assert all_let_go(key), "the leave waits until the adapter has let go"
+    assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+    assert join_now(claude).state == joined.JOINED
+    assert binding(rig) is not None
+
+
+def test_leave_when_not_joined_changes_nothing(rig, own_claude):
+    claude = own_claude
+    assert leave_now(claude).state == joined.NOT_JOINED
+
+
+def test_leave_after_the_adapter_is_gone_removes_the_claim_itself(rig, own_claude):
+    claude = own_claude
+    assert join_now(claude).state == joined.JOINED
+    key = claimfile.joined_key(*claude)
+    os.kill(adapter_pid(key), getattr(signal, "SIGKILL", signal.SIGTERM))
+    assert wait_until(lambda: not files.lock_held(respawn.lock_path(key)),
+                      timeout=PROC_WAIT_S)
+    assert claimfile.is_joined(claimfile.read(key)), "a killed adapter keeps its claim"
+    assert leave_now(claude).state == joined.LEFT
+    assert claimfile.read(key) is None
+    assert key not in dict(claimfile.gone_records()), "no respawn brings it back"
+
+
+# ------------------------------------------------------------------ the daemon's respawn
+
+def test_a_killed_adapter_is_replaced_at_once_from_its_claim_without_claudes_env(
+        rig, claude, monkeypatch):
+    """The daemon sees the dropped connection and starts a new adapter from the claim
+    file and its own environment, scrubbed, which names another session: the new one
+    binds the same name for the same `claude`, with the same folder, directors and
+    steering, and no prompt. Where launched sessions' wrappers replace their own
+    adapters (Windows) it is the same."""
+    from moxi_comms.claimhold import CLAIM_SOCKET_ENV
+    from moxi_comms.constants import NAME_ENV
+
+    def no_read(*_args):
+        raise AssertionError("claude's environment is never read for a joined claim")
+
+    monkeypatch.setattr(respawn, "session_env", no_read)
+    rig.daemon.respawner = respawn.Respawner(rig.daemon._stop, systemd_run=None,
+                                             wrapper_replaces=True)
+    work = os.path.abspath(os.getcwd())
+    said = join_now(claude, directors=["lead"], steered_by="lead", lead="lead",
+                    work_dir=work, env={**os.environ, joined.CONFIG_DIR_ENV: "/cfg"})
+    assert said.state == joined.JOINED
+    key = claimfile.joined_key(*claude)
+    first = binding(rig)
+    before = claimfile.read(key)
+    monkeypatch.setenv(NAME_ENV, "someone-else")
+    monkeypatch.setenv(CLAIM_SOCKET_ENV, str(paths.claim_socket("someone-else")))
+    monkeypatch.setenv(joined.CONFIG_DIR_ENV, "/other")
+    old = adapter_pid(key)
+    os.kill(old, getattr(signal, "SIGKILL", signal.SIGTERM))
+    assert wait_until(lambda: binding(rig) not in (None, first), timeout=PROC_WAIT_S), \
+        "bound again with no prompt"
+    assert wait_until(lambda: files.lock_held(respawn.lock_path(key))
+                      and adapter_pid(key) != old, timeout=PROC_WAIT_S)
+    after = claimfile.read(key)
+    assert claimfile.is_joined(after)
+    assert [r["pid"] for r in after["roots"]] == [claude[0]], "the same claude"
+    assert after["claim"]["directors"] == before["claim"]["directors"]
+    assert after["joined_with"] == before["joined_with"]
+    assert after["joined_with"]["work_dir"] == work
+    assert binding(rig).work_dir == work
+    if sys.platform != "win32":
+        from moxi import proc as moxi_proc
+
+        env = moxi_proc.process_env(adapter_pid(key)) or {}
+        assert env.get(NAME_ENV) == NAME
+        assert env.get(CLAIM_SOCKET_ENV) == str(paths.claim_socket(key))
+        assert env.get(joined.CONFIG_DIR_ENV) == "/cfg"
+        assert env.get("MOXI_COMMS_STEERED_BY") == "lead"
+
+
+def test_the_respawn_env_is_the_daemons_scrubbed_with_what_the_claim_says(monkeypatch):
+    from moxi_comms.claimhold import CLAIM_SOCKET_ENV
+    from moxi_comms.constants import NAME_ENV
+
+    record = {"key": "joined-1-2", "claim": {"name": NAME, "directors": ["lead"]},
+              "joined_with": {**WITH, "config_dir": None}}
+    env = joined.respawn_env(record, base={NAME_ENV: "other", "KEEP": "1",
+                                           joined.CONFIG_DIR_ENV: "/theirs",
+                                           CLAIM_SOCKET_ENV: "/elsewhere"})
+    assert env[NAME_ENV] == NAME and env["KEEP"] == "1"
+    assert env[CLAIM_SOCKET_ENV] == str(paths.claim_socket("joined-1-2"))
+    assert joined.CONFIG_DIR_ENV not in env, "removed as the claim says"
+    assert env["MOXI_COMMS_DIRECTORS"] == "lead"

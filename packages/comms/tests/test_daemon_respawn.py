@@ -829,3 +829,66 @@ def test_an_asked_adapter_that_cant_start_stops_mail_and_says_the_next_prompt_tr
     note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
     assert "a new one can't be started: no interpreter" in note
     assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")
+
+
+# ------------------------------------------------------------------ a joined session
+
+def joined_record(**kw) -> dict:
+    record = record_for(**kw)
+    record.update(joined=True, pending=False, joined_with={"project": "proj-a"})
+    return record
+
+
+class JoinedStarts:
+    """A stand-in for `joined.respawn_joined`: records each call, answers `BOUND`."""
+
+    def __init__(self):
+        self.calls: list = []
+
+    def __call__(self, key, record, *, wait_s, stopped_at):
+        self.calls.append({"key": key, "stopped_at": stopped_at})
+        return (word.BOUND, "")
+
+
+@pytest.mark.parametrize("wrapper_replaces", [False, True])
+def test_a_joined_claims_drop_is_replaced_from_its_claim_on_every_system(
+        starts, wrapper_replaces, monkeypatch):
+    """A joined session has no wrapper: where launched sessions' wrappers replace their
+    own adapters the daemon still replaces a joined one, and `claude`'s environment is
+    never read for it."""
+    monkeypatch.setattr(respawn, "session_env",
+                        lambda record: pytest.fail("claude's environment was read"))
+    claimfile.write(KEY, joined_record())
+    joined_starts = JoinedStarts()
+    said = respawner(starts, wrapper_replaces=wrapper_replaces,
+                     start_joined=joined_starts).after_drop(KEY, "1700000000")
+    assert said == (word.BOUND, "")
+    assert joined_starts.calls == [{"key": KEY, "stopped_at": "1700000000"}]
+    assert starts.calls == []
+
+
+def test_where_the_wrapper_replaces_a_launched_claim_is_still_left_to_it(starts, caplog):
+    caplog.set_level(logging.INFO, logger="comms.claude.respawn")
+    claimfile.write(KEY, record_for())
+    joined_starts = JoinedStarts()
+    assert respawner(starts, wrapper_replaces=True,
+                     start_joined=joined_starts).after_drop(KEY, "-") is None
+    assert joined_starts.calls == [] and starts.calls == []
+    assert "wrapper replaces its adapter itself" in caplog.text
+
+
+def test_the_start_sweep_replaces_a_gone_joined_adapter_where_wrappers_replace(starts):
+    claimfile.write(KEY, joined_record())
+    joined_starts = JoinedStarts()
+    respawner(starts, wrapper_replaces=True,
+              start_joined=joined_starts).sweep().join(PROC_WAIT_S)
+    assert [c["key"] for c in joined_starts.calls] == [KEY]
+
+
+def test_a_pending_joined_claims_drop_starts_nothing(starts):
+    record = joined_record()
+    record["pending"] = True
+    claimfile.write(KEY, record)
+    joined_starts = JoinedStarts()
+    assert respawner(starts, start_joined=joined_starts).after_drop(KEY, "-") is None
+    assert joined_starts.calls == [] and starts.calls == []
