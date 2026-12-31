@@ -911,6 +911,22 @@ def test_a_failed_compaction_on_2_settles_failed_with_opencodes_words(host2):
     assert s.deliver("after", only_if_idle=True).wait_ended(5).outcome == "answer"
 
 
+def test_compaction_on_2_fails_when_the_server_exits_after_accepting_it(
+        host2, monkeypatch):
+    s, h, world = host2(env=COMMANDS, auto=False)
+    request, settled = _command(h, monkeypatch, "compact")
+    h._compact(request)
+    assert compacts(world.fake) == [{}]
+    assert settled == []
+
+    world.auto = True
+    world.servers[-1].kill()
+    assert until(lambda: len(world.servers) == 2 and h.is_ready)
+    assert settled == [Failed("the OpenCode server exited during compaction")]
+    assert h._compacting is None
+    assert s.command("compact", timeout_s=10) == Ran(None)
+
+
 def test_compact_on_2_meets_a_busy_session_and_refuses(host2, monkeypatch):
     s, h, world = host2(env=COMMANDS, auto=False)
     world.fake.type_prompt(h.session_id, "long answer")
@@ -1370,6 +1386,32 @@ def test_clear_on_2_closes_the_window_and_opens_it_on_the_new_session(
     (records / "quit-window").touch()
     assert h.endpoint.wait_closed(PROC_WAIT_S)
     assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
+
+
+@LINUX
+def test_clear_on_2_reopens_on_the_new_session_if_the_server_exits_before_the_move(
+        windowed2, monkeypatch):
+    h, world, records = windowed2(env=COMMANDS)
+    assert until(lambda: _windows(records))
+    old = h.session_id
+    server = world.servers[-1]
+    move = h.window.move
+
+    def move_after_exit(session_id):
+        assert session_id in world.store
+        server.kill()
+        move(session_id)
+
+    monkeypatch.setattr(h.window, "move", move_after_exit)
+    request, settled = _command(h, monkeypatch, "clear")
+    h._clear(request)
+    new = h.session_id
+    assert new != old and settled == [Ran(new)]
+    assert until(lambda: len(_windows(records)) >= 2)
+    first, second = _windows(records)
+    assert (first["session"], second["session"]) == (old, new)
+    assert second["url"] == world.fake.url != first["url"]
+    assert not h.endpoint.is_gone
 
 
 @LINUX

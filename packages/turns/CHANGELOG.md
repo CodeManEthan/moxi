@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OpenCode 2 reports a failed compaction when its server exits before compaction ends.
 - **Clear and compact on OpenCode 2.** Moxi's clear creates the new session, follows it
   and closes the window and opens it on the new session (`OpenCodeWindow.move`); that
   close doesn't end the session, a close by the person still does, and mail handed in

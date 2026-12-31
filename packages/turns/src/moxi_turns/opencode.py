@@ -1274,8 +1274,9 @@ class OpenCodeHarness(Harness):
                 self._stop.wait(SUPERVISE_POLL)
 
     def _server_lost(self) -> None:
-        """The server exited: its open turn ends `error`. A posted delivery the stream
-        saw admitted reads `Lost`; the reconcile against the new server decides the rest."""
+        """The server exited: its open turn ends `error` and its pending compaction
+        fails. A posted delivery the stream saw admitted reads `Lost`; the reconcile
+        against the new server decides the rest."""
         code = self.server.returncode if self.server is not None else None
         log.warning("the opencode server exited (%s); starting it again", code)
         with self._lock:
@@ -1283,6 +1284,11 @@ class OpenCodeHarness(Harness):
             self._busy = False
             self._cancelling.clear()
             self._end_turn_locked("error")
+            if self._compacting is not None:
+                request_id, _ = self._compacting
+                self._compacting = None
+                self.endpoint.command_settled(
+                    request_id, Failed("the OpenCode server exited during compaction"))
             post = self._post
             if post is not None and not post.admitted:
                 # Not seen on the stream: the reconcile reads the new server's messages
@@ -3177,7 +3183,7 @@ class OpenCodeHarness(Harness):
         """OpenCode 2's compaction: `POST /api/session/ID/compact {}` into an idle
         session, which needs no model. `session.compaction.ended` raises
         `Ready(compact)`, which settles it in the core; `.failed` settles it failed with
-        OpenCode's words. Every other road settles here."""
+        OpenCode's words. The supervisor settles it if the server exits."""
         if self.endpoint.command_entering(request.id) is not None:
             return
         try:
@@ -3204,8 +3210,8 @@ class OpenCodeHarness(Harness):
             self.endpoint.command_settled(request.id, Refused("loading"))
             return
         except NoAnswer as exc:
-            # The server may have taken it: its end or failure settles the command, or
-            # the core's bound does.
+            # The server may have taken it. The command waits for a compaction event,
+            # server loss, or the core's bound.
             log.warning("/compact had no answer: %s", exc)
             return
         if 200 <= code < 300:
