@@ -49,7 +49,10 @@ finding names them:
    `START_LINE` is one line of up to 300 characters that tells an agent when to reach for
    the package, without the package's name in front. Use `row` when the package's `start`
    row in turns supplies the line. The check reads that row from the `LISTENERS` table
-   named by the package's `moxi.turns.listeners` entry point.
+   named by the package's `moxi.turns.listeners` entry point. A package that has a
+   `START_LINE` also has a `GUIDE`, the text `moxi guide <name>` prints, of at most 12
+   lines and 1,200 characters; a package may have a guide and no line. The core holds a
+   guide to no length, so someone's own module with a longer one still loads.
    The `SKILLS` folder, beside the announcement in its package and written
    with `/` (a backslash fails, as POSIX reads it as part of a name), must be there;
    each skill in it (a subfolder `moxi.names.is_skill_dir` counts) is named
@@ -1446,9 +1449,24 @@ class _Repo:
                          "the announcement ends its SHORT_SUMMARY with a full stop; it is "
                          "a few words that read on from the module's name, with none")
 
+        guide = fields.get("guide")
+        if isinstance(guide, str):
+            lines = len(guide.splitlines())
+            if lines > GUIDE_MAX_LINES:
+                self.add(source.path, 0, "7",
+                         f"the announcement has a GUIDE of {lines} lines, past "
+                         f"{GUIDE_MAX_LINES}")
+            if len(guide) > GUIDE_MAX_CHARS:
+                self.add(source.path, 0, "7",
+                         f"the announcement has a GUIDE of {len(guide)} characters, past "
+                         f"{GUIDE_MAX_CHARS}")
         line = fields.get("start_line")
         if not isinstance(line, str):
             return
+        if line and "GUIDE" not in (self.announcement or {}):
+            self.add(source.path, 0, "7",
+                     "the announcement has a START_LINE but no GUIDE; a package with a "
+                     "start line writes the guide moxi guide prints for it")
         if len(line) > START_LINE_MAX_CHARS:
             self.add(source.path, 0, "7",
                      f"the announcement has a START_LINE of {len(line)} characters, "
@@ -1632,6 +1650,10 @@ DOCTOR = "moxi.doctor"
 SHORT_SUMMARY_MAX_CHARS = 48
 #: The longest constant `START_LINE` the contributors' check takes (check 7).
 START_LINE_MAX_CHARS = 300
+#: The most lines a `GUIDE` may have (check 7).
+GUIDE_MAX_LINES = 12
+#: The longest `GUIDE` the contributors' check takes, in characters (check 7).
+GUIDE_MAX_CHARS = 1200
 #: The longest fixed text of a `problem` written out in a call (check 10).
 PROBLEM_MAX_CHARS = 100
 #: The states a row may have without a `problem`.
