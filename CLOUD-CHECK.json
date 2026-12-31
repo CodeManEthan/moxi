@@ -1,0 +1,30 @@
+{
+  "tip": "cc723bc34c0cfdafa57b09d5c1d3957ad28795fd",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0
+  },
+  "duration_s": 3696,
+  "notes": "The 3600 s bound cut the run during rounds' suite (14285 items, started ~3500 s in); rounds is 'failed' only as cut, no test failed. The check printed no summary line, so packages are taken from its lint and suite output; all static steps and 7 suites passed with no failures. git 2.43.0 (git-core PPA blocked), so repo ran in fallback mode; Chromium 1243 symlinked as 1248."
+}
