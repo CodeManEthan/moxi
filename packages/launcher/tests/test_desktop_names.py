@@ -260,7 +260,7 @@ def test_without_a_desktop_nothing_is_taken_out():
     assert line is None
 
 
-def test_no_answer_leaves_the_environment_as_it_is():
+def test_no_answer_leaves_the_env_as_it_is():
     assert desktop_names.apply({"HOME": "/h", **OLD}, None) == ({"HOME": "/h", **OLD}, None)
 
 
