@@ -11,7 +11,7 @@ import {
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  timeWord, usualWords, waitingCounts, walkFoot, walkStep,
+  plannedWords, timeWord, usageOf, usualWords, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -967,6 +967,56 @@ test("the words' title says what the range is, too few builds, and what a guess 
   assert.equal(title({ moxi: GUESS }), "moxi shows a usual time after 20 builds; it has 7. Until then this is a guess "
     + "for a project of its size, not from its own builds.");
   assert.equal(usualWords(building(180, 30), { moxi: RANGE }, COLUMNS, LENGTHS).title, "");
+});
+
+/** Usage words as the server gives them for a repo. */
+const USAGE = { moxi: { text: "usually 0.1 to 0.5 of the 100 points of Backup's week, if it all ran there; cloud checks not counted",
+                        title: "Usual usage from 40 of the last 93 landed builds." } };
+/** A line of B4 in `repo` whose commission is in `state`, with no build. */
+const planned = (state = "owed", repo = "Moxi") => {
+  const cells = stageCells([state, "todo", "todo", "todo", "todo"]);
+  return line("stage", "B4", cells, { repo, fold: "not-started", building: null });
+};
+
+test("a stage not yet commissioned reads its repo's usual time and usage as they stand today", () => {
+  const words = plannedWords(planned(), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS);
+  assert.equal(words.text, "B4 not commissioned yet, usually built in 10m to 2h 30m · usually 0.1 to 0.5 of the 100 points "
+    + "of Backup's week, if it all ran there; cloud checks not counted");
+  assert.equal(words.title, "Building usually takes 10m to 2h 30m in Moxi, from the builder's start to the hand-over for "
+    + "review, by its last 40 builds. Fixes, checks and landing come after. Usual usage from 40 of the last 93 landed builds.");
+  // Ready, waiting or held: every state but done, skipped and a child round's.
+  for (const state of ["todo", "waiting", "failed", "yours"]) {
+    assert.ok(plannedWords(planned(state), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS));
+  }
+});
+
+test("a stage's words keep the time where the board gives no usage, and say what is not known", () => {
+  assert.equal(plannedWords(planned(), { moxi: RANGE }, undefined, COLUMNS, LENGTHS).text,
+               "B4 not commissioned yet, usually built in 10m to 2h 30m");
+  assert.equal(plannedWords(planned("owed", "osprey"), { osprey: FEW }, {
+    osprey: { text: "usual usage not known yet", title: "" } }, COLUMNS, LENGTHS).text,
+               "B4 not commissioned yet, usual time not known yet · usual usage not known yet");
+  assert.equal(plannedWords(planned("owed", "wren"), { wren: GUESS }, {}, COLUMNS, LENGTHS).text,
+               "B4 not commissioned yet, a guess: built in 5m to 45m");
+});
+
+test("a commissioned, skipped or child stage, and a line with a build or no repo, have no planned words", () => {
+  for (const state of ["done", "none", "child"]) {
+    assert.equal(plannedWords(planned(state), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  }
+  assert.equal(plannedWords(building(20), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  assert.equal(plannedWords({ ...planned(), repo: null }, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  assert.equal(plannedWords({ ...planned(), stage: null }, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  const noCommission = planned();
+  noCommission.cells[3] = null;
+  assert.equal(plannedWords(noCommission, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+});
+
+test("usage words are found by their key, a repo's in any letter case", () => {
+  assert.equal(usageOf(USAGE, "MOXI"), USAGE.moxi);
+  assert.equal(usageOf(USAGE, "heron"), null);
+  assert.equal(usageOf(undefined, "moxi"), null);
+  assert.equal(usageOf(USAGE, null), null);
 });
 
 test("a build claimed for its builder with no session gives no link and neither mark", () => {

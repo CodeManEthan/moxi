@@ -557,7 +557,10 @@ USUAL_WORDS = ["branch-b1 started 20m ago, usual time not known yet",
                re.compile(r"^branch-b3 commissioned .* ago, no start recorded$"),
                "branch-b4 started 5m ago, usual time not known yet",
                "branch-b5 started 12m ago, usual time not known yet",
-               "branch-b6 started 15m ago, usual time not known yet"]
+               "branch-b6 started 15m ago, usual time not known yet",
+               # The stage not yet commissioned: its repo's usual time and usage today.
+               "branch-b7 not commissioned yet, usual time not known yet · usual usage not "
+               "known yet"]
 
 
 def seed_usual(own) -> None:
