@@ -88,6 +88,13 @@ ENDED = "ended"
 WAITER = "waiter"
 #: The key of the launch's values that holds its wall-clock bound, in seconds.
 BOUND = "wall_clock_s"
+#: The key of the launch's values that says whether the run queue made it, true or false.
+QUEUED = "queued"
+#: `is_queued` in SQL, over a launch row's `values_json`.
+QUEUED_SQL = ("(CASE WHEN NOT json_valid(values_json) THEN 0"
+              f" WHEN json_type(values_json, '$.{QUEUED}') = 'true' THEN 1"
+              f" WHEN json_type(values_json, '$.{QUEUED}') = 'false' THEN 0"
+              f" ELSE json_type(values_json, '$.{BOUND}') IN ('integer', 'real') END)")
 #: An `ended` event's `cause` for a run its wall-clock bound ended.
 WALL_CLOCK = "wall-clock"
 #: An `ended` event's `cause` for a build job's run its waiter ended past its stop, once
@@ -238,6 +245,18 @@ def bound_of(row) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         return None
     return int(value)
+
+
+def is_queued(values: Mapping[str, object] | None) -> bool:
+    """Whether the launch whose row holds `values` is one the run queue made: its `QUEUED`
+    mark, and for a row from before the mark, whether it holds a wall-clock bound
+    (`BOUND`), which only the queue set on a launch then."""
+    values = values or {}
+    mark = values.get(QUEUED)
+    if isinstance(mark, bool):
+        return mark
+    bound = values.get(BOUND)
+    return isinstance(bound, (int, float)) and not isinstance(bound, bool)
 
 
 def past_bound(row, *, now: float | None = None) -> bool:
@@ -447,7 +466,7 @@ def ended_event(conn, request_id: str):
     return None
 
 
-__all__ = ["BOUND", "ENDED", "START_S", "STOP_IDLE", "WAITER", "WALL_CLOCK", "argv",
-           "begin", "bound_detail", "bound_of", "end_at_bound", "ended_detail",
-           "ended_event", "follow", "in_hand_in", "past_bound", "run", "start", "stop_due",
-           "waiter_of", "write_stub"]
+__all__ = ["BOUND", "ENDED", "QUEUED", "QUEUED_SQL", "START_S", "STOP_IDLE", "WAITER",
+           "WALL_CLOCK", "argv", "begin", "bound_detail", "bound_of", "end_at_bound",
+           "ended_detail", "ended_event", "follow", "in_hand_in", "is_queued", "past_bound",
+           "run", "start", "stop_due", "waiter_of", "write_stub"]
