@@ -228,9 +228,14 @@ def _told_unmet(name: str, state: states.State) -> Unmet | None:
         return None
     if told is None:
         return None
-    return Unmet(f"the line of {name} was told at {told.get('at')} "
-                 f"({told.get('by')}), and a told line does not change",
-                 f"moxi rounds finished --told")
+    from moxi import times
+
+    try:
+        when = times.moment(str(told.get("at")))
+    except (ValueError, OSError, OverflowError):
+        when = "a time not known"
+    return Unmet(f"the line of {name} was told {when} ({told.get('by')}), and a told "
+                 "line does not change", "moxi rounds finished --told")
 
 
 # -- when the line is due ----------------------------------------------------------------
