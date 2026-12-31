@@ -1,0 +1,55 @@
+{
+  "tip": "6c79ae21e45c655e702ff169207fd22e6dfacc7a",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "failed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "packages/comms/tests/test_browser_page.py::test_the_roster_is_one_table_with_marks_and_the_notices_are_framed[12-hour-local]",
+    "packages/comms/tests/test_browser_page.py::test_the_roster_is_one_table_with_marks_and_the_notices_are_framed[24-hour-local]",
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[12-hour-local]",
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[24-hour-local]"
+  ],
+  "flaky": [
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[mock]",
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[local]",
+    "packages/comms/tests/test_cold_sends.py::test_a_small_context_is_held_like_any_other[mock]",
+    "packages/comms/tests/test_cold_sends.py::test_a_small_context_is_held_like_any_other[local]",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[mock]",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[local]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0,
+    "rounds": 10
+  },
+  "duration_s": 3600,
+  "notes": "BOUND 3600 s cut the check (exit 124) during the rounds suite (~40%, no failures seen yet); no summary line was printed, so the package list is from the lint steps and any package after rounds never ran. git 2.43.0 (PPA blocked), Chromium 1243 linked as 1248. Comms failures are dates near the year end (run on 2026-12-31 UTC): browser 'back to Thu 2026-12-31' and a roster cell wrapping; cold_sends 'last turn 2026-12-31 22:53' passed alone.",
+  "failure_text": {
+    "packages/comms/tests/test_browser_page.py::test_the_roster_is_one_table_with_marks_and_the_notices_are_framed[12-hour-local]": "E       assert [[1, 1, 1], [... [1, 1, 2, 1]] == [[1, 1, 1], [... [1, 1, 1, 1]]\nE         \nE         At index 1 diff: [1, 1, 2, 1] != [1, 1, 1, 1]\nE         Use -v to get more diff\ntests/test_browser_page.py:426: AssertionError",
+    "packages/comms/tests/test_browser_page.py::test_the_roster_is_one_table_with_marks_and_the_notices_are_framed[24-hour-local]": "E       assert [[1, 1, 1], [... [1, 1, 2, 1]] == [[1, 1, 1], [... [1, 1, 1, 1]]\nE         \nE         At index 1 diff: [1, 1, 2, 1] != [1, 1, 1, 1]\nE         Use -v to get more diff\ntests/test_browser_page.py:426: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[mock]": "E       AssertionError: held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:53).\nE       assert None\nE        +  where None = <function fullmatch at 0x7f77526bca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:53).\")\nE        +    where <function fullmatch at 0x7f77526bca40> = re.fullmatch\ntests/test_cold_sends.py:305: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_send_to_a_cold_recipient_is_posted_and_held[local]": "E       AssertionError: held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:53).\nE       assert None\nE        +  where None = <function fullmatch at 0x7f77526bca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:53).\")\nE        +    where <function fullmatch at 0x7f77526bca40> = re.fullmatch\ntests/test_cold_sends.py:305: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_small_context_is_held_like_any_other[mock]": "E       AssertionError: sent 1400000000002 to reviewer@proj-a in #names\nE         held: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-31 23:51).\nE         Sent and held: reviewer@proj-a reads this after its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\nE         \nE       assert None\nE        +  where None = <function fullmatch at 0x7f77526bca40>(\"held: reviewer@proj-a's cache went cold 12m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-31 23:51).\")\nE        +    where <function fullmatch at 0x7f77526bca40> = re.fullmatch\nE        +    and   \"held: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-31 23:51).\" = held_line(\"sent 1400000000002 to reviewer@proj-a in #names\\nheld: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-3... its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\\n\")\ntests/test_cold_sends.py:329: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_small_context_is_held_like_any_other[local]": "E       AssertionError: sent 4611686018427387906 to reviewer@proj-a in #names\nE         held: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-31 23:51).\nE         Sent and held: reviewer@proj-a reads this after its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\nE         \nE       assert None\nE        +  where None = <function fullmatch at 0x7f77526bca40>(\"held: reviewer@proj-a's cache went cold 12m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-31 23:51).\")\nE        +    where <function fullmatch at 0x7f77526bca40> = re.fullmatch\nE        +    and   \"held: reviewer@proj-a's cache went cold 12m ago (last turn 2026-12-31 23:51).\" = held_line(\"sent 4611686018427387906 to reviewer@proj-a in #names\\nheld: reviewer@proj-a's cache went cold 12m ago (last turn 202... its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\\n\")\ntests/test_cold_sends.py:329: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[mock]": "E       AssertionError: sent 1400000000002 to reviewer@proj-a in #names\nE         held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:54).\nE         NOTE: reviewer@proj-a reads this after its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\nE         \nE       assert None\nE        +  where None = <function fullmatch at 0x7f77526bca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:54).\")\nE        +    where <function fullmatch at 0x7f77526bca40> = re.fullmatch\ntests/test_cold_sends.py:1080: AssertionError",
+    "packages/comms/tests/test_cold_sends.py::test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too[local]": "E       AssertionError: sent 4611686018427387906 to reviewer@proj-a in #names\nE         held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:54).\nE         NOTE: reviewer@proj-a reads this after its own next turn, or when its session is cleared, compacted or restarted. Nothing wakes it for this message alone.\nE         \nE       assert None\nE        +  where None = <function fullmatch at 0x7f77526bca40>(\"held: reviewer@proj-a's cache went cold 1h10m ago \\\\(last turn [A-Za-z0-9: ]+\\\\)\\\\.\", \"held: reviewer@proj-a's cache went cold 1h10m ago (last turn 2026-12-31 22:54).\")\nE        +    where <function fullmatch at 0x7f77526bca40> = re.fullmatch\ntests/test_cold_sends.py:1080: AssertionError",
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[12-hour-local]": "E       AssertionError: Locator expected to have text 're.compile('^2 messages, back to \\\\w{3} \\\\w{3} \\\\d{1,2}$')'\nE       Actual value: 2 messages, back to Thu 2026-12-31 \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\")\nE           44 × locator resolved to <span>…</span>\nE              - unexpected value \"2 messages, back to Thu 2026-12-31\"\nE       \nE       Aria snapshot:\nE       - text: 2 messages, back to Thu 2026-12-31\ntests/test_browser_page.py:1116: AssertionError",
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[24-hour-local]": "E       AssertionError: Locator expected to have text 're.compile('^2 messages, back to \\\\w{3} \\\\w{3} \\\\d{1,2}$')'\nE       Actual value: 2 messages, back to Thu 2026-12-31 \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\")\nE           44 × locator resolved to <span>…</span>\nE              - unexpected value \"2 messages, back to Thu 2026-12-31\"\nE       \nE       Aria snapshot:\nE       - text: 2 messages, back to Thu 2026-12-31\ntests/test_browser_page.py:1116: AssertionError"
+  }
+}
