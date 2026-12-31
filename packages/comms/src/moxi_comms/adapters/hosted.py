@@ -90,8 +90,9 @@ which waits the same way. It ends when any turn ends `answer`, the person's own 
 turn too, or when its deadline passes (the stated `resets_at` when it is in the future,
 else a step of 60 s that doubles to 30 minutes, on `watch_clock`) while no turn runs
 and nothing is in hand: then the queue goes in as one digest, or, with nothing queued,
-a `look` releases the waiting rows, and a further error takes the next step. The
-session's directors, else the queue owner, are told once per episode.
+a `look` releases the waiting rows. The episode stays open until a turn ends `answer`:
+however the hold was first armed, each further turn that took mail and ended `error`
+arms it again at the next step. The session's directors, else the queue owner, are told once per episode.
 
 What a hand-in's own outcome does before a turn names it:
 
@@ -782,8 +783,10 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         """A turn's end and the limit hold, under the lock. `answer` ends the hold and
         its episode and clears the count. A turn that took mail and ended `error`
         counts; the second in a row arms the hold, and so, at once, does any end marked
-        synthetic. `aborted` and `refusal` arm nothing, and a turn that took no mail and
-        ended `error` neither counts nor clears the count."""
+        synthetic. Once armed, however it was, the episode is open until a turn ends
+        `answer`, and each further turn that took mail and ended `error` arms it again
+        at the next step. `aborted` and `refusal` arm nothing, and a turn that took no
+        mail and ended `error` neither counts nor clears the count."""
         if outcome == ANSWER:
             self._failed_turns = 0
             if self._hold.started is not None:
@@ -795,8 +798,10 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             return
         if took_mail and outcome == ERROR:
             self._failed_turns += 1
+        episode_open = self._hold.started is not None
         if synthetic or (took_mail and outcome == ERROR
-                         and self._failed_turns >= FAILED_TURNS_TO_HOLD):
+                         and (episode_open
+                              or self._failed_turns >= FAILED_TURNS_TO_HOLD)):
             self._hold.arm(error_kind=error_kind, error=error, resets_at=resets_at,
                            turn_id=turn_id, tells=took_mail or bool(self.queue),
                            why=limit_hold_mod.NO_REQUEST if synthetic else IN_A_ROW)

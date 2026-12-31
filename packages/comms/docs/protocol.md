@@ -750,7 +750,8 @@ refused turn holds nothing. The Claude Code adapter holds from a synthetic end o
 hold lasts until a turn ends `answer`, the person's own included, or its deadline
 passes: the stated reset when one is in the future, else a step of 60 s that doubles to
 30 minutes. Then one digest goes in, or, with nothing queued, a `look`; a further error
-takes the next step. The rows wait meanwhile, handed to the binding or waiting at the
+takes the next step (in a hosted session, any turn that took mail and ended `error`
+before a turn ends `answer`, however the hold first came). The rows wait meanwhile, handed to the binding or waiting at the
 daemon; nothing is acked or lost, and a daemon restart hands them to the new binding,
 which holds them the same way. The session's directors, else the queue owner, are told
 once per hold, without any message's text. `answered: true`, when the adapter sets it, says
