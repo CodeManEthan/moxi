@@ -132,16 +132,55 @@ VERIFIED = "verified"
 #: The first words that say yes and no.
 YES_WORDS = frozenset({"yes", "y", "yeah", "yep", "yup", "allow", "ok", "okay"})
 NO_WORDS = frozenset({"no", "n", "nope", "nah", "deny", "refuse"})
+#: The phrases that hold a no word and mean none: taken out of a reply, as whole words,
+#: case and the mark for the apostrophe folded, before anything in it is judged. Matched
+#: longest first; one alone leaves nothing to read, so it is asked again.
+HARMLESS = (
+    "no problem", "no problem at all", "not a problem", "no worries",
+    "no worries at all",
+    "no objection", "no objections", "no concerns", "no need to wait", "don't wait", "why not",
+    "i don't mind", "don't see why not")
+#: The opening words that say nothing, passed over before the first word is read.
+OPENERS = ("um", "uh", "oh", "well", "hey", "alright", "right", "so", "i mean", "please")
+#: The words and phrases past the first words of `YES_WORDS` that open a yes, each only
+#: whole: "go" or "do" alone opens none.
+MORE_YES = (
+    "sure", "absolutely", "definitely", "certainly", "approved", "agreed", "fine",
+    "go ahead", "go for it", "do it", "launch it", "start it", "of course", "sounds good",
+    "sounds good to me",
+    "looks good",
+    "looks good to me",
+    "i agree", "i approve", "i'm fine with", "that's fine", "that works",
+    "please do")
+#: The words beside the yes words, the opening words and the harmless phrases that a yes
+#: may hold where the reading of the eight words alone would have been no answer: a yes
+#: opened by one of `MORE_YES` or an opening word, or one a phrase of `HARMLESS` was taken
+#: out of. Any other word in it, or a question mark anywhere, and it is asked again: naming
+#: what is safe can't miss a refusal ("sure, if the tests pass", "launch it tomorrow").
+SAFE_WORDS = (
+    "it", "this", "that", "this one", "that one", "them", "the", "a", "launch", "start",
+    "run", "go", "ahead", "proceed", "now", "and", "you", "can", "with", "by", "for", "me",
+    "is", "good", "great", "perfect", "thanks", "thank you", "agent", "session",
+    "launcher")
 #: The words that make a person's quoted words a no wherever they stand, unless the words
-#: start with a yes.
+#: start with a yes of `YES_WORDS`.
 NEGATIONS = NO_WORDS | {"not", "don't", "dont", "never"}
 #: The words that say no or wait: with one anywhere, and with any word in "n't", what
-#: starts with a yes is no yes. Some real yeses hold one ("yes, no problem"); they are
-#: asked for again, since a yes nobody gave must not count.
+#: starts with a yes is no yes, once the phrases of `HARMLESS` are out ("yes, no problem"
+#: is a yes). A yes nobody gave must not count.
 HOLD_WORDS = NEGATIONS | {
     "abort", "cancel", "cannot", "cant", "couldnt", "decline", "didnt", "doesnt", "hang",
     "hold", "isnt", "later", "minute", "moment", "nevermind", "reject", "sec", "second",
-    "shouldnt", "stop", "wait", "waiting", "wont", "wouldnt"}
+    "shouldnt", "stop", "wait", "waiting", "wont", "wouldnt",
+    # The words that put off or drop, in all their forms.
+    "defer", "deferred", "deferring", "defers", "delay", "delayed", "delaying", "delays",
+    "drop", "dropped", "dropping", "drops", "forget", "forgets", "forgetting", "forgot",
+    "forgotten", "held", "holding", "holds", "leave", "leaves", "leaving", "left", "pause",
+    "paused", "pauses", "pausing", "postpone", "postponed", "postponement", "postpones",
+    "postponing", "skip", "skipped", "skipping", "skips"}
+#: The forms of "put" that say wait with an "off" after them, at most two words on: "put
+#: off", "put it off".
+PUT_WORDS = frozenset({"put", "puts", "putting"})
 #: The teller's record, the send-only name, and the first segment of this module's keys.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "allow"
 #: How long a notice's send is held for its record to read `sent`, in seconds.
@@ -159,11 +198,17 @@ UNREAD = "allow-unread"
 #: The posture of a request (the user may reply more than once: a first reply may be
 #: neither yes nor no) and of a notice.
 POSTURE_OPEN, POSTURE_NONE = "open", "none"
+#: How a door answers: the words of a request's answer line.
+CLEAR_YES = ("a clear yes, such as yes, no problem or sure, go ahead, or a no, then anything "
+             "you want kept (a yes that also says no, wait or put it off, asks something or "
+             "sets a condition or a time isn't counted).")
 #: The words a reply that is neither yes nor no gets.
-NOT_READ = "not read as yes or no: reply starting with yes or no"
+NOT_READ = ("not read as yes or no: reply with a clear yes, such as yes, no problem or sure, "
+            "go ahead, or with a no; a yes that asks something or sets a condition or a time "
+            "is asked again")
 #: The words a reply that starts with a yes and also says no or wait gets.
-NOT_PLAIN = ("not read as a yes, because it also says no or wait: reply with a plain yes or "
-             "a plain no")
+NOT_PLAIN = ("not read as a yes, because it also says no or wait: reply with a clear yes, "
+             "such as yes, no problem, or with a plain no")
 #: What a chat's reply without the person's words gets, and how a chat answers.
 NOT_QUOTED = ("not counted as an answer: a chat's yes or no counts only with the user's own "
               "words in quotes, saying the same, and a yes only when nothing in the reply "
@@ -234,6 +279,20 @@ _QUOTED = re.compile("\"([^\"]+)\"|\u201c([^\u201d]+)\u201d|\u201e([^\u201c\u201
 #: The marks written for an apostrophe.
 _APOSTROPHES = str.maketrans(dict.fromkeys("`\u00b4\u2018\u2019\u02bc", "'"))
 _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+#: What opens a yes (`_opened`): a word of `YES_WORDS`, or one of `MORE_YES`.
+_PLAIN, _MORE = "plain", "more"
+#: The phrases of `HARMLESS` as whole words, longest first, the yes phrases and the
+#: opening words as words, longest first.
+_HARMLESS = re.compile(r"(?<![\w'])(?:" + "|".join(
+    r"\s+".join(map(re.escape, phrase.split()))
+    for phrase in sorted(HARMLESS, key=len, reverse=True)) + r")(?![\w])(?!'\w)")
+_MORE_YES = tuple(sorted((tuple(phrase.split()) for phrase in MORE_YES), key=len,
+                         reverse=True))
+_OPENERS = tuple(sorted((tuple(word.split()) for word in OPENERS), key=len, reverse=True))
+#: Everything a yes may hold where every word has to be a known one (`_known`), longest
+#: first.
+_KNOWN = tuple(sorted({tuple(phrase.split()) for phrase in (
+    *YES_WORDS, *MORE_YES, *OPENERS, *SAFE_WORDS)}, key=len, reverse=True))
 
 
 # -- refusals ------------------------------------------------------------------------------
@@ -344,8 +403,8 @@ class SaidNo(catalog.Refused):
 
 
 class SaidNotYes(catalog.Refused):
-    """`--said` words that are no yes and no plain no: they don't start with a yes, or
-    they do and also say no or wait."""
+    """`--said` words that are no yes and no plain no: they don't start with a yes, they
+    do and also say no or wait, or the yes holds a word that isn't a known one."""
 
     code = "said-not-yes"
 
@@ -356,9 +415,11 @@ class SaidNotYes(catalog.Refused):
                              "ask the user for a plain yes or a plain no to this request, "
                              "and quote the whole answer; don't leave a part out")
             return
-        super().__init__("said", f"the words quoted don't start with a yes: {words}",
-                         "ask the user for a yes or a no to this request, and quote their "
-                         "answer from its yes on")
+        super().__init__("said", f"the words quoted are no clear yes: {words}",
+                         "ask the user for a clear yes, such as yes, no problem or sure, "
+                         "go ahead, or a no to this request, and quote their answer from "
+                         "its yes on; a yes that asks something or sets a condition or a "
+                         "time is none")
 
 
 class NotSaid(catalog.Refused):
@@ -397,14 +458,16 @@ class ChangeUnknown(catalog.Refused):
 
 
 class ChangeHeld(catalog.Refused):
-    """A change not answered yet."""
+    """A change not answered yet, with what the read of its answer said (a reply that
+    didn't count, and why)."""
 
     code = "change-held"
     exit_code = exits.TEMPFAIL
 
-    def __init__(self, row: store.Declaration):
+    def __init__(self, row: store.Declaration, lines: Sequence[str] = ()):
+        why = "".join(f"; {line}" for line in lines)
         super().__init__("request", f"change {row.declaration_id} waits for the user's "
-                                    f"answer: {where_words(row)}",
+                                    f"answer: {where_words(row)}{why}",
                          f"run moxi launcher allow --request {row.declaration_id} again "
                          "once the answer is yes")
 
@@ -682,8 +745,7 @@ def reply_line(row: store.Declaration, by: str, *, to_chat: bool = False) -> str
                 f"Reply to this message (your reply goes to {by}); a reply without their "
                 f"words is no answer. Or the user answers at a terminal on {_host()}: moxi "
                 f"launcher answer {row.declaration_id} yes (or no).")
-    return (f"Reply to this message (your reply goes to {by}): yes, or no, then anything "
-            f"you want kept (a yes that also says no or wait isn't counted). Or, at a "
+    return (f"Reply to this message (your reply goes to {by}): {CLEAR_YES} Or, at a "
             f"terminal on {_host()}: moxi launcher answer "
             f"{row.declaration_id} yes (or no).")
 
@@ -770,7 +832,8 @@ def ask(row: store.Declaration, *, found: Mapping[str, Any], api: Any = ...,
                    or (row.kind == store.REQUEST_KIND and door_identity != OPERATOR))
         text = f"{words}\n{reply_line(row, own, to_chat=to_chat)}"
         try:
-            sent = api.send(api.Sender.session(), door_identity, text, posture=POSTURE_OPEN)
+            sent = api.send(api.Sender.session(), door_identity, text, posture=POSTURE_OPEN,
+                            no_cap=True)
         except Exception as exc:  # noqa: BLE001 -- the notice is tried next
             sent, refused = None, _line(exc)
         message = getattr(sent, "message_id", None)
@@ -1243,8 +1306,7 @@ def unattended_question(row: store.Declaration, until: datetime, *, chat: bool) 
         answer = (f"Only the user can answer this, so don't answer it yourself: {QUOTE_THEM} "
                   "Reply to this message; a reply without their words is no answer.")
     else:
-        answer = ("Reply to this message: yes, or no, then anything you want kept (a yes "
-                  "that also says no or wait isn't counted).")
+        answer = f"Reply to this message: {CLEAR_YES}"
     return (f"{question_head(row)}\nIt waits until {times.moment(store.stamp(until))}. "
             f"{answer}")
 
@@ -1291,14 +1353,67 @@ class Answer:
 
 
 def first_word(text: object) -> str:
-    """The first word of `text`, case and punctuation folded."""
+    """The first word of `text` once the phrases of `HARMLESS` are out and the opening
+    words of `OPENERS` passed over, case, punctuation and the mark for the apostrophe
+    folded; where a yes phrase of `MORE_YES` starts, its first word ("please" of "please
+    do")."""
+    words, _ = _opened(text)
+    return words[0] if words else ""
+
+
+def _cleared(text: str) -> str:
+    """`text` folded, with each phrase of `HARMLESS` in it taken out."""
+    return _HARMLESS.sub(" ", text.translate(_APOSTROPHES).casefold())
+
+
+def _opened(text: object) -> tuple[list[str], str | None]:
+    """The words of `text` from its first word on (`first_word`), and the yes they open
+    with: `_PLAIN` for a word of `YES_WORDS`, `_MORE` for one of `MORE_YES`, None for
+    none."""
     if not isinstance(text, str):
-        return ""
-    for word in text.split():
-        folded = word.strip(string.punctuation + _QUOTES).casefold()
-        if folded:
-            return folded
-    return ""
+        return [], None
+    words = [word for word in (part.strip(string.punctuation + _QUOTES)
+                               for part in _cleared(text).split()) if word]
+    while words:
+        if words[0] in YES_WORDS:
+            return words, _PLAIN
+        if any(tuple(words[:len(phrase)]) == phrase for phrase in _MORE_YES):
+            return words, _MORE
+        opener = next((one for one in _OPENERS if tuple(words[:len(one)]) == one), None)
+        if opener is None:
+            break
+        words = words[len(opener):]
+    return words, None
+
+
+def _as_before(text: str) -> bool:
+    """Whether `text` reads as the eight words alone read it: its first word is one of
+    `YES_WORDS` and it holds no phrase of `HARMLESS`."""
+    first = next((folded for folded in (word.strip(string.punctuation + _QUOTES).casefold()
+                                        for word in text.split()) if folded), "")
+    return first in YES_WORDS and _HARMLESS.search(
+        text.translate(_APOSTROPHES).casefold()) is None
+
+
+def _known(text: str) -> bool:
+    """Whether every word of the yes `text` is a known one: a yes word or phrase, an
+    opening word, a phrase of `HARMLESS` or one of `SAFE_WORDS`, with no question mark
+    anywhere."""
+    if "?" in text:
+        return False
+    words, _ = _opened(text)
+    while words:
+        found = next((one for one in _KNOWN if tuple(words[:len(one)]) == one), None)
+        if found is None:
+            return False
+        words = words[len(found):]
+    return True
+
+
+def _unsafe(text: str) -> bool:
+    """Whether the yes `text` is asked again for what it holds: where the eight words
+    alone would have read no answer (`_as_before`), a word that isn't a known one."""
+    return not _as_before(text) and not _known(text)
 
 
 def _counts(reply: object, row: store.Declaration) -> tuple[bool, str]:
@@ -1382,33 +1497,57 @@ def _words_of(text: str) -> set[str]:
 
 
 def says_wait(text: object) -> bool:
-    """Whether `text` holds, anywhere, a word that says no or wait (`HOLD_WORDS`)."""
-    return isinstance(text, str) and any(
-        word in HOLD_WORDS or word.endswith("n't") for word in _words_of(text))
+    """Whether `text` holds, anywhere but in a phrase of `HARMLESS`, a word that says no or
+    wait (`HOLD_WORDS`), or puts off ("put it off", `PUT_WORDS`)."""
+    if not isinstance(text, str):
+        return False
+    words = _WORD.findall(_cleared(text))
+    return any(word in HOLD_WORDS or word.endswith("n't") for word in words) or any(
+        word in PUT_WORDS and "off" in words[at + 1:at + 4] for at, word in enumerate(words))
 
 
 def says_both(text: object) -> bool:
     """Whether `text` starts with a yes and also says no or wait."""
-    return first_word(text) in YES_WORDS and says_wait(text)
+    return _opened(text)[1] is not None and says_wait(text)
 
 
 def verdict(words: object) -> str | None:
-    """What `words` say by their first word: `allowed`, `refused`, or None for neither, and
-    for a yes that also says no or wait (`says_both`). Every yes read from words, a
-    door's, a chat's or a quoted one, is read here."""
-    word = first_word(words)
-    if word in YES_WORDS:
-        return None if says_wait(words) else ALLOWED
-    return REFUSED if word in NO_WORDS else None
+    """What `words` say: `allowed`, `refused`, or None for neither (module doc). Once the
+    phrases of `HARMLESS` are out and the words of `OPENERS` passed over, a yes is what
+    starts with a word of `YES_WORDS` or one of `MORE_YES`, and nothing else in it says no
+    or wait (`says_both`); where the eight words alone would have read no answer, a yes
+    with a word that isn't a known one (`_unsafe`) is none either. What starts with a word
+    of `NO_WORDS` is a no. Every yes read from words, a door's, a chat's, a quoted one or
+    one typed in the session, is read here."""
+    rest, opened = _opened(words)
+    if opened is not None:
+        if says_wait(words) or _unsafe(str(words)):
+            return None
+        return ALLOWED
+    return REFUSED if rest and rest[0] in NO_WORDS else None
 
 
 def quoted_verdict(words: str) -> str | None:
-    """What a person's quoted `words` say: by their first word, and a no too when they
-    don't start with a yes and hold one of `NEGATIONS`."""
+    """What a person's quoted `words` say: as `verdict` reads them, and a no too when they
+    don't start with a yes of `YES_WORDS` and hold one of `NEGATIONS`."""
     said = verdict(words)
-    if said is None and not says_both(words) and NEGATIONS & _words_of(words):
+    if (said is None and _opened(words)[1] != _PLAIN
+            and NEGATIONS & _words_of(_cleared(words))):
         return REFUSED
     return said
+
+
+def _unclear(words: object) -> bool:
+    """Whether `words` are asked again by what they hold, not for want of a yes or a no:
+    a phrase of `HARMLESS` or a word of `OPENERS` and nothing more, or a yes with a word
+    that isn't a known one where the eight words alone would have read no answer
+    (`_unsafe`)."""
+    if not isinstance(words, str):
+        return False
+    rest, opened = _opened(words)
+    if opened is not None:
+        return _unsafe(words)
+    return opened is None and not rest and _WORD.search(words) is not None
 
 
 def _relayed(text: str, said: Sequence[str] | None) -> tuple[str, str] | None:
@@ -1429,7 +1568,8 @@ def _relayed(text: str, said: Sequence[str] | None) -> tuple[str, str] | None:
         [state] = says
     if state is None or says - {state}:
         return None
-    if state == ALLOWED and any(says_wait(part) for part in (text, *said)):
+    if state == ALLOWED and (any(says_wait(part) for part in (text, *said))
+                             or any(_unclear(words) for words in said)):
         return None
     return state, " / ".join(said)
 
@@ -1611,7 +1751,8 @@ def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
                why: str, *, by_chat: bool, queue_conn: Any) -> None:
     """Tell `reply`'s door it is no answer, by `why`, and how to give one, across every reader once
     per reply, and once per request to a chat, whose model answers what it is sent. The
-    words name the request's message: only a reply to it is read."""
+    words name the request's message: only a reply to it is read. The queue's read tells
+    the agent that asked as well (a command's reader prints it in its lines)."""
     key = f"{row.declaration_id}:{'chat' if by_chat else reply['message_id']}"
     words = f"{why}; {QUOTE_THEM}" if by_chat else f"{why}."
     words = f"{words} Reply to message {row.allow_ask}, not to this one."
@@ -1621,6 +1762,10 @@ def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
                 sender = str(reply["author"]["name"])
                 _keep_tell(queue_conn, row, ("unread", str(reply["message_id"])),
                            sender, words)
+                asker = asker_of(row)
+                if asker is not None and qualified(asker) != qualified(sender):
+                    _keep_tell(queue_conn, row, ("unread-asker", str(reply["message_id"])),
+                               asker, asker_words(row, reply, why))
         return
     conn = store.connect()
     try:
@@ -1636,13 +1781,22 @@ def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
         conn.close()
 
 
+def asker_words(row: store.Declaration, reply: Mapping[str, Any], why: str) -> str:
+    """What the agent that asked is told of `reply`, which is no answer to its request
+    `row`, by `why`."""
+    return (f"request {row.declaration_id}: a reply by {reply['author']['name']} "
+            f"(comms:{reply['message_id']}) was {why}; the request goes on waiting for a "
+            "counted answer")
+
+
 def _session_tell(api: Any) -> Callable[[store.Declaration, Mapping[str, Any], str], bool]:
-    """A command's way to tell a door: a reply under the session's own name, posture
-    `none`, else through the teller."""
+    """A command's way to tell a door: a reply under the session's own name, with no
+    posture of its own, so it takes the thread's and leaves it open for the answer (one
+    sent `none` would close it), else through the teller."""
 
     def tell(row: store.Declaration, reply: Mapping[str, Any], words: str) -> bool:
         if _own_name(api) is not None:
-            sent = api.send(api.Sender.session(), None, words, posture=POSTURE_NONE,
+            sent = api.send(api.Sender.session(), None, words, posture=None,
                             reply_to=str(reply["message_id"]))
             return bool(getattr(sent, "message_id", None))
         return teller_tell(api)(row, reply, words)
@@ -2500,7 +2654,7 @@ def make_request(request: str, *, said: str | None = None,
     if row.request_id is not None:
         raise ChangeUsed(row)
     if row.allow in (ASKED, UNTOLD):
-        raise ChangeHeld(row)
+        raise ChangeHeld(row, lines)
     if row.allow == REFUSED:
         raise ChangeRefused(row)
     if row.allow != ALLOWED:
@@ -2548,6 +2702,7 @@ __all__ = [
     "Answer",
     "Asked",
     "CHANGE_NAME",
+    "CLEAR_YES",
     "COMMS_INTERFACE",
     "CONNECTOR",
     "ChangeExpired",
@@ -2560,10 +2715,12 @@ __all__ = [
     "ENABLED",
     "ENDED_WHY",
     "EXPIRED",
+    "HARMLESS",
     "HOLD_WORDS",
     "LISTED",
     "LIST_KEYS",
     "ListChangeRefused",
+    "MORE_YES",
     "NEGATIONS",
     "NO_WORDS",
     "NoDoor",
@@ -2571,12 +2728,15 @@ __all__ = [
     "NotAtTerminal",
     "NotCounted",
     "NotSaid",
+    "OPENERS",
     "PARTS_CAP",
     "PART_CAP",
+    "PUT_WORDS",
     "QUOTE_HARNESSES",
     "REFUSED",
     "RequestOver",
     "RequestUnknown",
+    "SAFE_WORDS",
     "SENT_INTERFACE",
     "SESSIONS_INTERFACE",
     "Said",
@@ -2595,6 +2755,7 @@ __all__ = [
     "answer_of",
     "applied",
     "ask",
+    "asker_words",
     "before_run",
     "change",
     "check_change",

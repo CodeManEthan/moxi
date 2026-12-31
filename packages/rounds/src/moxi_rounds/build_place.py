@@ -365,29 +365,13 @@ SESSIONS_DIR = "cloud-builds"
 NO_PLACE = "no cloud place free"
 
 
-def _no_result(_state, _stage: str, _request: Mapping) -> dict | None:
-    """No send of a build is on record here: its place is held until its row is dropped."""
-    return None
-
-
-def _no_read(*_args, **_options):
-    """A build's branch is not read by the placing."""
-    from .cloud_check import ReadFailed
-
-    raise ReadFailed("a build's placing reads no branch")
-
-
 def count_kind():
     """The kind of the project's count of cloud build places (`cloud_place.SendKind`): a
-    file of its own (`SESSIONS_DIR`), never the checks'."""
-    from . import cloud_place
-    from . import settings as own
+    build's own send (`cloud_build.kind`), with a file of its own (`SESSIONS_DIR`), never
+    the checks'."""
+    from . import cloud_build
 
-    return cloud_place.SendKind(
-        word="build", requested=PLACED, sending="build.sending", sent="build.sent",
-        table="cloud_build", sessions_dir=SESSIONS_DIR,
-        command="moxi rounds place {name} {stage}", settings_of=own.cloud_build,
-        result_of=_no_result, read=_no_read)
+    return cloud_build.kind()
 
 
 def count(repo: str, env=None):
@@ -399,8 +383,7 @@ def count(repo: str, env=None):
 
 
 def branch_of(table: Mapping, *, name: str, stage: str) -> str:
-    """The branch the build of `stage` of the round `name` pushes, by `table`'s `branch`
-    template: its row's key in the count."""
+    """The base branch name for `stage` of the round `name`, by `table`'s template."""
     project, _, slug = name.partition("/")
     return str(table.get("branch") or "").format(project=project, slug=slug,
                                                  stage=stage.lower())
@@ -526,20 +509,32 @@ def place(state, stage, *, name: str, read: Ahead, settings=None, env=None,
             fields["week"] = week.why
             if week.stops:
                 return {**fields, "why": week.why}
-        return _taken(fields, table, stage, name=name, fit=fit, settings=settings, env=env)
+        return _taken(fields, table, state, stage, name=name, fit=fit, settings=settings,
+                      env=env)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- a placing that fails places here
         return {**fields, "why": f"the placing failed ({type(exc).__name__}: {exc})"}
 
 
-def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings,
+def _taken(fields: dict, table: Mapping, state, stage, *, name: str, fit: Fit, settings,
            env) -> dict:
     """`fields` with the place the count gave the build of `stage`: one add."""
     from .cloud_send import NoResult
 
-    branch = branch_of(table, name=name, stage=stage.id)
+    template_branch = branch_of(table, name=name, stage=stage.id)
     places = count(stage.repo, env)
+    # A sent branch stays on the remote. Give a new placing its own branch while
+    # keeping the same booking key for a placing interrupted before it was recorded.
+    sent = {str(one.get("branch")) for one in state.history
+            if one["type"] == places.kind.sending}
+    branch, number = template_branch, 1
+    while branch in sent:
+        number += 1
+        branch = f"{template_branch}-{number}"
+    shut = shut_of(stage.repo, env)
+    if shut is not None:
+        return {**fields, "why": f"{NO_PLACE}: the cloud takes nothing now ({shut['why']})"}
     try:
         added = places.add(branch, wait_s=float(table.get("wait_s") or 0),
                            at_once=int(table.get("at_once") or 0),
@@ -554,6 +549,62 @@ def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings
         return {**fields, "why": why}
     said = fit.why if fields["week"] is None else f"{fit.why}, and {fields['week']}"
     return {**fields, "place": CLOUD, "why": said, "branch": branch}
+
+
+# -- the cloud shut by a person's word ---------------------------------------------------
+
+def shut_file(repo: str, env=None) -> Path:
+    """The file of the project `repo`'s note that its cloud takes no build until a person
+    opens it, beside its count of cloud build places. Match project keys ignoring case."""
+    from . import paths
+
+    return paths.state_dir(env) / SESSIONS_DIR / f"{repo.casefold()}.shut.json"
+
+
+def shut_of(repo: str, env=None) -> dict | None:
+    """The note that the project `repo`'s cloud takes no build (`why`, `at`), with no end
+    time; None for none. A note that can't be read is no note."""
+    import json
+
+    try:
+        found = json.loads(shut_file(repo, env).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and found.get("why") else None
+
+
+def shut(repo: str, why: str, *, env=None) -> None:
+    """Note that the project `repo`'s cloud takes no build, for `why`, until a person opens
+    it (`open_cloud`): every placing then places a build here, with no cloud place free.
+    Raises `OSError` where the note can't be written."""
+    import json
+
+    from moxi import files
+
+    from . import log
+
+    file = shut_file(repo, env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    files.atomic_write(file, json.dumps({"why": why, "at": log.stamp()}))
+
+
+def open_cloud(project: str, *, record: str, env=None) -> dict | None:
+    """Open the cloud of `project` to its builds again: its note that the cloud takes no
+    build is taken away and returned; None where none stood. `record` is the pointer to
+    why, refused where it has no known shape."""
+    from . import folders, pointers
+    from .errors import Refused
+
+    repo, _root = folders.root(project)
+    unmet = pointers.unmet(record, f"moxi rounds place {repo} --cloud-open "
+                                   "--record PTR", names="why the cloud is opened again")
+    if unmet is not None:
+        raise Refused([unmet])
+    found = shut_of(repo, env)
+    file = shut_file(repo, env)
+    if file.exists():
+        file.unlink()
+    return found
 
 
 # -- moving a placing ------------------------------------------------------------------
@@ -759,9 +810,13 @@ __all__ = [
     "holds_nothing",
     "marked_here",
     "of_stage",
+    "open_cloud",
     "place",
     "placed_of",
     "read_brief",
+    "shut",
+    "shut_file",
+    "shut_of",
     "slices_in",
     "unknown_line",
     "week_of",

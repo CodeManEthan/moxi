@@ -30,7 +30,12 @@ const used = ["2026-10-10", "2026-10-12", "2026-10-13", "2026-10-14", "2026-10-1
               "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07"];
 const DAILY = report([...used.map((period) => day(period, 1, 2_376_190)), day(TODAY, 19.54, 22_000_000)]);
 
-test("by cost: the dearest day in words, and how many days had no sessions", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-08T12:00:00Z");
+
+test("by cost: the dearest day in words, and how many days had no sessions", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const chart = chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC);
   assert.equal(chart.sentence, "The most in these 30 days was today, $19.54. 8 days had no sessions.");
   assert.equal(chart.aria, "Estimated cost each day, last 30 days");
@@ -97,7 +102,8 @@ test("nothing used in the range is no chart, and one day has a bar and no senten
   assert.equal(one.aria, "Estimated cost each day, today");
 });
 
-test("a bar a month only for all time and a range over 92 days", () => {
+test("a bar a month only for all time and a range over 92 days", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const rows = [day("2026-08", 12), day("2026-10", 30), day("2026-11", 19.54)];
   const all = chartModel(report(rows), { kind: "all" }, "cost", TODAY, null, "class", UTC);
   assert.equal(all.by, "month");
@@ -230,7 +236,8 @@ test("rows that all have no time show as their table alone", () => {
                    [["Cache reads", null, null], ["Billable work", null, null]]);
 });
 
-test("the chart at 584 px: a column a day, today's value beside its bar, four labels", () => {
+test("the chart at 584 px: a column a day, today's value beside its bar, four labels", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const draw = chartDraw(chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC), 584);
   assert.deepEqual([draw.width, draw.height, draw.axis, draw.labelY], [584, 106, 84.5, 100]);
   assert.deepEqual(draw.grid, { y: 8.5, words: "$20" });
@@ -245,7 +252,8 @@ test("the chart at 584 px: a column a day, today's value beside its bar, four la
     { x: 438, text: "Nov 1", anchor: "middle", now: false }, { x: 584, text: "today", anchor: "end", now: true }]);
 });
 
-test("a narrow chart names fewer days, never two within 56 px", () => {
+test("a narrow chart names fewer days, never two within 56 px", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const draw = chartDraw(chartModel(DAILY, { kind: "90d" }, "cost", TODAY, null, "class", UTC), 320);
   assert.equal(draw.labels[0].text, "Aug 11");
   assert.equal(draw.labels.at(-1).text, "today");
@@ -254,7 +262,8 @@ test("a narrow chart names fewer days, never two within 56 px", () => {
   assert.ok(draw.labels.length >= 3 && draw.labels.length <= 6, String(draw.labels.length));
 });
 
-test("a short range names every day, and a lone bar has its value at its right", () => {
+test("a short range names every day, and a lone bar has its value at its right", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const week = chartDraw(chartModel(report([day("2026-11-05", 2), day(TODAY, 1)]), { kind: "7d" }, "cost", TODAY, null, "class", UTC), 584);
   assert.deepEqual(week.labels.map((label) => label.text), ["Nov 2", "Nov 3", "Nov 4", "Nov 5", "Nov 6", "Nov 7", "today"]);
   assert.equal(week.bars[0].width, 28);
@@ -266,7 +275,8 @@ test("a short range names every day, and a lone bar has its value at its right",
   assert.deepEqual([left.value.x, left.value.anchor], [79, "start"]);
 });
 
-test("a period that is not whole has a dashed outline, tall enough to see with no bar", () => {
+test("a period that is not whole has a dashed outline, tall enough to see with no bar", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const rows = [day("2026-11-07", 4, 0, { complete: false, unpriced_tokens: 1200 }),
                 day("2026-11-06", null, 0, { complete: false, unpriced_tokens: 1200 }), day(TODAY, 8)];
   const draw = chartDraw(chartModel(report(rows), { kind: "7d" }, "cost", TODAY, null, "class", UTC), 584);
@@ -285,7 +295,8 @@ test("by month the axis names the first, the last and each January", () => {
   assert.equal(draw.labels.at(-1).now, true);
 });
 
-test("beside the label column the first day's name is centred under its bar as the others are", () => {
+test("beside the label column the first day's name is centred under its bar as the others are", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const model = chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC);
   assert.deepEqual(chartDraw(model, 584, 24).labels[0], { x: 9.7, text: "Oct 10", anchor: "middle", now: false });
   assert.deepEqual(chartDraw(model, 584).labels[0], { x: 0, text: "Oct 10", anchor: "start", now: false });

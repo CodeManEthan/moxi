@@ -35,7 +35,7 @@ test("each address round-trips through its route", () => {
 });
 
 test("an address the page can't read opens the page as it is", () => {
-  for (const route of ["nothing", "door/x", "today/yesterday", "today/2026-13-40", "signed-in/2026-11-09",
+  for (const route of ["nothing", "door/x", "today/yesterday", "today/2026-13-40", "signed-in/a/b",
                        "refused/2026-11-01/more", "Door", "toString", "add/1"]) {
     assert.equal(parseRoute(route), null, route);
   }
@@ -140,4 +140,22 @@ test("the Door alone while elsewhere, or off and never set up", () => {
   assert.deepEqual(shownGroups(has, { elsewhere: false, offAlone: true }), ["door"]);
   assert.deepEqual(shownGroups(["signed-in", "offers", "door"], { elsewhere: false, offAlone: false }),
                    ["door", "signed-in", "offers"]);
+});
+
+test("Revoke opens at signed-in/<id>, and only for a live sign-in's id", () => {
+  const open = parseRoute("signed-in/9f2c");
+  assert.deepEqual(open, { kind: "revoke", day: null, grant: "9f2c" });
+  assert.equal(routeOf(open), "signed-in/9f2c");
+  assert.equal(groupOf("revoke"), "signed-in");
+  const can = { kinds: new Set(["revoke", "signed-in"]), grants: ["9f2c", "77ab"] };
+  assert.deepEqual(resolve(open, can), open);
+  assert.equal(resolve(parseRoute("signed-in/2026-11-09"), can), null);
+  assert.equal(resolve(open, { kinds: new Set(["signed-in"]), grants: ["9f2c"] }), null);
+  assert.equal(resolve(open, { kinds: new Set(["revoke"]) }), null);
+  // `signed-in` alone still opens the ended ones' fold.
+  assert.deepEqual(parseRoute("signed-in"), { kind: "signed-in", day: null });
+  // A press on one row's Revoke closes it when it was open, and moves to another row's.
+  assert.equal(toggled(open, "revoke", null, "9f2c"), null);
+  assert.deepEqual(toggled(open, "revoke", null, "77ab"), { kind: "revoke", day: null, grant: "77ab" });
+  assert.deepEqual(toggled(null, "door"), { kind: "door", day: null });
 });
