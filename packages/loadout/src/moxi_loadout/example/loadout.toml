@@ -1,4 +1,5 @@
-# loadout.toml: what loadout places for Claude Code, Codex, Grok, Muse, OpenCode and Pi.
+# loadout.toml: what loadout places for Claude Code, Codex, Grok, Muse, Antigravity, OpenCode
+# and Pi.
 #
 # Every item below is commented out. Take the # off the start of a line to use it, then
 # run `moxi loadout install`. `moxi loadout status` says what is placed and what is not.
@@ -10,7 +11,8 @@
 # The global instruction file: off (loadout touches none), managed (your own CLAUDE.md
 # and AGENTS.md stay, and loadout adds its part to each) or if-absent (global.md is
 # placed where a harness has no global file). Text for one harness goes in
-# global.claude.md, global.codex.md, global.grok.md, global.muse.md, global.opencode.md or
+# global.claude.md, global.codex.md, global.grok.md, global.muse.md, global.antigravity.md,
+# global.opencode.md or
 # global.pi.md beside global.md:
 # each harness reads global.md and its own part.
 #[global]
@@ -42,10 +44,11 @@
 #[skill."launcher/moxi-handoff"]
 #harnesses = ["claude", "codex"]
 
-# Extra keys for the Codex, Muse and OpenCode forms of an agent file.
+# Extra keys for the Codex, Muse, Antigravity and OpenCode forms of an agent file.
 #[agent.app-lead]
 #codex = { model = "o4" }
 #muse = { effort = "high" }
+#antigravity = { model = "flash" }
 
 # {source} is this folder's path.
 #[hook.guard-rm]
@@ -55,8 +58,8 @@
 #timeout = 10
 #harnesses = ["claude", "codex"]
 
-# A shell rule names a command's leading words; Claude, Codex and OpenCode take each
-# harness's own form. Muse and Pi take no loadout permission form.
+# A shell rule names a command's leading words; Claude, Codex, OpenCode and Antigravity
+# take each harness's own form. Muse and Pi take no loadout permission form.
 #[permissions.git-reads]
 #allow = [{ shell = ["git", "status"] }, { shell = ["git", "diff"] }]
 #claude = { allow = ["WebFetch(domain:docs.python.org)"] }

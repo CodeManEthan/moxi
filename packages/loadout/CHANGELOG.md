@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Antigravity (`agy`) gets skills, agent files, the global text, permission rules and
+  MCP servers. Its home is `~/.gemini/config`, and its permission rules go in
+  `~/.gemini/antigravity-cli/settings.json`; it is present while either folder holds
+  something loadout didn't place. Agent files are made in Antigravity's form, with
+  `tools` as a list of its own names, and read `partly` where it adds tools of its own.
+  A rule or a server agy would ignore, or send as written, reads `blocked` and is named.
+  In a project its skills and agents are copies in `.agents`; a project skill for it
+  stands as the shared copy, and an agent wanted for Muse too is Antigravity's, with
+  Muse's row `off`. Hooks read `off` for Antigravity.
+- Muse's strict reader of `settings.json` is shared as `harness.StrictJson`, which reads
+  each of Antigravity's files.
 - Muse hook refusals, stops and context survive extra Claude response fields.
 - The hook runner reports a crashed guard on stderr in Muse and Grok.
 - Loadout installs manifest hooks and portable shell ask and deny rules for Muse.

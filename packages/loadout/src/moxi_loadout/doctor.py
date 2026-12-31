@@ -17,7 +17,7 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   global file's notes (a mistyped part) and warns (Codex's `AGENTS.override.md`, harness
   files that are one file, an OpenCode `instructions` entry naming the global text,
   OpenCode reading Claude's file while loadout's block isn't in its `AGENTS.md`,
-  and Muse's global text limits).
+  and Muse's and Antigravity's global text limits).
 - hooks: each hook's program resolves (`warn` when one doesn't).
 - projects: a section named by key while projects is absent (`warn`); else the link,
   `off`, needing projects, without projects.
@@ -276,7 +276,7 @@ def _global(found, outcome) -> Row:
         if h == "grok" and row.reason and row.target == str(grok_global.claude_file()):
             return f" ({row.reason})"
         parts = ", ".join(p.name for p in globalfile.reads(found.global_file, h))
-        show_reason = h == "grok" or (h == "muse" and row.state == "partly")
+        show_reason = h == "grok" or (row.state == "partly" and (h == "muse" or h == "antigravity"))
         reason = f". {row.reason}" if show_reason and row.reason else ""
         return f" ({parts}){reason}"
 
