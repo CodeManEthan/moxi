@@ -1083,9 +1083,10 @@ def _look_up_text(command: str | None) -> str | None:
 def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | None,
            default: object, *, look_up: str | None = None,
            danger: Sequence[str] = (), yours: object = None, low: object = None,
-           high: object = None) -> str:
+           high: object = None, unlisted: str | None = None) -> str:
     """One row's or key's facts on a line: the values it takes, or `for example:` where
-    they are only suggestions, its bounds, the shipped default, `yours:` from your
+    they are only suggestions, or, where another module holds the values and can't give
+    them, `unlisted`, why; its bounds, the shipped default, `yours:` from your
     `[defaults]`, where to look its values up and the values that can do harm."""
     from . import catalog
 
@@ -1094,6 +1095,8 @@ def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | No
         out.append("values: true, false")
     elif values:
         out.append("values: " + ", ".join(values))
+    elif unlisted:
+        out.append(f"values: not listed here ({unlisted})")
     if examples:
         out.append("for example: " + ", ".join(examples))
     if low is not None or high is not None:
@@ -1175,6 +1178,10 @@ def _preset_keys() -> dict[str, list[dict]]:
     for table in ("limit", "fork_base"):
         for name, spec in rotation.KEYS[table].keys.items():
             rotation_keys.append(_key_json(f"{table}.{name}", spec, f"in {table}"))
+    plan = next(entry for entry in rotation_keys if entry["name"] == "limit.plan")
+    plans, why = rotation.plan_values()
+    plan["values"] = list(plans) if plans is not None else None
+    plan["unlisted"] = why
     for name in rotation.IGNORED_FORK_BASE_KEYS:
         rotation_keys.append({"name": f"fork_base.{name}", "type": "any",
                               "doc": "Accepted and ignored, with a warning: a fork base "
@@ -1206,7 +1213,7 @@ def _catalog_presets(args: argparse.Namespace) -> int:
             print(f"  {entry['name']:<26} {case:<24} {entry['doc']}")
             facts = _facts(entry["type"], entry["values"], entry["examples"],
                            entry["default"], look_up=entry["look_up"], low=entry["low"],
-                           high=entry["high"])
+                           high=entry["high"], unlisted=entry.get("unlisted"))
             if facts:
                 print(f"      {facts}")
     return codes.OK

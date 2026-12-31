@@ -55,7 +55,9 @@ the case it applies in: a seat's `home`; the `child.NAME` table of a seat, a pro
 `[defaults]`, and the two rows `[defaults]` refuses; every key of a child preset, its
 `report` table's, its own children and `slot` as a list, a key a fork leaves unused marked
 so; and a rotation entry's keys with those of its `limit` and `fork_base` tables, the two
-an older fork-base table set marked as accepted and ignored. `--json` adds each row's
+an older fork-base table set marked as accepted and ignored. A limit's `plan` lists the
+harnesses usage's own check takes, asked of usage as the list is printed; where usage is
+not installed or does not answer, it lists none and says why. `--json` adds each row's
 `label`, `group`, `danger`, `items`, `since` and `look_up` to what it gave before, and
 without a harness holds the keys of each kind of preset under `presets`. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
