@@ -599,7 +599,7 @@ Linux; on Windows each row says so too.
 | Event | Coverage through the runner in Antigravity 1.6.7 on Linux |
 |---|---|
 | `PreToolUse` | `partly`. Antigravity drops text a hook adds before a call, and a changed input is refused except a command's |
-| `PostToolUse` | `partly`. Antigravity takes only a replaced result after a call, so a block's reason and added text follow the tool's result, and nothing follows a failed call |
+| `PostToolUse` | `partly`. Antigravity takes only a replaced result after a call, so a block's reason, a stop's reason and added text follow the tool's result, nothing follows a failed call, and nothing after a call stops Antigravity |
 | `SessionStart` | `partly`. Nothing at SessionStart stops an Antigravity session, and only added text reaches it |
 | `Stop` | `partly`. Antigravity drops text a Stop hook adds, and a block runs one more model call |
 | `UserPromptSubmit` | `off`. No run has shown Antigravity start a UserPromptSubmit hook |

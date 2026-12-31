@@ -14,6 +14,8 @@ from moxi_loadout.hook_runner import Refuse
 
 _REFUSED = "A hook refused the call"
 _CONTINUED = "A hook asked for one more turn"
+_NO_STOP = ("A hook asked to stop, and nothing after a call stops Antigravity, so the session "
+            "goes on")
 _LIMITS = ("ask", "block", "defer", "deny")
 
 
@@ -196,6 +198,8 @@ def _answer(event: str, payload: dict, cwd: str, run_dir: str, env: dict, argv: 
             reason = answer.get("reason")
             if event == "Stop" or (isinstance(reason, str) and reason):
                 texts.append(reason if isinstance(reason, str) else "")
+        if event == "PostToolUse" and answer.get("continue") is False:
+            texts.append(_reason(answer.get("stopReason"), _NO_STOP))
         if (event != "Stop" and isinstance(context := specific.get("additionalContext"), str)
                 and context):
             texts.append(context)

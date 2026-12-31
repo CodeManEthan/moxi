@@ -74,8 +74,9 @@ CALLS: dict[str, AntigravityCall] = {
 #: The events a run showed agy start a hook on, each with what doesn't hold there behind the
 #: runner. None holds as in Claude.
 EVENTS = {
-    "PostToolUse": "Antigravity takes only a replaced result after a call, so a block's reason "
-                   "and added text follow the tool's result, and nothing follows a failed call",
+    "PostToolUse": "Antigravity takes only a replaced result after a call, so a block's reason, "
+                   "a stop's reason and added text follow the tool's result, nothing follows a "
+                   "failed call, and nothing after a call stops Antigravity",
     "PreToolUse": "Antigravity drops text a hook adds before a call, and a changed input is "
                   "refused except a command's",
     "SessionStart": "Nothing at SessionStart stops an Antigravity session, and only added text "
