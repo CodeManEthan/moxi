@@ -1604,7 +1604,7 @@ def _values_to_try(spec) -> list[object]:
     return found
 
 
-def test_every_limit_value_and_bound_printed_is_one_usages_check_takes(capsys):
+def test_every_limit_value_and_bound_printed_is_one_usages_check_takes():
     import tomllib
 
     from moxi_launcher import rotation
