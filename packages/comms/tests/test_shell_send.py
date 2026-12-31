@@ -17,6 +17,9 @@ import pytest
 
 from moxi import modules
 from moxi_comms.adapters import shell_send
+from needs_launcher import reads_saved_settings
+
+pytestmark = reads_saved_settings
 
 BARE = "moxi comms"
 FULL = "/opt/tools/bin/moxi comms"
