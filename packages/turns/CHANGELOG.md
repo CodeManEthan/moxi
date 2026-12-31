@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- OpenCode 1 and 2 compact with a window open and leave its prompt box alone.
+  Moxi refuses clear with `draft` because it can't read what you typed in the
+  window. Use `/new` there or launch with `--no-window` to clear through Moxi.
 - OpenCode 2 reports a failed compaction when its server exits before compaction ends.
-- **Clear and compact on OpenCode 2.** Moxi's clear creates the new session, follows it
-  and closes the window and opens it on the new session (`OpenCodeWindow.move`); that
-  close doesn't end the session, a close by the person still does, and mail handed in
-  during the clear goes to the new session. Compact posts OpenCode 2's compact route with
+- **Clear and compact on OpenCode 2.** With no window, Moxi's clear creates and follows
+  the new session. Mail handed in during the clear goes to the new session.
+  Compact posts OpenCode 2's compact route with
   no model and ends with `Ready(compact)`, or fails with OpenCode's words. The listeners'
   text at a clear, a followed `/new` or a compaction waits in the inbox as one synthetic
   item of turns' and goes in with the person's next prompt, or in front of the host's

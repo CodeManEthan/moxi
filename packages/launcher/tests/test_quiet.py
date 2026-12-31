@@ -46,6 +46,7 @@ class Facts:
     at: float = NOW
     stale: bool = False
     ended_at: float | None = None
+    unread_box: str | None = None
 
 
 @dataclass(frozen=True)
@@ -446,6 +447,13 @@ def test_the_whole_read_asks_turns_and_the_pane():
     session = FakeSession(Facts(draft=True))
     reading = quiet.read(session, slot="3", slots_api=slots, clock=lambda: NOW)
     assert reading.words == ("draft", "person") and slots.asked == ["3"]
+
+
+def test_an_unread_prompt_box_holds_even_when_the_person_asked():
+    detail = "OpenCode's window cannot show Moxi what is typed in it."
+    reading = quiet.read(FakeSession(Facts(unread_box=detail)), clock=lambda: NOW)
+    assert reading.words == ("draft",)
+    assert quiet.asked(reading).first.detail == detail
 
 
 # -- the pane re-read between events ------------------------------------------------------

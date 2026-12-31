@@ -916,8 +916,8 @@ def would_nudge(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     6. a signal (`signal_of`): a live subagent; an open hold of the chain, wherever
        keep-warm is on; or a directed agent at work in `directed`;
     7. a case that holds is under its cap, counted per case (`chosen`, `run_counts`);
-    8. no draft in the prompt box (`draft` False; a box that could not be read is one, and
-       so is a Codex launch's window, `recycle.codex_window`);
+    8. no draft or unreadable prompt box (`draft` False and no `unread_box` or Codex
+       window, `recycle.codex_window`);
     9. no keep-warm run ended other than `nudged` since the session's last request.
     """
     return reading(conn, row, session_id, clock, facts, listed, settings, records,
@@ -960,7 +960,8 @@ def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clo
     pick = chosen(signal, run_counts(nudges), caps)
     if pick is None:
         return Reading(7, signal.case)
-    if getattr(facts, "draft", None) is not False or recycle.codex_window(row) is not None:
+    if (getattr(facts, "draft", None) is not False or getattr(facts, "unread_box", None)
+            or recycle.codex_window(row) is not None):
         return Reading(8, pick.case)
     if _ended_since(conn, row.request_id, now - age):
         return Reading(9, pick.case)

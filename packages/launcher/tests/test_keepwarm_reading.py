@@ -104,6 +104,13 @@ def test_with_every_step_passing_the_page_reads_covered_and_the_ask_nudges(case)
     assert words(case.asked()) == ("nudged", "subagents")
 
 
+def test_an_unread_prompt_box_holds_keep_warm(case, monkeypatch):
+    facts = case.facts()
+    facts.unread_box = "OpenCode's window cannot show Moxi what is typed in it."
+    monkeypatch.setattr(case, "facts", lambda: facts)
+    assert case.reading() == keepwarm.Reading(8, "subagents")
+
+
 # -- each step false alone --------------------------------------------------------------
 
 

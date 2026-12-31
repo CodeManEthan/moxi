@@ -209,7 +209,8 @@ SHELL_STOP_S = 10.0
 class Live:
     """The facts the ledger does not hold. `agents` counts subagents pending, running or
     waiting, or is None when the harness could not list them; `draft` says the person has
-    typed into the prompt box (an adapter that cannot read the box says True).
+    typed into the prompt box. An unreadable box can count as a draft. An adapter
+    whose window has no way to read its box can report `unread_box` separately.
 
     Rule: an unreadable subagent list is unknown, and unknown counts as
     busy. It never reads as 0: `facts().agents` is None, a start that asked for the
@@ -231,6 +232,8 @@ class Live:
     unreported: int = 0
     #: Of `unreported`, the background shells: left out once, not twice.
     unreported_shells: int = 0
+    #: Why a window's prompt box cannot be read and what the person can do.
+    unread_box: str | None = None
 
     @classmethod
     def of(cls, agents: Agents, *, draft: bool = False) -> Live:

@@ -2798,6 +2798,7 @@ def test_an_opencode_launch_with_a_window_is_not_held_by_the_codex_lock(conn):
 
 def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
     session = opencode_launch(conn, monkeypatch, "compact")
+    session.facts_seq[0].unread_box = "OpenCode's window cannot show Moxi what is typed in it."
     session.results = [ran()]
     cache = WarmCache(IN, ttl=3600.0, response=0.0)
     verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
@@ -2807,6 +2808,17 @@ def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
     assert session.commands[0][0] == "compact"
     assert all(read[:3] == ("opencode", NEW, {**REPORT, "now": read[2]["now"]})
                for read in cache.reads)
+
+
+def test_an_opencode_clear_is_held_by_an_unread_prompt_box(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    detail = "OpenCode's window cannot show Moxi what is typed in it. Use /new."
+    session.facts_seq[0].unread_box = detail
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache("expired"),
+                                 settings=SETTINGS)
+    assert (verdict.outcome, verdict.word, verdict.detail) == ("blocked", "draft", detail)
+    assert session.commands == []
 
 
 def test_an_opencode_compact_on_a_five_minute_cache_has_no_window(conn, monkeypatch):

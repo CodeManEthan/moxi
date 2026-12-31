@@ -14,10 +14,11 @@ import pytest
 
 import fake_opencode
 import fake_opencode_2
-from conftest import end_endpoint, opener
+from conftest import bare, end_endpoint, opener
 from fake_opencode_2 import FakeOpenCode2, mint, openapi
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import opencode, opencode_plugin
+from moxi_turns.client import TurnsError, find
 from moxi_turns.opencode_server import Http
 from moxi_turns.opencode_host import OpenCodeWindow
 from moxi_turns.opencode_wire import Wire2, check_openapi, is_marked, mint_marked_id
@@ -824,36 +825,23 @@ def test_clear_on_2_with_no_window_moves_to_a_new_session_and_mail_goes_there(ho
     assert not h.endpoint.is_gone
 
 
-class MovingWindow:
-    """A window stand-in that keeps each `move`."""
-
-    def __init__(self):
-        self.moves = []
-
-    def move(self, session_id):
-        self.moves.append(session_id)
-
-    def stop(self):
-        pass
-
-
-def test_clear_on_2_with_a_window_creates_the_session_then_moves_the_window(
+def test_a_windowed_host_on_2_holds_clear_exit_and_a_draft_refusing_delivery(
         host2, monkeypatch):
     s, h, world = host2(env=COMMANDS)
-    window = MovingWindow()
-    h.window = window
+    window = object()
+    monkeypatch.setattr(h, "window", window)
     old = h.session_id
-    events = watching(s)
-    request, settled = _command(h, monkeypatch, "clear")
-    h._clear(request)
-    new = h.session_id
-    assert new != old and settled == [Ran(new)]
-    assert window.moves == [new]
-    assert new in world.store
-    # The host's own session is followed once, not again as the window's `/new`.
-    assert [e.session_id for e in _readies(events, "clear")] == [new]
-    assert not any(path.endswith("/tui/select-session") for _, path, _ in
-                   world.fake.requests)
+    sessions = set(world.store)
+    with pytest.raises(TurnsError, match="exit"):
+        s.command("exit", timeout_s=10)
+    assert bare(s.deliver("x", only_if_idle=True, refuse_draft=True).wait_started(5)) \
+        == Refused("draft")
+    result = s.command("clear", timeout_s=10)
+    assert isinstance(result, Refused) and result.reason == "draft"
+    assert "what is typed" in result.detail
+    assert "/new" in result.detail and "--no-window" in result.detail
+    assert set(world.store) == sessions and prompts(world.fake) == []
+    assert h.session_id == old and h.window is window and not h.endpoint.is_gone
 
 
 def test_mail_handed_in_during_a_clear_goes_to_the_new_session_once(host2):
@@ -911,20 +899,42 @@ def test_a_failed_compaction_on_2_settles_failed_with_opencodes_words(host2):
     assert s.deliver("after", only_if_idle=True).wait_ended(5).outcome == "answer"
 
 
+@pytest.mark.parametrize("windowed", [False, True])
 def test_compaction_on_2_fails_when_the_server_exits_after_accepting_it(
-        host2, monkeypatch):
+        host2, monkeypatch, windowed):
     s, h, world = host2(env=COMMANDS, auto=False)
-    request, settled = _command(h, monkeypatch, "compact")
-    h._compact(request)
-    assert compacts(world.fake) == [{}]
-    assert settled == []
+    if windowed:
+        monkeypatch.setattr(h, "window", object())
+    old = h.session_id
+    server = world.servers[-1]
+    accepted = threading.Event()
+    real_request = h.http.request
 
-    world.auto = True
-    world.servers[-1].kill()
-    assert until(lambda: len(world.servers) == 2 and h.is_ready)
+    def request(method, path, body=None, timeout=None):
+        answer = real_request(method, path, body, timeout)
+        if method == "POST" and path == h.wire.compact(old) and 200 <= answer[0] < 300:
+            accepted.set()
+        return answer
+
+    monkeypatch.setattr(h.http, "request", request)
+    settled = []
+    command = threading.Thread(
+        target=lambda: settled.append(s.command("compact", timeout_s=10)))
+    command.start()
+    try:
+        assert accepted.wait(5), settled
+        assert compacts(server.fake) == [{}]
+        assert settled == []
+        world.auto = True
+        server.kill()
+    finally:
+        command.join(10)
+    assert not command.is_alive()
     assert settled == [Failed("the OpenCode server exited during compaction")]
+    assert until(lambda: len(world.servers) == 2 and h.is_ready)
     assert h._compacting is None
-    assert s.command("compact", timeout_s=10) == Ran(None)
+    assert h.session_id == old
+    assert s.deliver("after restart", only_if_idle=True).wait_ended(5).outcome == "answer"
 
 
 def test_compact_on_2_meets_a_busy_session_and_refuses(host2, monkeypatch):
@@ -1367,87 +1377,20 @@ def test_the_window_on_2_opens_on_the_session_and_again_when_its_server_is_lost(
 
 
 @LINUX
-def test_clear_on_2_closes_the_window_and_opens_it_on_the_new_session(
-        windowed2, monkeypatch):
+def test_compact_on_2_reaches_ready_in_the_same_window(windowed2):
     h, world, records = windowed2(env=COMMANDS)
-    assert until(lambda: _windows(records))
-    old = h.session_id
-    request, settled = _command(h, monkeypatch, "clear")
-    h._clear(request)
-    new = h.session_id
-    assert new != old and settled == [Ran(new)]
-    assert until(lambda: len(_windows(records)) == 2)
-    first, second = _windows(records)
-    assert (first["session"], second["session"]) == (old, new)
-    assert second["url"] == first["url"] == world.fake.url
-    time.sleep(0.3)
-    assert not h.endpoint.is_gone           # the host's own close ends nothing
-    assert len(world.servers) == 1
-    (records / "quit-window").touch()
-    assert h.endpoint.wait_closed(PROC_WAIT_S)
-    assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
-
-
-@LINUX
-def test_clear_on_2_reopens_on_the_new_session_if_the_server_exits_before_the_move(
-        windowed2, monkeypatch):
-    h, world, records = windowed2(env=COMMANDS)
-    assert until(lambda: _windows(records))
-    old = h.session_id
-    server = world.servers[-1]
-    move = h.window.move
-
-    def move_after_exit(session_id):
-        assert session_id in world.store
-        server.kill()
-        move(session_id)
-
-    monkeypatch.setattr(h.window, "move", move_after_exit)
-    request, settled = _command(h, monkeypatch, "clear")
-    h._clear(request)
-    new = h.session_id
-    assert new != old and settled == [Ran(new)]
-    assert until(lambda: len(_windows(records)) >= 2)
-    first, second = _windows(records)
-    assert (first["session"], second["session"]) == (old, new)
-    assert second["url"] == world.fake.url != first["url"]
-    assert not h.endpoint.is_gone
-
-
-@LINUX
-def test_a_window_the_person_closes_as_the_clear_moves_it_still_ends_the_session(
-        windowed2, monkeypatch):
-    h, world, records = windowed2(env=COMMANDS)
-    assert until(lambda: _windows(records))
+    sid = h.session_id
     window = h.window
-    # The window's loop waits at a gate between its looks: the person's close and the
-    # clear's move then meet at one look.
-    gate, stop = threading.Event(), window._stop
-
-    class Gated:
-        def is_set(self):
-            return stop.is_set()
-
-        def set(self):
-            stop.set()
-            gate.set()
-
-        def wait(self, timeout=None):
-            gate.wait(PROC_WAIT_S)
-            gate.clear()
-            return stop.is_set()
-
-    window._stop = Gated()
-    time.sleep(0.5)                             # the loop now waits at the gate
-    (records / "quit-window").touch()
-    assert until(lambda: window.proc.poll() is not None)
-    request, settled = _command(h, monkeypatch, "clear")
-    h._clear(request)
-    assert window._move_to == h.session_id
-    gate.set()
-    assert h.endpoint.wait_closed(PROC_WAIT_S)
-    assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
-    assert len(_windows(records)) == 1
+    proc = until(lambda: window.proc if _windows(records) else None)
+    assert proc is not None
+    with find(session_id=sid) as s:
+        assert s.command("compact", timeout_s=10) == Ran(None)
+        ready = s.facts().ready
+        assert (ready.source, ready.session_id) == ("compact", sid)
+        assert compacts(world.fake) == [{}]
+        assert s.deliver("after compact", only_if_idle=True).wait_ended(5).outcome == "answer"
+    assert window.proc is proc and proc.poll() is None
+    assert window.opened == 1 and len(_windows(records)) == 1
 
 
 def test_the_window_on_2_names_the_server_and_the_session():

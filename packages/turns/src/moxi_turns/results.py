@@ -489,7 +489,8 @@ class Facts(_Value):
     None when it was not read (it could not be, the live read did not answer, or the
     harness has no box). `live_error` says why the live part did not read: `timeout` (the
     harness did not answer within the live bound) or `failed` (`LIVE_ERRORS`); None when
-    it answered.
+    it answered. `unread_box` gives the words for a known unreadable prompt box when
+    the host reports one.
     """
 
     KIND = "facts"
@@ -508,6 +509,7 @@ class Facts(_Value):
     live_error: str | None = None
     #: The count of open interactions; None where the session has none to count.
     interactions: int | None = None
+    unread_box: str | None = None
 
 
 @dataclass(frozen=True)
@@ -557,20 +559,23 @@ class Refused(_Value):
     """A delivery or command that did not go in, and why (`DELIVERY_REFUSALS`,
     `COMMAND_REFUSALS`, or the library's `REFUSED_GONE`).
 
-    A delivery's refusal names the `delivery` and its `ref`; a command's carries the
-    reason alone, and so does the library's `Refused("gone")`.
+    A delivery's refusal names the `delivery` and its `ref`. A command's refusal can
+    include `detail`, with words for the person who asked.
     """
 
     KIND = "refused"
     reason: str
     delivery: str | None = None
     ref: str | None = None
+    detail: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": self.KIND, "reason": self.reason}
         if self.delivery is not None:
             out["delivery"] = self.delivery
             out["ref"] = self.ref
+        if self.detail is not None:
+            out["detail"] = self.detail
         return out
 
 

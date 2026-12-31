@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a hosted OpenCode window, use `/new` to start another session. Moxi can't read
+  the window's prompt box, so a clear through Moxi needs `--no-window`.
 - **On OpenCode 2 the cold-cache hold can work.** comms' ACP adapter reads the database
   from `opencode debug paths` and the default agent's model from `opencode --standalone
   debug agents` and `--standalone debug config`, none of which starts OpenCode's

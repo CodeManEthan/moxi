@@ -21,9 +21,9 @@ and each `--instruction-file` appends one OpenCode instruction path after it.
 
 **The window.** Without `--no-window` the host runs `opencode attach <url> --session
 <id>` in its own terminal (`OpenCodeWindow`), with the server's password in its
-environment, and ends when the person closes it. A window whose server was lost closes,
-and opens again on the server the host starts in its place. On OpenCode 2, whose window
-no route can move, Moxi's clear closes the window and opens it on the new session.
+environment, and ends when the person closes it. A window whose server was lost closes
+and opens again on the server the host starts in its place. Use `/new` to start a new
+session from the window.
 
 **Permission asks.** A host with a window leaves its session's asks to the person in
 it. A host with no window answers every ask of its session and its child sessions at
@@ -170,8 +170,7 @@ class OpenCodeWindow:
     watchdog ends it when the host goes. A window that exits while its server still
     answers was closed by the person, and the session ends
     (`OpenCodeHarness.window_closed`); one whose server went, or was replaced, opens
-    again on the new server, and one asked to `move` opens again on the session it
-    names (OpenCode 2's clear)."""
+    again on the new server."""
 
     def __init__(self, harness, *, fd=None, binary: str | None = None):
         from .codex_window import Terminal, terminal_fd
@@ -188,28 +187,12 @@ class OpenCodeWindow:
         self._thread: threading.Thread | None = None
         self._take_back_lock = threading.Lock()
         self._taken_back = False
-        #: The session the window shows, as its last open named it.
-        self.session: str | None = None
-        #: The session `move` asked the window to show, until it opens on it.
-        self._move_to: str | None = None
 
     def start(self) -> "OpenCodeWindow":
         self._thread = threading.Thread(target=self.run, daemon=True,
                                         name="turns-opencode-window")
         self._thread.start()
         return self
-
-    def move(self, session_id: str) -> None:
-        """Show `session_id`: the window closes and opens again on it, as on a replaced
-        server. It is the host's own close, not the person's: the session goes on. A
-        window that had already exited when the loop looks was closed by the person, and
-        that still ends the session."""
-        self._move_to = session_id
-
-    def _moving(self) -> bool:
-        """Whether a `move` names a session other than the one the window shows."""
-        target = self._move_to
-        return target is not None and target != self.session
 
     def stop(self) -> None:
         self._stop.set()
@@ -252,7 +235,7 @@ class OpenCodeWindow:
             self._take_back()
             if self._stop.is_set():
                 return
-            if ended or self._server_gone(url) or not self._answers(url):
+            if ended or self._replaced(url) or not self._answers(url):
                 log.info("the window on %s exited as its server went; it opens again "
                          "when the server is back", url)
                 continue
@@ -271,11 +254,7 @@ class OpenCodeWindow:
         return None
 
     def _replaced(self, url: str) -> bool:
-        """Whether the window must close and open again: its server was replaced or
-        went, or a `move` names another session."""
-        return self._server_gone(url) or self._moving()
-
-    def _server_gone(self, url: str) -> bool:
+        """Whether the window's server went away or was replaced."""
         harness = self.harness
         http, server = harness.http, harness.server
         return http is None or http.url != url or server is None or not server.alive
@@ -317,9 +296,6 @@ class OpenCodeWindow:
         proc = moxi_proc.spawn(argv, lifeline="watch", cwd=harness.cwd, env=env,
                                stdout=out, stderr=out)
         self.proc = proc
-        self.session = session
-        if self._move_to == session:
-            self._move_to = None
         self.opened += 1
         log.info("window pid %s opened on session %s at %s", proc.pid,
                  harness.session_id, url)

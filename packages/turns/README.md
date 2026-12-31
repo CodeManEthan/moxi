@@ -160,9 +160,13 @@ delivery it posts, and the listeners' start context before the first one, and wi
 window it follows the window's new session. At a clear, a followed new session or a
 compaction it posts the listeners' context into the idle session at once, as a prompt
 with no reply and one synthetic text part, or keeps it for the next delivery when the
-session is busy. It offers `clear` (a new session, which a window is asked to show
-first) and `compact`. A window's prompt box can't be read, so while a window is open
-the host reports a draft and turns holds every command there. On 1.x, after each server
+session is busy. It offers `clear` and `compact`. A clear starts a new session when
+the host runs with `--no-window`. With a window open, OpenCode can't show Moxi what
+is typed in it, so clear is refused with `draft`. Use `/new` in the window. The host
+follows it when you send the first prompt. With a window open, deliveries that ask
+for `refuse_draft` are held too. `facts` keeps `draft` false and `box` null, with
+the reason in `unread_box`. Compaction runs in the server and leaves the window and
+its prompt box alone. On 1.x, after each server
 start it reads OpenCode's database path and the default agent's model under the server's
 environment, and its `session` answer carries them as `cache_source` and
 `agent_model` when the reads succeeded. It judges and tells its own session's tool
@@ -207,10 +211,8 @@ and says when a 2.x is newer than the newest turns was tried on (2.7.0). On 2.x:
 - With a window the host follows `/new` once its first prompt makes the session, and a
   fork made in the window. A window whose server was lost is closed and opened again on
   the new server.
-- Moxi's clear creates the new session, follows it, and closes the window and opens it
-  on the new session: no route asks OpenCode 2's window to show another one. That close
-  is the host's own and doesn't end the session; a window the person closed by then
-  still does. Mail handed in during the clear goes to the new session. Compact posts
+- With `--no-window`, Moxi's clear creates and follows a new session. Mail handed in
+  during the clear goes to the new session. Compact posts
   `POST /api/session/ID/compact` with no model and ends with `Ready(compact)`, or fails
   with OpenCode's words; a server with no compact route offers no compact.
 - The listeners' text at a clear, a followed `/new` or a compaction waits in the idle

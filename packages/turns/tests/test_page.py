@@ -1107,9 +1107,9 @@ def test_has_box_is_true_for_claude_alone(odd, harness, has_box):
     assert row["has_box"] is has_box
 
 
-def test_codex_never_says_draft_and_opencode_says_it_only_with_a_window():
+def test_codex_and_opencode_never_count_a_window_as_a_draft():
     """`has_box` leaves these out: Codex's `live()` is always `draft` false, and
-    OpenCode's is true only for a window's box it can't read."""
+    OpenCode reports the unread window box separately."""
     from moxi_turns.codex import CodexHarness
     from moxi_turns.opencode import OpenCodeHarness
     from moxi_turns.results import Agents
@@ -1121,12 +1121,15 @@ def test_codex_never_says_draft_and_opencode_says_it_only_with_a_window():
         assert codex.live().draft is False
 
     opencode = object.__new__(OpenCodeHarness)
+    opencode.watched = False
     for agents in (Agents((busy,), complete=True, at=0.0), Agents((), complete=False, at=0.0)):
         opencode.agents = lambda agents=agents: agents
         opencode.window = None
         assert opencode.live().draft is False
         opencode.window = object()
-        assert (opencode.live().draft, opencode.live().box) == (True, None)
+        live = opencode.live()
+        assert (live.draft, live.box) == (False, None)
+        assert live.unread_box is not None
 
 
 @pytest.mark.parametrize(("setup", "draft", "agents", "live_error"), [
@@ -1152,6 +1155,7 @@ def test_the_draft_cases_on_the_wire(make_endpoint, setup, draft, agents, live_e
     ({"draft": True, "box": "draft"}, True),
     ({"draft": False, "box": "empty"}, False),
     ({"draft": True, "box": None}, None),
+    ({"draft": False, "box": None, "unread_box": "the window box cannot be read"}, None),
     # An endpoint that sends no box: false is a box read empty, true may be one not read.
     ({"draft": False}, False),
     ({"draft": True}, None),

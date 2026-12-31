@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An OpenCode window's unreadable prompt box holds a clear or relaunch. Compaction
+  can run in the server while the window stays open.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket

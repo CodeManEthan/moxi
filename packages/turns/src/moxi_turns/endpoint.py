@@ -2752,6 +2752,7 @@ class Endpoint:
                      at=time.time(), stale=first.version != second.version,
                      ready=self._ready, ended_at=second.ended_at,
                      box=live.box if live else None,
+                     unread_box=live.unread_box if live else None,
                      live_error=None if live else (live_error or "failed"),
                      interactions=self.interaction_count()
                      if "interactions" in self.harness.can
@@ -3452,6 +3453,7 @@ class Endpoint:
                 stop_shells: bool = False) -> Ran | Failed | Refused:
         """Run `/clear`, `/exit` or a compaction: consented, one in flight, one accepted
         per 60 s, from an idle snapshot with no open turn, no live subagent and no draft.
+        An adapter that reports a known unreadable window box holds clear and exit.
         Consent is turns' `commands.allow` or the launch's grant, a bound grant only while
         it names an id this session has had (`session_ids`).
         `stop_shells` (with `clear` or `compact`, on an adapter that offers `stop-shells`)
@@ -3479,6 +3481,9 @@ class Endpoint:
                 reason = self._idle_refusal(first, second, if_turn_number)
                 if reason is None and (live is None or live.draft):
                     reason = "draft"         # an unreadable box holds
+                if (reason is None and live is not None and live.unread_box is not None
+                        and name != "compact"):
+                    return Refused("draft", detail=live.unread_box)
                 if reason is None and _busy(live, include_shells=not stop_shells):
                     reason = "busy-agents"   # an unreadable list counts as busy
                 if reason is None:

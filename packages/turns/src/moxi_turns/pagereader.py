@@ -101,8 +101,6 @@ REACH_LATER_S = 300.0
 _READS = ("watch", "facts", "agents")
 
 #: The harnesses whose prompt box turns reads. Only Claude Code's runner reads the box.
-#: The Codex host has none, and its `draft` is always false; the OpenCode host can't read
-#: a window's box, so its `draft` is true while a window is open.
 BOX_HARNESSES = frozenset({"claude"})
 
 #: The harnesses whose typed names turns reads: Claude Code keeps one per process.
@@ -165,13 +163,14 @@ def facts_row(facts: Any) -> dict[str, Any]:
     if facts.turn is not None:
         started_at = _need(facts.turn.started_at, _number, "facts.turn.started_at")
     live_error = getattr(facts, "live_error", None)
+    draft = draft_of(_need(facts.draft, _flag, "facts.draft"), getattr(facts, "box", None))
     return {
         "session_id": _text(facts.session_id),
         "turn_number": _need(facts.turn_number, _int, "facts.turn_number"),
         "turn_open": _need(facts.turn_open, _flag, "facts.turn_open"),
         "turn_started_at": started_at,
         "agents": agents,
-        "draft": draft_of(_need(facts.draft, _flag, "facts.draft"), getattr(facts, "box", None)),
+        "draft": None if getattr(facts, "unread_box", None) else draft,
         "stale": _need(facts.stale, _flag, "facts.stale"),
         "ready": ready_row,
         "at": _need(facts.at, _number, "facts.at"),

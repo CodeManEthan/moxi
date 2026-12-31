@@ -278,7 +278,7 @@ def verdict_of(command: str, result: Any) -> Verdict:
     if kind == "ran":
         return _ran(command, result)
     if kind == "refused":
-        said = f"turns refused the {command}: {reason}"
+        said = getattr(result, "detail", None) or f"turns refused the {command}: {reason}"
         if reason == "busy-agents":
             said += " (background work is live, or the list of it couldn't be read)"
         if reason in QUIET_REFUSALS:
@@ -648,7 +648,9 @@ def _held(conn: sqlite3.Connection, row: store.LaunchRow, command: str,
     window = codex_window(row)
     if window is not None:
         return window
-    first = reading.first
+    # OpenCode can compact in the server without touching the window's prompt box.
+    first = next((hold for hold in reading.holds
+                  if command != "compact" or hold.case != quiet.UNREAD_BOX), None)
     if first is not None:
         if first.word in BUSY_WORDS:
             return Verdict(None, "busy", str(first))

@@ -419,8 +419,13 @@ def summaries(world):
     return [b for m, p, b in world.fake.requests if p.endswith("/summarize")]
 
 
-def test_compact_posts_summarize_with_the_last_replys_model_and_settles_at_ready(host):
+@pytest.mark.parametrize("windowed", [False, True])
+def test_compact_posts_summarize_with_the_last_replys_model_and_settles_at_ready(
+        host, monkeypatch, windowed):
     s, h, world = _compacting(host)
+    window = object() if windowed else None
+    monkeypatch.setattr(h, "window", window)
+    sid = h.session_id
     d = s.deliver("hello", only_if_idle=True)
     d.wait_ended(5)
     events = watching(s)
@@ -431,7 +436,8 @@ def test_compact_posts_summarize_with_the_last_replys_model_and_settles_at_ready
     until(lambda: seen.extend(_drain(events)) or any(
         getattr(e, "source", None) == "compact" for e in seen))
     assert [e.source for e in seen if type(e).__name__ == "Ready"] == ["compact"]
-    assert s.facts().session_id == h.session_id
+    assert s.facts().session_id == sid and h.window is window
+    assert s.deliver("after compact", only_if_idle=True).wait_ended(5).outcome == "answer"
 
 
 def _drain(q):
@@ -1856,21 +1862,33 @@ def test_default_agent_model_names_the_agent_and_its_model():
     assert opencode.default_agent_model("x") is None
 
 
-def test_the_box_is_unread_and_a_draft_while_a_window_is_open(host):
+def test_facts_distinguish_an_unread_window_from_a_draft(host, monkeypatch):
     s, h, world = host()
-    assert (h.live().draft, h.live().box) == (False, None)
-    h.window = object()
-    assert (h.live().draft, h.live().box) == (True, None)
+    facts = s.facts()
+    assert (facts.draft, facts.box, facts.unread_box) == (False, None, None)
+    monkeypatch.setattr(h, "window", object())
+    facts = s.facts()
+    assert (facts.draft, facts.box) == (False, None)
+    assert "what is typed" in facts.unread_box
 
 
-def test_a_windowed_hosts_command_and_draft_refusing_delivery_are_refused_draft(host):
+def test_a_windowed_host_holds_clear_exit_and_a_draft_refusing_delivery(host, monkeypatch):
     s, h, world = host(env={"MOXI_TURNS_COMMANDS": "clear,compact"})
-    h.window = object()
-    assert s.command("compact", timeout_s=10) == Refused("draft")
-    assert s.command("clear", timeout_s=10) == Refused("draft")
+    monkeypatch.setattr(h, "window", object())
+    old = h.session_id
+    requests = len(world.fake.requests)
+    with pytest.raises(TurnsError, match="exit"):
+        s.command("exit", timeout_s=10)
     assert bare(s.deliver("x", only_if_idle=True, refuse_draft=True).wait_started(5)) \
         == Refused("draft")
+    result = s.command("clear", timeout_s=10)
+    assert isinstance(result, Refused) and result.reason == "draft"
+    assert "what is typed" in result.detail
+    assert "/new" in result.detail and "--no-window" in result.detail
+    assert not any(method == "POST" and path == "/session"
+                   for method, path, _ in world.fake.requests[requests:])
     assert world.posts() == [] and summaries(world) == []
+    assert h.session_id == old and not h.endpoint.is_gone
 
 
 def _with_context(monkeypatch):

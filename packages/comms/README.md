@@ -645,8 +645,11 @@ the detail.
   `--headless` runs one with no window and nobody in it (below).
 - **OpenCode**: `moxi comms opencode --name <name>` launches one identity through Moxi
   turns' OpenCode host. It takes the host's settings flags, opens its window unless
-  `--no-window`, and follows /new and /clear. Mail is posted by turns into the idle
-  session and settles from the turn's outcome. The roster form,
+  `--no-window`, and follows `/new` after its first prompt. OpenCode can't show Moxi
+  what you typed in the window, so a clear through Moxi is refused while the window is
+  open. Use `/new` there or launch with `--no-window` to clear through Moxi. Mail is
+  posted by turns into the idle session and settles from the turn's outcome. The roster
+  form,
   `moxi comms opencode <identity>` (also
   `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <identity>`), reads `[opencode]`, opens
   a window by default, and chooses a free model at launch. `--name` runs on OpenCode 1

@@ -74,14 +74,14 @@ def test_the_start_count_is_public_and_importing_the_package_loads_none_of_it():
 
 # -- the socket protocol's table ----------------------------------------------------------
 
-#: Each value's kind and its fields on the wire. A command's `refused` writes `reason`
-#: alone; a delivery's writes all three.
+#: Each value's kind and its fields on the wire. A `refused` writes `reason`, the
+#: delivery fields for a delivery, and `detail` when supplied.
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
-              "stale", "ready", "ended_at", "box", "live_error", "interactions"),
+              "stale", "ready", "ended_at", "box", "live_error", "interactions", "unread_box"),
     "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
-    "refused": ("delivery", "ref", "reason"),
+    "refused": ("delivery", "ref", "reason", "detail"),
     "lost": ("delivery", "ref", "reason"),
     "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error", "synthetic",
               "error_kind", "resets_at"),
@@ -319,8 +319,11 @@ def test_the_table_and_the_values_agree():
     for value in SAMPLES:
         wire = value.to_wire()
         fields = set(VALUES[wire.pop("kind")])
-        if isinstance(value, results.Refused) and value.delivery is None:
-            fields = {"reason"}
+        if isinstance(value, results.Refused):
+            if value.delivery is None:
+                fields -= {"delivery", "ref"}
+            if value.detail is None:
+                fields.remove("detail")
         if isinstance(value, (results.PutIn, results.Shown)):
             fields = {"state"} | ({"code", "reason"} if value.code is not None else set())
             if getattr(value, "sessions", None) is not None:

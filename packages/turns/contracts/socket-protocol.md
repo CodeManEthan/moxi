@@ -186,10 +186,10 @@ turn, an agent, a shell) is a plain object with no `kind`.
 
 | kind | fields |
 |---|---|
-| `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error`, `interactions` |
+| `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error`, `interactions`, `unread_box` |
 | `agents` | `entries`, `complete`, `at`, `judged` |
 | `started` | `delivery`, `ref`, `turn_id`, `agent_id` |
-| `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
+| `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason`, `detail` (a command's, detail when supplied) |
 | `lost` | `delivery`, `ref`, `reason` |
 | `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error`, `synthetic`, `error_kind`, `resets_at` |
 | `ran` | `new_session_id`, `shells`, `warning` |
@@ -247,6 +247,9 @@ is null but for a `fork`'s. turns never acts on a
   live read did not answer, or the harness has no box (Codex and OpenCode). `draft` true
   with `box` null is a box that was not read, never known to hold a draft. An older
   Claude Code runner that does not send the box reads as null.
+- `unread_box` gives the hold's explanation when OpenCode has a window that turns
+  cannot read. In that case `draft` is false and `box` is null. Otherwise
+  `unread_box` is null, or absent on an older endpoint.
 - `live_error` is why the live part did not read: `timeout` when the harness did not
   answer within the bound, `failed` when its read failed (the line to the harness closed,
   or it answered with an error or with something that could not be read); null when it
@@ -356,8 +359,8 @@ A shell left over does not make the command a failure: the command ran.
 
 - `busy-turn`: a turn is open, or a delivery is in flight or held (`only_if_idle`).
 - `stale-turn`: the turn number moved from `if_turn_number`.
-- `draft`: there is a draft in the prompt box (`refuse_draft`); an unreadable box counts,
-  and so does every Codex window, whose box can't be read.
+- `draft`: there is a draft in the prompt box (`refuse_draft`). An unreadable box
+  counts, including the box in a Codex or OpenCode window.
 - `busy-agents`: a subagent is live (`refuse_agents`); an unreadable list counts.
 - `idle`: a steer with no turn running to take it.
 - `loading`: a Codex host has no accepted load.
@@ -809,6 +812,8 @@ after it was handed, which frees the slot for the next one (the 60 s rate still 
   settles `failed` and leaves the session on its old thread. The new thread's first turn
   carries the listeners' start context. In a Codex window `clear` is refused `draft`; a
   `compact` there runs, since it reads no draft.
+  An OpenCode window also holds `clear` with `draft`. The refusal's `detail` explains
+  why and points to `/new` in the window or a launch with `--no-window`.
 - **`compact`** reads `ran` with `new_session_id` null. Compaction is confirmed by the
   session, not by the call's return: the endpoint settles a handed `compact` `ran` at the
   next `session.ready` with source `compact`, and `failed` when the harness answers an
@@ -816,8 +821,10 @@ after it was handed, which frees the slot for the next one (the 60 s rate still 
   30 s, so a caller's wait should outlast that bound. A harness or version where the call
   is missing settles `refused` `unsupported`. On Codex a compaction may run as a turn of its
   own: its notifications carry `command: "compact"`, and it counts in `turn_number` like
-  any turn. On OpenCode the host compacts with the model of the session's last answer, or
-  the launch's model option; with neither it settles `failed`.
+  any turn. On OpenCode 1 the host compacts with the model of the session's last answer,
+  or the launch's model option. With neither it settles `failed`. On OpenCode 2
+  compaction needs no model option. On both versions a compaction runs with a window
+  open and leaves its prompt box alone.
 - **`exit`** cannot be confirmed by the endpoint, which the harness ends before or as it
   exits. When the harness's gate lets an `exit` through, the endpoint answers `passed` at
   once (or at its own end, if that comes first). The caller then watches the harness

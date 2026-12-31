@@ -9,7 +9,7 @@ that holds the act is a word, and the words come in this order:
 |---|---|---|
 | `turn` | `facts().turn_open` | a turn is open |
 | `subagents` | `agents()`: `subagent` or `teammate` entries not final, in `pending`, `running`, `waiting` or `unknown` | any, or the list is incomplete |
-| `draft` | `facts().draft` | a draft is in the prompt box |
+| `draft` | `facts().draft`, `facts().unread_box` | a draft is in the prompt box or the host reports a window it cannot read |
 | `person` | slot: `pane_use` (copy mode, or an attached client active within `person_s`); every target: a turn no delivery opened, begun or ended within `person_s` | either |
 | `unreadable` | any read failed, or `facts().stale` | always |
 
@@ -96,6 +96,8 @@ LOOK: Any = object()
 #: The `subagents` hold's cases (`Hold.case`): the list was not read whole, or turns could
 #: not judge its `waiting` subagents.
 INCOMPLETE, UNJUDGED = "incomplete", "unjudged"
+#: The `draft` hold's case when the host knows the box could not be read.
+UNREAD_BOX = "unread-box"
 #: Why an act went past an entry (`passed_detail`).
 PASSED_WHY = "judged stale by turns"
 
@@ -283,6 +285,8 @@ def judge(facts: Any | None, agents: Any | None, pane: Any | None, *,
                 judged=not unjudged), UNJUDGED if unjudged else None))
     if facts is not None and facts.draft:
         holds.append(Hold("draft", "a draft is in the prompt box"))
+    elif unread_box := getattr(facts, "unread_box", None):
+        holds.append(Hold("draft", unread_box, UNREAD_BOX))
     is_open = facts is not None and person_turn(facts.turn)
     if is_open:
         person_turn_at = _latest(person_turn_at, facts.turn.started_at)
@@ -551,7 +555,9 @@ class Watch:
 
 
 __all__ = ["INCOMPLETE", "LIVE_KINDS", "LIVE_STATES", "LOOK", "PASSED_WHY", "PERSON_S",
-           "UNJUDGED", "WORDS", "Hold", "Reading", "Watch", "agents_words", "asked", "judge",
+           "UNJUDGED",
+           "UNREAD_BOX",
+           "WORDS", "Hold", "Reading", "Watch", "agents_words", "asked", "judge",
            "judged", "live_agents", "passed_detail", "passed_stale", "person_started",
            "person_turn", "person_turn_ended", "read", "reread_person", "turns_stale_after_s",
            "unjudged_waiting"]

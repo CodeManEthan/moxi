@@ -38,21 +38,13 @@ yet tied reads `Lost`, the host's session names the new session, `Ready(clear)` 
 it, and the host's session tree is rooted at the new session from then on. A session
 the host created itself is never followed this way.
 
-**Clear.** `clear` runs on a thread of its own, as `compact` does: the ledger re-check,
-then the status read, and a busy session refuses it `busy-turn`. The host marks its
-own create in flight, creates a session (`POST /session`) and, with a window, asks
-the window to show it (`POST /tui/select-session`); while the mark stands, a top-level
-`session.created` is noted, not followed. Once the server took that ask (a 2xx), or
-with no window, the host follows the new session as above, raises one `Ready(clear)`
-with its id and settles `ran` with it; a noted session another than its own (a
-window's `/new` during the create) is followed after. A create that fails settles
-`failed`. An ask the server refused or left unanswered settles `failed` naming the
-window: the host stays on the old session, which the window still shows, and sends
-nothing further to either session; the new, empty session stays in OpenCode's
-database. On OpenCode 2 no route asks a window to show another session: the host
-follows the new session, takes what it put in the old one's inbox out, and asks the
-window to `move` (`opencode_host.OpenCodeWindow.move`), which closes it and opens it
-again on the new session; that close is the host's own and doesn't end the session.
+**Clear.** With a window open, a command to clear is refused `draft`. Without a
+window it runs on a thread of its own, as `compact` does: the ledger is checked
+again, then the status is read, and a busy session refuses it `busy-turn`. The
+host marks its own create in flight and creates a session. While the mark stands,
+a top-level `session.created` is noted. The host follows the new session, takes
+what it put in the old one's inbox out on 2.x, raises one `Ready(clear)` with the
+new id and settles `ran` with it. A create that fails settles `failed`.
 
 **Compaction.** `compact` posts `POST /session/:id/summarize` with the model of the
 session's last assistant message, or the launch's `model` option; with neither it fails
@@ -144,10 +136,10 @@ agent's model (`default_agent_model` on 1); the `session` answer carries each th
 read, and a read that failed leaves its key out, logged in one line: it never stops a
 start.
 
-**The prompt box.** OpenCode has no route that reads a window's prompt, so `live()`
-reports the box unread (`box` None) and `draft` True while a window is open: turns
-then holds every command and every delivery that refuses a draft. With no window there
-is no box, and `draft` is False.
+**The prompt box.** OpenCode has no route that reads a window's prompt. `live()`
+leaves `draft` False and `box` None, and reports `unread_box` with the reason while
+a window is open. A clear and deliveries with `refuse_draft` are held. Compaction
+runs in the server and leaves the window alone. The host offers no exit command.
 
 **The session.** A launch creates a session, or with `resume` loads the one it names
 (`GET /session/:id`), or with `fork` forks the one it names (`POST /session/:id/fork`)
@@ -288,6 +280,8 @@ GUARDS_WAIT = 20.0
 NOBODY = "Nobody is at this session to answer; go on without it."
 #: The added sentence of a `--resume` OpenCode 2 doesn't know.
 UNKNOWN_ON_2 = "OpenCode 2 may not know a session started on OpenCode 1"
+UNREAD_WINDOW = ("OpenCode's window cannot show Moxi what is typed in it. To clear, "
+                 "use /new in the window or start the session with --no-window.")
 #: How many pages of a session's messages, newest first, an OpenCode 2 host reads to
 #: find one of its own ids.
 MESSAGE_PAGES = 10
@@ -2966,10 +2960,11 @@ class OpenCodeHarness(Harness):
     # -- the core's calls ----------------------------------------------------------------
 
     def live(self) -> Live:
-        """The count derived from `agents()`. A window's prompt box can't be read, so
-        `box` is None and `draft` is True while a window is open; with none there is no
-        box, and `draft` is False."""
-        return Live.of(self.agents(), draft=self.window is not None)
+        """The agent count and a hold for the unreadable box in a windowed session."""
+        live = super().live()
+        if self.watched or self.window is not None:
+            return replace(live, unread_box=UNREAD_WINDOW)
+        return live
 
     def agents(self) -> Agents:
         """Subagents are the session's child sessions, read now: `running` while the
@@ -3018,8 +3013,7 @@ class OpenCodeHarness(Harness):
                          name=f"turns-opencode-{request.name}").start()
 
     def _clear(self, request: CommandRequest) -> None:
-        """Create a session, show it in a window, and follow it with one
-        `Ready(clear)`; settle every road."""
+        """Create and follow a session, with one `Ready(clear)` on success."""
         with self._lock:
             sid, http, ready = self.session_id, self.http, self._ready
         if not ready or http is None or not sid:
@@ -3064,14 +3058,8 @@ class OpenCodeHarness(Harness):
         with self._lock:
             given_up, hold_given_up = self._post, self._hold_post
             lost_id = self._follow_locked(new_id)
-            window = self.window
         if self.wire.major == 2:
-            # No route asks OpenCode 2's window to show another session: it closes
-            # and opens again on the new one, a close of the host's own.
             self._let_go(sid, lost_id, given_up, hold_given_up)
-            move = getattr(window, "move", None)
-            if move is not None:
-                move(new_id)
         elif lost_id is not None:
             self.endpoint.lost(lost_id, "moved")
         noted = self._end_create()
@@ -3345,7 +3333,7 @@ class OpenCodeHarness(Harness):
                 live = self.live()
                 if d.refuse_agents and (live.agents is None or live.agents):
                     reason = "busy-agents"
-                elif d.refuse_draft and live.draft:
+                elif d.refuse_draft and (live.draft or live.unread_box is not None):
                     reason = "draft"
             if reason is not None:
                 if reason != EXPIRED:
