@@ -130,6 +130,11 @@ def absent_words(root) -> None:
 def test_the_page_answers_its_five_questions(door, ui_contexts):
     page, root = open_page(door, ui_contexts)
     expect(root.locator("h1")).to_have_text("Connector")
+    # The shell's band lists the page among the setup pages, after Services.
+    modules = page.locator("#moxi-pages a").evaluate_all("(links) => links.map((a) => a.dataset.module)")
+    assert "connector" in modules, modules
+    if door.full:
+        assert modules.index("connector") == modules.index("services") + 1, modules
     # Whether the door is open and working.
     expect(state_line(root)).to_have_text("On. The server is running at the address that is set.")
     row = group(root, "door").locator('moxi-ui-row[data-row="door"]')
@@ -151,6 +156,15 @@ def test_the_page_answers_its_five_questions(door, ui_contexts):
     # Who was turned away.
     expect(group(root, "refused").locator('moxi-ui-row[data-row="refused"]')).to_have_attribute(
         "name", re.compile(r"all refused$"))
+    # The security notes lead somewhere on every install: from the opened Door and from
+    # Refused's foot.
+    group(root, "door").locator('[data-action="open-door"]').click()
+    notes = group(root, "door").get_by_role("link", name="Security notes", exact=True)
+    expect(notes).to_have_attribute("href", re.compile(r"^https://.+/security\.md#the-connectors-page$"))
+    expect(notes).to_have_attribute("target", "_blank")
+    group(root, "refused").locator('[data-action="open-refused"]').click()
+    expect(group(root, "refused").get_by_role("link", name="Security notes", exact=True)).to_have_attribute(
+        "href", re.compile(r"/security\.md#the-connectors-page$"))
     # What it offers: on the small install no module serves a tool, so Offers is absent.
     if door.full:
         expect(group(root, "offers").locator('moxi-ui-row[data-row="offers"]')).to_have_attribute(

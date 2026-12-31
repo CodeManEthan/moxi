@@ -108,6 +108,40 @@ your own use of your own server. A Gemini sign-in's refresh token doesn't rotate
 Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)
 says what that costs.
 
+## The page
+
+With the `ui` extra (`moxi-ui`, the browser UI shell), the connector has a page in the
+shell, at `/m/connector/`, listed among the setup pages after Services. It says whether
+the door is open and working, from what it read of the server, the address and the last
+check; what came through it today; who is signed in; who was turned away; and what it
+offers. It can close the door, and it can't open it: turning the connector on, giving it
+an address and making a sign-in code or a key stay at the terminal, with the commands
+there to copy.
+
+- **Door.** One line on whether the door is open and working, then the last call and the
+  last check, then each fault with its fix. Opened, it gives the switch, the server, the
+  address to paste into an app, the port, the last check with `Check again`, the tools
+  and where they come from, and whether a code can be made here. Off, it lists the steps
+  to turn it on, to copy.
+- **Today.** The day's calls by sign-in and how many failed; opened, each call with what
+  it did and how it ended, and the earlier days kept.
+- **Signed in.** Each live sign-in and key, with its app, the identity it acts as and its
+  last use, and `Revoke`; the ended ones folded under them; `Add a sign-in` gives both
+  ways in, a code or a key, made at the terminal.
+- **Refused** counts what the door turned away, and **Offers** lists the tools it serves
+  by module.
+
+`Shut off` stands in the Door's row. It opens one confirm that lists what will run: every
+sign-in and key revoked, the switch turned off, which stops the server, and with tunnel
+the public address taken down. Once pressed, the confirm becomes a report, a line per
+step as it ends, and a step that fails gives the command that works in that state.
+`Revoke` ends one sign-in at its next call, and `Check again` runs the check `moxi
+connector check` runs. Each act does what a verb you can run at the terminal does
+(`moxi connector disable`, `moxi connector revoke`, `moxi connector check`), and none
+shows on the phone. Undoing a Shut off or a Revoke is done at the terminal. What the page
+lets a process do, and what it never shows, is in
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md#the-connectors-page).
+
 ## Signing in
 
 When you add the connector, the app opens the connector's sign-in page in your browser.
