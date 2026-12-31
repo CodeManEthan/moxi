@@ -1702,7 +1702,11 @@ def _declare_finished(verbs) -> None:
             "the round closed or was dropped; a later line replaces it. The list reads "
             "the rounds of every project, or of PROJECT, and consumes nothing; the "
             "rounds ready when it was first read are not listed until --backfill "
-            "admits one.")
+            "admits one. It lists the rounds not yet marked seen, each with its "
+            "notice ID and what its switches need; --told lists the seen ones. Read "
+            "the list only when the person asks what is finished; --ack ID [ID ...] "
+            "marks seen the items the person has heard. A read marks nothing, and a "
+            "line marked seen does not change.")
     parser = verbs.add_parser("finished", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="with --line, the round's name, <project>/<slug>; without, "
@@ -1719,7 +1723,32 @@ def _declare_finished(verbs) -> None:
                         help="also list the rounds ready when the list was first read")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="print the list as JSON")
+    parser.add_argument("--told", action="store_true",
+                        help="list the rounds already marked seen, with when and by whom")
+    parser.add_argument("--ack", metavar="ID", nargs="+", action="extend",
+                        help="mark seen the items with these notice IDs, once the person "
+                             "has heard them")
     _writes(parser)
+
+
+def _finished_ack(args, out) -> int:
+    """`finished --ack ID [ID ...]`: mark the items seen."""
+    from . import finished_talk
+
+    for flag, given in (("--line", args.line is not None), ("--backfill", args.backfill),
+                        ("--record", args.record is not None), ("--json", args.as_json),
+                        ("--told", args.told), ("--historical", args.historical),
+                        ("ROUND", args.round is not None)):
+        if given:
+            raise BadArgument(f"{flag} doesn't go with --ack",
+                              "moxi rounds finished --ack ID [ID ...]")
+    try:
+        for notice, seen in finished_talk.mark(args.ack, by=_actor(args)).items():
+            print(f"{notice}: seen (marked by {seen.get('by')} in the "
+                  f"{seen.get('route')})", file=out)
+    except finished_talk.StoreError as exc:
+        raise RoundsError(str(exc)) from exc
+    return codes.OK
 
 
 def _finished(args, out) -> int:
@@ -1728,8 +1757,10 @@ def _finished(args, out) -> int:
     round."""
     import json
 
-    from . import finished
+    from . import finished, finished_talk
 
+    if args.ack:
+        return _finished_ack(args, out)
     if args.line is None:
         for flag, given in (("--backfill", args.backfill),
                             ("--record", args.record is not None)):
@@ -1738,15 +1769,30 @@ def _finished(args, out) -> int:
                                   "moxi rounds finished ROUND --backfill --line TEXT "
                                   "--record PTR")
         found = finished.listed(args.round, by=_actor(args))
-        if args.as_json:
-            out.write(json.dumps(found.data(), indent=2, sort_keys=False) + "\n")
-        else:
-            out.write(finished.listed_as_text(found, historical=args.historical))
+        try:
+            notices = finished_talk.read()
+        except finished_talk.StoreError as exc:
+            notices = {}
+            print(f"note: {exc}; no round shows as seen", file=sys.stderr)
+        found = finished_talk.with_seen(found, notices, seen=args.told)
+        from . import switches
+
+        with switches.one_show_per_module():
+            if args.as_json:
+                data = found.data()
+                for line, said in zip(found.lines, data["lines"], strict=True):
+                    said["actions"] = finished_talk.actions(line)
+                out.write(json.dumps(data, indent=2, sort_keys=False) + "\n")
+            else:
+                out.write(finished.listed_as_text(
+                    found, historical=args.historical, actions=finished_talk.actions,
+                    title="finished and seen" if args.told else "finished, ready to use"))
         return codes.OK
     if args.round is None or "/" not in args.round:
         raise BadArgument("--line records the line of one round",
                           "moxi rounds finished <project>/<slug> --line TEXT")
-    for flag, given in (("--historical", args.historical), ("--json", args.as_json)):
+    for flag, given in (("--historical", args.historical), ("--json", args.as_json),
+                        ("--told", args.told)):
         if given:
             raise BadArgument(f"{flag} is for the list", f"leave {flag} out")
     if args.backfill:
