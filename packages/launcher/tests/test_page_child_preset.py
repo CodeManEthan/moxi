@@ -274,9 +274,10 @@ NOT_ON_START = ("a fork takes no", "a fork copies")
 
 
 def compared_names() -> set[str]:
-    """Every name the child check's own code compares a key with or looks a setting up
-    by: each text, or module constant holding text, in a comparison, a subscript or a
-    `.get` of `children`'s source, read without the tables the check reads."""
+    """Every name the child check's own code compares a key with, looks a setting up by
+    or keys a table with: each text, or module constant holding text, in a comparison,
+    a subscript, a `.get` or a dict's keys in `children`'s source, read from the source
+    and not from the tables the check reads."""
     import ast
     import inspect
 
@@ -289,6 +290,9 @@ def compared_names() -> set[str]:
         elif isinstance(node, ast.Name) and isinstance(getattr(children, node.id, None),
                                                        str):
             found.add(getattr(children, node.id))
+        elif isinstance(node, ast.Name) and isinstance(
+                getattr(children, node.id, None), (tuple, frozenset)):
+            found.update(v for v in getattr(children, node.id) if isinstance(v, str))
         elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
             for item in node.elts:
                 text(item)
@@ -299,6 +303,10 @@ def compared_names() -> set[str]:
                 text(side)
         elif isinstance(node, ast.Subscript):
             text(node.slice)
+        elif isinstance(node, ast.Dict):
+            for key in node.keys:
+                if key is not None:
+                    text(key)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr == "get" and node.args:
             text(node.args[0])
