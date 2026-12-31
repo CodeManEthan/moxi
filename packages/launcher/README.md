@@ -42,7 +42,22 @@ rest) and the harness's (`--model`, `--permission-mode`, `--sandbox`, `--add-dir
 on). `moxi launcher catalog` lists every row this install offers, and marks the rows the
 launcher sets itself and the rows whose module is not installed. `moxi launcher catalog
 grok` (a plain harness, below) also marks the launcher rows a Grok launch doesn't take,
-each with why. `--name` is the
+each with why. Under each row it prints the values the row takes, or `for example:` where
+they are only suggestions, as a model's are; its shipped default; `yours:`, the value your
+`[defaults]` sets, when it sets one (the file is read, never written); `values here:`, the
+command that lists the values this computer has, such as `moxi projects list` for
+`project`, saying so when that module is not installed; and `can do harm:`, the values
+that grant the most. Each group ends with how many of its rows a preset can set here; a
+row the launcher sets itself, a retired one and one not offered here stay in the list
+with why, and are not counted. `moxi launcher catalog presets` lists the keys each kind of
+preset takes beside the rows, read from the definitions the preset check reads, each with
+the case it applies in: a seat's `home`; the `child.NAME` table of a seat, a project or
+`[defaults]`, and the two rows `[defaults]` refuses; every key of a child preset, its
+`report` table's, its own children and `slot` as a list, a key a fork leaves unused marked
+so; and a rotation entry's keys with those of its `limit` and `fork_base` tables, the two
+an older fork-base table set marked as accepted and ignored. `--json` adds each row's
+`label`, `group`, `danger`, `items`, `since` and `look_up` to what it gave before, and
+without a harness holds the keys of each kind of preset under `presets`. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
@@ -6256,7 +6271,7 @@ line saying it couldn't be read.
 | `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
 | `moxi launcher presets remove seat\|project\|child NAME [--json]` | take one user preset out of the file; removing a child shadow reveals the shipped child |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
-| `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
+| `moxi launcher catalog [HARNESS \| presets] [--json]` | the flag rows this install offers, with their values, defaults and yours; with `presets`, the keys each kind of preset takes beside them |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
 | `moxi launcher handoffs [--key KEY] [--json]` | a key's handoffs, newest first, and which still wait; a `--key` in the folder of its newest launch |
 | `moxi launcher deliver REQUEST_ID --pid PID` | internal: the detached process that sends a launch's first turn |
