@@ -1,0 +1,19 @@
+{
+  "tip": "cedf20b670da744d771d3da09ae80620a4b8e391",
+  "base": "be2f2e1a6cb6bd8dc259b97cce9aed5e0383c941",
+  "command": "uv run --locked moxi-dev check --base be2f2e1a6cb6bd8dc259b97cce9aed5e0383c941",
+  "exit": 0,
+  "packages": {
+    "projects": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 28,
+    "ui": 24
+  },
+  "duration_s": 1736,
+  "notes": "All static steps and the projects and ui suites passed, browser tests included (Chromium 1243 symlinked as 1248). git 2.43.0 (PPA blocked), so repo is in fallback mode; memory not capped (no systemd user manager)."
+}
