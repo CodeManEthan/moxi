@@ -74,10 +74,10 @@ command declares the same id and adopts its own stopped run's worktree.
 **Small fixes.** The rule goes by the project the build is in, whichever project's
 round commissions it. In a round opened while that project's `small_fixes` setting was
 `grouped`, the build is refused while the setting is still `grouped`, the flow the round
-follows has no design step and its opening carried no `broken`, unless the round is a
-group's and this is its one stage in its own project, also again after its build was
-dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use
-instead.
+follows has no design step and its opening carried neither `broken` nor `asked`, unless
+the round is a group's and this is its one stage in its own project, also again after its
+build was dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add`
+command to use instead, and both ways past the list.
 
 **A kind at the self-start.** A commission the self-start asks for with no kind chooses
 one under the lock (`start_kinds.choose`): the start kind a lead set ahead, else the

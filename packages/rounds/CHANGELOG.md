@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi rounds open ROUND --flow fix --asked PTR` opens a round past the small fixes'
+  list of a project with `small_fixes = "grouped"`, for what the person asked to have
+  now; an agent's own find still goes on the list, however small. `PTR` points to where
+  they asked, in a shape `--record` takes. It stands beside `--broken`, can't be given
+  with it, and goes the same way: the same flows, `--checklist none` where the project
+  has a checklist, and the commission's gate. `round.opened` records it as `asked`;
+  `show` prints `asked for now, record PTR`, `show --json` and the list's JSON row carry
+  `asked` (the pointer or null, as for an older log), and the project's lead is told.
+  The refusals that name the ways past the list name both. The index's rows are made
+  again once.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with

@@ -47,11 +47,12 @@ TYPES = _types(
     # `small_fixes` lists the projects whose setting was "grouped" at the opening,
     # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
     # data or landings) with `proof`, a pointer, what an opening past the small fixes'
-    # list says is broken now; each written only then.
+    # list says is broken now, or `asked`, the pointer to where the person asked to
+    # have it now; each written only then.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
                "marked", "ruling_search",
-               "small_fixes", "fix_group", "broken", "proof"),
+               "small_fixes", "fix_group", "broken", "proof", "asked"),
               required=("description", "flow", "steps")),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
