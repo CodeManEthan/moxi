@@ -11,7 +11,14 @@
 # modules its package's own `[project] dependencies` name, an extra's left out. `[]` says
 # none; a row without the key leaves them unknown. `moxi modules --available --json` follows
 # it to say what installing a module would bring beside it.
-version = 17
+version = 18
+
+[[module]]
+name = "audio"
+distribution = "moxi-audio"
+summary = "Sound for agents: play a sound file, muted when you say and quiet in the hours you set"
+unreleased = true
+requires = []
 
 [[module]]
 name = "browsers"

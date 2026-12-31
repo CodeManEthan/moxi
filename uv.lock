@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "moxi",
+    "moxi-audio",
     "moxi-browsers",
     "moxi-cache",
     "moxi-cloud",
@@ -790,6 +791,29 @@ dev = [
 ]
 
 [[package]]
+name = "moxi-audio"
+version = "0.1.0"
+source = { editable = "packages/audio" }
+dependencies = [
+    { name = "moxi" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "pytest" },
+]
+
+[[package]]
 name = "moxi-browsers"
 version = "0.1.0"
 source = { editable = "packages/browsers" }
@@ -1152,6 +1176,7 @@ machines = [
 [package.dev-dependencies]
 dev = [
     { name = "moxi" },
+    { name = "moxi-audio" },
     { name = "moxi-browsers" },
     { name = "moxi-cache" },
     { name = "moxi-cloud" },
@@ -1203,6 +1228,7 @@ provides-extras = ["machines"]
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-audio", editable = "packages/audio" },
     { name = "moxi-browsers", editable = "packages/browsers" },
     { name = "moxi-cache", editable = "packages/cache" },
     { name = "moxi-cloud", editable = "packages/cloud" },

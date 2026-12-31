@@ -1,0 +1,17 @@
+[play.enabled]
+type = "bool"
+default = true
+doc = "Let agents play sound through moxi audio play."
+read = "use"
+
+[play.longest_s]
+type = "int"
+default = 60
+doc = "Longest sound an agent may play, in seconds."
+read = "use"
+
+[play.quiet_between]
+type = "string"
+default = ""
+doc = "Quiet hours as HH:MM-HH:MM in local time, such as 22:00-08:00, in which nothing plays that nobody at the computer asked for. Empty for none."
+read = "use"

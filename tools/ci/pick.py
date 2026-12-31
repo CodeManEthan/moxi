@@ -58,7 +58,7 @@ GROUPS = {
     "group-2": ("turns", "launcher", "repo", "slots", "services", "ui", "notes"),
     "group-3": ("usage", "moxi-dev", "secrets", "projects", "loadout", "tunnel",
                 "publishing", "memory", "directories", "fleet", "cloud", "machines",
-                "remote", "browsers", "tracker"),
+                "remote", "browsers", "tracker", "audio"),
 }
 
 #: The groups a system splits: each new group, after the table's own, takes the packages
@@ -71,7 +71,8 @@ SPLITS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
     "windows-latest": {
         "group-4": ("group-2", ("turns", "services", "ui", "notes")),
         "group-5": ("group-3", ("publishing", "memory", "directories", "fleet", "cloud",
-                                "machines", "remote", "browsers", "tracker")),
+                                "machines", "remote", "browsers", "tracker",
+                                "audio")),
     },
 }
 

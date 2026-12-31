@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The module catalogue lists Audio as unreleased.
 ## 0.1.17 (2026-12-30)
 
 - On Windows `moxi install` and `moxi uninstall` change nothing while a session or another

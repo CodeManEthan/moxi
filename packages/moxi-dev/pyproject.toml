@@ -54,6 +54,7 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 # tests load each workflow file with PyYAML's strict loader.
 dev = [
     "moxi",
+    "moxi-audio",
     "moxi-browsers",
     "moxi-cache",
     "moxi-cloud",
