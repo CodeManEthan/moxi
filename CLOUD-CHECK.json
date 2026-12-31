@@ -1,0 +1,35 @@
+{
+  "tip": "34f0cd308ce3a41b1692080170b69c58ad82dd3d",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "cache": "passed",
+    "comms": "failed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[12-hour-local]",
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[24-hour-local]"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "failure_text": {
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[12-hour-local]": "        before = root.locator('[data-group=\"before\"]')\n        expect(before.locator(\".gk\")).to_have_text(\"Before today\")\n>       expect(before.locator('[data-line=\"before\"] span')).to_have_text(\n            re.compile(r\"^2 messages, back to \\w{3} \\w{3} \\d{1,2}$\"))\nE       AssertionError: Locator expected to have text 're.compile('^2 messages, back to \\\\w{3} \\\\w{3} \\\\d{1,2}$')'\nE       Actual value: 2 messages, back to Thu 2026-12-31 \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\")\nE           44 \u00d7 locator resolved to <span>\u2026</span>\nE              - unexpected value \"2 messages, back to Thu 2026-12-31\"\nE       \nE       Aria snapshot:\nE       - text: 2 messages, back to Thu 2026-12-31\ntests/test_browser_page.py:1116: AssertionError",
+    "packages/comms/tests/test_browser_page.py::test_earlier_today_and_before_today_add_their_messages[24-hour-local]": "        before = root.locator('[data-group=\"before\"]')\n        expect(before.locator(\".gk\")).to_have_text(\"Before today\")\n>       expect(before.locator('[data-line=\"before\"] span')).to_have_text(\n            re.compile(r\"^2 messages, back to \\w{3} \\w{3} \\d{1,2}$\"))\nE       AssertionError: Locator expected to have text 're.compile('^2 messages, back to \\\\w{3} \\\\w{3} \\\\d{1,2}$')'\nE       Actual value: 2 messages, back to Thu 2026-12-31 \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-comms-page\").locator(\"[data-group=\\\"before\\\"]\").locator(\"[data-line=\\\"before\\\"] span\")\nE           44 \u00d7 locator resolved to <span>\u2026</span>\nE              - unexpected value \"2 messages, back to Thu 2026-12-31\"\nE       \nE       Aria snapshot:\nE       - text: 2 messages, back to Thu 2026-12-31\ntests/test_browser_page.py:1116: AssertionError"
+  },
+  "skipped": {
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0
+  },
+  "duration_s": 3777,
+  "notes": "The 3600 s bound cut the check while the rounds suite was running, so no summary line was printed. Packages are listed from the suites seen in the output (rounds: cut, not finished); any later packages never ran. Both comms failures failed their reruns too (actual text 'back to Thu 2026-12-31'). git 2.43.0 (PPA blocked by proxy); Chromium 1243 linked as 1248; npm ci ok."
+}
