@@ -267,3 +267,13 @@ def test_a_stale_list_and_a_fallback_are_both_said(stub):
                                        (3 * 86400 + 60, "3 d")])
 def test_the_age_reads_in_one_unit(age, said):
     assert om.age_words(age) == said
+
+
+def test_on_opencode_2_the_refusal_says_where_a_price_is_and_the_way_on():
+    said = om.no_price_words("2.9.1")
+    assert said.startswith("OpenCode 2.9.1 gives a model's price only on its running "
+                           "server, not before the launch")
+    assert "moxi comms opencode --name NAME --model provider/model" in said
+    assert said.endswith("install OpenCode 1 for the roster's free choice: "
+                         "npm install -g opencode-ai@1")
+    assert om.no_price_words(None).startswith("OpenCode 2 gives")

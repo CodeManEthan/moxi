@@ -204,7 +204,7 @@ from .doctor import MODULE
 from .endpoint import EXPIRED, Endpoint
 from .harness import CommandRequest, Delivery, Harness, Live
 from .opencode_server import EventStream, Http, NoAnswer, Server, Unreachable
-from .opencode_wire import Wire1
+from .opencode_wire import Wire1, agent_model_2, database_of
 from .opencode_wire import context_of as _context_of
 from .results import Agent, Agents, Failed, Ran, Refused, StopFacts
 
@@ -1056,8 +1056,6 @@ class OpenCodeHarness(Harness):
         run under the server's environment, and the default agent's model from the
         server's own agents and config. A read that fails leaves its fact None, with one
         line in the log, and never stops the start."""
-        from .opencode_wire import agent_model_2, database_of
-
         code, out = self._reader(binary, list(self.wire.paths_args),
                                  env=self.server_env(), cwd=self.cwd)
         source = database_of(out) if code == 0 else None
@@ -3698,7 +3696,9 @@ def _close_hosts() -> None:
 atexit.register(_close_hosts)
 
 __all__ = [
+    "agent_model_2",
     "config_content",
+    "database_of",
     "launch",
     "launch_args",
     "launch_config",

@@ -247,6 +247,44 @@ def test_a_model_listing_that_fails_ends_the_launch(tmp_path, monkeypatch):
     assert caught.value.code == moxi_exit.ERROR
 
 
+def test_on_opencode_2_a_roster_launch_asking_for_a_free_model_is_refused_in_words(
+        tmp_path, monkeypatch):
+    import moxi_turns
+
+    launch = plan(IDENTITY, "--config", roster_file(tmp_path), cwd=tmp_path)
+    asked = []
+    monkeypatch.setattr(ow, "_binary", lambda env: "/bin/opencode")
+    monkeypatch.setattr(moxi_turns.opencode, "version_text",
+                        lambda binary: asked.append(binary) or "opencode v2.7.0")
+    monkeypatch.setattr(ow.opencode_models, "choose", lambda *a: pytest.fail(
+        "on 2.x no model listing runs: a plain `models` starts the background service"))
+    with pytest.raises(ow.Refused) as caught:
+        ow.choose_model(launch)
+    assert caught.value.code == moxi_exit.ERROR
+    said = str(caught.value)
+    assert said.startswith(f"{launch.agent.qualified} was not launched: OpenCode 2.7.0 "
+                           "gives a model's price only on its running server")
+    assert "never takes a model whose price it doesn't know" in said
+    assert "moxi comms opencode --name NAME --model provider/model" in said
+    assert said.endswith("npm install -g opencode-ai@1")
+    assert asked == ["/bin/opencode"] and "--model" not in launch.host_argv("host")
+
+
+@pytest.mark.parametrize("printed", ["1.19.6", None])
+def test_on_opencode_1_or_an_unread_version_the_roster_still_chooses(
+        tmp_path, monkeypatch, printed):
+    import moxi_turns
+
+    launch = plan(IDENTITY, "--config", roster_file(tmp_path), cwd=tmp_path)
+    monkeypatch.setattr(ow, "_binary", lambda env: "/bin/opencode")
+    monkeypatch.setattr(moxi_turns.opencode, "version_text", lambda binary: printed)
+    monkeypatch.setattr(ow.opencode_models, "choose",
+                        lambda *a: ("opencode/glm-5.3-flash-free", []))
+    ow.choose_model(launch)
+    line = launch.host_argv("host")
+    assert line[line.index("--model") + 1] == "opencode/glm-5.3-flash-free"
+
+
 # --------------------------------------------------------------------------- headless
 
 def test_a_headless_launch_runs_no_window_with_its_brief(tmp_path):
