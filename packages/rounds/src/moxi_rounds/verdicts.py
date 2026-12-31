@@ -610,11 +610,13 @@ def _before_unmet(state: states.State, build: builds.Build,
     `no-action` that the report that raised it marked so: `before = true` holds only
     where `base` is the base picture the compare of the set at the report's head gives
     for the key of the finding's own `picture` (`render_step.base_problem`), or, for a
-    finding raised marked `before` and not marked so again, where a set of its page shot
-    at the build's base is recorded since it was raised; and a finding set `no-action`
-    so needs a `[[wait]]` of the report whose text names its id."""
+    finding raised marked `before` and not marked so again, where a run that took a set
+    of its page at the build's base, as a run of its own or as its base half
+    (`render_step.is_base_set`), is recorded since it was raised; and a finding set
+    `no-action` so needs a `[[wait]]` of the report whose text names its id."""
     raised = {one.id: one.raised for one in held}
     raised_before = _raised_before(state, build, raised)
+    pictured = _raised_before(state, build, raised, pictured=True)
     ran = render_step.runs(state, build)
     unmet = []
     for one in block.findings:
@@ -646,8 +648,7 @@ def _before_unmet(state: states.State, build: builds.Build,
                     "and no set of its page shot at the build's base is recorded since it "
                     "was raised: that the page had the defect is shown by a picture of the "
                     "base, never taken on a guess",
-                    f"leave it open; shoot both halves, then re-check with before = true, "
-                    f"its picture and its base: moxi rounds render {name} {build.stage}"))
+                    _before_way(name, build.stage, pictured=one.id in pictured)))
         if one.state == report_block.NO_ACTION and not any(
                 _names(wait.text, one.id) for wait in block.waits):
             unmet.append(Unmet(
@@ -660,19 +661,35 @@ def _before_unmet(state: states.State, build: builds.Build,
 
 
 def _raised_before(state: states.State, build: builds.Build,
-                   raised: dict[str, int]) -> frozenset[str]:
+                   raised: dict[str, int], *, pictured: bool = False) -> frozenset[str]:
     """The ids among `raised` (each finding's id and the line of the report that raised
     it) whose raising report marked them `before = true`, as its verdict event keeps
-    them."""
+    them; with `pictured`, only those it marked so with their `picture`."""
     by_line = {one.n: one for one in findings.verdicts_of(state, build)}
     found = set()
     for id_, n in raised.items():
         verdict = by_line.get(n)
         if verdict is not None and any(
                 entry.get("id") == id_ and entry.get("before") is True
+                and (not pictured or entry.get("picture"))
                 for entry in verdict.findings):
             found.add(id_)
     return frozenset(found)
+
+
+def _before_way(name: str, stage: str, *, pictured: bool) -> str:
+    """The way past the refusal of a finding raised marked `before` and set `no-action`
+    unmarked, with no base set of its page since: one raised with its picture is marked
+    again with the picture and base of the compare of the set at the report's head (a
+    run of the verb shoots nothing while that set serves the tip); one an older report
+    raised with no picture is shot again by the verb, whose base half then shows the
+    page, since the set that serves the tip has no compare."""
+    if pictured:
+        return (f"leave it open, or list it again with before = true, its picture and the "
+                f"base file {render_step.COMPARE_FILE} of the set at the report's head "
+                "gives for it")
+    return (f"leave it open; or run moxi rounds render {name} {stage}, which shoots its "
+            "page at the tip and at the base, and list it again once the run is recorded")
 
 
 def _names(text: str, id_: str) -> bool:
