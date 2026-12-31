@@ -13,8 +13,12 @@
 // phone is <name>`, the name read once from `/gw/phone`, and `Sign out`, which posts
 // `/api/signout` and on an answer that doesn't sign out says so under it. An installed
 // module's page that isn't one is not placed: the panel holds the desk line, which says it
-// opens at the desk, and a link to Home. Every move off the panel runs through the gate
-// (`hold-model.ts`), so a page that holds is asked first.
+// opens at the desk, and a link to Home. First under the top line on every signed-in page
+// it says `This phone reads only here.`, unless the shell mounts the phone's acts and the
+// page's row says `has_phone_acts`; then the page's own sentence (`phoneLine`), taken only
+// from the page placed now and cleared when the panel changes, which stands alone where
+// the line is absent. Every move off the panel runs through the gate (`hold-model.ts`), so
+// a page that holds is asked first.
 // At the desk, while some module's install choice waits for review, one line before the page
 // says how many and links to the Settings page's first module holding one
 // (`review-model.ts`); it follows the band when the band is shown. It is read at the start,
@@ -100,12 +104,16 @@ export interface PanelModule {
   refused: string | null;
   /** Whether its row says `has_phone_page`: its page is one the phone reads. */
   hasPhonePage: boolean;
+  /** Whether its row says `has_phone_acts`: the phone runs an act of its page's. */
+  hasPhoneActs: boolean;
 }
 
 /** What the shell takes from client.js. */
 export interface ShellDeps {
   /** The page came through the gateway, on the phone. */
   gateway: boolean;
+  /** The shell mounts the phone's acts (`gatewayActs`). */
+  acts: boolean;
   installed(module: string): boolean;
   known(module: string): boolean;
   /** The installed modules' side panel blocks, in their order. */
@@ -275,6 +283,15 @@ export function deskLine(title: string): string {
  * a module's own page, placed, that its row doesn't say is the phone's. */
 export function atDeskOnly(phone: boolean, item: PanelModule): boolean {
   return phone && item.name !== "ui" && item.page !== null && !item.hasPhonePage;
+}
+
+/** Whether the phone's reads-only line shows over the page of `placed`, the module whose
+ * page the shell has placed (null for a desk line, a message or nothing placed): it is
+ * absent only where the shell has mounted the phone's `acts` and that module's row says
+ * `has_phone_acts`. */
+export function readsLineShown(acts: boolean, placed: string | null, modules: PanelModule[]): boolean {
+  if (!acts || placed === null) return true;
+  return modules.find((mod) => mod.name === placed)?.hasPhoneActs !== true;
 }
 
 /** Whether the band's `entry` is the page at `at`. Modules is current on `modules` and
@@ -1171,6 +1188,8 @@ export function boot(deps: ShellDeps): void {
   const sides = deps.gateway ? NO_SIDES : mountPanels(root, top, panel, settings, deps);
   let shown = "";
   let signedIn = true;
+  // The module whose page is placed, or is being placed, in the panel; null for none.
+  let placing: string | null = null;
   let reviews = 0;
   let pageTitle: string | null = null;
   let seq = 0;
@@ -1190,7 +1209,8 @@ export function boot(deps: ShellDeps): void {
   /** On the phone, the line under the top line: its own words, then the sentence of the
    * page shown (`phoneLine`). At the desk, or signed out, it is hidden. */
   const drawReads = (): void => {
-    const parts = deps.gateway && signedIn ? readsParts(true, sentence.text) : [];
+    const parts = deps.gateway && signedIn
+      ? readsParts(readsLineShown(deps.acts, placing, deps.modules()), sentence.text) : [];
     reads.replaceChildren(...parts.flatMap((part, at) => {
       const span = el("span", part.text);
       span.dataset.line = part.line;
@@ -1204,7 +1224,9 @@ export function boot(deps: ShellDeps): void {
   /** The panel changes: an older draw's answer is dropped, and no page's sentence stands. */
   const changed = (): void => {
     seq += 1;
+    placing = null;
     sentence.hold(null);
+    drawReads();
   };
 
   const say = (title: string, ...lines: string[]): void => {
@@ -1337,6 +1359,8 @@ export function boot(deps: ShellDeps): void {
     }
     changed();
     const mine = seq;
+    placing = module;
+    drawReads();
     panel.replaceChildren();
     name(topName(deps.gateway, at, deps.modules()));
     const url = item.page.url;
@@ -1592,6 +1616,7 @@ export function boot(deps: ShellDeps): void {
   // Each event that reads the review again starts the read before it asks for a draw, so
   // the draw waits for its line.
   deps.onModules(() => {
+    drawReads();
     sides.seat();
     sides.draw();
     renderBand();
@@ -1621,7 +1646,7 @@ export function boot(deps: ShellDeps): void {
     void showReview();
     gate.refresh(true, redraw);
   });
-  // The phone's every page says, first under the top line, that it only reads there.
+  // First under the top line, the phone's page says whether it only reads there.
   drawReads();
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   settle();

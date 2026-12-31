@@ -82,6 +82,29 @@ def no_turns_gw(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def small_services_gw(tmp_path_factory):
+    """The small install of Services: the core, ui and services."""
+    shell, bridge = _gateway(tmp_path_factory, "small-services-gw", only=("ui", "services"))
+    try:
+        yield shell, bridge
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+@pytest.fixture(scope="module")
+def small_sessions_gw(tmp_path_factory):
+    """The small install of Sessions: the core, ui, sessions and turns, which its phone
+    screen needs."""
+    shell, bridge = _gateway(tmp_path_factory, "small-sessions-gw", only=("ui", "sessions", "turns"))
+    try:
+        yield shell, bridge
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+@pytest.fixture(scope="module")
 def small_gw(tmp_path_factory):
     shell, bridge = _gateway(tmp_path_factory, "small-gw", only=("ui",))
     try:
@@ -99,15 +122,22 @@ def phones(ui_browser):
     argument."""
     opened: list = []
 
-    def open_phone(gw, width: int, **context_args: Any):
+    def open_phone(gw, width: int, *, acts: bool = False, **context_args: Any):
         shell, bridge = gw
         browser = bridge.launch(ui_browser.browser_type)
         opened.append(browser)
+        # With the acts forced on, the shell's document comes from the network, where
+        # `acts_on` serves it, through Playwright's own client, which takes no SPKI flag.
+        extra: dict[str, Any] = {"service_workers": "block"} if acts else {}
+        if acts:
+            context_args = {"ignore_https_errors": True, **context_args}
         context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name,
-                                                                 **context_args))
+                                                                 **context_args), **extra)
         context.set_default_timeout(WAIT_MS)
         _phone.watch_loads(context)
-        page = pair_page(context, shell)
+        page = pair_page(context, shell, worker=not acts)
+        if acts:
+            acts_on(page)
         errors = logged_errors(page)
         page.set_viewport_size({"width": width, "height": 800})
         return page, errors
@@ -117,6 +147,22 @@ def phones(ui_browser):
     finally:
         for browser in opened:
             browser.close()
+
+
+def acts_on(page) -> None:
+    """Serves the shell's documents with the phone's acts on, as the gateway does on its
+    socket endpoint, which no system takes yet. The fetch carries the mark the gateway's
+    worker puts on a navigation it sends on, since Playwright's own client sends no
+    `Sec-Fetch-*` headers."""
+    def serve(route) -> None:
+        if route.request.resource_type != "document":
+            route.fallback()
+            return
+        response = route.fetch(headers={**route.request.headers, "x-moxi-navigation": "1"})
+        text = re.sub(r' data-gateway-reason="[^"]*"', "", response.text())
+        route.fulfill(response=response, body=text.replace('data-gateway-acts="off"', 'data-gateway-acts="on"'))
+
+    page.route(_DOCUMENTS, serve)
 
 
 def logged_errors(page) -> list[str]:
@@ -515,6 +561,11 @@ def test_sign_out_answered_200_or_403_goes_to_sign_in(desk_shell, ui_contexts, o
 def as_phone(page) -> None:
     """Has the shell's documents on `page` say they came through the gateway, with the
     phone's acts off, and keeps the gateway's worker from registering."""
+    _marked(page, acts="off")
+
+
+def _marked(page, *, acts: str) -> None:
+    """`as_phone`, with the phone's acts `on` or `off`."""
     def serve(route) -> None:
         if route.request.resource_type != "document":
             route.fallback()
@@ -524,7 +575,7 @@ def as_phone(page) -> None:
         text = response.text()
         assert response.status == 200 and "<html " in text
         route.fulfill(response=response, body=text.replace(
-            "<html ", '<html data-gateway="on" data-gateway-acts="off" ', 1))
+            "<html ", f'<html data-gateway="on" data-gateway-acts="{acts}" ', 1))
 
     page.add_init_script(NO_WORKER)
     page.route(_DOCUMENTS, serve)
@@ -701,6 +752,90 @@ def test_on_the_phone_a_page_left_behind_marks_no_other_page(ui_shell, ui_contex
     expect(reads).to_have_text(READS)
 
 
+# --- where the line stands ---------------------------------------------------------------
+
+#: Each page the line's rule is proven on: its address, its element, and whether the phone
+#: runs an act of its page's.
+LINE_PAGES = {
+    "Home": ("/m/ui/", "moxi-ui-home", False),
+    "Modules": ("/m/ui/modules", "moxi-ui-modules", False),
+    "Services": ("/m/services/", "moxi-services-page", True),
+    "Sessions": ("/m/sessions/", "moxi-sessions-page", True),
+}
+
+
+def check_line(page, title: str, *, acts: bool) -> None:
+    """Opens the page `title` and checks the reads-only line over it: with the acts forced
+    on, absent where the page runs one, and there on every other page."""
+    path, element, has_acts = LINE_PAGES[title]
+    page.goto(ORIGIN + path)
+    expect(page.locator(f"#moxi-panel {element}")).to_be_attached()
+    expect(page.locator("html")).to_have_attribute("data-gateway-acts", "on" if acts else "off")
+    line = page.locator("#moxi-reads [data-line=reads]")
+    if acts and has_acts:
+        expect(line).to_have_count(0)
+        # No sentence of its own: nothing stands under the top line.
+        expect(page.locator("#moxi-reads")).to_be_hidden()
+    else:
+        expect(line).to_have_text(READS)
+        expect(line).to_be_visible()
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("acts", [False, True], ids=["acts-off", "acts-on"])
+def test_with_the_acts_on_services_and_sessions_have_no_reads_line_and_home_and_modules_do(
+        full_gw, phones, ui_width_check, width, acts):
+    page, errors = phones(full_gw, width, acts=acts)
+    for title in LINE_PAGES:
+        check_line(page, title, acts=acts)
+        ui_width_check(page, width=width)
+    assert policy_errors(errors) == [], errors
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("acts", [False, True], ids=["acts-off", "acts-on"])
+@pytest.mark.parametrize(("install", "titles"), [("small_gw", ["Home", "Modules"]),
+                                                 ("small_services_gw", ["Services"]),
+                                                 ("small_sessions_gw", ["Sessions"])])
+def test_on_a_small_install_the_reads_line_follows_the_same_rule(
+        request, phones, ui_width_check, width, acts, install, titles):
+    page, errors = phones(request.getfixturevalue(install), width, acts=acts)
+    for title in titles:
+        check_line(page, title, acts=acts)
+        ui_width_check(page, width=width)
+    assert policy_errors(errors) == [], errors
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_with_the_acts_on_a_page_the_phone_does_not_read_keeps_the_line(full_gw, phones, width):
+    page, errors = phones(full_gw, width, acts=True)
+    page.goto(ORIGIN + "/m/usage/")
+    expect(page.locator("#moxi-panel > .moxi-desk [data-line=desk]")).to_have_text(USAGE_LINE)
+    expect(page.locator("html")).to_have_attribute("data-gateway-acts", "on")
+    expect(page.locator("#moxi-reads [data-line=reads]")).to_have_text(READS)
+    assert policy_errors(errors) == [], errors
+
+
+def as_acting_phone(page) -> None:
+    """`as_phone`, with the phone's acts on."""
+    _marked(page, acts="on")
+
+
+def test_where_the_phone_acts_a_pages_sentence_stands_alone(ui_shell, ui_contexts, on_page):
+    on_page.extend([as_acting_phone, saying_page])
+    page = ui_contexts(ui_shell, viewport={"width": 360, "height": 800}).pages[0]
+    fixture_open(page, ui_shell.url)
+    reads = page.locator("#moxi-reads")
+    expect(reads).to_have_text("Set while connecting.")
+    assert reads_parts(page) == ["sentence"]
+    say(page, "page", None)
+    expect(reads).to_be_hidden()
+    # On Modules, whose row runs no act, the line is back.
+    page.evaluate("() => import('/m/ui/client.js').then((client) => client.navigate('ui', 'modules'))")
+    expect(page.locator("#moxi-panel moxi-ui-modules")).to_be_attached()
+    expect(reads).to_have_text(READS)
+
+
 def test_at_the_desk_phone_line_does_nothing(ui_shell, ui_contexts, on_page):
     on_page.append(saying_page)
     page = ui_contexts(ui_shell, viewport={"width": 1280, "height": 800}).pages[0]
@@ -722,4 +857,13 @@ def test_the_reads_line_with_a_pages_sentence_cuts_off_no_text(ui_shell, ui_cont
     page = ui_contexts(ui_shell, viewport={"width": 390, "height": 844}).pages[0]
     fixture_open(page, ui_shell.url)
     expect(page.locator("#moxi-reads")).to_have_text(f"{READS} Set while connecting.")
+    ui_render(page, module="fixture")
+
+
+@pytest.mark.render
+def test_a_pages_sentence_standing_alone_cuts_off_no_text(ui_shell, ui_contexts, ui_render, on_page):
+    on_page.extend([as_acting_phone, saying_page])
+    page = ui_contexts(ui_shell, viewport={"width": 390, "height": 844}).pages[0]
+    fixture_open(page, ui_shell.url)
+    expect(page.locator("#moxi-reads")).to_have_text("Set while connecting.")
     ui_render(page, module="fixture")

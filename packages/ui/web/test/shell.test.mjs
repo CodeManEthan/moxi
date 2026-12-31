@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, phoneFoot, phoneNameOf, settingsShown, signInPath, signOutLine, topName, where } from "../src/shell.ts";
+import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, phoneFoot, phoneNameOf, readsLineShown, settingsShown, signInPath, signOutLine, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", windowed: false });
@@ -364,4 +364,20 @@ test("Sign out goes to the sign-in page on 200 or 403, and otherwise says why no
   assert.equal(signOutLine(500, "box.example.ts.net"), "Not signed out: the computer answered 500.");
   assert.equal(signOutLine(404, "box.example.ts.net"), "Not signed out: the computer answered 404.");
   assert.equal(signInPath("4d26e0b6e9a6e924"), "/signin?n=4d26e0b6e9a6e924");
+});
+
+test("the reads-only line is absent only where the acts are mounted and the page's row says it runs one", () => {
+  const row = (name, hasPhoneActs) => ({ name, page: { title: name, group: "daily", order: 1 }, refused: null,
+                                         hasPhonePage: true, hasPhoneActs });
+  const modules = [row("ui", false), row("services", true), row("sessions", true), row("usage", false)];
+  // With the acts mounted, Services and Sessions have no line; Home and Modules (ui) do.
+  assert.equal(readsLineShown(true, "services", modules), false);
+  assert.equal(readsLineShown(true, "sessions", modules), false);
+  assert.equal(readsLineShown(true, "ui", modules), true);
+  assert.equal(readsLineShown(true, "usage", modules), true);
+  // A desk line, a message or nothing placed keeps it, and so does a module with no row.
+  assert.equal(readsLineShown(true, null, modules), true);
+  assert.equal(readsLineShown(true, "gone", modules), true);
+  // With the acts off every page has it.
+  for (const name of ["ui", "services", "sessions", "usage"]) assert.equal(readsLineShown(false, name, modules), true);
 });
