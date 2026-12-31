@@ -95,10 +95,13 @@ def _save_status(agents):
     return agents.locator("[data-save-status]")
 
 
-def _open(desk, ui_contexts, width: int = 1440):
-    """Home's desk at `width`, once the Agents row has read the agents."""
+def _open(desk, ui_contexts, width: int = 1440, *, clock: bool = False):
+    """Home's desk at `width`, once the Agents row has read the agents; with `clock`, on
+    the test's clock, installed before the page loads."""
     page = ui_contexts(desk).pages[0]
     page.set_viewport_size({"width": width, "height": 900})
+    if clock:
+        page.clock.install()
     with page.expect_response(lambda answer: AGENTS in answer.url) as read:
         page.goto("/m/ui/")
     expect(_home(page).locator("moxi-launcher-tools")).to_be_attached()
@@ -680,18 +683,48 @@ def test_a_late_refusal_is_told_with_the_name_and_leaves_a_newer_form_alone(
     page.unroute(f"**{NEW_AGENT}")
 
 
-@pytest.mark.parametrize("read", ["/m/launcher/api/places", "/m/launcher/api/agents-dir"])
+PLACES = "/m/launcher/api/places"
+AGENTS_DIR = "/m/launcher/api/agents-dir"
+
+
+def _routed(page, held: list) -> None:
+    """Waits until a request has come to the route that holds into `held`."""
+    for _ in range(500):
+        if held:
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError("no request came to the held route")
+
+
+def _taken_in(agents, read: str) -> None:
+    """Waits until the row has taken in the answer of New agent's `read`."""
+    if read == PLACES:
+        expect(agents).to_have_js_property("placesRead", value=True)
+    else:
+        expect(agents).not_to_have_js_property("folder", None)
+
+
+@pytest.mark.parametrize("read", [PLACES, AGENTS_DIR])
 def test_a_read_that_never_answers_counts_as_failed_past_its_limit_and_its_late_answer_is_dropped(
         desk, ui_contexts, set_agents_dir, read):
     where = set_agents_dir(Path("agents"))
-    page, _ = _open(desk, ui_contexts)
+    page, _ = _open(desk, ui_contexts, clock=True)
     agents = _agents(page)
-    held = _held(page, read)
-    agents.evaluate("(row) => { row.readLimitMs = 300; }")
+    other = AGENTS_DIR if read == PLACES else PLACES
+    held, slow = _held(page, read), _held(page, other)
     agents.get_by_role("button", name="New agent").click()
     form = agents.get_by_role("form", name="New agent")
+    # The other read answers a second late on the page's clock, within the page's own
+    # limit; only then does the clock reach that limit, which the held read alone runs out of.
+    _routed(page, held)
+    _routed(page, slow)
+    page.clock.fast_forward(1_000)
+    slow[0].continue_()
+    _taken_in(agents, other)
+    expect(form.get_by_role("button", name="Save agent")).to_be_disabled()
+    page.clock.fast_forward(agents.evaluate("(row) => row.readLimitMs"))
     expect(form.get_by_role("button", name="Save agent")).to_be_enabled()
-    if read.endswith("places"):
+    if read == PLACES:
         # As when the read fails: its own folder, and no project to pick.
         expect(form.get_by_label("Its own folder")).to_be_checked()
         expect(form.get_by_label("In one of my projects")).to_have_count(0)
@@ -702,14 +735,16 @@ def test_a_read_that_never_answers_counts_as_failed_past_its_limit_and_its_late_
         expect(form.get_by_label("Its own folder")).to_have_count(0)
         late = {"state": "up", "detail": None, "own_folder": True, "path": str(where),
                 "exists": True, "problem": None, "hint": None}
-    _answered(held, late)
-    page.wait_for_timeout(300)
-    if read.endswith("places"):
+    with page.expect_event("requestfinished", lambda request: request.url.endswith(read)):
+        _answered(held, late)
+    agents.evaluate("(row) => row.updateComplete")
+    if read == PLACES:
         expect(form.get_by_label("In one of my projects")).to_have_count(0)
     else:
         expect(form.get_by_label("Its own folder")).to_have_count(0)
         expect(form.get_by_label("No set place")).to_be_checked()
     page.unroute(f"**{read}")
+    page.unroute(f"**{other}")
 
 
 # --- pins -----------------------------------------------------------------------------------
