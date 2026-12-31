@@ -66,7 +66,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         prog=prog, description="Give a module's loopback service an address something off "
                                "the box can reach: Tailscale Serve for your own devices, "
                                "Tailscale Funnel for public callers, or a Cloudflare "
-                               "named tunnel for either.")
+                               "named tunnel for either. Only the person at their "
+                               "own terminal says yes to an act; any other run asks them "
+                               "through the launcher. The check stops a slip; any program "
+                               "of this user can still call the provider itself.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
