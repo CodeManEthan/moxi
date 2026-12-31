@@ -104,12 +104,13 @@ TYPES = _types(
     # report's `exists` is its word that the code was searched for what the design
     # adds, and a finding of one may carry `missed`, the existing feature the design's
     # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
-    # recorded it, set only when recorded inside a launch.
+    # recorded it, set only when recorded inside a launch. A render report's `set` is the
+    # mark of the set its judge read, written only when the report names one.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "exists", "launch")),
+               "done_when", "exists", "launch", "set")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -522,10 +523,11 @@ TYPES = _types(
     # base half was shot at (`merge_base`), what that half did (`base_half`, None where
     # it was not run) and how many pictures read each word of the compare (`compare`,
     # None with no compare). A reader that knows none of these three reads the run as
-    # a set at the tip.
+    # a set at the tip. A run that took a set keeps its mark (`mark`,
+    # `render_step.set_mark`), None with no set; an older run's has none.
     EventType("render.ran",
               ("stage", "shot_at", "argv", "tip", "exit_code", "folder", "pages",
-               "missing", "problems", "merge_base", "base_half", "compare"),
+               "missing", "problems", "merge_base", "base_half", "compare", "mark"),
               required=("stage", "shot_at", "tip")),
     # A part of a build's pre-check ran and rounds recorded its result: the stage, the
     # build (its commission's line), the tip and its merge-base with the target, the

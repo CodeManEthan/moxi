@@ -4859,7 +4859,16 @@ not: a repair that touches no page file shoots nothing again, and the judge's re
 names the commit shot as its `head`. A set whose commit a rewrite took off the line is
 passed over for an older one that still serves. The finish gate and `next` read the set
 that serves the tip alike: it is read only by a render verdict newer than it, or as an
-equal or empty set, so a later set at a judged commit owes its judge again. While a set serves the tip the verb shoots nothing,
+equal or empty set, so a later set at a judged commit owes its judge again. Each run that
+takes a set records its mark in `render.ran` as `mark`: 16 hex digits made from the
+set's own content, its index and the SHA-256 of each of its tiles, so an equal set shot
+again has the same mark. `next` and the judge's brief print the mark, and the judge's
+report names it in its block as `set = "<mark>"`. A verdict that names a mark counts for
+a set of that mark alone: where a retry at the same tip took a set with another mark
+before the verdict landed, `moxi rounds verdict` records it, says at once that a newer
+set waits for a judge, and the step stays open; a retry that took an equal set is judged
+by it. A report that names no set counts as before, and the verb says it names no set. A
+mark that no recorded set of the build has is refused. While a set serves the tip the verb shoots nothing,
 also while its judge is still to come; a set whose base half failed is the one
 exception. A set taken before the compare was made has no `compare.json` and is read
 whole. A `render.ran` with `shot_at = "base"` is an older run at the base alone: it is
@@ -7795,7 +7804,7 @@ refuse and show nothing. `tools.withheld` turns either off.
 | `rounds folders` | warns for each project whose rounds folder can't be worked out or is another project's too, with the setting that fixes it |
 | `logs` | fails for each log that can't be read, with the file, the line and the way back |
 | `index` | warns when the index says something else than the logs do; `moxi rounds list` brings it up to them |
-| `ci <repo>` | for each repo that declares `ci`: warns when the commands that read CI are not on PATH, or, with the default `gh` commands, when `gh auth status` does not exit 0, with `check --full` as the way through; says so when the repo meets the check gate on CI alone |
+| `ci <repo>` | for each repo that declares `ci`: warns when the commands that read CI are not on PATH, or, with the default `gh` commands, when `gh auth status --active` does not exit 0 (the active account alone; a gh that refuses `--active` is read without it), with `check --full` as the way through; says so when the repo meets the check gate on CI alone |
 | `queue <repo>` | for each queue project: warns while its queue is paused, with `moxi rounds queue --repo KEY --resume`, and while a member waits with no lander running, with `moxi rounds queue --repo KEY`, saying, while `notices.timer` is off, that nobody is told of it; warns, naming the file and the fix, when the queue file can't be read: it ends in a cut-off line, or a line is not UTF-8, not JSON or no JSON object, named by its number. Each pass of the lander fails at such a line; the doctor goes on with the other queues and rows. While passes of the lander fail in a row, warns with how many members wait, how many passes failed, at which step, since when and the last words, and names comms' `policy.queue_owner` and the project's `director` when nobody is named to hear of it (see A pass that fails, under The merge queue) |
 | `notice timer` | warns while the notice timer's passes fail in a row, with how many, the step, since when and the last words, naming comms' `policy.queue_owner` and the leads when nobody is named to hear of it; and while the driver keeps a round due with an error, naming each round, how many calls in a row and the words. While `notices.timer` is off, a count left from when it ran is `ok` and said so. No row while there is nothing to say (see The notice timer's own passes) |
 | `queue <repo> notices` | fails if a notice still could not be sent after retrying with just its file pointer. The queue lists the affected recipients and the full notice's file. |

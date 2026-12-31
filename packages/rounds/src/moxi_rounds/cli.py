@@ -2672,6 +2672,8 @@ def _verdict(args, out) -> int:
               f"{one.head[:12]}, {one.pass_} pass by {one.by}, model {one.model}",
               file=out)
         print(f"merge-base with the target: {base}", file=out)
+        if done.set_said is not None:
+            print(f"set: {done.set_said}", file=out)
     else:
         print(f"recorded for {done.name}: {one.verdict} for v{one.design} of its "
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
