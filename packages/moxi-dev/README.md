@@ -130,7 +130,9 @@ a check, with K 1 or 2. Both parts run the same plan as the check without `--par
 same pick, the same dependent test files, and the lock, the whole-tree steps, the stamps
 and the lint. Every suite and every session of dependent files gets
 `MOXI_TEST_PART=K/2`, so it keeps every second test of what the rest of its selection
-leaves, in pytest's own collected order, from the Kth on. Two parts run on the same
+leaves, in pytest's own collected order, from the Kth on. The cut comes after the
+timed-test hold: a held test is in neither part, and each part holds back the same
+ones. Two parts run on the same
 tip, base and dependencies hold each test of the check once. Nothing stands on a line
 pass, and a part keeps no durations record and reads no delta: its times are half a
 suite's. The summary line names the part after the packages.
@@ -151,7 +153,8 @@ write replaces the file whole, so a kill in the middle of one leaves the last wr
 Each session names its `package`, its `role` (`suite`, or `readers` for dependent
 files), its sorted `files` and its `selector`, and says whether its browser tests run
 (`browser`: `run`, `left out` when Chromium can't start, or null). Once it ends it holds
-what the test kit says of its collection: `collected` (its tests before the cut),
+what the test kit says of its collection: `collected` (its tests before the cut, the
+held timed tests not among them),
 `digest` (the SHA-256 of the UTF-8 JSON array of their ids in order, with no space
 between items), `selected`, `ran` (each test whose run ended, counted once: a rerun
 counts once and an ordinary skip counts), `omitted` (the tests of each tier left out),
@@ -166,9 +169,11 @@ sessions, and a session that said nothing of its collection read false. A failed
 reads in the session's `exit`, not in `complete`.
 
 A session whose pytest ends with exit 5, no test, passes (`none` in the summary) only
-when its collection proves an empty half: one test or more collected, none selected,
-and the stride of K/2 giving this part none (`empty`). Exit 5 without that proof is
-what it is in a check without `--part`.
+when its collection proves an empty half (`empty`): one test or more collected, none
+selected, and the stride of K/2 giving this part none; or, in a session whose every
+test is timed, none collected and none selected while the hold held one test or more,
+as the whole check runs none of them. Exit 5 without that proof is what it is in a
+check without `--part`.
 
 ## Skipping what a line check already passed
 
