@@ -20,9 +20,9 @@
 //   reads everything again when it ends. `Revoke` on a live sign-in's row opens its
 //   confirm under the row (the address `signed-in/<id>`); `Check again` on the opened
 //   Door's Checked line runs the check at once, as it only looks. What a press ended in
-//   stays readable until it is closed: under its row or line while the page draws that, else
-//   in its group, under the Door's row or at the foot of Signed in. No act is drawn on the
-//   phone.
+//   stays readable until it is closed or something else is pressed: under its row or line
+//   while the page draws that, else in its group, under the Door's row or at the foot of
+//   Signed in. No act is drawn on the phone.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";

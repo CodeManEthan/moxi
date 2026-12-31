@@ -408,6 +408,80 @@ test("an outcome is drawn under its row while the row is drawn, else apart, so i
   assert.equal(outcomePlace(check, checkOutcome(check), false), "apart");
 });
 
+/** A rig whose status answers the last press with `final`, set per press. */
+function settling() {
+  let final = null;
+  const r = rig((path) => (path.startsWith("api/status") ? final : { status: 202, data: {} }));
+  r.settle = async (act, done, body = {}) => {
+    final = done;
+    const press = r.runner.press(act, body);
+    await r.flush();
+    await r.tick();
+    assert.equal(press.state, "ended");
+    return press;
+  };
+  return r;
+}
+
+test("a press of another act ends what Revoke ended in: Revoke, then Check again", async () => {
+  const r = settling();
+  await r.settle("revoke", status("done", [], { act: "revoke", outcome: "already" }), { grant: "a" });
+  assert.ok(r.runner.presses.has("revoke"));
+  const check = r.runner.press("check");
+  assert.equal(r.runner.presses.has("revoke"), false, "gone in the moment the new press shows that it runs");
+  assert.equal(r.runner.presses.get("check"), check);
+  assert.equal(check.state, "sending");
+  r.runner.close();
+});
+
+test("a press of another act ends what Check again ended in: Check again, then Shut off", async () => {
+  const r = settling();
+  await r.settle("check", status("refused", [], { act: "check", refusal: "off" }));
+  const shut = r.runner.press("shut-off");
+  assert.equal(r.runner.presses.has("check"), false);
+  assert.deepEqual([...r.runner.presses.values()], [shut]);
+  r.runner.close();
+});
+
+test("Revoke on another row ends what the first Revoke and the other acts ended in", async () => {
+  const r = settling();
+  await r.settle("check", status("done", [], { act: "check", passed: true }));
+  await r.settle("revoke", status("done", [], { act: "revoke", outcome: "unknown" }), { grant: "a" });
+  // Revoke on a's row was a press of something else for Check again's outcome.
+  assert.deepEqual([...r.runner.presses.keys()], ["revoke"]);
+  const second = r.runner.press("revoke", { grant: "b" });
+  assert.deepEqual([...r.runner.presses.values()], [second]);
+  assert.equal(second.grant, "b");
+  r.runner.close();
+});
+
+test("a press that still runs stays when another act is pressed; one refused before it starts clears nothing",
+     async () => {
+  const r = rig((path) => (path.startsWith("api/status") ? status("running", [step("revoke", "running")])
+    : { status: 202, data: {} }));
+  const shut = r.runner.press("shut-off");
+  await r.flush();
+  assert.equal(shut.state, "running");
+  const check = r.runner.press("check");
+  assert.equal(r.runner.presses.get("shut-off"), shut, "a running act's report stays");
+  assert.equal(r.runner.presses.get("check"), check);
+  // A second Shut off while one runs is refused before it starts, and clears nothing.
+  assert.equal(r.runner.press("shut-off"), null);
+  assert.equal(r.runner.presses.get("check"), check);
+  r.runner.close();
+});
+
+test("a refused press, a 422, is settled: the next press of another act ends it", async () => {
+  const r = rig((path) => (path === "api/revoke" ? { status: 422, data: { refused: "Another home." } }
+    : { status: 202, data: {} }));
+  const revoke = r.runner.press("revoke", { grant: "a" });
+  await r.flush();
+  assert.equal(revoke.state, "refused");
+  r.runner.press("check");
+  assert.equal(r.runner.presses.has("revoke"), false);
+  r.runner.close();
+});
+
 test("Check again's refusals, a pass, and each failed step in words", () => {
   assert.deepEqual(checkOutcome({ ...ended("check", "running"), state: "sending" }),
                    { state: "running", text: CHECKING, fixes: [] });

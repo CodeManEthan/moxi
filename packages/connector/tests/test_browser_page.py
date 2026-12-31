@@ -366,6 +366,30 @@ def test_revoke_of_one_gone_at_the_terminal_meanwhile_says_so_after_its_row_left
         assert "a1a1a1a1" not in stored_grants(door.shell)
 
 
+def test_a_revoke_outcome_goes_when_check_again_is_pressed_and_not_on_a_no(door, ui_contexts):
+    page, root = open_page(door, ui_contexts, "signed-in/a1a1a1a1")
+    signins = group(root, "signed-in")
+    row = signins.locator('moxi-ui-row[data-signin="a1a1a1a1"]')
+    expect(row.locator('[data-part="revoke-confirm"]')).to_be_visible()
+    subprocess.run([sys.executable, "-c", _REVOKE, "a1a1a1a1", "revoke"], env=door.shell.env,
+                   cwd=door.shell.env["HOME"], check=True, timeout=60)
+    row.locator('[data-part="revoke-confirm"]').get_by_role("button", name="Revoke", exact=True).click()
+    told = signins.locator('[data-part="revoke-outcome"]')
+    expect(told.locator('[data-line="outcome"]')).to_have_text("It was already revoked.")
+    # Another row's question answered with no presses nothing: the words stay.
+    other = signins.locator('moxi-ui-row[data-signin="b2b2b2b2"]')
+    other.get_by_role("button", name="Revoke", exact=True).click()
+    other.locator('[data-part="revoke-confirm"]').get_by_role("button", name="Keep it", exact=True).click()
+    expect(other.locator('[data-part="revoke-confirm"]')).to_have_count(0)
+    expect(told.locator('[data-line="outcome"]')).to_have_text("It was already revoked.")
+    # Check again is something else: Revoke's words go, and the check's come.
+    checked = open_door(root)
+    checked.get_by_role("button", name="Check again", exact=True).click()
+    expect(told).to_have_count(0)
+    expect(checked.locator('[data-line="outcome"]')).to_have_text("The check passed.")
+    expect(root.locator('[data-part="revoke-outcome"]')).to_have_count(0)
+
+
 # -- Check again --------------------------------------------------------------------------
 
 def open_door(root):
