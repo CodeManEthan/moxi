@@ -273,11 +273,11 @@ def test_the_guards_line_where_cloud_s_config_does_not_read(vm):
 def test_a_sessions_repo_gets_one_line_and_no_attach_line(vm):
     config.change_table("cloud", "repos.acme/api", "set",
                         '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
-                        ', sessions_folders = ["/home/you/api"], sessions_days = 30 }',
+                        ', sessions_folders = ["/home/you/api"], sessions_most = 30 }',
                         by="test")
     lines = run(vm["project"])
-    assert ("past sessions: moxi cloud past-sessions lists this project's from the last 30 "
-            "days") in lines
+    assert ("past sessions: moxi cloud past-sessions lists this project's newest 30 "
+            "sessions") in lines
     assert not any("acme/api-sessions" in line for line in lines if line.startswith("attach"))
     assert lines[-1].endswith("1 repo to attach")
 

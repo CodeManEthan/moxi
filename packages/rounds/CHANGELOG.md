@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- The `moxi-rounds` skill says how to cut a round into builds: small things in the same
+  round go into one build.
+- A render set has a mark made from its content, its index and the hashes of its
+  pictures, kept as `mark` in its `render.ran` and printed by `moxi rounds next` and the
+  judge's brief. A render report names the set its judge read with `set = "<mark>"`, and
+  its verdict counts for that set alone: when a retry at the same tip published a
+  differing set before the verdict landed, the verdict is recorded, the step stays open
+  and `moxi rounds verdict` says a newer set waits for a judge; an equal set keeps the
+  verdict. A report with no `set` counts as before, and the verb says it names no set; a
+  mark that matches no recorded set is refused.
+- `moxi doctor rounds`'s `ci <repo>` row reads `gh auth status --active`, with
+  `--hostname` when `GH_HOST` names the host, so a second stored account whose token is
+  invalid no longer reads as a lost login while the active account reads CI. A gh that
+  refuses `--active` is read with `gh auth status` as before, and the keyring check
+  follows the command that runs.
+- `moxi rounds open ROUND --flow fix --asked PTR` opens a round past the small fixes'
+  list of a project with `small_fixes = "grouped"`, for what the person asked to have
+  now; an agent's own find still goes on the list, however small. `PTR` points to where
+  they asked, in a shape `--record` takes. It stands beside `--broken`, can't be given
+  with it, and goes the same way: the same flows, `--checklist none` where the project
+  has a checklist, and the commission's gate. `round.opened` records it as `asked`;
+  `show` prints `asked for now, record PTR`, `show --json` and the list's JSON row carry
+  `asked` (the pointer or null, as for an older log), and the project's lead is told.
+  The refusals that name the ways past the list name both. The index's rows are made
+  again once.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with
@@ -44,6 +69,12 @@
   check's. A result's branch is read by the commit `git ls-remote` names, so readers in
   one worktree never take each other's fetch. Turn the setting on only once the part
   task and the tips carry it; README has the task's prompt.
+- With usage installed (the new `usage` extra), a build's commission saves its repo's
+  usual usage ranges as its guess, its landing closes its group with every agent run of
+  the round's log and of the launcher's queue jobs tied to it and saves what it used,
+  and its drop closes it as dropped; the notice timer's pass closes the builds landed in
+  the last 90 days once; `moxi rounds show` prints each open build's usual usage to a
+  person, never to a launched agent.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's

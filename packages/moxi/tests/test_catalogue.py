@@ -31,7 +31,7 @@ def text(version=2, extra=""):
 
 def test_the_shipped_catalogue_lists_every_first_party_module():
     shipped = catalogue.shipped()
-    assert shipped.version == 16 and shipped.source == "shipped"
+    assert shipped.version == 17 and shipped.source == "shipped"
     assert shipped.names() == ["browsers", "cache", "cloud", "comms", "connector",
                                "directories", "fleet", "launcher", "loadout", "machines",
                                "memory", "notes", "projects", "publishing", "remote", "repo",

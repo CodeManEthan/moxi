@@ -1,7 +1,7 @@
 """`moxi rounds`: the rounds command.
 
     moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--lead NAME]
-                     [--broken use|data|landings --proof PTR] [--as NAME]
+                     [--asked PTR | --broken use|data|landings --proof PTR] [--as NAME]
     moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH...
                         --text TEXT [--see PTR] [--after ROUND:B<n>] [--as NAME]
     moxi rounds fix list PROJECT [--json]
@@ -167,8 +167,10 @@ the waiting fixes of one package, or of two a fix shares, oldest first, within
 build's landing makes its fixes fixed; `fix back` sends one it left out back to wait
 before the finish, a dropped round sends all back, and `fix off` takes a waiting one off.
 Where the project's `small_fixes` is `grouped`, a round in a flow with no design step is
-opened and commissioned only by a group, or opened with `--broken use|data|landings
---proof PTR` for something broken now; a commission goes by the project the build is in.
+opened and commissioned only by a group, or opened with `--asked PTR` for what the person
+asked to have now (an agent's own find goes on the list, however small) or `--broken
+use|data|landings --proof PTR` for something broken now; a commission goes by the
+project the build is in.
 The notice timer's pass makes the due groups; while `notices.timer` is off, `list` ends
 with a line for each project that has one due.
 `later add` puts work off until what it waits for has come: an item with its words, one
@@ -557,6 +559,14 @@ def _declare_open(verbs) -> None:
                              "moxi rounds fix add. Given with --proof")
     parser.add_argument("--proof", metavar="PTR",
                         help="with --broken, a pointer to what shows it broken")
+    parser.add_argument("--asked", metavar="PTR",
+                        help="for a flow with no design step (--flow fix) where the "
+                             "project keeps small fixes on its list (small_fixes = "
+                             "\"grouped\"): a pointer, of a shape --record takes, to "
+                             "where the person asked to have this now; recorded, shown "
+                             "and told to the project's lead. It is for what the person "
+                             "asked to have now: an agent's own find goes on the list, "
+                             "however small, moxi rounds fix add. Not with --broken")
     _writes(parser)
 
 
@@ -567,7 +577,7 @@ def _open(args, out) -> int:
                                 by=_actor(args), flow=args.flow, record=args.record,
                                 inherits=_listed(args.inherits), lead=args.lead,
                                 checklist=_marked(args.checklist), broken=args.broken,
-                                proof=args.proof)
+                                proof=args.proof, asked=args.asked)
     steps = ", ".join(step["step"] for step in opened.steps) or "no steps"
     print(f"opened {opened.name}   flow {opened.flow} ({steps})", file=out)
     print(f"folder: {opened.round_dir}", file=out)
@@ -590,16 +600,19 @@ def _open(args, out) -> int:
 
 
 def _broken_lines(opened) -> list[str]:
-    """What an opening with `--broken` prints: what is broken, and whether the
-    project's lead was told."""
+    """What an opening with `--broken` or `--asked` prints: what is broken or where
+    the person asked for it, and whether the project's lead was told."""
     from . import small_fixes
 
-    found = small_fixes.broken_of(_opened_state(opened))
-    if found is None:
+    state = _opened_state(opened)
+    found = small_fixes.broken_of(state)
+    line = (small_fixes.broken_line(found) if found is not None
+            else small_fixes.asked_line(small_fixes.asked_of(state)))
+    if line is None:
         return []
     told = ("the project's lead was told" if opened.untold is None
             else f"nobody was told: {opened.untold}")
-    return [small_fixes.broken_line(found), told]
+    return [line, told]
 
 
 def _opened_state(opened):
@@ -2672,6 +2685,8 @@ def _verdict(args, out) -> int:
               f"{one.head[:12]}, {one.pass_} pass by {one.by}, model {one.model}",
               file=out)
         print(f"merge-base with the target: {base}", file=out)
+        if done.set_said is not None:
+            print(f"set: {done.set_said}", file=out)
     else:
         print(f"recorded for {done.name}: {one.verdict} for v{one.design} of its "
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
@@ -4865,7 +4880,8 @@ def _declare_show(verbs) -> None:
             "each open build's level and what the merge "
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
-            "ended, its numbers. Nothing is recorded. A project's rounds are listed "
+            "ended, its numbers; to a person, with no launch stamp, each open build's "
+            "usual usage too. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -4878,6 +4894,11 @@ def _show(args, out) -> int:
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    if not args.as_json and found.state is not None:
+        from . import build_usage
+
+        out.writelines(f"{line}\n" for line in build_usage.show_lines(
+            found.name, found.state.history))
     return codes.OK
 
 

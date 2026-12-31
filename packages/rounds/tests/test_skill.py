@@ -50,7 +50,7 @@ def test_the_description_is_one_plain_line_a_harness_reads_without_quoting():
 
 def test_the_skill_stays_short():
     _, body = front_and_body(skill_text())
-    assert 800 <= len(body.split()) <= 1800
+    assert 800 <= len(body.split()) <= 1850
 
 
 def section(body: str, heading: str) -> str:
@@ -94,7 +94,8 @@ def test_the_skill_covers_each_call_a_tool_cannot_check():
     _, body = front_and_body(skill_text())
     headings = re.findall(r"^## (.+)$", body, re.M)
     assert headings == ["The brake on design passes", "Where routing comes from",
-                        "Is a decision major?", "Cutting slices", "Writing a ruling",
+                        "Is a decision major?", "Cutting a round into builds",
+                        "Cutting slices", "Writing a ruling",
                         "Writing a question", "Asking the user",
                         "Past rulings and the search", "What a re-check reads",
                         "Putting work off"]

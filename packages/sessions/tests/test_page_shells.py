@@ -58,8 +58,8 @@ def test_the_route_shape_query_and_marks():
     routes = {route["path"]: route for route in LB.export(ROUTES)["routes"]}
     route = routes["/api/shells"]
     assert route["kind"] == "read" and not route["gateway"]
-    assert set(route["query"]) == {"harness", "session", "since", "until"}
-    assert set(route["returns"]) == {"entries", "complete"}
+    assert set(route["query"]) == {"archived", "harness", "session", "since", "until"}
+    assert set(route["returns"]) == {"archive_root", "complete", "entries"}
     entry = route["returns"]["entries"]["items"]["items"]
     assert list(entry) == ["id", "agent", "command", "description", "cwd", "started_at",
                            "noted_at", "status", "ended_at", "exit_code", "tail",
