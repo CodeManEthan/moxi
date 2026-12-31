@@ -27,6 +27,18 @@ asked.
 The kind is read from the session table, attached read-only beside the index, so a kind learned after the
 rows were written applies at the next search with no rewrite of the index.
 
+**The project.** A session's project is the session table's label; a row's own label
+counts only where that table gives none, for a session it doesn't know or holds without
+a label. A `project` filter and each hit's `project` go by that one rule, so a session
+whose label changed after some of its rows were read is found whole under its new one.
+
+**How it runs.** Each filter is a set of row ids that one of the index's indexes, or the
+session table, answers without reading a row; the full-text table ranks the matches
+inside those sets, and only the rows it takes are read. An index without `rows_by_agent`
+(schema 4) or without the session table runs the one statement of earlier versions,
+which goes by the row's own label. Every statement of a search reads one snapshot of the
+index, in one read transaction.
+
 **What a search can see that leaves its answer incomplete**, and returns beside the hits:
 `filling`, while the first full read hasn't finished, and `rebuilding`, the start time of
 a rebuild that is running (the search reads the generation from before it). A missing
@@ -41,6 +53,7 @@ and it never takes the writer lock, even for a moment.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 import unicodedata
 from collections.abc import Mapping
@@ -308,6 +321,9 @@ class _Filters:
 
 def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
           every_word: bool) -> list[tuple]:
+    """Today's statement: the best `limit` matches of `expr` in `table` that `filters`
+    let through, each row read and checked against them. Run for an index without the
+    sets' indexes or without the session table; its project is the row's own label."""
     fts = f"{table}_fts"
     held = "coalesce(r.held_in, 'live')" if index.has_held_in(conn) else "'live'"
     if table == "rows":
@@ -322,29 +338,223 @@ def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
            f"ORDER BY score, r.time DESC, r.id LIMIT ?")
     params = [SNIPPET_OPEN, SNIPPET_CLOSE, SNIPPET_CUT, SNIPPET_TOKENS, expr,
               *filters.params, limit]
-    found = []
-    for (rid, harness, sid, label, at, key, agent, kind, failed, wrote, held_in, snippet,
-         score) in conn.execute(sql, params):
-        tier: int | str = 2 if table == "tails" else ("subagent" if agent else 1)
-        found.append((score, -(at if at is not None else float("-inf")),
-                      0 if table == "rows" else 1, rid,
-                      Hit(harness=harness, session_id=sid, agent_id=agent, time=at,
-                          project=label, kind=kind, tier=tier,
-                          snippet=" ".join(str(snippet or "").split()), key=key,
-                          score=float(score),
-                          failed=None if failed is None else bool(failed),
-                          writer=wrote, every_word=every_word,
-                          held_in=str(held_in or "live"))))
+    return [_found(table, (*row[:11], row[12]), row[11], every_word=every_word)
+            for row in conn.execute(sql, params)]
+
+
+def _found(table: str, facts: tuple, snippet: str | None, *, every_word: bool) -> tuple:
+    """One hit as `_best` orders it: score, newest first, `rows` before `tails`, row id,
+    then the `Hit`. `facts` is the row's id, harness, session id, project, time, key,
+    agent id, kind, failed, writer, held_in, then its score."""
+    rid, harness, sid, label, at, key, agent, kind, failed, wrote, held_in, score = facts
+    tier: int | str = 2 if table == "tails" else ("subagent" if agent else 1)
+    return (score, -(at if at is not None else float("-inf")),
+            0 if table == "rows" else 1, rid,
+            Hit(harness=harness, session_id=sid, agent_id=agent, time=at,
+                project=label, kind=kind, tier=tier,
+                snippet=" ".join(str(snippet or "").split()), key=key,
+                score=float(score),
+                failed=None if failed is None else bool(failed),
+                writer=wrote, every_word=every_word,
+                held_in=str(held_in or "live")))
+
+
+# -- the sets ---------------------------------------------------------------------------
+
+#: How many matches the ranking takes at first, at least: this, or twice the limit.
+TAKE = 200
+#: How many row ids one statement names at most when it reads rows by id.
+READ_CHUNK = 500
+
+
+def _materialized() -> str:
+    """`MATERIALIZED` where SQLite knows the word (3.35 on), else nothing."""
+    import sqlite3
+
+    return "MATERIALIZED " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
+
+
+def sets_usable(conn, *, with_state: bool) -> bool:
+    """Whether the filters can be answered as sets of row ids: the index has
+    `rows_by_agent` (schema 4 on) and the session table is attached."""
+    return with_state and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'rows_by_agent'"
+    ).fetchone() is not None
+
+
+class _Sets:
+    """The filters of one table as sets of row ids, each answered from one of the
+    table's indexes or the session table without reading a row, and the project rule:
+    a session's project is the session table's label, and a row's own label only where
+    that table gives none."""
+
+    def __init__(self, table: str, *, project, since, harness, subagents, kinds_out):
+        self.table = table
+        self.project = project
+        self.since = since
+        self.harness = harness
+        self.agents_out = table == "rows" and not subagents
+        self.kinds_out = tuple(kinds_out)
+
+    def ctes(self) -> tuple[str, list[object], list[str], list[str]]:
+        """The common table expressions, their parameters, and the names of the sets a
+        row must be in and of those it must not be in."""
+        t = self.table
+        mat = _materialized()
+        ctes: list[str] = []
+        params: list[object] = []
+        within: list[str] = []
+        outside: list[str] = []
+        if self.project is not None:
+            one = " AND s.harness = ?" if self.harness is not None else ""
+            if self.harness is not None:
+                ctes.append("_harnesses(h) AS (SELECT ?)")
+                params.append(self.harness)
+            else:
+                # step from one harness to the next over the session index
+                ctes.append(
+                    f"_harnesses(h) AS (SELECT min(harness) FROM {t} "
+                    f"INDEXED BY {t}_by_session UNION ALL SELECT (SELECT min(harness) "
+                    f"FROM {t} INDEXED BY {t}_by_session WHERE harness > _harnesses.h) "
+                    f"FROM _harnesses WHERE _harnesses.h IS NOT NULL)")
+            # and from one session to the next inside each harness
+            ctes.append(
+                f"_steps(h, s) AS (SELECT h, (SELECT min(session_id) FROM {t} "
+                f"INDEXED BY {t}_by_session WHERE harness = _harnesses.h) FROM _harnesses "
+                f"WHERE h IS NOT NULL UNION ALL SELECT _steps.h, (SELECT min(session_id) "
+                f"FROM {t} INDEXED BY {t}_by_session WHERE harness = _steps.h "
+                f"AND session_id > _steps.s) FROM _steps WHERE _steps.s IS NOT NULL)")
+            ctes.append(
+                f"_no_label(h, s) AS {mat}(SELECT h, s FROM _steps WHERE s IS NOT NULL "
+                f"AND NOT EXISTS (SELECT 1 FROM {STATE}.sessions AS x WHERE x.harness = h "
+                f"AND x.session_id = s AND x.label IS NOT NULL))")
+            ctes.append(
+                f"_project(id) AS {mat}(SELECT r.id FROM {STATE}.sessions AS s "
+                f"CROSS JOIN {t} AS r INDEXED BY {t}_by_session WHERE s.label = ?{one} "
+                f"AND r.harness = s.harness AND r.session_id = s.session_id "
+                f"UNION ALL SELECT r.id FROM _no_label AS u CROSS JOIN {t} AS r "
+                f"INDEXED BY {t}_by_session WHERE r.harness = u.h AND r.session_id = u.s "
+                f"AND r.label = ?)")
+            params += [self.project, *([self.harness] if self.harness is not None else []),
+                       self.project]
+            within.append("_project")
+        if self.harness is not None:
+            ctes.append(f"_harness(id) AS {mat}(SELECT id FROM {t} "
+                        f"INDEXED BY {t}_by_session WHERE harness = ?)")
+            params.append(self.harness)
+            within.append("_harness")
+        if self.since is not None:
+            ctes.append(f"_since(id) AS {mat}(SELECT id FROM {t} "
+                        f"INDEXED BY {t}_by_time WHERE time >= ?)")
+            params.append(self.since)
+            within.append("_since")
+        if self.agents_out:
+            ctes.append(f"_agents(id) AS {mat}(SELECT id FROM rows "
+                        f"INDEXED BY rows_by_agent WHERE agent_id IS NOT NULL)")
+            outside.append("_agents")
+        if self.kinds_out:
+            kinds = ", ".join("?" for _ in self.kinds_out)
+            ctes.append(
+                f"_kinds(id) AS {mat}(SELECT r.id FROM {STATE}.sessions AS s "
+                f"CROSS JOIN {t} AS r INDEXED BY {t}_by_session WHERE s.kind IN ({kinds}) "
+                f"AND r.harness = s.harness AND r.session_id = s.session_id)")
+            params += list(self.kinds_out)
+            outside.append("_kinds")
+        return ctes, params, within, outside
+
+    def ranking(self) -> tuple[str, list[object]]:
+        """The statement that ranks the matches inside the sets, best first, by score
+        alone; its parameters, then the match and how many to take."""
+        ctes, params, within, outside = self.ctes()
+        fts = f"{self.table}_fts"
+        where = [f"{fts} MATCH ?"]
+        where += [f"+{fts}.rowid IN (SELECT id FROM {name})" for name in within]
+        where += [f"+{fts}.rowid NOT IN (SELECT id FROM {name})" for name in outside]
+        head = f"WITH RECURSIVE {', '.join(ctes)} " if ctes else ""
+        return (f"{head}SELECT {fts}.rowid, bm25({fts}) AS score FROM {fts} "
+                f"WHERE {' AND '.join(where)} ORDER BY score LIMIT ?", params)
+
+    def admits(self, harness, session_id, project, at, agent, kind) -> bool:
+        """The last look at a row read: whether every filter lets it through, by the
+        same project rule as the sets."""
+        return ((self.project is None or project == self.project)
+                and (self.harness is None or harness == self.harness)
+                and (self.since is None or (at is not None and at >= self.since))
+                and not (self.agents_out and agent is not None)
+                and kind not in self.kinds_out)
+
+
+def _ranked(conn, sets: _Sets, expr: str, limit: int, *, every_word: bool) -> list[tuple]:
+    """The best `limit` matches of `expr` inside `sets`, in `_best`'s order: ranked by
+    score inside the sets, only those taken read, then ordered exactly. More are taken
+    while the last taken scores the same as the last hit kept, and while the last look
+    leaves fewer than `limit`, until none is left."""
+    sql, params = sets.ranking()
+    take = max(TAKE, 2 * limit)
+    while True:
+        taken = conn.execute(sql, [*params, expr, take]).fetchall()
+        found = [item for item in _read(conn, sets, taken, every_word=every_word)]
+        found.sort(key=lambda item: item[:4])
+        if len(taken) < take:
+            break
+        if len(found) >= limit and taken[-1][1] > found[limit - 1][0]:
+            break
+        take *= 2
+    found = found[:limit]
+    _snip(conn, sets.table, expr, found)
     return found
 
 
-def _best(conn, filters: Mapping[str, _Filters], expr: str, limit: int, *,
+def _read(conn, sets: _Sets, taken: list[tuple], *, every_word: bool) -> list[tuple]:
+    """The rows `taken` names, read by id with their session's label and kind, those
+    the last look lets through."""
+    t = sets.table
+    if t == "rows":
+        extra = "r.agent_id, r.kind, NULL, r.writer"
+    else:
+        extra = f"NULL, '{RESULT}', r.failed, NULL"
+    scores = {rid: score for rid, score in taken}
+    found = []
+    ids = list(scores)
+    for at in range(0, len(ids), READ_CHUNK):
+        chunk = ids[at:at + READ_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        sql = (f"SELECT r.id, r.harness, r.session_id, coalesce(s.label, r.label), r.time, "
+               f"r.key, {extra}, coalesce(r.held_in, 'live'), s.kind FROM {t} AS r "
+               f"LEFT JOIN {STATE}.sessions AS s ON s.harness = r.harness "
+               f"AND s.session_id = r.session_id WHERE r.id IN ({marks})")
+        for row in conn.execute(sql, chunk):
+            facts, kind = row[:11], row[11]
+            (_rid, harness, sid, project, when, _key, agent, *_rest) = facts
+            if sets.admits(harness, sid, project, when, agent, kind):
+                found.append(_found(t, (*facts, scores[row[0]]), None,
+                                    every_word=every_word))
+    return found
+
+
+def _snip(conn, table: str, expr: str, found: list[tuple]) -> None:
+    """Set each kept hit's snippet, read for its row alone."""
+    fts = f"{table}_fts"
+    sql = (f"SELECT snippet({fts}, 0, ?, ?, ?, ?) FROM {fts} "
+           f"WHERE {fts} MATCH ? AND {fts}.rowid = ?")
+    for n, item in enumerate(found):
+        row = conn.execute(sql, (SNIPPET_OPEN, SNIPPET_CLOSE, SNIPPET_CUT, SNIPPET_TOKENS,
+                                 expr, item[3])).fetchone()
+        hit = item[-1]
+        found[n] = (*item[:-1], dataclasses.replace(
+            hit, snippet=" ".join(str(row[0] if row else "").split())))
+
+
+def _best(conn, filters: Mapping[str, _Filters | _Sets], expr: str, limit: int, *,
           every_word: bool) -> list[tuple]:
     """The best `limit` hits of `expr` over every table in `filters`, each a tuple whose
     first four items order it and whose third and fourth name its row."""
     found = []
     for table, table_filters in filters.items():
-        found += _hits(conn, table, expr, table_filters, limit, every_word=every_word)
+        if isinstance(table_filters, _Sets):
+            found += _ranked(conn, table_filters, expr, limit, every_word=every_word)
+        else:
+            found += _hits(conn, table, expr, table_filters, limit, every_word=every_word)
     found.sort(key=lambda item: item[:4])
     return found[:limit]
 
@@ -482,7 +692,7 @@ def search(query: str, *, project: str | None = None,
     tokens = cut(query)
     rebuild_at = rebuilding(env)
     scope = old_session_scope(env)
-    with index.open_read(env) as reader:
+    with index.open_read(env, read_only=True) as reader:
         conn = reader.conn
         try:
             with_state = reader.attach_state(STATE) and _has_sessions(conn)
@@ -491,19 +701,27 @@ def search(query: str, *, project: str | None = None,
 
             raise StateUnreadable(f"{state.path(env)}: {exc}") from None
         try:
+            # every statement of the search reads the one snapshot
+            conn.execute("BEGIN")
             tables = ("rows", "tails") if results else ("rows",)
             filters = {table: _Filters("r", project=project, since=since_at,
                                        harness=harness, subagents=subagents,
                                        scratch=scratch, forks=forks, with_state=with_state,
                                        has_agent=table == "rows")
                        for table in tables}
+            ranks: dict[str, _Filters | _Sets] = dict(filters)
+            if sets_usable(conn, with_state=with_state):
+                ranks = {table: _Sets(table, project=project, since=since_at,
+                                      harness=harness, subagents=subagents,
+                                      kinds_out=filters[table].kinds_out)
+                         for table in tables}
             found = []
             widened = False
             if tokens:
-                found = _best(conn, filters, match_every(tokens), limit, every_word=True)
+                found = _best(conn, ranks, match_every(tokens), limit, every_word=True)
                 if len(tokens) > 1 and len(found) < limit:
                     shown = {item[2:4] for item in found}
-                    more = [item for item in _best(conn, filters, match(tokens), limit,
+                    more = [item for item in _best(conn, ranks, match(tokens), limit,
                                                    every_word=False)
                             if item[2:4] not in shown][:limit - len(found)]
                     widened = bool(more)
@@ -517,6 +735,9 @@ def search(query: str, *, project: str | None = None,
             unread = tuple(roots.not_read_yet(records))
         except sqlite3.DatabaseError as exc:
             raise IndexUnreadable(f"{reader.path}: {exc}") from None
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
         generation = reader.generation
     hits = tuple(item[-1] for item in found)
     return Result(hits=hits, rows=rows, tokens=tokens, filling=fill,
