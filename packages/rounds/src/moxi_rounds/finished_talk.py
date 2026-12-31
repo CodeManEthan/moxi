@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import finished
+from .errors import UnfencedTest
 
 #: The store's file in rounds' data directory, beside the index.
 STORE_FILE = "told.json"
@@ -380,8 +381,6 @@ def hint(how: str, settings=None) -> str | None:
     """One line saying that lines wait and how to get them (`how`, the tool's call or
     the command), or None when none waits or they can't be counted. A hint offers
     nothing and records nothing."""
-    from .errors import UnfencedTest
-
     try:
         count = waiting(settings)
     except UnfencedTest:
@@ -415,6 +414,8 @@ def _said(name: str, switch_id: str, body: Mapping, core=None) -> tuple[str, str
     one = switches.from_body(switch_id, body)
     try:
         owes = switches.obligation(one, core, due=bool(body.get("due", True)))
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 -- a failed read says only what the log holds
         owes = None
     if one.answer == switches.OFF or (owes is not None
@@ -483,6 +484,8 @@ def choose(lines: Iterable[finished.Line], notices: Mapping, *, most: int = MOST
             continue
         try:
             text = bullet_text(one, core=core)
+        except UnfencedTest:
+            raise
         except Exception:  # noqa: BLE001 -- one bullet that can't be made stays pending
             continue
         if not fits(text):
