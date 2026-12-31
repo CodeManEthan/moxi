@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On Windows, the OpenCode host starts its next server only once the last one and
+  what it started are gone, or 10 s have passed, also when the server's wrapper had
+  ended first. Before, it could start the next one while the last still ran.
+
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
