@@ -99,7 +99,7 @@ from datetime import UTC, datetime, timedelta
 from moxi import times
 from moxi.config import ConfigError
 
-from . import claude, cloudcli, cowork, uploadcli, view
+from . import archivewalk, claude, cloudcli, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
@@ -577,6 +577,8 @@ def _read(args, prog: str) -> int:
         print(f"{prog} read: --before-position {exc}", file=sys.stderr)
         return 2
     try:
+        if held_in == ARCHIVE:
+            archivewalk.check_file_data(source.path)
         if args.all:
             shown = view.whole(item, redactor.redact, outputs=outputs)
         elif at is not None:

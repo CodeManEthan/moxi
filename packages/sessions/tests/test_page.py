@@ -16,16 +16,23 @@ test's environment names, as the page server finds them in the shell's environme
 from __future__ import annotations
 
 import asyncio
+import builtins
+import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import threading
+import time
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from moxi import modules
-from moxi_sessions import page, pagehandlers
+from moxi import archives as core_archives, modules
+from moxi_sessions import archived, archivewalk, catalog, cli, page, pagehandlers, typedfind
 from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb, helper_run,
                                    research_pair)
 from moxi_sessions.testing.claude import usage
@@ -194,20 +201,20 @@ def test_the_gate_matrix_passes():
     assert LB.gate_matrix(ROUTES)
 
 
-def test_the_page_declares_ten_reads_and_one_gateway_read():
+def test_the_page_declares_its_reads_and_one_gateway_read():
     """Besides the upload routes, which `test_upload_runs` walks."""
     routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]
               if not r["path"].startswith("/api/uploads/")}
-    assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
+    assert set(routes) == {"/api/archived", "/api/window", "/api/subagents", "/api/list", "/api/more",
                            "/api/session", "/api/folders", "/api/projects", "/api/names",
                            "/api/shells", "/api/phone"}
     assert all(r["kind"] == "read" for r in routes.values())
     assert [path for path, r in routes.items() if r["gateway"]] == ["/api/phone"]
     assert not any(r["stream"] or r["confirmed"] for r in routes.values())
     assert set(routes["/api/phone"]["returns"]) == {"shape"}
-    assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
+    assert set(routes["/api/window"]["query"]) == {"archived", "harness", "session", "agent", "turns",
                                                   "before"}
-    assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
+    assert set(routes["/api/subagents"]["query"]) == {"archived", "harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
         "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
@@ -235,7 +242,7 @@ def test_every_path_is_marked_path_and_all_content_redact():
         for key, shape in route["returns"].items():
             marks.update({f"{route['path']} {k}": v for k, v in _marks(shape, key).items()})
     assert {k for k, v in marks.items() if v == "path"} == {
-        "/api/window path", "/api/window header.cwd", "/api/subagents entries[].path",
+        "/api/window archive_root", "/api/subagents archive_root", "/api/window path", "/api/window header.cwd", "/api/subagents entries[].path",
         "/api/subagents unreadable_parts[].where"}
     assert {k for k, v in marks.items() if v == "redact"} == {
         "/api/window header.title", "/api/window records[].text",
@@ -320,7 +327,7 @@ def test_each_component_is_a_built_asset_of_the_page():
     for decl in module.COMPONENTS.values():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
-        "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
+        "/api/archived", "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
         "/api/folders", "/api/projects", "/api/names", "/api/shells", "/api/phone",
         "/api/uploads/file", "/api/uploads/formats", "/api/uploads/open",
         "/api/uploads/runs", "/api/uploads/start"}
@@ -1172,6 +1179,420 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 
     page_decl = module.COMPONENTS["page"]
     assert (page_decl["group"], page_decl["order"]) == ("daily", 20)
+
+
+_OLDER_READS = ("session", "shells", "subagents", "window")
+
+
+@pytest.fixture
+def older(roots, tmp_path, own_config):
+    older_dir = tmp_path / "older"
+    write_config(own_config, f'[claude]\narchives = [{json.dumps(str(older_dir))}]\n')
+    return older_dir
+
+
+def _save_index(key, records):
+    archived.sync_archives((key,))
+    stamp = time.time()
+    with closing(archived.connect()) as conn:
+        assert archived.reserve_walk(conn, key, "seed", stamp)
+        assert archived.write_batch(conn, key, "seed", records, len(records), stamp)
+        archived.finish_walk(conn, key, "seed")
+
+
+def _index_transcript(older_dir, transcript):
+    key = archived.ArchiveKey("claude", str(older_dir))
+    stamp = transcript.path.stat()
+    _save_index(key, (archived.FileRecord(
+        transcript.path.relative_to(older_dir).as_posix(), transcript.session_id,
+        stamp.st_size, stamp.st_mtime_ns, started=10.0, name="A saved name",
+    ),))
+
+
+def _older_tree(root):
+    stamps = {}
+    for path in root.rglob("*"):
+        stamp = path.stat()
+        stamps[path.relative_to(root)] = (stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns)
+    return stamps
+
+
+def test_older_tree_detects_a_same_size_rewrite_with_unchanged_ctime(tmp_path, monkeypatch):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(b"old")
+    initial = transcript.stat()
+    stat = Path.stat
+
+    def windows_stat(path, **kwargs):
+        current = stat(path, **kwargs)
+        if path != transcript:
+            return current
+        return SimpleNamespace(st_size=current.st_size, st_mtime_ns=current.st_mtime_ns,
+                               st_ctime_ns=initial.st_ctime_ns)
+
+    monkeypatch.setattr(Path, "stat", windows_stat)
+    before = _older_tree(tmp_path)
+    transcript.write_bytes(b"new")
+    os.utime(transcript, ns=(initial.st_atime_ns, initial.st_mtime_ns - 10_000_000_000))
+
+    assert _older_tree(tmp_path) != before
+
+
+def _answers(root, **kwargs):
+    return core_archives.ArchiveAnswer(root, ok=True)
+
+
+@pytest.mark.parametrize("outcome", ["readable", "empty", "open error", "read error"])
+def test_opening_an_older_session_marked_not_downloaded(older, monkeypatch, capsys, outcome):
+    t = ClaudeTranscript(older)
+    t.user("question")
+    t.assistant("answer from the archive")
+    t.title("Older session title")
+    t.write()
+    _index_transcript(older, t)
+    monkeypatch.setattr(archivewalk, "_not_downloaded", lambda _: True)
+    attempted = []
+
+    class Unavailable(io.BytesIO):
+        def read(self, size=-1):
+            raise OSError(22, "Invalid argument")
+
+    def open_transcript(path, *args, **kwargs):
+        if not isinstance(path, (str, Path)) or Path(path) != t.path:
+            return original_open(path, *args, **kwargs)
+        attempted.append(path)
+        if outcome == "open error":
+            raise OSError(22, "Invalid argument")
+        if outcome == "read error":
+            return Unavailable()
+        if outcome == "empty":
+            return io.BytesIO()
+        return original_open(path, *args, **kwargs)
+
+    original_open = builtins.open
+    monkeypatch.setattr(builtins, "open", open_transcript)
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    words = (f"{t.path} is not on this disk. Download the file or make it available "
+             "offline, then try again.")
+    with core_archives.held_tests(stand_in=_answers):
+        status, opened = get("/api/session", query)
+        assert attempted
+        attempted.clear()
+        thread_status, thread = get("/api/window", query)
+        assert attempted
+        attempted.clear()
+        exit_code = cli.main(["read", t.session_id, "--harness", "claude", "--json"])
+        assert attempted
+    out, err = capsys.readouterr()
+    if outcome == "readable":
+        assert status == thread_status == 200
+        assert opened["name"] == "Older session title"
+        assert opened["reply"]["text"] == "answer from the archive"
+        assert "answer from the archive" in _texts(thread)
+        assert exit_code == 0
+        assert "answer from the archive" in _texts(json.loads(out))
+    else:
+        assert status == thread_status == 422
+        assert opened["refused"] == thread["refused"] == words
+        assert exit_code == 1 and out == ""
+        assert f"moxi sessions read: {words}" in err.splitlines()
+
+
+def test_older_routes_read_the_transcript_and_kept_shells_without_changing_the_older_tree(
+        older, monkeypatch):
+    t = claude_turns(older)
+    sub = t.subagent("child1", description="Find the file")
+    sub.user("where is the file?")
+    sub.assistant("found it")
+    output = t.path.parent / "task.output"
+    req = t.request()
+    call = req.tool_use("Bash", {"command": "true"})
+    t.tool_result(call, f"Command running in background with ID: task. "
+                  f"Output is being written to: {output}.",
+                  toolUseResult={"backgroundTaskId": "task"})
+    t.write()
+    output.write_text("unkept output", encoding="utf-8")
+    _index_transcript(older, t)
+    monkeypatch.setattr(pagehandlers.shell_records, "_read_output",
+                        lambda *_: pytest.fail("opened an unkept shell output"))
+    before = _older_tree(older)
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    with core_archives.held_tests(stand_in=_answers):
+        body = read("/api/archived", "archived=1")
+        assert body["count"] == 1 and body["rows"][0]["name"] == "A saved name"
+        assert body["folders"][0]["state"] == "ready"
+        assert _older_tree(older) == before
+
+        thread = read("/api/window", query + "&turns=1")
+        assert thread["archive_root"] == str(older) and thread["has_earlier"]
+        earlier = read("/api/window", query + f"&turns=1&before={thread['before']}")
+        assert _texts(earlier) != _texts(thread)
+        assert _older_tree(older) == before
+
+        body = read("/api/subagents", query)
+        [child] = body["entries"]
+        assert child["agent_id"] == "child1"
+        assert "found it" in _texts(read("/api/window", query + "&agent=child1"))
+        assert _older_tree(older) == before
+
+        opened = read("/api/session", query)
+        assert opened["held_in"] == "archive" and opened["resume"] is None
+        assert opened["archive_root"] == str(older) and opened["recent"] is False
+        assert _older_tree(older) == before
+
+        [shell] = read("/api/shells", query)["entries"]
+        assert shell["command"] == "true" and shell["tail"] is None
+        assert _older_tree(older) == before
+
+
+def test_plain_requests_and_invalid_ids_never_ask_an_archive(older, monkeypatch):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("asked an archive")
+
+    monkeypatch.setattr(pagehandlers, "_archive_keys", unexpected)
+    monkeypatch.setattr(pagehandlers.archives, "archive_answers", unexpected)
+    monkeypatch.setattr(pagehandlers.archivewalk, "start_due", unexpected)
+    read("/api/list")
+    assert get("/api/archived")[0] == 400
+    for path in _OLDER_READS:
+        assert get(f"/api/{path}", f"harness=claude&session={t.session_id}")[0] == 422
+        for name in ("..", "a..b", "a%2Fb", "a%5Cb", "C%3Aid"):
+            assert "is not a session" in refused(
+                f"/api/{path}", f"harness=claude&session={name}&archived=1")
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_offline_archive_says_whether_the_index_has_the_session(older, empty):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def answer(root, **kwargs):
+        return core_archives.ArchiveAnswer(root, ok=empty, empty=empty)
+
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    with core_archives.held_tests(stand_in=answer):
+        assert refused("/api/window", query) == (
+            f"{older} isn't answering. The session is kept there; try again when it is back.")
+        unknown = refused("/api/window", "harness=claude&session=unknown&archived=1")
+        assert "no claude session unknown was found" in unknown
+        assert f"{older} isn't answering, so Moxi couldn't look there." in unknown
+
+
+def test_archived_list_passes_shared_prompt_matches(older, monkeypatch):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def ask(text, *, started):
+        assert text == "prompt only"
+        return typedfind.Found({("claude", t.session_id): (10.0, "the prompt only")},
+                               is_late=False, finds_typed=True)
+
+    monkeypatch.setattr(typedfind.shared(), "find", ask)
+    [row] = read("/api/archived", "archived=1&typed=1&find=prompt+only")["rows"]
+    assert row["typed"] == {"at": 10.0, "text": "the prompt only"}
+    assert read("/api/archived", "archived=1&find=prompt+only")["rows"] == []
+
+
+def test_an_unreadable_archive_index_refuses_the_archive_list_only(older, monkeypatch):
+    def busy(keys):
+        raise sqlite3.OperationalError("busy")
+
+    monkeypatch.setattr(pagehandlers.archivewalk, "start_due", busy)
+    assert "couldn't read its list of older sessions" in refused("/api/archived", "archived=1")
+    assert read("/api/list")["total"] == 0
+
+
+@pytest.mark.parametrize("held_at", ["answer", "probe", "read"])
+def test_four_older_reads_leave_every_live_route_free_and_the_fifth_waits(
+        older, roots, monkeypatch, held_at):
+    from moxi_sessions import archivepool, find as finding
+
+    pool = archivepool.Pool(wait_s=0.9)
+    monkeypatch.setattr(archivepool, "shared", pool)
+    live_catalog = catalog.Catalog()
+    monkeypatch.setattr(catalog, "shared", lambda: live_catalog)
+    old = claude_turns(older)
+    old.write()
+    _index_transcript(older, old)
+    live = ClaudeTranscript(roots["claude"], session_id="0190b000-0000-7000-8000-00000000c1a1")
+    live.user("still here")
+    live.assistant("still answering")
+    live.write()
+    now_query = f"harness=claude&session={live.session_id}"
+    old_query = f"harness=claude&session={old.session_id}&archived=1"
+    live_paths = [("/api/list", "")] + [(f"/api/{route}", now_query) for route in _OLDER_READS]
+    all_held, release = threading.Event(), threading.Event()
+    calls = []
+    lock = threading.Lock()
+
+    def hold():
+        with lock:
+            calls.append(threading.current_thread())
+            if len(calls) == 4:
+                all_held.set()
+        assert release.wait(0.95), "archive reader was never released"
+
+    def answer(path, **kwargs):
+        if held_at == "answer":
+            hold()
+            return core_archives.ArchiveAnswer(path, ok=False, reason="no answer")
+        return _answers(path)
+
+    def pause(obj, name, is_older):
+        method = getattr(obj, name)
+
+        def wrapped(*args, **kwargs):
+            if is_older(*args):
+                hold()
+            return method(*args, **kwargs)
+
+        monkeypatch.setattr(obj, name, wrapped)
+
+    if held_at == "probe":
+        pause(finding, "_probe_one", lambda _, target, __: target.path == older)
+    if held_at == "read":
+        def old_source(source):
+            return Path(source.path).is_relative_to(older)
+
+        pause(pagehandlers, "read_window", old_source)
+        pause(pagehandlers, "_listing", old_source)
+        pause(catalog.Catalog, "details", lambda _, entry: old_source(entry.listed.source))
+        pause(pagehandlers.shell_records.ShellCatalog, "_scan",
+              lambda _, source: old_source(source))
+
+    async def exercise():
+        app = served()
+        baseline = [await _send(app, *request) for request in live_paths]
+        assert all(status == 200 for status, _ in baseline), baseline
+        requests = [asyncio.create_task(_send(app, f"/api/{route}", old_query))
+                    for route in _OLDER_READS]
+        try:
+            assert await asyncio.to_thread(all_held.wait, 0.7), "four archive reads did not start"
+            waiting = asyncio.Event()
+            read_pool = pool.read
+
+            async def queue(*args, **kwargs):
+                waiting.set()
+                return await read_pool(*args, **kwargs)
+
+            monkeypatch.setattr(pool, "read", queue)
+            fifth = asyncio.create_task(_send(app, "/api/window", old_query + "&turns=1"))
+            requests.append(fifth)
+            await asyncio.wait_for(waiting.wait(), 0.5)
+            assert len(calls) == 4
+            assert all(worker.daemon for worker in calls)
+            actual = await asyncio.wait_for(
+                asyncio.gather(*(_send(app, *request) for request in live_paths)), 0.3)
+            for (status, body), (_, original) in zip(actual, baseline, strict=True):
+                assert status == 200, body
+                body.pop("now", None)
+                original.pop("now", None)
+                assert body == original
+            assert not fifth.done()
+        finally:
+            release.set()
+            results = await asyncio.wait_for(asyncio.gather(*requests), 0.9)
+        assert len(calls) == 5 and len(set(calls)) == 4
+        expected = 422 if held_at == "answer" else 200
+        assert [status for status, _ in results] == [expected] * 5
+
+    with core_archives.held_tests(stand_in=answer):
+        asyncio.run(exercise())
+
+
+def test_timed_out_archive_read_joins_the_late_answer(older, monkeypatch):
+    from moxi_sessions import archivepool
+
+    pool = archivepool.Pool(wait_s=0.25)
+    monkeypatch.setattr(archivepool, "shared", pool)
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+    release = threading.Event()
+    calls = []
+    original = pagehandlers.read_window
+
+    def read_late(*args, **kwargs):
+        calls.append(args[0])
+        assert release.wait(0.9), "archive reader was never released"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pagehandlers, "read_window", read_late)
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    with core_archives.held_tests(stand_in=_answers):
+        try:
+            assert refused("/api/window", query) == (
+                f"{older} is slow to answer. Try again in a moment.")
+            assert len(calls) == 1
+        finally:
+            release.set()
+        assert read("/api/window", query)["archive_root"] == str(older)
+        assert read("/api/window", query)["archive_root"] == str(older)
+        assert len(calls) == 1
+
+
+@pytest.mark.timed
+@pytest.mark.parametrize("held", [False, True])
+def test_ten_thousand_older_rows_are_listed_and_found_within_three_tenths(
+        older, roots, monkeypatch, held, timed_reading):
+    t = claude_turns(roots["claude"])
+    t.write()
+    clock = [10.0]
+    cat = catalog.Catalog(clock=lambda: clock[0])
+    cat.gather()
+    monkeypatch.setattr(catalog, "shared", lambda: cat)
+    key = archived.ArchiveKey("claude", str(older))
+    records = [archived.FileRecord(f"project/old-{n}.jsonl", f"old-{n}", 100, n,
+                                   started=float(n), name="old needle")
+               for n in range(9_999)]
+    records.append(archived.FileRecord("project/live-copy.jsonl", t.session_id, 100, 0,
+                                      started=1.0, name="old needle"))
+    _save_index(key, records)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    if held:
+        clock[0] += 61.0
+        gather = cat.gather
+
+        def wait():
+            started.set()
+            try:
+                assert release.wait(0.95), "live gather was never released"
+                return gather()
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(cat, "gather", wait)
+
+    async def exercise():
+        app = served()
+        readings = []
+        for find in ("", "&find=needle"):
+            before = time.perf_counter()
+            status, body = await _send(app, "/api/archived", "archived=1" + find)
+            elapsed_s = time.perf_counter() - before
+            readings.append(elapsed_s)
+            assert status == 200, body
+            assert elapsed_s < 0.3, f"older sessions took {elapsed_s:.3f}s"
+            assert body["count"] == 9_999 and len(body["rows"]) == 30
+            assert body["rows"][0]["session"] == "old-9998"
+        return readings
+
+    try:
+        listed_s, found_s = asyncio.run(exercise())
+        print(f"/api/archived: list {listed_s:.3f}s, find {found_s:.3f}s (live gather held: {held})")
+        timed_reading(max(listed_s, found_s), 0.3, "s")
+        assert started.is_set() == held
+        assert not finished.is_set()
+    finally:
+        release.set()
+        if started.is_set():
+            assert finished.wait(0.8), "live gather did not finish"
 
 
 def test_the_page_is_a_paired_phones_and_its_phone_screen_needs_turns():

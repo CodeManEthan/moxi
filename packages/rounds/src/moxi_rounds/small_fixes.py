@@ -49,13 +49,16 @@ note or the commission is said, and the claim stands for the next run to finish.
 run makes a project's groups at a time.
 
 **The refusal.** Where a project's `small_fixes` setting is `grouped`, opening a round
-of it in a flow with no design step is refused unless a group opens it or `--broken`
-names what is broken now (`opening_unmet`). A commission goes by the project the build
+of it in a flow with no design step is refused unless a group opens it, `--asked`
+points to where the person asked to have it now, or `--broken` names what is broken now
+(`opening_unmet`). A commission goes by the project the build
 is built in, whichever project's round it is made from: a round records at its opening
 every project whose setting is `grouped` then, and a build in one of them is refused
 while that project's setting is still `grouped` and the round's flow has no design step
-(`commission_unmet`), but for a group's own stage and a round opened with `--broken`.
-Each refusal gives the `fix add` command to use instead.
+(`commission_unmet`), but for a group's own stage and a round opened with `--asked` or
+`--broken`. Each refusal gives the `fix add` command to use instead, and both ways past.
+`--asked PTR` is for what the person asked to have now; an agent's own find goes on the
+list, however small.
 `--broken use|data|landings --proof PTR` is for a fix to something that is broken in
 use, that loses messages or data, or that stops other builds from landing now; never
 for something that may break later. Setting `small_fixes` back to `any`, or
@@ -116,11 +119,13 @@ BACK = "fix.back"
 TAKEN_OFF = "fix.off"
 
 #: The fields `round.opened` carries for this: the projects whose setting was `grouped`,
-#: the names of a group's fixes, and what is broken now with the proof of it.
+#: the names of a group's fixes, what is broken now with the proof of it, and the
+#: pointer to where the person asked to have it now.
 OPENED_SETTING = "small_fixes"
 OPENED_GROUP = "fix_group"
 OPENED_BROKEN = "broken"
 OPENED_PROOF = "proof"
+OPENED_ASKED = "asked"
 
 #: What `--broken` takes: broken in use, losing messages or data, or stopping other
 #: builds from landing.
@@ -159,7 +164,7 @@ LOCKS_DIR = "small-fixes"
 MAKE_WAIT_S = 120.0
 #: The prefix of the keys the pass tells the lead under.
 TELL = "small-fixes"
-#: The key a `--broken` opening is told under, with the round.
+#: The key a `--broken` or `--asked` opening is told under, with the round.
 TELL_BROKEN = "broken"
 
 _DRIVE = re.compile(r"[A-Za-z]:")
@@ -1154,27 +1159,39 @@ def _fix_only_flow(settings) -> str | None:
 
 
 def broken_options(settings, project: str, *, flow: str | None = None,
-                   broken: str | None = None) -> str:
+                   broken: str | None = None, asked: bool = False) -> str:
     """The options of `moxi rounds open` that take a fix to something broken past the
     list, whole: the flow (`flow`, else one with no design step), the reason and the
-    proof, and `--checklist none` where the project has a checklist."""
+    proof, and `--checklist none` where the project has a checklist; with `asked`, those
+    of what the person asked to have now, `--asked PTR` in place of the reason and the
+    proof."""
     flow = flow or _fix_only_flow(settings) or "NAME"
-    options = f"--flow {flow} --broken {broken or '|'.join(BROKEN_REASONS)} --proof PTR"
+    options = (f"--flow {flow} --asked PTR" if asked else
+               f"--flow {flow} --broken {broken or '|'.join(BROKEN_REASONS)} --proof PTR")
     return f"{options} --checklist none" if marks.items(settings, project) else options
 
 
-def _refusal(project: str, what: str, fix_line: str, *, options: str) -> Unmet:
+def _refusal(project: str, what: str, fix_line: str, *, settings, home: str) -> Unmet:
+    """The refusal of a round past the list of `project`, whose options are those of
+    the round's own project, `home`."""
     return Unmet(
         f"{project} keeps small fixes on its list (small_fixes = \"{GROUPED}\"), and "
         f"{what}; put the fix on the list, where a group build takes it: "
-        f"{add_command(project)}; or, for a fix to something broken now, open a round "
-        f"with {options} (broken in use, losing messages or data, or stopping other "
-        "builds from landing)", fix_line)
+        f"{add_command(project)}; or, for what the person asked to have now, open a "
+        f"round with {broken_options(settings, home, asked=True)}; or, for a fix to "
+        f"something broken now, open a round with {broken_options(settings, home)} "
+        "(broken in use, losing messages or data, or stopping other builds from "
+        "landing)", fix_line)
 
 
-def check_broken(broken: str | None, proof: str | None) -> None:
-    """Refuse, with `BadArgument`, `--broken` without `--proof` or the other way, and a
-    reason that is none of `BROKEN_REASONS`."""
+def check_broken(broken: str | None, proof: str | None,
+                 asked: str | None = None) -> None:
+    """Refuse, with `BadArgument`, `--broken` without `--proof` or the other way, a
+    reason that is none of `BROKEN_REASONS`, and `--broken` given with `--asked`."""
+    if broken is not None and asked is not None:
+        raise BadArgument("--broken and --asked don't go together",
+                          "give one: --asked PTR for what the person asked to have now, "
+                          f"or --broken {'|'.join(BROKEN_REASONS)} --proof PTR")
     if (broken is None) != (proof is None):
         raise BadArgument("--broken and --proof go together",
                           f"give both: --broken {'|'.join(BROKEN_REASONS)} --proof PTR")
@@ -1185,18 +1202,19 @@ def check_broken(broken: str | None, proof: str | None) -> None:
 
 def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bool,
                   settings, group: Sequence[str] | None, broken: str | None,
-                  proof: str | None) -> list[Unmet]:
+                  proof: str | None, asked: str | None = None) -> list[Unmet]:
     """What refuses an opening of the round `name` in the flow `flow` for small fixes:
-    `--broken` for a flow with a design step, said with what is missing (a flow with
-    none, or `--checklist none`), and a proof of no known shape; and, where the
-    project's setting is `grouped`, a flow with no design step (`design_after` false:
-    neither the flow nor a step up at its opening has one) opened by no group and with
-    no `--broken`."""
+    `--broken` or `--asked` for a flow with a design step, said with what is missing (a
+    flow with none, or `--checklist none`), and a proof or a pointer of no known shape;
+    and, where the project's setting is `grouped`, a flow with no design step
+    (`design_after` false: neither the flow nor a step up at its opening has one) opened
+    by no group and with neither."""
     unmet = []
     listed = flows.has(steps, DESIGN)
-    if broken is not None:
+    if broken is not None or asked is not None:
+        given = "--broken" if broken is not None else "--asked"
         again = (f"moxi rounds open {name} --description TEXT "
-                 + broken_options(settings, project, broken=broken,
+                 + broken_options(settings, project, broken=broken, asked=asked is not None,
                                   flow=None if listed else flow))
         if listed:
             fits = _fix_only_flow(settings)
@@ -1204,14 +1222,15 @@ def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bo
                        "rounds' config such a flow, and name it with --flow"
                        if fits is None else f"what is missing is --flow {fits}")
             unmet.append(Unmet(
-                f"--broken is for a round whose flow has no {DESIGN} step, and the flow "
+                f"{given} is for a round whose flow has no {DESIGN} step, and the flow "
                 f"{flow} has one; {missing}", again))
         elif design_after:
             unmet.append(Unmet(
-                f"--broken is for a round whose flow has no {DESIGN} step, and the items "
+                f"{given} is for a round whose flow has no {DESIGN} step, and the items "
                 "--checklist marks step this one up to a flow with one; what is missing "
                 "is --checklist none", again))
-        found = pointers.unmet(proof, again, names="what shows it broken")
+        found = (pointers.unmet(proof, again, names="what shows it broken")
+                 if broken is not None else pointers.unmet(asked, again))
         if found is not None:
             unmet.append(found)
         return unmet
@@ -1221,15 +1240,15 @@ def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bo
                                    "only by a group (a fix built in another project's "
                                    "repo goes in a round of that project)",
                           f"{add_command(project)}, then moxi rounds fix group "
-                          f"{project} --open", options=broken_options(settings, project)))
+                          f"{project} --open", settings=settings, home=project))
     return unmet
 
 
 def opened_fields(*, settings, group: Sequence[str] | None, broken: str | None,
-                  proof: str | None) -> dict:
+                  proof: str | None, asked: str | None = None) -> dict:
     """The fields `round.opened` carries for small fixes: every project whose setting is
-    `grouped` now, since the round may build in any of them; a group's names; and
-    `broken` with its proof."""
+    `grouped` now, since the round may build in any of them; a group's names; `broken`
+    with its proof; and `asked`, the pointer."""
     fields = {}
     grouped = [key for key, _root in folders.roots() if is_grouped(settings, key)]
     if grouped:
@@ -1239,6 +1258,8 @@ def opened_fields(*, settings, group: Sequence[str] | None, broken: str | None,
     if broken is not None:
         fields[OPENED_BROKEN] = broken
         fields[OPENED_PROOF] = proof
+    if asked is not None:
+        fields[OPENED_ASKED] = asked
     return fields
 
 
@@ -1258,10 +1279,21 @@ def broken_of(state: states.State) -> dict | None:
     return {"broken": event[OPENED_BROKEN], "proof": event.get(OPENED_PROOF)}
 
 
+def asked_of(state: states.State) -> str | None:
+    """The pointer to where the person asked to have the round now, as its opening
+    recorded it, or None; a log from before `--asked` has none."""
+    event = opened_event(state)
+    if event is None or not isinstance(event.get(OPENED_ASKED), str):
+        return None
+    return event[OPENED_ASKED]
+
+
 def broken_items(state: states.State) -> Iterable[tuple[str, Mapping]]:
-    """The index's item of a round opened with `--broken`."""
-    found = broken_of(state)
-    return [] if found is None else [("opening", found)]
+    """The index's item of a round opened with `--broken`, under `opening`, or with
+    `--asked`, under `asked`."""
+    found, asked = broken_of(state), asked_of(state)
+    return ([] if found is None else [("opening", found)]) + (
+        [] if asked is None else [(OPENED_ASKED, {OPENED_ASKED: asked})])
 
 
 def broken_line(found: Mapping | None) -> str | None:
@@ -1269,6 +1301,11 @@ def broken_line(found: Mapping | None) -> str | None:
     if not found:
         return None
     return f"broken: {found.get('broken')}, proof {found.get('proof')}"
+
+
+def asked_line(asked: str | None) -> str | None:
+    """`asked for now, record PTR`, or None."""
+    return None if asked is None else f"asked for now, record {asked}"
 
 
 def _emptied(project: str, round_name: str, settings) -> bool:
@@ -1284,7 +1321,8 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
     `state`, of a build in the project `repo`. Whatever the setting: the round is a
     group's, and every fix was sent back from it before it had a build. Else, that
     project's setting is `grouped` now and was when the round was opened, the flow the
-    round follows now has no design step, its opening carries no `--broken`, and it is no
+    round follows now has no design step, its opening carries neither `--broken` nor
+    `--asked`, and it is no
     group's round, or is a group's and this is not its one stage in its own project. None
     otherwise, and with no `repo` known."""
     event = opened_event(state)
@@ -1298,18 +1336,18 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
     if not isinstance(recorded, list) or repo.casefold() not in {
             str(one).casefold() for one in recorded}:
         return None
-    if flows.has(state.steps, DESIGN) or isinstance(event.get(OPENED_BROKEN), str):
+    if flows.has(state.steps, DESIGN) or isinstance(event.get(OPENED_BROKEN), str) \
+            or isinstance(event.get(OPENED_ASKED), str):
         return None
-    options = broken_options(settings, project)
     if isinstance(event.get(OPENED_GROUP), list):
         ids = [one.id for one in state.stages]
         if repo.casefold() == project.casefold() and (
                 ids == [stage_id] if stage_id is not None else not ids):
             return None
         return _refusal(repo, "a group's round builds its one stage, in its own project",
-                        add_command(repo), options=options)
+                        add_command(repo), settings=settings, home=project)
     return _refusal(repo, f"a round whose flow has no {DESIGN} step is built there only "
-                          "by a group", add_command(repo), options=options)
+                          "by a group", add_command(repo), settings=settings, home=project)
 
 
 # -- telling -----------------------------------------------------------------------------
@@ -1337,6 +1375,16 @@ def tell_broken(name: str, broken: str, proof: str, *, lead: str | None,
     api = telling.comms_api() if comms is telling.LOAD else comms
     text = (f"{name} was opened past the small fixes' list: broken {broken}, proof "
             f"{proof}. Read it with: moxi rounds show {name}")
+    return tell(api, lead, (TELL_BROKEN, name), text)
+
+
+def tell_asked(name: str, asked: str, *, lead: str | None,
+               comms=telling.LOAD) -> str | None:
+    """Tell the project's lead of a round opened with `--asked`, once for the round,
+    under the key of `--broken`; None when told, else why nobody was."""
+    api = telling.comms_api() if comms is telling.LOAD else comms
+    text = (f"{name} was opened past the small fixes' list: asked for now, record "
+            f"{asked}. Read it with: moxi rounds show {name}")
     return tell(api, lead, (TELL_BROKEN, name), text)
 
 
@@ -1624,6 +1672,6 @@ __all__ = ["SETTING", "ANY", "GROUPED", "FILES", "MOST", "LEAST", "DAYS", "ADDED
            "Plan", "Made", "Making", "add", "take_off", "send_back", "read", "fold",
            "outcome", "plan", "make", "pass_due", "due_unmade", "rule_taken_off",
            "broken_options", "opening_unmet", "opened_fields",
-           "commission_unmet", "broken_of", "broken_items", "broken_line",
-           "tell_broken", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
+           "commission_unmet", "broken_of", "asked_of", "broken_items", "broken_line",
+           "asked_line", "tell_broken", "tell_asked", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
            "add_command", "file_of", "check_broken", "is_grouped"]
