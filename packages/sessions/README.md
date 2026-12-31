@@ -1679,7 +1679,7 @@ and no message box, whatever launcher says. When some of its background shells c
 read, a line says so: `Moxi couldn't read all of this session's background shells.`. When
 its folder doesn't answer, the page says so in the server's words: `/mnt/old isn't
 answering. The session is kept there; try again when it is back.`, or `/mnt/old is slow to
-answer. Try again in a moment.`. Only a session found there is drawn without them: one found
+answer. Try again in a moment.`, and draws no `Subagents` box of the same refusal. Only a session found there is drawn without them: one found
 nowhere, as a session just started whose transcript isn't written yet, keeps its `Resume`
 and message box while the server's words stand. A press on `Refresh` asks again; the reads every 30
 seconds do not look in the archive folders again. To resume one, copy it back (see

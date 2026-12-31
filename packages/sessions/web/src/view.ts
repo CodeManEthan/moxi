@@ -210,6 +210,11 @@ export abstract class SessionView extends LitElement {
     return this.#listing?.value ?? null;
   }
 
+  /** Whether the page server refused the last read of the open session's subagents. */
+  protected get listingRefused(): boolean {
+    return this.#listing !== null && this.#listing.refused !== null;
+  }
+
   /** The records read so far, oldest first: the earlier pages' and the newest window's. */
   protected get loadedRows(): Row[] {
     const latest = this.#window?.value ?? null;

@@ -216,6 +216,8 @@ const STYLES = css`
   .c-state .more { display: block; font-size: var(--moxi-font-size-sm); }
   .c-state:has(moxi-ui-mark[state="yours"]) .more { color: var(--moxi-text-dim); }
   .c-harness [data-part="state"] { display: inline-block; margin-left: var(--moxi-space-2); vertical-align: middle; }
+  .s-title { display: inline-flex; align-items: flex-end; gap: var(--moxi-space-3); min-width: 0; }
+  .s-title .moxi-count { flex: none; margin-bottom: -1px; }
   .s-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-space-2) var(--moxi-space-3);
             min-height: 34px; padding: var(--moxi-space-1) var(--moxi-space-3); color: var(--moxi-text-dim);
             font-size: var(--moxi-font-size-sm); overflow-wrap: anywhere; }
@@ -1305,11 +1307,16 @@ export class SessionsList extends LitElement {
       class="moxi-visually-hidden">${OPEN_COLUMN}</span></div></div>`;
   }
 
-  /** A section's heading: the icon, the words, the count chip and the dim note. */
-  #head(id: string, icon: string, label: string, count: number | null, note: string | null) {
-    return html`<div class="moxi-section-head"><h2 id=${id} data-line="label"><moxi-ui-icon name=${icon}></moxi-ui-icon>${
+  /** A section's heading: the icon, the words, the count chip and the dim note. With
+   * `long`, for words that may not fit the column, the words and the chip are held
+   * together: the words wrap and the chip stays after their last line. */
+  #head(id: string, icon: string, label: string, count: number | null, note: string | null,
+        { long = false }: { long?: boolean } = {}) {
+    const words = html`<h2 id=${id} data-line="label"><moxi-ui-icon name=${icon}></moxi-ui-icon>${
       label}</h2>${count !== null ? html`<span class="moxi-chip moxi-count" data-line="group-count">${count}</span>`
-      : nothing}${note !== null ? html`<span class="moxi-note" data-line="group-note">${note}</span>` : nothing}</div>`;
+      : nothing}`;
+    return html`<div class="moxi-section-head">${long ? html`<span class="s-title">${words}</span>` : words}${note !== null
+      ? html`<span class="moxi-note" data-line="group-note">${note}</span>` : nothing}</div>`;
   }
 
   #group(group: GroupView) {
@@ -1341,7 +1348,7 @@ export class SessionsList extends LitElement {
     const rows = group.rows.length > 0 || (program?.rows.length ?? 0) > 0;
     const older = this.#reader;
     return html`<section class="moxi-section" data-group=${OLDER} aria-labelledby=${id}>
-      ${this.#head(id, "time", group.label, group.count, group.note)}
+      ${this.#head(id, "time", group.label, group.count, group.note, { long: true })}
       <div class="moxi-box">${group.closed !== null || rows || group.more !== null || program !== null
         ? html`<div class="moxi-table s-table" role="table" aria-labelledby=${id}>
         ${rows ? this.#labels() : nothing}

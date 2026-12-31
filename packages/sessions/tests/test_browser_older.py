@@ -236,6 +236,36 @@ def test_the_group_is_asked_after_the_list_and_none_is_drawn_with_nothing_set_up
     assert lists and older and lists[0] < older[0]
 
 
+def chip_place(view, key: str) -> dict:
+    """Where a group's count chip stands against its heading's words: the words' last line
+    box and the chip's box."""
+    head = group(view, key).locator(".moxi-section-head")
+    expect(head.locator('[data-line="group-count"]')).to_be_visible()
+    return head.evaluate("""(head) => {
+      const label = head.querySelector('h2'), chip = head.querySelector('[data-line="group-count"]');
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const lines = [...range.getClientRects()].filter((box) => box.width > 0);
+      const last = lines[lines.length - 1], box = chip.getBoundingClientRect();
+      return {lastTop: last.top, lastBottom: last.bottom, lastRight: last.right, top: box.top,
+              bottom: box.bottom, left: box.left, right: box.right, width: head.clientWidth,
+              headLeft: head.getBoundingClientRect().left};
+    }""")
+
+
+@pytest.mark.parametrize("case", ["open-two", "closed-one", "long"])
+def test_the_count_of_the_older_group_follows_its_heading_at_390(older_shell, ui_contexts, case):
+    page = ui_contexts(older_shell, viewport={"width": 390, "height": 900}).pages[0]
+    view = open_list(page, ROUTES[case])
+    expect(group(view, "archived").locator('[data-line="label"]')).to_contain_text("Older sessions")
+    for key in ("recent", "archived"):
+        place = chip_place(view, key)
+        # On the line of the heading's last words, after them, inside the column.
+        assert place["top"] < place["lastBottom"] and place["bottom"] > place["lastTop"], (key, place)
+        assert place["left"] >= place["lastRight"], (key, place)
+        assert place["right"] <= place["headLeft"] + place["width"] + 0.5, (key, place)
+
+
 @pytest.mark.render
 @pytest.mark.parametrize("case", ["no-live"])
 def test_no_live_session_but_older_ones(empty_shell, ui_contexts, ui_render, case):
@@ -549,6 +579,33 @@ def test_the_page_says_so_when_where_it_is_kept_is_not_answering(kept_shell, ui_
     expect(panel.locator('[data-action="box"]')).to_have_count(1)
     page.wait_for_function("() => document.documentElement.scrollWidth <= innerWidth")
     ui_render(page, module="sessions", route=KEPT_ROUTES[case])
+
+
+#: What a refusal of the live lookup says that the page never shows but in its status line:
+#: the roots it looked in and what each said.
+RAW = re.compile(r"was found \(|: miss\b|list holds no")
+SUBAGENTS = re.compile(r"/m/sessions/api/subagents\?")
+
+
+@pytest.mark.parametrize("case", ["away"])
+@pytest.mark.parametrize("route", ["session", "subagent"])
+def test_a_refused_older_session_shows_no_subagents_box(kept_shell, ui_contexts, case, route):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    with page.expect_response(SUBAGENTS) as listed:
+        panel = open_kept(page, KEPT_ROUTES[case] if route == "session"
+                          else f"claude/{KEPT_SID}/{KEPT_AGENT}#older-{case}")
+    assert listed.value.status == 422
+    expect(panel.locator('section[data-part="window"] [data-line="refused"]').first).to_contain_text(AWAY)
+    subagents = page.locator('section[data-part="subagents"]')
+    expect(subagents).to_have_count(0)
+    words = panel.inner_text()
+    assert not RAW.search(words), words
+    assert kept_shell.env["CLAUDE_CONFIG_DIR"] not in words, words
+    # Refresh asks again, and the box stays away while the refusal stands.
+    with page.expect_response(SUBAGENTS):
+        panel.locator('[data-part="head"]').get_by_role("button", name="Refresh", exact=True).click()
+    expect(panel.locator('section[data-part="window"] [data-line="refused"]').first).to_contain_text(AWAY)
+    expect(subagents).to_have_count(0)
 
 
 def test_an_older_server_that_knows_no_such_key_keeps_the_first_refusal(kept_shell, ui_contexts):

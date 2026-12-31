@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A session's page whose turns are refused, as an older session's while its folder isn't
+  answering, draws no `Subagents` box with the server's raw refusal; the status line says
+  why. The older sessions' heading keeps its count chip after its words at every width.
 - An older session opens in place and on its own page from the Sessions list: the page asks
   the archive folders once when no live folder has the session, and keeps asking there for
   its earlier turns, subagents, pane and shells. It says where the session is kept and that
