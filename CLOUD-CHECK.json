@@ -1,0 +1,24 @@
+{
+  "tip": "74fec144d00a8903ca8620da0576529762a8ef81",
+  "base": "f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "command": "uv run --locked moxi-dev check --base f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "exit": 1,
+  "packages": {
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "packages/rounds/tests/test_browser_page.py::test_a_ruling_of_a_round_with_no_docket_opens_from_both_addresses[12-hour]",
+    "packages/rounds/tests/test_browser_page.py::test_a_ruling_of_a_round_with_no_docket_opens_from_both_addresses[24-hour]"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 7
+  },
+  "duration_s": 2173,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); readers turns/comms/launcher passed. Both failures also failed their rerun alone: page shows 'Ruled 2026-01-02 5:30 AM.' where the test expects 'Ruled Jan 2 ...' (run on 2026-12-31; may be date-dependent).",
+  "failure_text": {
+    "packages/rounds/tests/test_browser_page.py::test_a_ruling_of_a_round_with_no_docket_opens_from_both_addresses[12-hour]": ">       expect(pop).to_contain_text(f\"Ruled Jan 2 {clock}.\")\nE       AssertionError: Locator expected to contain text 'Ruled Jan 2 5:30 AM.'\nE       Actual value: \nE             \nE               Ruling C1quick\u00d7\nE             Quick rounds skip the docket.\nE               Said: the operator's words,\nE       in two linesRecorded comms:1234567.Ruled 2026-01-02 5:30 AM.\nE               \nE             \nE             \nE               \nE               \nE             \nE             ",
+    "packages/rounds/tests/test_browser_page.py::test_a_ruling_of_a_round_with_no_docket_opens_from_both_addresses[24-hour]": ">       expect(pop).to_contain_text(f\"Ruled Jan 2 {clock}.\")\nE       AssertionError: Locator expected to contain text 'Ruled Jan 2 05:30.'\nE       Actual value: \nE             \nE               Ruling C1quick\u00d7\nE             Quick rounds skip the docket.\nE               Said: the operator's words,\nE       in two linesRecorded comms:1234567.Ruled 2026-01-02 05:30.\nE               \nE             \nE             \nE               \nE               \nE             \nE             "
+  }
+}
