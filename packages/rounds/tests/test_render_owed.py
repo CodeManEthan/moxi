@@ -137,15 +137,18 @@ def test_a_first_finished_build_with_web_files_opens_the_question_naming_every_p
     (question,) = asked(tmp_path)
     assert question["id"] == "P1" and question["about"] == "render.command:proj-a"
     assert question["text"] == (
-        f"proj-a sets no render.command, so no agent looked at the pages of {ROUND} B1, "
-        f"finished at {tip[:12]}, which changed page.html, site.css (pages: rounds); "
+        "proj-a sets no render.command, so no pictures were taken of the pages of "
+        f"{ROUND} B1, finished at {tip[:12]}, which changed page.html, site.css (pages: "
+        "rounds); "
         "should proj-a get a render command that writes the index.json contract "
         f"({render_step.CONTRACT}), or should its render judge be turned off?")
     assert question["from"] == pointers.build_origin("B1", tip)
     assert question["see"] == [render_step.CONTRACT]
     assert set(question["options"]) == {"command", "off"}
     assert "projects.proj-a.render.command" in question["options"]["command"]
-    assert "projects.proj-a.render.enabled = false" in question["options"]["off"]
+    assert question["options"]["off"] == (
+        "Set projects.proj-a.render.enabled = false, so nobody looks at its builds' pages, "
+        "in pictures or in a browser")
     assert (question["blocks"], question["state"], question["asked_by"]) == (
         "none", "open", "coder")
     (open_one,) = project_state(tmp_path).questions

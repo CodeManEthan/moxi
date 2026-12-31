@@ -34,6 +34,10 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   build a re-check, the group of the step whose report owes it, the build's
   verification or a report step of the user's own, names the re-check's `pass` and
   `why`, and its `ranges`, the target's change and the build's diff, which it reads.
+- `look`: in the `verify-build` group of a build that owes a page look at its tip
+  (`steps.Seen.look`, `page_look.said`), what the reviewer opens in a browser and
+  writes as `[[look]]` rows in the report, said before the report is written; `owes`
+  then leaves that sentence out.
 - the `fix` group's `then` is the command that writes the fixer's brief from the
   newest build verdict's report, `moxi rounds brief ROUND B<n> --role fix --report R
   --goes fix`, R a path that works from any folder (`fix_step.brief_line`); for a
@@ -104,9 +108,7 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   until the design has a row for it is said here as well as in that stage's wait, and
   a plan of `MANY_BUILDS` or more stages that are builds is pointed at child rounds,
   which refuses nothing, and an open build's slices that have no sized brief are named
-  with the mark that sizes one, to run before the brief is handed out. An open build
-  that changes web files in a project that set no `render.command` at its commission is
-  named too: no agent looks at its pages.
+  with the mark that sizes one, to run before the brief is handed out.
 
 A step with no row in `steps.ROWS` is printed as not built in this version, with the
 holds on its stage. **A later step's lines** are a row of `LINES`: the step's name ->
@@ -145,7 +147,8 @@ from moxi import times
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
                later, leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
-               queue_view, render_step, rendering, report_block, showing, sizing, skips,
+               page_look, queue_view, render_step, rendering, report_block, showing,
+               sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
@@ -170,7 +173,6 @@ HOLDS_STAGE = "holds-stage"
 PROJECT_LOG_UNREADABLE = "project-log-unreadable"
 MANY_STAGES = "many-stages"
 UNSIZED = "unsized-slice"
-RENDER_UNJUDGED = "render-unjudged"
 
 #: How many stages that are builds a round plans before `next` points at child rounds.
 MANY_BUILDS = 5
@@ -790,6 +792,20 @@ def _drift_pass(group: dict, step: steps.Step, seen) -> None:
                       *group["reads"]]
 
 
+def _page_look(group: dict, step: steps.Step, seen) -> None:
+    """Give a build's verification the page look its reviewer owes at the tip
+    (`look`), said before the report is written, and take that sentence out of
+    `owes`."""
+    now = (seen or {}).get(step.stage)
+    look = None if now is None else now.look
+    if look is None or not look.owed:
+        return
+    said = page_look.said(look)
+    group["look"] = said
+    if said in group.get("owes", ()):
+        group["owes"] = [one for one in group["owes"] if one != said]
+
+
 def _hand_in(group: dict, found: showing.Shown, step: steps.Step, seen) -> None:
     """Give a build's verification the newest hand-in of its build (`hand_in`), with
     `at_tip`, whether it was counted at the branch's tip as read now, and the design's
@@ -844,6 +860,7 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
             _drift_pass(group, step, seen)
         if step.step == steps.VERIFY_BUILD:
             _hand_in(group, found, step, seen)
+            _page_look(group, step, seen)
         if lines is _render:
             _render_then(group, found, step, seen)
     group["model"] = model_of(models, group["tier"])
@@ -1177,33 +1194,7 @@ def _warnings(found: showing.Shown, seen=None) -> list[dict]:
                          f"{', '.join(left)} {'has' if len(left) == 1 else 'have'} no "
                          "sized brief: size each brief before a worker gets it",
                 sizing.mark_line(name, build.stage)))
-    warnings += _unjudged(found, seen)
     return warnings
-
-
-def _unjudged(found: showing.Shown, seen) -> list[dict]:
-    """A warning for each open build that changes web files, as its recorded
-    `render.paths` match them, in a project that set no `render.command` at its
-    commission: no agent looks at its pages. A round whose flow has no `render` step
-    gets none: nobody is asked to look."""
-    said = []
-    if not flows.has(found.state.steps, render_step.RENDER):
-        return said
-    for stage, read in (seen or {}).items():
-        owed = getattr(read, "render", None)
-        build = builds.current(found.state, stage)
-        if owed is None or not owed.touches or build is None or build.ended is not None:
-            continue
-        recorded = render_step.recorded(found.state, build)
-        if (recorded is None or not recorded.get("enabled")
-                or recorded.get("command_set")):
-            continue
-        said.append(_warning(
-            RENDER_UNJUDGED, f"{stage} changes web files and {build.repo} sets no "
-                             "render.command, so no agent looks at its pages",
-            f"set projects.{build.repo}.render.command (the rounds README's \"The render "
-            "index\"); builds commissioned after it are judged"))
-    return said
 
 
 # -- the reading -------------------------------------------------------------------------
@@ -1513,6 +1504,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
                          "passed")
         if group.get("hand_in") is not None:
             lines += _hand_in_lines(group["hand_in"])
+        if group.get("look") is not None:
+            lines.append(f"look:  {group['look']}")
         lines += [f"then:  {line}" for line in group["then"]]
         lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:
@@ -1657,4 +1650,4 @@ __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "grou
            "switch_command",
            "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
-           "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA", "RENDER_UNJUDGED"]
+           "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA"]
