@@ -60,7 +60,7 @@ from types import MappingProxyType
 from moxi import files, git, harnesses as harness_table
 from moxi.config import ConfigError
 
-from . import accounts, catalog, presets
+from . import accounts, catalog, presets, room
 from .catalog import BadValue, Refused
 from .children import KeySpec
 from .presets import ERROR, WARNING, Problem
@@ -111,8 +111,8 @@ LIMIT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "min_usage_points_left": KeySpec("float", None, low=0, high=100, doc="The usage "
                                      "points of 100 a window must keep after the job; no "
                                      "floor when unset."),
-    "plan": KeySpec("enum", "", catalog.HARNESSES, doc="The harness whose plan readings "
-                    "the rule reads; the entry's harness when unset."),
+    "plan": KeySpec("enum", "", doc="The harness whose plan readings the rule reads; the "
+                    "entry's harness when unset; its values are those usage reads."),
     "when_unknown": KeySpec("enum", "wait", ("wait", "go"), doc="What a job does when a "
                             "mark's window can't be told."),
     "when_usage_points_unknown": KeySpec("enum", "wait", ("wait", "go"), doc="What a job "
@@ -122,6 +122,28 @@ LIMIT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
                           "up.", items="mark",
                           examples=('{ window = "5h", percent = 92 }',)),
 })
+
+
+def plan_values(check_rule: Callable[[str, Mapping[str, object]], list[str]] | None = None
+                ) -> tuple[tuple[str, ...] | None, str | None]:
+    """The harnesses a limit rule's `plan` takes, and None, or None and why there is no
+    list: usage's check (`room.rule_checker` when `check_rule` is None) asked once for
+    each harness of the catalog with `{"plan": HARNESS}`. Never raises: usage missing,
+    slow or failing gives no list."""
+    if check_rule is None:
+        check_rule = room.rule_checker()
+    taken: list[str] = []
+    for harness in catalog.HARNESSES:
+        try:
+            if not check_rule(harness, {"plan": harness}):
+                taken.append(harness)
+        except room.UsageMissing:
+            return None, "needs usage, which is not installed"
+        except Exception as exc:  # noqa: BLE001 -- the list is only shown, never needed
+            return None, f"usage's check did not answer: {exc or type(exc).__name__}"
+    return tuple(taken), None
+
+
 #: A rotation entry's keys.
 KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "harness": KeySpec("enum", "", catalog.HARNESSES, doc="The harness the entry's runs "
@@ -985,6 +1007,7 @@ __all__ = [
     "off_posture_rows",
     "pair_holds",
     "parse_value",
+    "plan_values",
     "preset_run_limit",
     "preset_run_limits",
     "preset_settings",

@@ -7,9 +7,10 @@
   `values here:` with the command that lists this computer's values (`project`,
   `account` and `slot` have one), and `can do harm:`; each group ends with the count of
   rows a preset can set here. `moxi launcher catalog presets` lists the keys each kind
-  of preset takes beside the rows, with the case each applies in. `--json` gains each
-  row's `label`, `group`, `danger`, `items`, `since` and `look_up`, and, without a
-  harness, the preset keys under `presets`; every field it gave before stays.
+  of preset takes beside the rows, with the case each applies in; a limit's `plan` lists
+  the harnesses usage's check takes, asked of usage, or says why it can't. `--json`
+  gains each row's `label`, `group`, `danger`, `items`, `since` and `look_up`, and,
+  without a harness, the preset keys under `presets`; every field it gave before stays.
 - A child preset's `status`, `status_label` and `status_tags` are child keys like the
   rest, each with a check of its own, so Home's child form offers them; their refusals
   keep their words. Home's catalog answer also names a child's
