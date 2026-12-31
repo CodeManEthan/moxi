@@ -845,7 +845,7 @@ def _muse_fields(data: dict, schema: dict) -> dict:
     return fields
 
 
-def _muse_table(arg: str) -> str:
+def _table_path(arg: str) -> str:
     """The table's path: plain where it is absolute, else base64url of its UTF-8 bytes, as a
     Windows entry writes it."""
     if os.path.isabs(arg):
@@ -868,7 +868,7 @@ def _run_muse(table: str, hook: str, body: bytes) -> int:
         return 0
     if hook == muse_calls.RULES_HOOK and not _muse_shell(payload):
         return 0
-    with open(_muse_table(table), encoding="utf-8") as fh:
+    with open(_table_path(table), encoding="utf-8") as fh:
         data = json.load(fh)
     if hook == muse_calls.RULES_HOOK:
         _write_answer(_muse_rule_answer(payload, data.get("rules", {})))
@@ -948,9 +948,12 @@ def main() -> int:
 
     try:
         harness = sys.argv[1] if len(sys.argv) == 4 else ""
-        if harness != "grok" and harness != "muse":
-            raise ValueError("usage: moxi-loadout-hook grok|muse <table> <hook name>")
-        run = _run_muse if harness == "muse" else _run
+        if harness == "antigravity":
+            from moxi_loadout.antigravity_runner import run
+        elif harness == "grok" or harness == "muse":
+            run = _run_muse if harness == "muse" else _run
+        else:
+            raise ValueError("usage: moxi-loadout-hook antigravity|grok|muse <table> <hook name>")
         return run(sys.argv[2], sys.argv[3], sys.stdin.buffer.read())
     except (KeyError, OSError, SubprocessError, TypeError, ValueError) as exc:
         line = " ".join(str(exc).splitlines())
