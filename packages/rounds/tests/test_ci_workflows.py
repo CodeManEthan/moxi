@@ -32,7 +32,8 @@ JOBS = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps: [{run: pytest}]\n
 
 @pytest.mark.parametrize("on", ["on: push\n", "on: [push, pull_request]\n",
                                 "on:\n  push:\n  pull_request:\n",
-                                "on:\n  push: {}\n", "'on': push\n"])
+                                "on:\n  push: {}\n", "on:\n  push: null\n", "on:\n  push: ~\n",
+                                "'on': push\n"])
 def test_a_push_with_no_filter_runs_for_every_pushed_branch(on):
     found = wf.for_push(flow(on + JOBS), BRANCH)
     assert (found.word, found.why) == (wf.RUNS, "it runs for every pushed branch")
