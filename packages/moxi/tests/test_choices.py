@@ -199,9 +199,9 @@ def test_a_failed_setup_does_not_say_it_changed_your_setting(
 def test_an_update_leaves_out_a_module_whose_setup_never_finished(machine, released, site,
                                                                   monkeypatch, capsys):
     memory(machine)
-    site.write("moxi_guide/skills/moxi-guide/SKILL.md", "---\nname: moxi-guide\n---\n")
-    machine.module("guide", SKILLS="'skills'",
-                   own="[Choice('guide', 'yours', 'Your own page', 'moxi guide page')]")
+    site.write("moxi_atlas/skills/moxi-atlas/SKILL.md", "---\nname: moxi-atlas\n---\n")
+    machine.module("atlas", SKILLS="'skills'",
+                   own="[Choice('atlas', 'yours', 'Your own page', 'moxi atlas page')]")
     for _ in range(2):
         before = child(monkeypatch, capsys, do="begin")["lines"]
         said = child(monkeypatch, capsys, do="end", module="memory", before=before)
@@ -348,15 +348,15 @@ def test_a_unit_declared_at_run_time_is_listed_where_the_module_runs_its_own_pro
 def test_skills_are_off_until_they_are_placed(machine, site):
     from moxi import place
 
-    site.write("moxi_guide/skills/moxi-guide/SKILL.md", "---\nname: moxi-guide\n---\n")
-    machine.module("guide", SKILLS="'skills'")
-    assert choices.listed() == [Choice("guide", OFF, "Its skills for your agents",
-                                       "moxi install guide --skills")]
-    source = site.root / "moxi_guide" / "skills" / "moxi-guide"
-    place.apply(place.plan("guide", [place.Item(source, "claude", "moxi-guide")]),
+    site.write("moxi_atlas/skills/moxi-atlas/SKILL.md", "---\nname: moxi-atlas\n---\n")
+    machine.module("atlas", SKILLS="'skills'")
+    assert choices.listed() == [Choice("atlas", OFF, "Its skills for your agents",
+                                       "moxi install atlas --skills")]
+    source = site.root / "moxi_atlas" / "skills" / "moxi-atlas"
+    place.apply(place.plan("atlas", [place.Item(source, "claude", "moxi-atlas")]),
                 say=lambda line: None)
-    assert choices.listed() == [Choice("guide", ON, "Skills in Claude Code",
-                                       "moxi uninstall guide")]
+    assert choices.listed() == [Choice("atlas", ON, "Skills in Claude Code",
+                                       "moxi uninstall atlas")]
 
 
 def test_a_module_whose_entries_fail_costs_no_other_line(machine, released, capsys):

@@ -17,6 +17,7 @@
     moxi config answer ...       answers one of a module's install choices
     moxi paths <module> [--json] where a module keeps its files
     moxi doctor [<module>...]    checks every module, its units, stores and records
+    moxi guide [<module>]        a module's guide, or the modules that have one
     moxi help [<verb>|<module>]  help
     moxi version                 versions
 
@@ -30,7 +31,7 @@ as `main(argv, prog="moxi comms")` and exits with what it returns.
 Only the core declares the console script `moxi = "moxi.cli:main"`: `uv tool install
 moxi` puts `moxi` on PATH, and `moxi install <module>` adds a module to the environment it
 runs in. A Moxi module installed anywhere else is a stray, which moxi can't see; every
-command but `help`, `version` and `run` tells each new one once (`moxi.strays`).
+command but `help`, `guide`, `version` and `run` tells each new one once (`moxi.strays`).
 
 The same commands, typed by a person in a terminal of their own, keep the core's record
 of the environment that terminal runs with (`moxi.terminal`), which a browser page
@@ -76,6 +77,8 @@ commands:
   doctor [<module>...] [--json] [--costs]
                                      check the modules, their settings, units and stores
   doctor --clear <module> <key>      remove a record a program left for the doctor
+  guide [<module>]                   print a module's guide, or list the modules that
+                                     have one
   help [<command>|<module>]          this help, or a command's or a module's
   version                            the versions of moxi and its modules
 """
@@ -92,8 +95,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Run as the console script (no `argv` given), stdout prints a character its encoding
     can't hold as an escape (`_escape_unprintable`), a `TZ` in its environment sets the
-    run's time zone (`moxi.times.use_run_zone`), and every command but `help`, `version`
-    and `run` first tells each stray not told before (`moxi.strays`), then records the
+    run's time zone (`moxi.times.use_run_zone`), and every command but `help`, `guide`,
+    `version` and `run` first tells each stray not told before (`moxi.strays`), then records the
     terminal's environment when it changed and a person typed the command
     (`_record_terminal`). A caller passing `argv` in process runs the command alone, with
     its streams as they are, in the zone the settings give, and records nothing.
@@ -192,7 +195,8 @@ def _use_run_zone() -> None:
 
 
 #: The first words that skip the stray check, and the terminal record step.
-_NO_STRAY_CHECK = frozenset({"run", "help", "version", "-h", "--help", "--version"})
+_NO_STRAY_CHECK = frozenset({"run", "help", "guide", "version", "-h", "--help",
+                             "--version"})
 
 
 def _tell_strays(argv: list[str]) -> None:
@@ -1874,6 +1878,72 @@ def _help(argv: list[str]) -> int:
     return dispatch(topic, ["--help", *rest])
 
 
+# -- moxi guide --------------------------------------------------------------------------
+
+def _guide(argv: list[str]) -> int:
+    """`moxi guide [NAME]`: the `GUIDE` module `NAME` announces, read from its
+    announcement alone, so it prints while the module's own code can't be imported; with
+    no `NAME`, the installed modules that have one. It only reads: like `help`, it skips
+    the stray check and the terminal record (`_NO_STRAY_CHECK`)."""
+    parser = _parser("guide", "Print the short guide an installed module writes: how to "
+                              "do the common thing, what needs the person, and where the "
+                              "rest is. With no NAME, list the modules that have one.")
+    parser.add_argument("name", nargs="?", metavar="NAME", help="the module's name")
+    args = parser.parse_args(argv)
+    if args.name is None:
+        return _guides_listed()
+    name = args.name
+    if name in names.VERBS:
+        print(f"{name} is a command of moxi's, not a package; moxi help {name} shows it.",
+              file=sys.stderr)
+        return 2
+    if not names.is_module_name(name):
+        _error(f"{name!r} is neither a moxi command nor a module name")
+        return 2
+    from . import modules
+
+    found = modules.announced(name)
+    if found.state != modules.PRESENT:
+        _error(found.reason)
+        print(install_hint(name), file=sys.stderr)
+        if found.state == modules.ABSENT:
+            note = _stray_note(name)
+            if note:
+                print(note, file=sys.stderr)
+        return 2
+    if found.guide:
+        sys.stdout.write(found.guide if found.guide.endswith("\n") else found.guide + "\n")
+        return 0
+    if found.summary:
+        print(found.summary)
+    if found.cli is None:
+        print(f"{name} has no guide and no command of its own; other packages call it.")
+    else:
+        print(f"{name} has no guide; moxi help {name} lists its commands.")
+    return 0
+
+
+def _guides_listed() -> int:
+    """`moxi guide` alone: each installed module with a guide and its few words, then how
+    to print one; with none, that and `moxi modules`."""
+    from . import modules
+
+    rows = []
+    for name in sorted({entry.name for entry in modules.installed()}):
+        found = modules.announced(name)
+        if found.state == modules.PRESENT and found.guide:
+            rows.append((name, found.short_summary or found.summary))
+    if not rows:
+        print("No installed package has a guide. moxi modules lists the installed ones.")
+        return 0
+    print("Packages with a guide:")
+    width = max(len(name) for name, _ in rows)
+    for name, words in rows:
+        print(f"  {name:<{width}}  {words}".rstrip())
+    print("Print one: moxi guide NAME")
+    return 0
+
+
 def _version_of(dist: str) -> str | None:
     found = _distribution(dist)
     return found.version if found is not None else None
@@ -1930,6 +2000,7 @@ _VERBS = {
     "paths": _paths,
     "doctor": _doctor,
     "check": _check,
+    "guide": _guide,
     "help": _help,
     "version": _version,
     "run": _run,
