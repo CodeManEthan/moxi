@@ -18,12 +18,18 @@ With rounds installed and offering its read API at interface 2, each tick reads
   removed itself: a new brief queues a new job, the same one is never queued twice, and a
   job the pull removed is queued again when its row comes back. While a job of the row's
   step launches, runs or goes on, no second one is added;
-- a command row (a `finish` marked with no brief) has `command`, the project's landing
-  command, and `tip`, the build's tip, in place of a brief. Its key carries the tip as a
-  fifth part, so a new tip queues a new job. It is added as a command job carrying the
-  round step and its key, run in the step's folder (the build's worktree) and told to the
-  round's lead. With no tip read or an empty command it adds nothing and removes no job
-  of its step.
+- a command row is added as a command job carrying the round step and its key, run in
+  the step's folder (the build's worktree) and told to the round's lead. It is one of two:
+  - a `finish` marked with no brief has `command`, the project's landing command, and
+    `tip`, the build's tip, in place of a brief. Its key carries the tip as a fifth part,
+    so a new tip queues a new job. With no tip read or an empty command it adds nothing
+    and removes no job of its step;
+  - a `build` whose placing stands in the cloud has `place` `cloud` and `command`, the
+    command that sends it, beside its brief, which the job does not take. Its key carries
+    `cloud` as a fifth part, so a placing that goes back here takes the waiting command
+    out and queues the agent's job, and a placing in the cloud again takes that one out.
+    With an empty command it adds nothing and removes no job of its step. A row of an
+    older rounds, with no `place`, is an agent's as before.
 
 A row that add refuses queues nothing and changes nothing in rounds: the step stays
 queued there. The refusal is written as a `pull-refused` event of no job, keyed by the
@@ -57,17 +63,32 @@ StepKey = tuple[str | None, ...]
 
 #: The states of a job that is taking its step now: no second one is added beside it.
 RUNNING = ("launching", "running", "continuing")
+#: The `place` of a `build` row placed in the cloud, and the fifth part of its key.
+CLOUD = "cloud"
 
 
 def step_key(row: Mapping[str, Any]) -> StepKey:
-    """The key a `queue_work()` row is matched to its job by: a command row's carries its
-    tip as a fifth part."""
+    """The key a `queue_work()` row is matched to its job by: a landing's carries its tip
+    as a fifth part, and a build placed in the cloud carries `CLOUD`."""
     key = (row.get("round"), row.get("stage"), row.get("step"), row.get("brief_sha256"))
+    if _is_cloud_build(row):
+        return (*key, CLOUD)
     return (*key, row.get("tip")) if _is_command(row) else key
 
 
+def _is_cloud_build(row: Mapping[str, Any]) -> bool:
+    return "command" in row and row.get("place") == CLOUD
+
+
 def _is_command(row: Mapping[str, Any]) -> bool:
-    return "command" in row and not row.get("brief")
+    return "command" in row and (not row.get("brief") or _is_cloud_build(row))
+
+
+def _unread(row: Mapping[str, Any]) -> bool:
+    """Whether a command row lacks what its job needs: its command, and a landing's tip."""
+    if _is_cloud_build(row):
+        return not row.get("command")
+    return _is_command(row) and not (row.get("tip") and row.get("command"))
 
 
 def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
@@ -86,7 +107,7 @@ def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
     unread: set[StepKey] = set()
     for row in rows:
         key = step_key(row)
-        if _is_command(row) and not (row.get("tip") and row.get("command")):
+        if _unread(row):
             unread.add(key[:3])
         else:
             listed.add(key)
@@ -228,4 +249,4 @@ def _step_words(key: Sequence[str | None]) -> str:
     return f"{name} {step}" + (f" {stage}" if stage else "")
 
 
-__all__ = ["BRIEF_CHANGED", "BY", "PULL_REMOVED", "RUNNING", "pull", "step_key"]
+__all__ = ["BRIEF_CHANGED", "BY", "CLOUD", "PULL_REMOVED", "RUNNING", "pull", "step_key"]
