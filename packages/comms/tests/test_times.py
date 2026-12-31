@@ -14,8 +14,10 @@ from moxi_comms.daemon import Daemon
 AT = 1794146589.0  # 2026-11-08T14:03:09Z; 19:33 in Asia/Kolkata
 
 
-def test_held_and_frame_times_use_the_settings():
+def test_held_and_frame_times_use_the_settings(monkeypatch):
     time_settings("Asia/Kolkata", "12-hour")
+    # A day leaves its year out only in the year of the clock: hold it a month on.
+    monkeypatch.setattr(time, "time", lambda: AT + 30 * 86400)
     assert cache.last_turn_clock(0, now=AT) == "7:33 PM"
     assert claude_shim.sent_at("2026-11-08T14:03:09Z", now=AT) == "7:33 PM"
     line = listener.respawn_line("a@proj", None, stopped_at=AT)
@@ -52,6 +54,7 @@ def test_day_cuts_use_the_shown_zone():
 
 def test_history_helpers_use_the_settings(monkeypatch, tmp_path):
     time_settings("Asia/Kolkata", "12-hour")
+    monkeypatch.setattr(time, "time", lambda: AT + 30 * 86400)
     monkeypatch.setattr(opencode_roster, "session_path", lambda qualified: tmp_path / qualified)
     monkeypatch.setattr(opencode_roster, "load", lambda env=None: SimpleNamespace(agents={}))
     monkeypatch.setattr(opencode_record, "status_lines",

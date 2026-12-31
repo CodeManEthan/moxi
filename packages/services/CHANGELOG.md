@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- A removal refuses a service added again under its name before its mark, with nothing
+  marked and no listener called. A removal stopped after it began taking the unit away
+  leaves the service out of every later install and upgrade, so its unit is not written
+  again or started; `moxi services remove` again finishes.
+- A removal listener now runs in a child process of its own, with 60 seconds for its
+  import and its call, and is ended with everything it started at the limit and when
+  services ends; while something of a call still runs the service stays marked. A
+  second removal of a service while one runs is refused, and a removal acts only on the
+  service it marked. A marked service's unit stays in place until its listeners have
+  all said yes, so a refusal leaves it as it was, running or not. A list of listeners
+  that can't be read whole, and a `SystemExit` at a listener's import, refuse the
+  removal. `moxi uninstall services` calls no listener: while a module with one is
+  installed it refuses as long as any of your services remains, adopted ones too, and
+  names the removes. A start, stop, restart, disable or note that read a service before
+  its removal was marked is refused. `service()` gives a `created` to the microsecond,
+  later than any given before, an adopted Linux timer's key as `is_on`, and every folder
+  of an adopted definition; a store not set up yet raises `Unreadable`.
+- Another module can read one of your services by name through `moxi_services.api`
+  (interface 1), `service(name)`, which gives none while its removal has started, and
+  can be called before one goes, by a removal listener in the new extension group
+  `moxi.services.removals`. A removal now marks the service, calls each listener with no
+  lock held, then takes the unit and the service away; a listener that refuses, or can't
+  be loaded, leaves the service as it was, and `moxi services remove` again finishes a
+  removal that was stopped. An adopted service is now marked before it is forgotten too.
 - The Services page opened at a row's address no longer scrolls to that row once the
   person has pressed, typed or scrolled, a press still under way included, so a late
   rows read no longer moves the page under a press. With no act of theirs it scrolls to

@@ -53,7 +53,8 @@ def test_a_written_row_reads_back_with_its_fields():
     assert (row.cwd, row.project, row.doc, row.stopped) == ("/srv/mail", "portfolio",
                                                             "send the mail", None)
     assert row.platform == sys.platform and row.here
-    assert row.created == row.changed and row.changed_by == "moxi services"
+    # `created` is to the microsecond, in the second `changed` names.
+    assert row.created[:19] == row.changed[:19] and row.changed_by == "moxi services"
     assert row.created.endswith("Z")
     assert row.as_dict()["argv"] == ["/usr/bin/python3", "-m", "http.server"]
     assert row.as_dict()["id"] == "services/mail"

@@ -12,8 +12,9 @@ timer off and tells the operator. With the `ui` extra, it has a page in the brow
 home.
 """
 
-INTERFACES = frozenset()
-API = None
+#: Interface 1 of `moxi_services.api`: `service(name)`, one of the user's services by name.
+INTERFACES = frozenset({1})
+API = "moxi_services.api"
 #: What `moxi services` runs, in process, as `main(argv, prog="moxi services")`.
 CLI = "moxi_services.cli:main"
 SUMMARY = "Moxi's services: one list of every daemon and timer on the machine, with start, stop, enable, disable, add, remove and watch."

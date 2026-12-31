@@ -105,6 +105,7 @@ DEFAULTS = {
     "start_lines.rounds": 5,
     "notices.timer": False,
     "notices.tell_stalls": True,
+    "notices.chat_quiet_minutes": 0,
     "drive.per_tick": 4,
     "drive.sweep_minutes": 30,
     "check_lock.at_once": 1,
@@ -129,6 +130,8 @@ DEFAULTS = {
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
+    "asking.held_max": 0,
+    "asking.set_aside": False,
 }
 
 TYPES = {
@@ -172,7 +175,7 @@ TYPES = {
     "sweep.at_start": "bool", "sweep.grace_hours": "int",
     "sweep.refs_armed": "bool",
     "start_lines.max": "int", "start_lines.rounds": "int", "notices.timer": "bool",
-    "notices.tell_stalls": "bool",
+    "notices.tell_stalls": "bool", "notices.chat_quiet_minutes": "int",
     "drive.per_tick": "int", "drive.sweep_minutes": "int",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
     "check_lock.stall_notice_minutes": "int",
@@ -189,6 +192,7 @@ TYPES = {
     "check_lock.pass": "bool",
     "check_lock.pass_max_s": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
+    "asking.held_max": "int", "asking.set_aside": "bool",
 }
 
 FLOWS = """\
@@ -325,7 +329,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "check_lock.load_wait_max_s": "seconds", "check_lock.start_free_mib": "MiB",
         "check_lock.hold_spacing_max_s": "seconds",
         "check_lock.between_checks_s": "seconds",
-        "check_lock.pass_max_s": "seconds"}
+        "check_lock.pass_max_s": "seconds",
+        "notices.chat_quiet_minutes": "minutes", "asking.held_max": "questions"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]

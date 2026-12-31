@@ -197,7 +197,12 @@ test("folds: +N for four or fewer, landed and not started for more, each unfoldi
   assert.equal(linesShown(busy, new Set(["kestrel/busy|landed"])).length, 2);
 });
 
-test("a closed round's words: when it closed, and how when it wasn't a close", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-21T12:00:00Z");
+
+test("a closed round's words: when it closed, and how when it wasn't a close", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(closedWords({ name: "a/b", project: "a", flow: "full", ended_at: "2026-11-20T10:00:00Z", how: "closed" }, UTC),
                "closed Nov 20");
   assert.equal(closedWords({ name: "a/b", project: "a", flow: "full", ended_at: "2026-11-20T10:00:00Z", how: "dropped" }, UTC),
