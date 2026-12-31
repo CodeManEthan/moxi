@@ -12,6 +12,13 @@ one session, and by nothing else:
     since the adapter is its session's top process and a respawn is a new launch;
   * a `ClaimServer` binding: `comms-claim-srv-<pid>-<start>-<qualified>.json`.
 
+A joined session's claim (`adapters.joined`) is keyed `joined-<pid>-<start>`, the pid
+and start time of its `claude`, and carries `joined` (true) and `pending`: it is written
+pending, and counts as joined only once the handler that started its adapter took the
+word `bound`. Every reader here passes over a pending claim: it holds no identity, is
+no live session, and no adapter of it is gone. The daemon's sweep removes a pending
+claim whose adapter's lock nobody holds (`adapters.respawn.sweep_pending`).
+
 A file is LIVE when its socket answers, or failing that when one of its `tree` roots is
 alive (the recorded pid with the recorded start time). A file whose socket answers no one
 while a `tree` root is alive is an adapter that died under a running session
@@ -40,6 +47,30 @@ PREFIX, SUFFIX = "comms-claim-", ".json"
 BOUND, OFFLINE, WAITING, STANDBY = "bound", "offline", "waiting", "standby"
 STATES = (BOUND, OFFLINE, WAITING, STANDBY)
 HOLDS = (BOUND, OFFLINE)
+
+
+#: The start of a joined session's claim key, `joined-<pid>-<start>`.
+JOINED_PREFIX = "joined-"
+
+
+def joined_key(pid: int, start: str) -> str:
+    """The claim key of the joined session whose `claude` is `pid`, started at `start`."""
+    return f"{JOINED_PREFIX}{pid}-{start}"
+
+
+def is_pending(record: dict | None) -> bool:
+    """Whether the record is a joined claim whose word no handler has taken yet."""
+    return bool(record) and record.get("joined") is True and bool(record.get("pending"))
+
+
+def is_joined(record: dict | None) -> bool:
+    """Whether the record is a joined session's claim that is no longer pending."""
+    return bool(record) and record.get("joined") is True and not record.get("pending")
+
+
+def pending_records(env=None) -> list:
+    """`(key, record)` for every joined claim still pending."""
+    return [(k, r) for k, r in all_records(env) if is_pending(r)]
 
 
 def claim_dir(env=None) -> Path:
@@ -155,7 +186,7 @@ def tree_root_alive(record: dict, proc: ProcView | None = None) -> bool:
 
 
 def is_live(record: dict | None, proc: ProcView | None = None) -> bool:
-    if not record:
+    if not record or is_pending(record):
         return False
     return socket_answers(record) or tree_root_alive(record, proc)
 
@@ -163,8 +194,10 @@ def is_live(record: dict | None, proc: ProcView | None = None) -> bool:
 def adapter_gone(record: dict | None, proc: ProcView | None = None) -> bool:
     """Is this the file of an adapter that is gone while its session runs: nothing
     answers its socket, and one of its `tree` roots is alive? Mail to the identity it
-    held has stopped until a new adapter binds it (`adapters.respawn`)."""
-    return bool(record) and tree_root_alive(record, proc) and not socket_answers(record)
+    held has stopped until a new adapter binds it (`adapters.respawn`). A pending
+    joined claim is not one: it held no name."""
+    return (bool(record) and not is_pending(record) and tree_root_alive(record, proc)
+            and not socket_answers(record))
 
 
 def gone_records(env=None, proc: ProcView | None = None) -> list:
@@ -188,7 +221,7 @@ def held_identity(record: dict | None) -> str | None:
     names an identity, a qualified name and a bare name both. A claim that names none
     (an auto-named launch before its first bind, or through a daemon outage when it
     never bound) holds no comms identity in any state. None when it holds none."""
-    if not record or record.get("state") not in HOLDS:
+    if not record or record.get("state") not in HOLDS or is_pending(record):
         return None
     claim = record.get("claim") or {}
     if not claim.get("qualified") or not claim.get("name"):
@@ -217,8 +250,10 @@ def sweep_dead_harness_files(proc: ProcView | None = None) -> list:
     return gone
 
 
-__all__ = ["BOUND", "HOLDS", "OFFLINE", "STANDBY", "STATES", "WAITING", "adapter_gone",
-           "all_records", "claim_dir", "file_for", "gone_records", "held_identity", "is_live", "key_of",
-           "live_records", "membership_table", "names_identity", "read", "read_path",
+__all__ = ["BOUND", "HOLDS", "JOINED_PREFIX", "OFFLINE", "STANDBY", "STATES", "WAITING",
+           "adapter_gone", "all_records", "claim_dir", "file_for", "gone_records",
+           "held_identity", "is_joined", "is_live", "is_pending", "joined_key", "key_of",
+           "live_records", "membership_table", "names_identity", "pending_records",
+           "read", "read_path",
            "remove", "roots_of", "serves", "socket_answers", "sweep_dead_harness_files",
            "tree_root_alive", "write"]

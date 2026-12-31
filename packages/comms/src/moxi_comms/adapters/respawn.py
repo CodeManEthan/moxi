@@ -164,6 +164,37 @@ def lock_path(key: str, env=None) -> Path:
     return claim_dir(env) / f"{LOCK_PREFIX}{key}.lock"
 
 
+def sweep_pending(env=None) -> list:
+    """Remove every pending joined claim whose adapter's lock (`lock_path`) nobody holds:
+    the adapter that wrote it died before a handler took its word, so it holds no name.
+    Its claim socket goes with it. A claim whose lock is held is an adapter still at
+    work, and is left. Answers the keys removed."""
+    from moxi import files
+
+    from .. import claimfile
+    from ..claimhold import remove_socket
+    from .joined import key_lock
+
+    gone = []
+    for key, record in claimfile.pending_records(env):
+        path = lock_path(key, env)
+        if files.lock_held(path):
+            continue
+        try:
+            with key_lock(path, timeout_s=0):
+                if not claimfile.is_pending(claimfile.read(key)):
+                    continue
+                claimfile.remove(key)
+                if record.get("socket"):
+                    remove_socket(record["socket"])
+        except files.LockTimeout:
+            continue
+        log.info("removed the pending claim %s: its adapter ended before its word was "
+                 "taken", key)
+        gone.append(key)
+    return gone
+
+
 def claude_root(record: dict):
     """The record's live `tree` root (the `claude` process), or None."""
     from .. import claimfile
@@ -410,11 +441,14 @@ class Respawner:
         return [self._thread(self.after_drop, key, stopped_at) for key in sorted(keys)]
 
     def sweep(self) -> threading.Thread:
-        """Once the daemon serves after its start: every `claude-shim` file whose adapter
-        is gone (`claimfile.gone_records`) is replaced, on one thread."""
+        """Once the daemon serves after its start, on one thread: the pending joined
+        claims whose adapter is gone are removed (`sweep_pending`), then every
+        `claude-shim` file whose adapter is gone (`claimfile.gone_records`) is
+        replaced."""
         def run() -> None:
             from .. import claimfile
 
+            sweep_pending()
             for key, record in claimfile.gone_records():
                 if self.stopping.is_set():
                     return
@@ -699,6 +733,7 @@ __all__ = [
     "session_env",
     "session_of",
     "starter_argv",
+    "sweep_pending",
     "unit_name",
     "with_user_manager",
     "write_note",

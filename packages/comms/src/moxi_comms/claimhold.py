@@ -180,6 +180,13 @@ class ClaimHolder:
         self._stop = threading.Event()
         self._file_removal_claimed = False
         self._file_removal_done = threading.Event()
+        #: A joined session's claim (`adapters.joined`): `joined` true, and `pending`
+        #: until the handler that started the adapter has taken its word `bound`.
+        #: `joined_with` is what a new adapter for it needs that a launch keeps in the
+        #: environment. A launched session's claim carries none of the three.
+        self.joined = False
+        self.pending = False
+        self.joined_with: dict | None = None
         #: Closed with its file removed (`close()`): `save` writes nothing from then on,
         #: so a late event (a harness's reader thread running `went_offline` after its
         #: `stop()`) cannot put back the file. A shim's `close(remove_file=False)` keeps
@@ -195,7 +202,31 @@ class ClaimHolder:
                 "launch_session": self.launch_session,
                 "running_session": self.running_session,
                 "lost": self.lost,
-                "ever_held": self.ever_held, "waiting_why": self.waiting_why}
+                "ever_held": self.ever_held, "waiting_why": self.waiting_why,
+                **self._joined_fields()}
+
+    def _joined_fields(self) -> dict:
+        """A joined claim's own fields; none for a launched session's."""
+        if not self.joined:
+            return {}
+        return {"joined": True, "pending": self.pending,
+                "joined_with": dict(self.joined_with or {})}
+
+    def start_joined(self, joined_with: dict) -> None:
+        """Mark this holder's claim joined and pending, with what a new adapter needs
+        (`joined_with`). It is written with the claim, at the next `save`."""
+        with self.lock:
+            self.joined = True
+            self.pending = True
+            self.joined_with = dict(joined_with)
+
+    def mark_joined(self) -> None:
+        """The handler took this joined adapter's word `bound`: the claim stops being
+        pending, and only now is the session joined."""
+        with self.lock:
+            if self.joined and self.pending:
+                self.pending = False
+                self.save()
 
     def save(self) -> None:
         with self.lock:
@@ -216,6 +247,11 @@ class ClaimHolder:
         self.token = None
         if record.get("launch_session"):
             self.launch_session = record["launch_session"]
+        if record.get("joined") is True:
+            self.joined = True
+            self.pending = bool(record.get("pending"))
+            with_ = record.get("joined_with")
+            self.joined_with = dict(with_) if isinstance(with_, dict) else {}
         # A held claim comes back offline: its connection went with the old process.
         self.state = OFFLINE if state in HOLDS else (state if state in claimfile.STATES
                                                     else STANDBY)
