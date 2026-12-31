@@ -11,7 +11,7 @@ real device.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -84,6 +84,7 @@ class FakeClock:
         self.speaker = speaker
         self.wall = time.time() if start is None else start
         self.steady = 1000.0
+        self._due: list[tuple[float, Callable[[], object]]] = []
 
     def time(self) -> float:
         return self.wall
@@ -94,6 +95,10 @@ class FakeClock:
     def sleep(self, seconds: float) -> None:
         self.move(seconds)
 
+    def call_after(self, seconds: float, fn: Callable[[], object]) -> None:
+        """Call `fn` once `seconds` more have passed on this clock."""
+        self._due.append((self.steady + seconds, fn))
+
     def move(self, seconds: float) -> None:
         """Let `seconds` pass."""
         left = max(0.0, seconds)
@@ -103,6 +108,10 @@ class FakeClock:
             self.steady += step
             for playback in self.speaker.open_now():
                 playback.play_for(step)
+            due = [entry for entry in self._due if entry[0] <= self.steady]
+            self._due = [entry for entry in self._due if entry[0] > self.steady]
+            for _, fn in due:
+                fn()
             left -= step
 
 
