@@ -467,6 +467,9 @@ def after_landing(name: str, stage: str, *, settings=None, usage=None,
 NOT_KNOWN = "usual usage not known yet"
 NO_GUESS = "no guess was saved"
 NOT_COUNTED = "cloud checks not counted"
+NOT_STEADY = "rate not steady yet"
+NO_RATE = "no account its builds ran on has a weekly rate yet"
+OUTSIDE = "builds made outside the queue are not counted"
 
 
 def is_person(env: Mapping[str, str] | None = None, *, usage) -> bool:
@@ -485,24 +488,62 @@ def _point(value: float) -> str:
     return "under 0.1" if value < 0.1 else f"{value:.1f}"
 
 
+def _points(low: float, high: float) -> str:
+    """A range of points as words: `0.1 to 0.5`, `under 0.1 to 0.3`, one figure where
+    its ends read alike, and `under 0.1` where both ends are under 0.1."""
+    if high < 0.1 or _point(low) == _point(high):
+        return _point(high)
+    return f"{_point(low)} to {_point(high)}"
+
+
+def range_words(whole, ranges, rates, *, usage, landed: int = 0) -> str:
+    """The words of the usual usage range `whole`, in points of the week of each
+    account its repo's builds ran on (`ranges`, as `usual_ranges` gives them) at the
+    accounts' weekly `rates`: one part per account, never added across accounts;
+    `NOT_KNOWN` while it rests on too few builds, with `OUTSIDE` where none of the
+    `landed` builds it was made from had every run counted."""
+    if whole is None or not whole.is_known:
+        if whole is not None and landed > 0 and whole.builds == 0:
+            return f"{NOT_KNOWN}: {OUTSIDE}"
+        return NOT_KNOWN
+    said = []
+    for one in usage.range_figures(replace(ranges, whole=whole), rates):
+        if one.low is None or one.high is None:
+            said.append(f"{one.account_name}: {one.reason or NOT_STEADY}")
+        else:
+            said.append(f"usually {_points(one.low, one.high)} of the 100 points of "
+                        f"{one.account_name}'s week, if it all ran there")
+    if not said:
+        said.append(NO_RATE)
+    return "; ".join([*said, NOT_COUNTED])
+
+
 def usual_words(record, ranges, rates, *, usage) -> str:
     """The words of one open build's usual usage, from its saved guess (`record`), the
     accounts its repo's builds ran on (`ranges`) and the accounts' weekly rates."""
     if record is None or record.guess is None:
         return NO_GUESS
-    whole = record.guess.whole
-    if not whole.is_known:
-        return NOT_KNOWN
-    said = []
-    for one in usage.range_figures(replace(ranges, whole=whole), rates):
-        if one.low is None or one.high is None:
-            said.append(f"{one.account_name}: {one.reason or 'rate not steady yet'}")
-        else:
-            said.append(f"usually {_point(one.low)} to {_point(one.high)} of the 100 "
-                        f"points of {one.account_name}'s week, if it all ran there")
-    if not said:
-        said.append("no account its builds ran on has a weekly rate yet")
-    return "; ".join([*said, NOT_COUNTED])
+    return range_words(record.guess.whole, ranges, rates, usage=usage,
+                       landed=getattr(record.guess, "landed", 0))
+
+
+def rests_on(whole, landed: int) -> str:
+    """What the usual usage range `whole` rests on, the longer form of its words: how
+    many of the last `landed` builds it was made from, how many were left out and why,
+    and that cloud checks are not counted; empty without a range."""
+    if whole is None:
+        return ""
+    builds = whole.builds
+    if whole.is_known:
+        said = f"Usual usage from {builds} of the last {landed} landed builds"
+    else:
+        said = (f"A usual usage is shown from {whole.needed} landed builds with every run "
+                f"counted; {builds} of the last {landed} have it")
+    left = landed - builds
+    if left > 0:
+        said += (f"; {left} left out, as not every run of theirs was counted: "
+                 f"{OUTSIDE}, nor are runs with no token count")
+    return f"{said}. {NOT_COUNTED.capitalize()}: rounds sends them where no run record is kept."
 
 
 def show_lines(name: str, history, *, usage=None, launcher=None,
@@ -671,8 +712,11 @@ __all__ = [
     "LAUNCHER_INTERFACE",
     "NOT_COUNTED",
     "NOT_KNOWN",
+    "NOT_STEADY",
     "NO_GUESS",
+    "NO_RATE",
     "OTHER",
+    "OUTSIDE",
     "PASS_DAYS",
     "PASS_MARK",
     "Passed",
@@ -693,6 +737,8 @@ __all__ = [
     "keep_days",
     "launcher_api",
     "pass_mark",
+    "range_words",
+    "rests_on",
     "show_lines",
     "spans",
     "step_part",
