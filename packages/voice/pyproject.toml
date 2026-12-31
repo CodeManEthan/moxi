@@ -20,7 +20,8 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 # turns is the one way into a session, so voice needs it from its first version.
-dependencies = ["moxi>=0.1.16,<0.2", "moxi-turns>=0.2.13,<0.3"]
+# sherpa-onnx (Apache-2.0) turns speech into text on the processor, on every system.
+dependencies = ["moxi>=0.1.16,<0.2", "moxi-turns>=0.2.13,<0.3", "sherpa-onnx>=2.0.4,<3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

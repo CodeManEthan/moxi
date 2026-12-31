@@ -1,10 +1,13 @@
 """The moxi voice command.
 
+    moxi voice hear FILE                print the words spoken in a WAV file
     moxi voice models list              the models table, its makers and licences
     moxi voice models install [NAME]    download a model, after asking
     moxi voice models remove [NAME]     take a downloaded model away
 
 NAME is a row of the models table; without it, the one the `speech_model` setting names.
+`hear` uses the model that setting names, and asks to download it first when it isn't
+installed.
 """
 
 from __future__ import annotations
@@ -16,13 +19,16 @@ from collections.abc import Sequence
 from moxi import exit as codes
 from moxi import files
 
-from . import models, settings
+from . import hear, models, settings
 from .module import SUMMARY
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi voice") -> int:
     parser = argparse.ArgumentParser(prog=prog, description=SUMMARY)
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
+    hear_parser = verbs.add_parser("hear", help="print the words spoken in a WAV file, "
+                                                 "turned into text on this computer")
+    hear_parser.add_argument("file", help="an uncompressed PCM WAV file")
     models_parser = verbs.add_parser("models", help="list, install or remove the models")
     acts = models_parser.add_subparsers(dest="act", metavar="ACT", required=True)
     acts.add_parser("list", help="the models table, with each model's maker and licence")
@@ -32,6 +38,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi voice") -> int:
             "name", nargs="?", choices=sorted(models.MODELS),
             help="the model; by default the one the speech_model setting names")
     args = parser.parse_args(argv)
+    if args.verb == "hear":
+        return _hear(args.file)
     if args.verb == "models":
         return _models(args)
     parser.print_help()
@@ -63,6 +71,24 @@ def _models(args) -> int:
               f"{models.model_dir(model)}.")
         return codes.OK
     return fetch(model)
+
+
+def _hear(path: str) -> int:
+    try:
+        sound = hear.read_wav(path)
+    except hear.NotReadable as exc:
+        _err(str(exc))
+        return codes.USAGE
+    model = chosen(None)
+    code = fetch(model)
+    if code != codes.OK:
+        return code
+    words = hear.text(model, models.installed(model), sound)
+    if not words:
+        _err(f"no words were heard in {path}")
+        return codes.ERROR
+    print(words)
+    return codes.OK
 
 
 def fetch(model: models.Model) -> int:
