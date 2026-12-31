@@ -87,6 +87,14 @@ export interface RowAlso {
 
 /** The most figures Home reads from one fact. */
 export const FIGURES_MAX = 6;
+
+/** Home's sentence for the phone's reads-only line (`phoneLine`): what stays at the desk,
+ * which is launching, and answering too while the shell doesn't mount the phone's `acts`.
+ * Without launcher, none. */
+export function homeSentence(acts: boolean, hasLauncher: boolean): string | null {
+  if (!hasLauncher) return null;
+  return acts ? "Launch at the desk." : "Launch and answer at the desk.";
+}
 /** The most figures Home reads from one report: a tools section counts its jobs and hands
  * each tool's plan meters. */
 export const REPORT_FIGURES_MAX = 12;

@@ -97,8 +97,9 @@ export const LINE_MARKS: readonly LineMark[] = ["added", "removed", "same"];
 /** The sign a marked line is drawn with, so the mark reads without its colour. */
 export const MARK_SIGN: Readonly<Record<LineMark, string>> = { added: "+", removed: "−", same: " " };
 
-/** The line `confirmRun`'s sheet shows on the phone, where a page's own act can't run. */
-export const DESK_RUN = "Do this at the desk: the phone only reads here.";
+/** The line `confirmRun`'s sheet shows on the phone, where a page's own act can't run, true
+ * on a page with or without the reads-only line. */
+export const DESK_RUN = "Do this at the desk: the phone can't run it.";
 
 /** Whether `lines` is a list of sheet lines: strings, or `{text, mark}` with a known mark. */
 export function isSheetLines(lines: unknown): lines is SheetLine[] {
