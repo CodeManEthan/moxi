@@ -958,7 +958,8 @@ Only a caller that asks pays that wait:
 - The Sessions page server's older-session routes require `archived=1`.
   `/api/archived` filters and pages a local index of the configured folders. It starts a
   detached walk for each folder due for a refresh. If a folder goes offline, its last
-  indexed rows stay visible in the response. The ordinary list uses the live roots.
+  indexed rows stay visible in the response. Each folder's entry counts the sessions it
+  gives under the request's filters. The ordinary list uses the live roots.
 - An opted-in session request tries the live roots first. If it needs an archive
   folder, the thread, earlier turns, subagents and background shells use separate
   readers. Up to four older reads can run at once. A request waits up to ten seconds,

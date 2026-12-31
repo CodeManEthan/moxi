@@ -135,6 +135,8 @@ import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow
 import type { Clocks } from "./clocks.ts";
 
 import { COPIED, COPIED_MS, openedView, readAgain } from "./opened.ts";
+import { OLDER, OlderReader, olderView } from "./older.ts";
+import type { OlderView } from "./older.ts";
 import { heldOf } from "./switcher.ts";
 import { ROSTER_PATH, ROSTER_TOPIC } from "./thread.ts";
 import type { SaidView } from "./opened.ts";
@@ -334,6 +336,8 @@ export class SessionsList extends LitElement {
   #uploading = false;
   #panel: HTMLElement | null = null;
   #folders: Feed<FoldersAnswer> | null = null;
+  /** The group of older sessions at the list's foot, asked after each list answer. */
+  #older: OlderReader | null = null;
   #narrow = "";
   /** The read of each opened row's session, by the row's key, and the last refresh of it. */
   #sessions = new Map<string, Feed<SessionAnswer>>();
@@ -427,6 +431,7 @@ export class SessionsList extends LitElement {
     this.#scroll = new SavedScroll(memory.y);
     this.#landing = false;
     this.#reader = new ListReader({ read: readListRoute, onChange: (change) => this.#onChange(change), times });
+    this.#older = new OlderReader({ read: (path) => api("sessions", path), onChange: () => this.requestUpdate() });
     document.addEventListener("visibilitychange", this.#shownAgain);
     document.addEventListener("click", this.#pressed);
     for (const type of ACTS) document.addEventListener(type, this.#onAct, { capture: true, passive: true });
@@ -472,6 +477,8 @@ export class SessionsList extends LitElement {
     super.disconnectedCallback();
     this.#reader?.close();
     this.#reader = null;
+    this.#older?.close();
+    this.#older = null;
     this.#folders?.close();
     this.#folders = null;
     for (const feed of this.#sessions.values()) feed.close();
@@ -786,8 +793,10 @@ export class SessionsList extends LitElement {
   #onChange(change: Change): void {
     const reader = this.#reader;
     if (reader === null) return;
-    if (change === "list") this.#readOpened();
-    else if (change === "more" && reader.state !== null) {
+    if (change === "list") {
+      this.#readOpened();
+      if (reader.state !== null) void this.#older?.ask(reader.state.query);
+    } else if (change === "more" && reader.state !== null) {
       for (const row of unreadOpened(reader.state, new Set(this.#sessions.keys()))) {
         this.#readSession(row.harness, row.session, row.held_in ?? "live");
       }
@@ -1086,14 +1095,23 @@ export class SessionsList extends LitElement {
                                    asks: this.askRows, launched: this.#pinSet(),
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
-    const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
+    // The older group gives the list's empty states way while it holds sessions or reads its
+    // folders for the first time, and both empty states wait for its first answer.
+    const olderReader = this.#older;
+    const older = olderReader !== null ? olderView(olderReader, state, { times }) : null;
+    const holds = older !== null && (older.count !== null || older.lines.some((line) => line.key === "reading"));
+    const waiting = olderReader !== null && !olderReader.answered;
+    const empty = view.empty !== null && !holds ? view.empty : null;
+    const filters = filterLine(holds && state.all === 0 ? { ...state, all: 1 } : state, this.#filters(),
+                               { times, projects: this.#projects() });
     return drawn(view.summary, filters !== null ? this.#toolbar(filters, view.findHint, state.findsTyped) : nothing,
       html`${status !== null
         ? this.#status(status) : nothing}${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
-      ${view.empty !== null ? this.#empty(view.empty)
-        : view.groups.length || view.running !== null ? html`<div data-part="groups">
+      ${empty !== null ? (waiting ? nothing : this.#empty(empty))
+        : view.groups.length || view.running !== null || older !== null ? html`<div data-part="groups">
             ${view.running !== null ? this.#runningGroup(view.running, desk) : nothing}
-            ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
+            ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}${older !== null
+            ? this.#olderGroup(older) : nothing}</div>` : nothing}
       ${view.findScope !== null ? html`<p class="note" data-line="find-scope">${view.findScope}</p>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
         notice.reason !== null && !gateway() ? html`: <span data-line="reason">${notice.reason}</span>` : nothing}</p>`)}
@@ -1293,6 +1311,30 @@ export class SessionsList extends LitElement {
           : nothing}
         ${group.earlier !== null ? this.#line(group.earlier, "earlier", () => this.#reader?.showMore(group.key)) : nothing}
       </div></div>
+    </section>`;
+  }
+
+  /** The older sessions' group: its heading, the closed line or its rows, and its lines. */
+  #olderGroup(group: OlderView) {
+    const id = `group-${OLDER}`;
+    const program = group.program;
+    const rows = group.rows.length > 0 || (program?.rows.length ?? 0) > 0;
+    const older = this.#older;
+    return html`<section class="moxi-section" data-group=${OLDER} aria-labelledby=${id}>
+      ${this.#head(id, "time", group.label, group.count, group.note)}
+      <div class="moxi-box">${group.closed !== null || rows || group.more !== null || program !== null
+        ? html`<div class="moxi-table s-table" role="table" aria-labelledby=${id}>
+        ${rows ? this.#labels() : nothing}
+        ${group.closed !== null ? this.#line(group.closed, "older", () => older?.open(), false) : nothing}
+        ${repeat(group.rows, (row) => row.key, (row) => this.#row(row))}
+        ${group.more !== null ? this.#line(group.more, "more", () => older?.showMore()) : nothing}
+        ${program !== null ? html`${this.#line(program, "program", () => older?.toggleProgram(), program.open)}
+          ${repeat(program.rows, (row) => row.key, (row) => this.#row(row))}
+          ${program.more !== null ? this.#line(program.more, "program-more", () => older?.showMoreProgram()) : nothing}`
+          : nothing}</div>` : nothing}${group.lines.map((line) => html`<p class="s-line" data-line=${`older-${line.key}`}
+          role="status">${line.text}</p>`)}${group.refused !== null
+        ? html`<p class="s-line" data-line="older-refused" role="status">${group.refused}</p>` : nothing}
+      </div>
     </section>`;
   }
 

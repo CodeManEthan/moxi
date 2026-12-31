@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Sessions list ends in one closed group of the older sessions kept in the
+  configured archive folders, with its count, `Show`, the sessions a program started
+  and a line for each folder that is being read, isn't answering or couldn't be read
+  whole. `/api/archived` counts each folder's sessions under the request's filters.
 - When an older session's file is marked as not downloaded and cannot be read, the
   Sessions page and `moxi sessions read` say how to make it available offline.
 - Serve older sessions from configured archive folders on opted-in Sessions page
