@@ -31,13 +31,17 @@ A watcher can also hear an answer while Claude Code writes it: `Session.watch(st
 adds `ReplyText` events, more of the main loop's answer each time, and a `ReplyTool` event,
 by the tool's name, when the turn starts a tool call. The watch's `reply` holds the text
 streamed before it began. The stream starts when the first watch asks for it, so what a
-turn wrote before then comes only with its end. Thinking, a tool's input and output, and a subagent's text never
-come on the stream. The turn still ends once, with the same final text, for the streaming
-watch and every other caller. A watcher that comes late, falls behind or goes away holds up
-neither the session nor another watcher. And a caller can cancel the running turn with
-`Session.cancel()`: it ends that turn alone, which reads `aborted` for each delivery it
-took, never an empty answer, and `refused` when no turn runs, one that ended first
-included. What the person types next goes on as usual. Both need turns' Claude Code runner
+turn wrote before then isn't given: a turn's end (`TurnEnded`) carries no text. Thinking, a
+tool's input and output, and a subagent's text never come on the stream. The turn still
+ends once for the streaming watch and every other caller. The stream carries the whole
+turn's text, while a delivery's `Ended.answer` holds only its last part, the text after the
+turn's last tool call. Text before and after a tool call joins with no space, so a reader
+puts the break at the `ReplyTool` itself. A watcher that comes late, falls behind or goes
+away holds up neither the session nor another watcher. And a caller can cancel the running
+turn with `Session.cancel()`: it ends that turn alone, which reads `aborted` for each
+delivery it took, never an empty answer, and `refused` when no turn runs, one that ended
+first included. The last tenth of a second of a cancelled turn's text can be missing from
+the stream. What the person types next goes on as usual. Both need turns' Claude Code runner
 from 0.3.25; a session whose runner is older offers neither (`capabilities` has no
 `reply-stream` or `cancel`), and its watch with `stream` says so in `streams` False and goes
 on as without it. Run `moxi install turns` again and restart a session started before.
