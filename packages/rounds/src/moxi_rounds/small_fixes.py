@@ -1472,10 +1472,10 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
     `state`, of a build in the project `repo`. Whatever the setting: the round is a
     group's, and every fix was sent back from it before it had a build. Else, that
     project's setting is `grouped` now and was when the round was opened, the flow the
-    round follows now has no design step, its opening carries neither `--broken` nor
-    `--asked`, and it is no
-    group's round, or is a group's and this is not its one stage in its own project. None
-    otherwise, and with no `repo` known."""
+    round follows now has no design step, its opening carries neither `--asked` nor a
+    `--broken` that told the project's lead (`_told`), and it is no group's round, or is
+    a group's and this is not its one stage in its own project. None otherwise, and with
+    no `repo` known."""
     event = opened_event(state)
     if event is not None and isinstance(event.get(OPENED_GROUP), list) and _emptied(
             project, name, settings):
@@ -1487,8 +1487,8 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
     if not isinstance(recorded, list) or repo.casefold() not in {
             str(one).casefold() for one in recorded}:
         return None
-    if flows.has(state.steps, DESIGN) or isinstance(event.get(OPENED_BROKEN), str) \
-            or isinstance(event.get(OPENED_ASKED), str):
+    if flows.has(state.steps, DESIGN) or isinstance(event.get(OPENED_ASKED), str) \
+            or (isinstance(event.get(OPENED_BROKEN), str) and _told(state, event)):
         return None
     if isinstance(event.get(OPENED_GROUP), list):
         ids = [one.id for one in state.stages]
@@ -1499,6 +1499,21 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
                         add_command(repo), settings=settings, home=project)
     return _refusal(repo, f"a round whose flow has no {DESIGN} step is built there only "
                           "by a group", add_command(repo), settings=settings, home=project)
+
+
+def _told(state: states.State, event: Mapping) -> bool:
+    """Whether the opening `event` of the round read as `state` went past the list, and so
+    told the project's lead of its `--broken`: the flow it followed once open has no
+    design step. That flow's steps are those of the step up its checklist marks made, the
+    `flow.changed` with `marked`, else the opening's own. Steps of no known shape are
+    taken as told, as every opening with `--broken` was before a flow with a design step
+    took it."""
+    steps = event.get("steps")
+    for one in state.history:
+        if one.get("type") == "flow.changed" and "marked" in one:
+            steps = one.get("steps", steps)
+            break
+    return not isinstance(steps, list) or not flows.has(steps, DESIGN)
 
 
 # -- telling -----------------------------------------------------------------------------

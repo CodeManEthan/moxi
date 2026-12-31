@@ -172,8 +172,9 @@ HOLD = "hold"
 #: `kind:` and its name (`levels.items`), which the list says with no log read.
 LEVEL = "level"
 #: And what a round opened past the small fixes' list says is broken now, with its
-#: proof, under the id `opening`, or the pointer to where the person asked to have it
-#: now, under `asked` (`small_fixes.broken_items`).
+#: proof, under the id `opening`, or what a later mark says is broken, under `marked`,
+#: or the pointer to where the person asked to have it now, under `asked`
+#: (`small_fixes.broken_items`).
 BROKEN = "broken"
 #: And each build of the round, open or not, with its span: its repo, its stage, when
 #: its builder started and when it was handed over, under the line of its commission
