@@ -192,8 +192,6 @@ class OpenCodeWindow:
         self.session: str | None = None
         #: The session `move` asked the window to show, until it opens on it.
         self._move_to: str | None = None
-        #: Wakes the loop before its poll is up: a stop or a move.
-        self._wake = threading.Event()
 
     def start(self) -> "OpenCodeWindow":
         self._thread = threading.Thread(target=self.run, daemon=True,
@@ -207,7 +205,6 @@ class OpenCodeWindow:
         window that had already exited when the loop looks was closed by the person, and
         that still ends the session."""
         self._move_to = session_id
-        self._wake.set()
 
     def _moving(self) -> bool:
         """Whether a `move` names a session other than the one the window shows."""
@@ -216,7 +213,6 @@ class OpenCodeWindow:
 
     def stop(self) -> None:
         self._stop.set()
-        self._wake.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             from moxi import proc as moxi_proc
@@ -240,32 +236,23 @@ class OpenCodeWindow:
             except (OSError, ValueError) as exc:
                 self.harness.window_failed(f"the OpenCode window did not start: {exc}")
                 return
-            moved = False
+            ended = False
             while not self._stop.is_set():
                 # An exit comes first: one the host didn't cause is the person's.
                 if _exited(proc):
                     break
                 if self._replaced(url):
-                    log.info("the OpenCode server at %s was replaced; the window "
-                             "closes and opens again", url)
+                    log.info("the OpenCode window on %s closes and opens again", url)
                     self._end(proc)
+                    ended = True
                     break
-                if self._moving():
-                    log.info("the window on session %s closes and opens again on "
-                             "session %s", self.session, self._move_to)
-                    self._end(proc)
-                    moved = True
-                    break
-                self._wake.wait(WINDOW_POLL)
-                self._wake.clear()
+                self._stop.wait(WINDOW_POLL)
             if self._stop.is_set():
                 self._end(proc)
             self._take_back()
             if self._stop.is_set():
                 return
-            if moved:
-                continue
-            if self._replaced(url) or not self._answers(url):
+            if ended or self._server_gone(url) or not self._answers(url):
                 log.info("the window on %s exited as its server went; it opens again "
                          "when the server is back", url)
                 continue
@@ -284,6 +271,11 @@ class OpenCodeWindow:
         return None
 
     def _replaced(self, url: str) -> bool:
+        """Whether the window must close and open again: its server was replaced or
+        went, or a `move` names another session."""
+        return self._server_gone(url) or self._moving()
+
+    def _server_gone(self, url: str) -> bool:
         harness = self.harness
         http, server = harness.http, harness.server
         return http is None or http.url != url or server is None or not server.alive

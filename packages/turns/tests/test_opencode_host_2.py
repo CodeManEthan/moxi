@@ -1375,19 +1375,34 @@ def test_clear_on_2_closes_the_window_and_opens_it_on_the_new_session(
 @LINUX
 def test_a_window_the_person_closes_as_the_clear_moves_it_still_ends_the_session(
         windowed2, monkeypatch):
-    from moxi_turns import opencode_host
-
     h, world, records = windowed2(env=COMMANDS)
     assert until(lambda: _windows(records))
     window = h.window
-    # The window's loop looks again only when woken: the person's close and the
+    # The window's loop waits at a gate between its looks: the person's close and the
     # clear's move then meet at one look.
-    monkeypatch.setattr(opencode_host, "WINDOW_POLL", 60.0)
-    time.sleep(0.5)
+    gate, stop = threading.Event(), window._stop
+
+    class Gated:
+        def is_set(self):
+            return stop.is_set()
+
+        def set(self):
+            stop.set()
+            gate.set()
+
+        def wait(self, timeout=None):
+            gate.wait(PROC_WAIT_S)
+            gate.clear()
+            return stop.is_set()
+
+    window._stop = Gated()
+    time.sleep(0.5)                             # the loop now waits at the gate
     (records / "quit-window").touch()
     assert until(lambda: window.proc.poll() is not None)
     request, settled = _command(h, monkeypatch, "clear")
     h._clear(request)
+    assert window._move_to == h.session_id
+    gate.set()
     assert h.endpoint.wait_closed(PROC_WAIT_S)
     assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
     assert len(_windows(records)) == 1
