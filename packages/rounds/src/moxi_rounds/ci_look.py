@@ -12,7 +12,9 @@ the target's commit here (`ci_workflows`).
 signed in there; its CI, each workflow file with what it runs for; what a build would
 wait for, by the three cases `ci_github.read_required` gives; the jobs whose own `if:`
 may skip them, which aren't waited for when it does, and each job that needs one of
-them, all the way down; and, where a build would be held
+them, all the way down; each job such a skip would hold, since what decides it reads a
+field of the run's event that a build may write (`ci_workflows.held_by`), with that
+field; and, where a build would be held
 for ever, why: a test that runs only for a pull request (Moxi opens none, so the line to
 add to the workflow is printed), a workflow switched off on GitHub, no workflow that
 runs for a build. A workflow switched off on GitHub is named in the case GitHub names
@@ -45,8 +47,10 @@ OTHER_CI = (".circleci/config.yml", ".gitlab-ci.yml", ".travis.yml", "Jenkinsfil
 #: The words that end a look whose required tests can't be known.
 WAYS_ON = ("Either mark your tests as required for {target} on GitHub (it offers that for "
            "public repos and paid accounts), or name them in a ci table.")
-NOT_COMPARED = ("A script or a filter file such a condition reads is not compared, so a "
-                "build could change what it answers.")
+NOT_COMPARED = ("A script or a filter file such a condition reads, or what a step of such a "
+                "job looks up by itself, is not compared, so a build could change what it "
+                "answers; nor is a vars value, the project's own switch on GitHub, which no "
+                "commit sets.")
 
 #: The exit code gh ends with when no account is signed in.
 GH_NOT_SIGNED_IN = 4
@@ -371,7 +375,11 @@ def _say_skippable(found: Look, waited: Sequence[wf.Workflow],
                   "whose run skips it would be held for ever.")
     for flow in (*waited, *pull_only):
         for job in flow.jobs:
-            if job.condition is not None and job not in wf.skippable(flow):
+            held = wf.held_by(flow, job.key) if job.condition is not None else None
+            if held is not None:
+                found.say(f"A build is held whenever {job.name}, in {flow.file_name}, is "
+                          f"skipped, since {held.where} reads {held.words}.")
+            elif job.condition is not None and job not in wf.skippable(flow):
                 found.say(f"{job.name}, in {flow.file_name}, is waited for even when its "
                           "condition skips it, since what decides it isn't all in this "
                           "file, so a build whose run skips it would be held for ever.")

@@ -528,3 +528,170 @@ def test_a_skippable_job_is_one_that_may_be_excused_and_a_call_is_not():
     unread = DEPLOY.replace("needs.build.outputs", "needs.other.outputs")
     assert wf.skippable(flow(unread)) == ()
     assert [one.key for one in wf.skippable(flow(DEPLOY))] == ["deploy"]
+
+
+# -- what a build writes on GitHub excuses no job ---------------------------------------------
+
+#: A field each kind of the build's own words lies in, each in plain and in another case.
+WRITTEN = [
+    ("github.event.head_commit.message", "github.event.head_commit.message"),
+    ("GitHub.Event.Head_Commit.Message", "github.event.head_commit.message"),
+    ("github['event']['head_commit']['message']", "github.event.head_commit.message"),
+    ("GITHUB['EVENT'].HEAD_COMMIT[\"MESSAGE\"]", "github.event.head_commit.message"),
+    ("github.event.commits[0].message", "github.event.commits[...]"),
+    ("github.event.pull_request.labels.*.name", "github.event.pull_request.labels.*.name"),
+    ("GITHUB.EVENT.PULL_REQUEST.LABELS.*.NAME", "github.event.pull_request.labels.*.name"),
+    ("github.event.label.name", "github.event.label.name"),
+    ("github.event.pull_request.title", "github.event.pull_request.title"),
+    ("github.event.pull_request.body", "github.event.pull_request.body"),
+    ("github.event.pull_request.draft", "github.event.pull_request.draft"),
+    ("github.event.head_commit.author.name", "github.event.head_commit.author.name"),
+    ("github.event.pull_request.head.label", "github.event.pull_request.head.label"),
+    ("github.event.forced", "github.event.forced"),
+    ("GitHub.Event.Forced", "github.event.forced"),
+    ("github.event.comment.body", "github.event.comment.body"),
+]
+#: Reads Moxi can't tell apart from a field a build writes.
+UNTOLD = [
+    ("toJSON(github)", "github"),
+    ("toJSON(GitHub)", "github"),
+    ("toJSON(github.event)", "github.event"),
+    ("toJSON(github['event'])", "github.event"),
+    ("github.event[format('{0}', 'ref')]", "github.event[...]"),
+    ("github[format('{0}', 'event')]", "github[...]"),
+    ("github.event['head commit']", "github.event[...]"),
+    ("github.event.*", "github.event.*"),
+]
+#: A field of each allowed kind, and reads of `github` outside `event`.
+ALLOWED = [
+    "github.event.repository.fork",
+    "GitHub.Event.Repository.Full_Name",
+    "github.event.pull_request.head.repo.fork",
+    "github.event.pull_request.base.repo.full_name",
+    "github.event.ref",
+    "github.event.base_ref",
+    "github.event.before",
+    "github.event.after",
+    "github.event.head_commit.id",
+    "github['event']['head_commit']['id']",
+    "github.event.number",
+    "github.event.pull_request.number",
+    "github.event.pull_request.head.ref",
+    "github.event.pull_request.head.sha",
+    "github.event.pull_request.base.ref",
+    "github.event.pull_request.base.sha",
+    "github.event.sender.login",
+    "github.event.pusher.name",
+    "github.event.pull_request.user.login",
+    "github.event.action",
+    "github.event.created",
+    "github.event.deleted",
+    "github.event.inputs.stage",
+    "github.event.schedule",
+    "github.event.pull_request.merged",
+    "github.event_name",
+    "github.ref",
+    "github.actor",
+    "GitHub['Event_Name']",
+]
+
+ON_ITS_OWN = """\
+on: push
+jobs:
+  test:
+    runs-on: x
+    steps: [{run: pytest}]
+  deploy:
+    if: READ == 'yes'
+    runs-on: x
+    steps: [{run: ./deploy}]
+"""
+
+
+def _read(text: str) -> str:
+    return ON_ITS_OWN.replace("READ", text)
+
+
+@pytest.mark.parametrize(("read", "field"), WRITTEN + UNTOLD)
+def test_a_job_whose_condition_reads_what_a_build_writes_is_held(read, field):
+    text = flow(_read(read))
+    held = wf.held_by(text, "deploy")
+    assert held is not None
+    assert (held.field, held.where) == (field, "its condition")
+    assert not wf.alike(text, text, "deploy")
+    assert wf.skippable(text) == ()
+
+
+@pytest.mark.parametrize("read", ALLOWED)
+def test_a_job_whose_condition_reads_only_allowed_fields_is_excused(read):
+    text = flow(_read(read))
+    assert wf.held_by(text, "deploy") is None
+    assert wf.alike(text, text, "deploy")
+    assert [one.key for one in wf.skippable(text)] == ["deploy"]
+
+
+@pytest.mark.parametrize(("read", "field"), [
+    ("github.event.head_commit.message", "github.event.head_commit.message"),
+    ("GITHUB.EVENT.PULL_REQUEST.LABELS.*.NAME", "github.event.pull_request.labels.*.name"),
+    ("toJSON(github.event)", "github.event"),
+])
+def test_a_job_fed_by_one_that_reads_what_a_build_writes_is_held(read, field):
+    fed = DEPLOY.replace("steps: [{id: r, run: echo}]",
+                         f"steps: [{{id: r, run: 'echo ${{{{ {read} }}}}'}}]")
+    text = flow(fed)
+    held = wf.held_by(text, "deploy")
+    assert (held.field, held.where) == (field, "build, a job its condition reads,")
+    assert not wf.alike(text, text, "deploy")
+    assert wf.skippable(text) == ()
+
+
+def test_a_job_the_fed_one_needs_is_read_too_and_its_if_whole():
+    fed = DEPLOY.replace("needs: build\n",
+                         "needs: build\n    if: github.event.head_commit.message != ''\n")
+    fed = fed.replace("needs.build.outputs.ready == 'yes'", "needs.test.result == 'success'")
+    held = wf.held_by(flow(fed), "deploy")
+    assert (held.field, held.where) == ("github.event.head_commit.message",
+                                        "test, a job its condition reads,")
+    step_if = DEPLOY.replace("steps: [{id: r, run: echo}]",
+                             "steps: [{id: r, if: GitHub.Event.Forced, run: echo}]")
+    assert wf.held_by(flow(step_if), "deploy").field == "github.event.forced"
+
+
+@pytest.mark.parametrize(("read", "field"), [
+    ("github.event.head_commit.message", "github.event.head_commit.message"),
+    ("GitHub.Event.Pull_Request.Title", "github.event.pull_request.title"),
+    ("toJSON(github)", "github"),
+])
+def test_a_top_level_env_that_reads_what_a_build_writes_holds_the_job(read, field):
+    text = flow(DEPLOY.replace("  STAGE: one", f"  STAGE: ${{{{ {read} }}}}"))
+    held = wf.held_by(text, "deploy")
+    assert (held.field, held.where) == (field, "the file's top-level env")
+    assert not wf.alike(text, text, "deploy")
+
+
+def test_what_a_job_its_condition_doesn_t_read_writes_holds_nothing():
+    other = DEPLOY.replace("steps: [{run: pytest}]",
+                           "steps: [{run: 'echo ${{ github.event.head_commit.message }}'}]")
+    assert wf.held_by(flow(other), "deploy") is None
+    assert wf.alike(flow(other), flow(other), "deploy")
+
+
+def test_text_in_quotes_and_a_name_after_a_dot_are_no_read_of_github():
+    assert wf.event_fields("'github.event.head_commit.message' == steps.github.outputs.x") \
+        == ()
+    assert wf.event_fields("'it''s github.event.x' && github.ref") == (("ref",),)
+    assert wf.held_by(flow(_read("steps.github.outputs.x")), "deploy") is None
+
+
+def test_held_says_the_field_in_words():
+    held = wf.held_by(flow(_read("github.event.head_commit.message")), "deploy")
+    assert held.words == "the commit message (github.event.head_commit.message)"
+    held = wf.held_by(flow(_read("toJSON(github.event)")), "deploy")
+    assert held.words == "github.event, which Moxi can't tell apart from what a build writes"
+    held = wf.held_by(flow(_read("github.event.pull_request.head.label")), "deploy")
+    assert held.words == "github.event.pull_request.head.label"
+
+
+def test_forced_is_not_among_the_allowed_fields():
+    assert ("forced",) not in wf.ALLOWED_EVENT_FIELDS
+    assert all(isinstance(one, tuple) and one for one in wf.ALLOWED_EVENT_FIELDS)
