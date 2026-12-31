@@ -59,12 +59,14 @@ def claude(env, cwd, *flags, command=BARE, platform="linux"):
                              platform=platform)
 
 
-def codex(env, cwd, options, command=BARE):
+def codex(env, cwd, options, command=BARE, platform="linux"):
+    """Codex's answer, off Windows unless `platform` names it."""
     options = {**options, "config": {**options.get("config", {})}}
     if (sandbox := options["config"].get("sandbox_workspace_write")) is not None:
         options["config"]["sandbox_workspace_write"] = {
             **sandbox, "writable_roots": [env["MOXI_LAUNCHER_SCRATCH"]]}
-    return shell_send.answer("codex", cwd=cwd, env=env, command=command, options=options)
+    return shell_send.answer("codex", cwd=cwd, env=env, command=command, options=options,
+                             platform=platform)
 
 
 def opencode(env, cwd, options=None, command=BARE):
@@ -488,6 +490,15 @@ def test_the_allow_rules_name_the_command_as_the_start_text_does():
 ])
 def test_codex_sends_with_full_access_or_an_open_network(env, project, options, sends):
     assert codex(env, project, options).sends is sends
+
+
+def test_on_windows_codexs_sandbox_keeps_the_shell_from_comms_pipe(env, project):
+    got = codex(env, project, open_network(), platform="win32")
+    assert got.sends is False
+    assert got.why == shell_send.CODEX_WINDOWS_SANDBOX
+    assert got.needs_tools
+    assert codex(env, project, full_access(), platform="win32").sends is True
+    assert codex(env, project, open_network(), platform="darwin").sends is True
 
 
 def test_codexs_saved_sandbox_and_network_never_count(env, home, project):
@@ -955,7 +966,8 @@ def test_workspace_write_sends_only_with_the_dir_among_its_roots(env, project, s
     (scratch / "below").mkdir()
     options = {"sandbox": "workspace-write", "config": {"sandbox_workspace_write": {
         "network_access": True, "writable_roots": roots(scratch)}}}
-    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options)
+    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options,
+                            platform="linux")
     assert got.sends is sends
     assert shell_send.answer("codex", cwd=project, env=env, command=BARE,
                              options=full_access()).sends
@@ -979,7 +991,8 @@ def test_codex_reach_accounts_for_the_scratch_path_in_the_tool_shell(
         served=True)
     shell_env = {**env, **options["config"]["shell_environment_policy"]["set"]}
     assert message_dir.message_file_dir(shell_env) == shell_dir
-    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options)
+    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options,
+                            platform="linux")
     assert got.sends is (True if matches else None)
     if not matches:
         assert "MOXI_LAUNCHER_SCRATCH" in got.why

@@ -528,14 +528,21 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
                   start_text_off=leaves_start_text_out(os.environ))
 
 
-def reach_note(launch: Launch) -> str | None:
+def reach_note(launch: Launch, *, platform: str | None = None) -> str | None:
     """What a launch whose agent can't reach comms from its shell, and has no tools,
-    costs; None otherwise."""
-    if launch.gives_tools or not launch.shell_reach_off:
+    costs, on `platform` (None: `sys.platform`); None otherwise."""
+    from . import shell_send
+
+    if launch.gives_tools:
         return None
-    return ("this agent's shell can't reach the daemon socket (its sandbox has the "
-            "network off) and it has no comms tools, so it cannot send or run `moxi "
-            "comms reply`")
+    if launch.shell_reach_off:
+        return ("this agent's shell can't reach the daemon socket (its sandbox has the "
+                "network off) and it has no comms tools, so it cannot send or run `moxi "
+                "comms reply`")
+    if shell_send.codex_shell_kept_from_pipe(launch.options, platform):
+        return (f"this agent's shell can't send ({shell_send.CODEX_WINDOWS_SANDBOX}) and "
+                "it has no comms tools, so it cannot send or run `moxi comms reply`")
+    return None
 
 
 def print_plan(launch: Launch, host_line: list, out=None) -> None:

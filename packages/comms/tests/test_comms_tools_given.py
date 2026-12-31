@@ -288,6 +288,7 @@ def writable(*dirs) -> list[str]:
             + json.dumps([str(f) for f in dirs])]
 
 
+@pytest.mark.usefixtures("codex_pipe_reachable")
 def test_a_codex_launch_with_the_network_on_sends_from_its_shell(project):
     launch = codex_plan("--sandbox", "workspace-write", "--option",
                         "sandbox_workspace_write.network_access=true",
@@ -612,6 +613,7 @@ PLACES = [
 @pytest.mark.parametrize("whose_dir", ["own", "inherited", "none"])
 @pytest.mark.parametrize("harness, words, before, own, inherited, none", PLACES,
                          ids=[f"{r[0]}-{' '.join(r[1][:2]) or 'plain'}" for r in PLACES])
+@pytest.mark.usefixtures("codex_pipe_reachable")
 def test_each_launch_is_told_a_dir_it_writes_in(
         claude, pi, project, monkeypatch, capsys, request, harness, words, before, own,
         inherited, none, whose_dir, is_served):

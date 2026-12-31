@@ -572,7 +572,19 @@ def test_a_launch_with_no_tools_and_no_shell_reach_says_what_it_costs(tmp_path):
         roster_launch(tmp_path, "network_access = false\n"))
     assert codex_wrapper.reach_note(roster_launch(tmp_path, "network_access = false\n",
                                                   url=URL)) is None
-    assert codex_wrapper.reach_note(named(tmp_path)) is None
+    assert codex_wrapper.reach_note(named(tmp_path), platform="linux") is None
+
+
+def test_a_windows_launch_with_no_tools_says_its_agent_cannot_send(tmp_path):
+    from moxi_comms.adapters import shell_send
+
+    launch = named(tmp_path)
+    assert network_of(launch) is True
+    note = codex_wrapper.reach_note(launch, platform="win32")
+    assert "cannot send" in note and shell_send.CODEX_WINDOWS_SANDBOX in note
+    assert codex_wrapper.reach_note(launch, platform="linux") is None
+    full = named(tmp_path, "--sandbox", "danger-full-access")
+    assert codex_wrapper.reach_note(full, platform="win32") is None
 
 
 def test_the_dry_run_resolves_the_network_from_the_daemons_answer(tmp_path, capsys,

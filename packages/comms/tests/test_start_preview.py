@@ -1003,6 +1003,7 @@ def require_launch_host(harness):
 
 @pytest.mark.parametrize("harness, rows, given", LAUNCHES,
                          ids=[f"{h}-{json.dumps(r)[1:-1] or 'plain'}" for h, r, _ in LAUNCHES])
+@pytest.mark.usefixtures("codex_pipe_reachable")
 def test_a_launchers_preview_gives_the_launchs_answer(launched, harness, rows, given):
     require_launch_host(harness)
     previewed, run = launched(harness, rows)
@@ -1021,6 +1022,7 @@ def test_a_launchers_preview_gives_the_launchs_answer(launched, harness, rows, g
     ("claude", {}, True), ("claude", {"permission_mode": "acceptEdits"}, False),
     ("codex", {}, False), ("codex", {"sandbox": "read-only"}, True),
     ("opencode", {}, True), ("pi", {}, False)])
+@pytest.mark.usefixtures("codex_pipe_reachable")
 def test_a_launchers_launch_without_tools_keeps_the_working_dir_only_where_it_must(
         launched, harness, rows, keeps):
     require_launch_host(harness)
@@ -1034,6 +1036,7 @@ def test_a_launchers_launch_without_tools_keeps_the_working_dir_only_where_it_mu
     ('sandbox_workspace_write = { writable_roots = ["/mine"] }\n', False),
     ("this is no TOML\n", True),
 ], ids=["kept-beside-the-scratch-folder", "unreadable-leaves-it-out"])
+@pytest.mark.usefixtures("codex_pipe_reachable")
 def test_the_persons_own_codex_dirs_count_as_at_the_launch(launched, text, given):
     require_launch_host("codex")
     config = Path(os.environ["HOME"]) / ".codex/config.toml"

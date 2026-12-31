@@ -24,8 +24,10 @@ tool limit (turns' `MOXI_TURNS_TOOLS`), whatever its list holds. No `moxi` scrip
 this install at all is can't tell; a `moxi` the agent's shell doesn't find turns nothing
 on by itself, since the start text then names the full path.
 
-* **Codex.** Off with `danger-full-access`, or `workspace-write` with its network opened.
-  On with `read-only`, `workspace-write` with the network off, and a permission profile.
+* **Codex.** Off with `danger-full-access`, or `workspace-write` with its network opened,
+  but on Windows, where Codex's sandbox keeps the agent's shell from comms' named pipe
+  (`CODEX_WINDOWS_SANDBOX`). On with `read-only`, `workspace-write` with the network off,
+  and a permission profile.
   comms' wrapper always passes a sandbox and its network, so saved values of these never
   count. In `workspace-write` the folder must be one of the launch's `writable_roots` or
   lie under one. On with an `ask` or `deny` rule of the tool `shell` whose pattern can be the
@@ -141,6 +143,9 @@ SHELLS = frozenset({"bash", "cmd", "dash", "fish", "ksh", "nu", "powershell", "p
                     "sh", "zsh"})
 #: Codex's sandbox modes.
 FULL_ACCESS, WORKSPACE_WRITE, READ_ONLY = "danger-full-access", "workspace-write", "read-only"
+#: Why a Codex shell in `workspace-write` on Windows can't send: the token Codex's sandbox
+#: runs it with may read comms' named pipe but not write to it.
+CODEX_WINDOWS_SANDBOX = "Codex's Windows sandbox can't reach comms' pipe"
 #: Shell settings that can redirect the claim, the executable or its startup.
 CODEX_SEND_ENV_KEYS = frozenset({
     "APPDATA",
@@ -629,6 +634,8 @@ def _codex(reading, *, cwd, command, options, platform, place, scratch) -> Answe
         settings = (options.get("config") or {}).get("sandbox_workspace_write")
         settings = settings if isinstance(settings, dict) else {}
         if settings.get("network_access") is True:
+            if codex_shell_kept_from_pipe(options, platform):
+                return _no(CODEX_WINDOWS_SANDBOX)
             roots = settings.get("writable_roots")
             if not place.lies_in(roots if isinstance(roots, list) else (), cwd):
                 return _no(place.why_not)
@@ -637,6 +644,15 @@ def _codex(reading, *, cwd, command, options, platform, place, scratch) -> Answe
     if sandbox == READ_ONLY:
         return _no("its sandbox is read-only")
     return _unsure(f"its sandbox {sandbox} isn't one comms reads")
+
+
+def codex_shell_kept_from_pipe(options: Mapping, platform: str | None = None) -> bool:
+    """Whether Codex's sandbox keeps the agent's shell from comms' named pipe under the
+    thread parameters `options` on `platform` (None: `sys.platform`): `workspace-write`
+    on Windows. A permission profile, whose sandbox the wrapper doesn't read, says
+    nothing."""
+    return ((platform or sys.platform) == "win32" and not options.get("permissions")
+            and options.get("sandbox") == WORKSPACE_WRITE)
 
 
 def _codex_project_dirs(cwd):
@@ -945,5 +961,6 @@ def _pi_default_shell(env, platform: str) -> bool:
     return bool(shutil.which("bash", path=path) or shutil.which("sh", path=path))
 
 
-__all__ = ["ALLOWED_VERBS", "Answer", "LAUNCHER_INTERFACE", "ON_ACP_HOST", "allow_rules",
-           "answer", "command_names", "needs_quotes", "on_acp_host", "split_rules"]
+__all__ = ["ALLOWED_VERBS", "Answer", "CODEX_WINDOWS_SANDBOX", "LAUNCHER_INTERFACE",
+           "ON_ACP_HOST", "allow_rules", "answer", "codex_shell_kept_from_pipe",
+           "command_names", "needs_quotes", "on_acp_host", "split_rules"]

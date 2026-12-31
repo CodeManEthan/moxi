@@ -1278,6 +1278,15 @@ def _saved_settings_in_tmp(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def codex_pipe_reachable(monkeypatch):
+    """Answer a Codex launch as off Windows, where its sandbox lets the shell reach
+    comms (`shell_send.codex_shell_kept_from_pipe`), on every system."""
+    from moxi_comms.adapters import shell_send
+
+    monkeypatch.setattr(shell_send, "codex_shell_kept_from_pipe", lambda *_: False)
+
+
+@pytest.fixture
 def pi_shell_available(monkeypatch):
     """Treat Pi's default shell as installed in tests of its other settings."""
     from moxi_comms.adapters import shell_send
