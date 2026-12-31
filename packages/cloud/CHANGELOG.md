@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi cloud past-sessions` limits by number, not days: the `repos` row's
+  `sessions_most`, a whole number above 0 (1000 by default), lists the project's newest
+  sessions up to it, newest first, in place of `sessions_days`. A row that still holds
+  `sessions_days` is set and read without failing, its days count for nothing, and
+  `moxi cloud script` and `moxi cloud past-sessions` each say once on stderr that
+  `sessions_most` took its place; the script carries the row without it.
+  The list, the pull, `moxi cloud setup`'s line, the help and the README say sessions;
+  `--json` gives `most` in place of `days`.
 - `moxi cloud past-sessions`, in a cloud session, lists the project's past sessions from
   the repo its `repos` row names in `sessions_repo`, those started in one of its
   `sessions_folders` and younger than `sessions_days` (14 by default), and pulls the ones

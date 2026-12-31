@@ -18,11 +18,15 @@ A row's keys, each optional:
 - `sessions_folders`: a list of the project's folders on the computer where its sessions
   ran, each an absolute Linux, macOS or Windows path; a session belongs when the folder
   it was started in is one of them or inside one;
-- `sessions_days`: the limit, a whole number of days since a session's last line, above
-  0; unset, `DEFAULT_DAYS`.
+- `sessions_most`: the limit, the most sessions listed, the project's newest first: a
+  whole number above 0; unset, `DEFAULT_MOST`.
+
+A row that still holds `sessions_days`, the limit in days that `sessions_most` took the
+place of, is set and read without failing, whatever its value, and its days count for
+nothing; `replaced_line` gives the line that says so.
 
 A row is refused at set when its name or a repo value is not `owner/name`, a value is not
-of its key's type (`sessions_folders` a list of absolute paths, `sessions_days` a whole
+of its key's type (`sessions_folders` a list of absolute paths, `sessions_most` a whole
 number above 0, every other a string), or it holds another key. `rows()` reads every row and never refuses one: a row
 that breaks a rule carries `problem`, and `find` returns it so its user can say so.
 """
@@ -45,11 +49,14 @@ NAME = "repos"
 FILE = "repos.toml"
 #: The keys a row may hold.
 KEYS = ("memory_repo", "environment", "loadout_repo", "sessions_repo", "sessions_folders",
-        "sessions_days")
+        "sessions_most")
 #: The keys that hold a repo, `owner/name`.
 REPO_KEYS = ("memory_repo", "loadout_repo", "sessions_repo")
-#: The limit of `moxi cloud past-sessions` where a row sets no `sessions_days`, in days.
-DEFAULT_DAYS = 14
+#: The limit of `moxi cloud past-sessions` where a row sets no `sessions_most`: the most
+#: sessions it lists.
+DEFAULT_MOST = 1000
+#: A key a row may still hold, which counts for nothing, and the key that took its place.
+REPLACED = {"sessions_days": "sessions_most"}
 
 TITLE = "Project repos"
 LINE = ("One row per project repo, named owner/name: its memory export repo, its cloud "
@@ -68,7 +75,7 @@ class Row:
     loadout_repo: str = ""
     sessions_repo: str = ""
     sessions_folders: tuple[str, ...] = ()  # noqa: MX3 -- the row key's name
-    sessions_days: int | None = None
+    sessions_most: int | None = None
     raw: Mapping = field(default_factory=dict)
     problem: str | None = None
 
@@ -103,6 +110,8 @@ def row_problem(name: str, value: object) -> str | None:
     if not isinstance(value, Mapping):
         return "is not a table"
     for key, item in value.items():
+        if key in REPLACED:
+            continue
         if key not in KEYS:
             return f"holds {key!r}; a row holds only {', '.join(KEYS)}"
         why = _value_problem(key, item)
@@ -122,9 +131,9 @@ def _value_problem(key: str, item: object) -> str | None:
         if bad is not None:
             return (f"whose {bad!r} is not an absolute Linux, macOS or Windows path")
         return None
-    if key == "sessions_days":
+    if key == "sessions_most":
         if isinstance(item, bool) or not isinstance(item, int) or item < 1:
-            return "which is not a whole number of days above 0"
+            return "which is not a whole number of sessions above 0"
         return None
     if not isinstance(item, str):
         return "which is not a string"
@@ -145,10 +154,21 @@ def _fields(value: object) -> dict:
     return out
 
 
-def days(row: Row) -> int:
-    """The row's limit for past sessions, in days: its `sessions_days`, else the
+def most(row: Row) -> int:
+    """The row's limit for past sessions, the most listed: its `sessions_most`, else the
     default."""
-    return row.sessions_days or DEFAULT_DAYS
+    return row.sessions_most or DEFAULT_MOST
+
+
+def replaced_line(row: Row) -> str | None:
+    """The line that says the row still holds a key another took the place of, and that
+    it counts for nothing; None when it holds none."""
+    held = [key for key in REPLACED if key in row.raw]
+    if not held:
+        return None
+    return "; ".join(f"the repos row for {row.name} holds {key}, which no longer counts: "
+                     f"{REPLACED[key]} took its place, the most sessions listed, newest "
+                     f"first ({most(row)} now)" for key in held)
 
 
 def rows(env: Mapping[str, str] | None = None) -> list[Row]:
@@ -229,7 +249,7 @@ class Table:
             why = row_problem(row, new)
             if why:
                 raise ConfigError(str(file), row, why, "change the row and set it again")
-            new = {key: new[key] for key in KEYS if key in new}
+            new = {key: new[key] for key in (*KEYS, *REPLACED) if key in new}
         if op != "set" and not file.exists():
             return False, []
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -251,5 +271,6 @@ class Table:
 TABLE = Table()
 
 
-__all__ = ["APPLIES", "DEFAULT_DAYS", "FILE", "KEYS", "LINE", "NAME", "REPO_KEYS", "Row",
-           "TABLE", "TITLE", "Table", "days", "find", "path", "row_problem", "rows"]
+__all__ = ["APPLIES", "DEFAULT_MOST", "FILE", "KEYS", "LINE", "NAME", "REPLACED", "REPO_KEYS",
+           "Row", "TABLE", "TITLE", "Table", "find", "most", "path", "replaced_line",
+           "row_problem", "rows"]

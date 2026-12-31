@@ -112,8 +112,10 @@ _EXTRA_MARK = re.compile(r"""extra\s*==\s*["']([^"']+)["']""")
 class Script:
     """A `make`: the script's `text`, or None with the `refused` line. With
     `session_guards.enabled` on, `carried` is turns' `CloudGuards` once they could be
-    carried, and `told` the lines that say what the script carries; `refused_for_guards`
-    is true when the refusal is one of the switch's own."""
+    carried; `told` the lines that say what the script carries, and for each repos row
+    that holds a key another took the place of, the line that says so
+    (`repos.replaced_line`); `refused_for_guards` is true when the refusal is one of the
+    switch's own."""
 
     text: str | None = None
     refused: str | None = None
@@ -531,13 +533,14 @@ def make(env: Mapping[str, str] | None = None, *, made: str | None = None) -> Sc
         return Script(refused=why, carried=carried)
     text = build(cloud, rows=rows, loadout_dir=inside, made=made,
                  catalogue=_notes_catalogue(), carried=carried)
+    replaced = tuple(line for line in map(repos.replaced_line, rows) if line)
     if carried is None:
-        return Script(text=text)
+        return Script(text=text, told=replaced)
     size = len(text.encode("utf-8"))
     if size > BOX_MAX_BYTES:
         return Script(refused=_too_large(size, text, carried), carried=carried,
                       refused_for_guards=True)
-    return Script(text=text, carried=carried, told=told(carried))
+    return Script(text=text, carried=carried, told=told(carried) + replaced)
 
 
 def carry(env: Mapping[str, str] | None = None, *, made: str):
