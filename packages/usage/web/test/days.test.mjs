@@ -62,7 +62,12 @@ test("with no today held, a moment is its time and no day is said", () => {
   assert.equal(dayPart(at("2026-11-03T08:52:00Z"), null, UTC), null);
 });
 
-test("a day against today, and a date alone", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-08T12:00:00Z");
+
+test("a day against today, and a date alone", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(dayWord("2026-11-08", TODAY, UTC), "today");
   assert.equal(dayWord("2026-11-07", TODAY, UTC), "yesterday");
   assert.equal(dayWord("2026-11-09", TODAY, UTC), "tomorrow");
