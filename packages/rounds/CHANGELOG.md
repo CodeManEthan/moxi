@@ -18,6 +18,32 @@
   reopening the round or admitting another switch. Such a switch stays in
   `list --waiting` and `open_questions` until it is settled. A switch whose stage never
   landed, or that left the plan, takes neither.
+- A long check in the cloud can run in two parts, a session each, that deal its tests out
+  between them (`cloud_check.split = { parts = 2, with = [...], start = "..." }`). At the
+  check's turn two free places are booked at once and the request becomes a
+  `check.split-requested` naming two branches of its own; with one free place the
+  ordinary whole check goes as before, and with no setting nothing changes. Both parts
+  are sent with no wait between them, a part is never sent twice, one unsent after a
+  restart is sent while its place is still its own, and each part gives back its own
+  place once it ends. Rounds reads both parts' `CLOUD-CHECK-PART.json` and their
+  receipts, and records one ordinary `check.ran` or `check.unfinished` for the pair, with
+  `parts` beside the ordinary fields: red once a part is red, green only when both
+  receipts cover the whole check and the ordinary rules pass, else unfinished with why.
+  A part's result counts only on top of the commit sent to its branch, and only once its
+  receipt names its part, the tip and the base; each picked package's own suite session
+  and its outcome must be there, a session that ended with failed tests must be answered
+  by a failed or rerun test, and a receipt with no session is never green. A cut or
+  unusable part waits for its peer, whose red still decides, until the deadline; a part
+  whose command refuses the part flags writes a mark that ends the pair at once, and
+  every request at that tip then goes whole. A pair none of whose parts can bring a
+  result any more (a refused start, or a part never sent whose place is gone) ends at
+  once. A part's place is given back by its own end alone, never by the pair's outcome,
+  and an unsent part keeps its booking for a resume, also at a full cloud among a
+  project's places and across the split's record.
+  An older rounds keeps the new request in its history and reads the outcome as a whole
+  check's. A result's branch is read by the commit `git ls-remote` names, so readers in
+  one worktree never take each other's fetch. Turn the setting on only once the part
+  task and the tips carry it; README has the task's prompt.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's
