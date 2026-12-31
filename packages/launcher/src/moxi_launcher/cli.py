@@ -103,7 +103,10 @@ declarations or the run queue's events. `presets` lists, shows or checks the sea
 lists child origins and shadows. `presets set` writes the rows it is given to one seat,
 project or child preset, making it when the file lacks it, and removes the rows `--unset`
 names, keeping every other byte of the file; each value is read as its row's type and a
-child report key uses `report.KEY`. `presets remove` takes one out whole. `catalog` lists the flag rows this
+child report key uses `report.KEY`. `presets remove` takes one out whole. Setting and
+removing a rotation entry print a line for each setup the change took off the lists of
+agents and setups, or listed again (`rotation.Listing`); `--json` gives them as `unlisted`
+and `listed_again`. `catalog` lists the flag rows this
 install offers. `handoff dir` prints the handoff folder for this session; `handoff take`
 records a handoff as picked, this session's waiting one when no FILE is named, so its seat's
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
@@ -781,11 +784,15 @@ def _rotation_set(args: argparse.Namespace) -> int:
         print(_dump({"outcome": outcome, "kind": "rotation", "name": args.name,
                      "file": str(_presets_path()), "set": list(values), "unset": unset,
                      "entry": saved.entry.as_json(),
-                     "warnings": [p.as_json() for p in saved.warnings]}))
+                     "warnings": [p.as_json() for p in saved.warnings],
+                     "unlisted": list(saved.listing.unlisted),
+                     "listed_again": list(saved.listing.listed_again)}))
     elif not saved.changed:
         print(f"{saved.entry.where}: unchanged, already as given")
     else:
         print(f"{saved.entry.where}: {outcome}")
+        for line in saved.listing.lines():
+            print(line)
     for problem in saved.warnings:
         print(f"{problem} [{problem.code}]", file=sys.stderr)
     return codes.OK
@@ -797,9 +804,13 @@ def _rotation_remove(args: argparse.Namespace) -> int:
     removed = rotation.remove(args.name)
     if args.json:
         print(_dump({"outcome": "removed", "file": str(_presets_path()),
-                     "kind": "rotation", **removed.as_json()}))
+                     "kind": "rotation", **removed.entry.as_json(),
+                     "unlisted": list(removed.listing.unlisted),
+                     "listed_again": list(removed.listing.listed_again)}))
     else:
-        print(f"{removed.where}: removed")
+        print(f"{removed.entry.where}: removed")
+        for line in removed.listing.lines():
+            print(line)
     return codes.OK
 
 
