@@ -72,6 +72,8 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # tool starts; w.streams says whether it streams (False:
                               # the session can't, and the watch goes on without),
                               # w.reply the open turn's text so far (ReplyText | None)
+    r = s.cancel()            # "sent" | "refused" (capability cancel): the running turn
+                              # alone ends, aborted; refused when none runs
     h = s.handle_stops(on_stop)   # one stop handler per session; h.close()
     s.close()                 # or `with turns.find(...) as s:`
     adds = turns.launch_additions(harness, *, cwd, env, session_id=None, commands=(),

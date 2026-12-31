@@ -156,6 +156,13 @@ Then, in any order:
         report names `reply-stream`, each time it changes. While on, the runner posts
         `/report/step` (below) as the main loop's answer is written; off, or before the
         first such line, it posts none.
+    {"op": "cancel", "request": id, "turn_id": "…"}
+        End the running main-loop turn `turn_id` and no other, with Claude Code's
+        `$.turn.abort({turnId})`; sent only to a runner whose `session` report names
+        `cancel`. The runner reports `cancel.done`: `cancelled` once the abort resolved,
+        `refused` with why when `turn_id` is not the turn it holds open (it ended, or
+        another one runs) or the abort was refused (the turn is already ending). The
+        turn's own `turn.complete` follows, `is_aborted`.
     {"op": "guards", "table": [<entry>, ...], "guards_ok": bool, "stand_in": [...]}
         The guard table again, read at a `ready` (start, resume, clear, compaction), with
         `guards_ok` and `stand_in` as on the first line; it replaces the one the runner
@@ -302,6 +309,9 @@ own count from 1 for this load, and `kind`:
                                                     each time it changes: the endpoint
                                                     opens an interaction for each id that
                                                     is new and closes each one gone
+    cancel.done    {request, state, reason}         a `cancel` line settled: `state`
+                                                    is `cancelled` or `refused`, with
+                                                    `reason` the words of a refusal
     relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
                                                     a typed /relaunch, at epoch seconds,
                                                     runs only for the composer origin.
@@ -548,6 +558,7 @@ LINE_FORK, LINE_FORK_CONTINUE, LINE_FORK_CANCEL = "fork", "fork.continue", "fork
 LINE_RECENT = "recent"
 LINE_REPLY = "reply"
 LINE_STREAM = "stream"
+LINE_CANCEL = "cancel"
 
 #: The request paths on `mod.sock`.
 PATH_REPORT = "/report"
@@ -580,7 +591,7 @@ PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP
 
 #: What a runner may say it can do in its `session` report (`can`), beyond what its leg
 #: holds; the endpoint offers each such capability only for a runner that names it.
-RUNNER_CAN = ("reply-stream",)
+RUNNER_CAN = ("cancel", "reply-stream")
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -592,9 +603,13 @@ R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
 R_ASKS = "asks"
 R_RELAUNCH_ASKED = "relaunch.asked"
+R_CANCEL_DONE = "cancel.done"
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
            R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
-           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS)
+           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS,
+           R_CANCEL_DONE)
+#: How a runner's cancel settled (`cancel.done`'s `state`).
+CANCEL_STATES = ("cancelled", "refused")
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"

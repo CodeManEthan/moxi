@@ -582,7 +582,10 @@ class Session:
         return answer["taken"]
 
     def cancel(self) -> str:
-        """Cancel the running ACP turn immediately; ``sent`` or ``refused``."""
+        """Cancel the running turn and no other, at once: ``sent``, or ``refused`` when
+        no turn runs (one that ended first included). The turn ends ``aborted``, its
+        deliveries with it. Raises `TurnsError`: the ``capability`` error on a session
+        without ``cancel`` (on Claude Code, one whose runner is older)."""
         answer = self._read(self._short, "cancel", READ_S, {})
         result = answer.get("result") if isinstance(answer, dict) else None
         if result not in ("sent", "refused"):

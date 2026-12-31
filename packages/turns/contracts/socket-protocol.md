@@ -104,7 +104,7 @@ The session's capabilities:
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
 | `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
-| `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
+| `cancel` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
 | `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
 | `clear` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
@@ -133,9 +133,10 @@ The session's capabilities:
 `profile` means the ACP profile offers the capability only when the agent version that
 runs and the launch path provide it. The hello is authoritative for that live session.
 
-On Claude Code, `reply-stream` is offered only once the session's runner has said it can
-(turns' runner from 0.3.25 does); a session whose runner is older, or that a connection
-reaches before the runner's first report, offers it not, and a caller goes on without it.
+On Claude Code, `cancel` and `reply-stream` are offered only once the session's runner
+has said it can (turns' runner from 0.3.25 does); a session whose runner is older, or that
+a connection reaches before the runner's first report, offers neither, and a caller goes
+on without them.
 
 `put-in` is offered by none of these: only the terminal host (`moxi-turns-terminal-host`),
 which opens an agent tool in the person's own terminal, offers it, with `environ`. Its
@@ -1183,9 +1184,18 @@ offers it.
 
 ### `cancel` and `turn.end`
 
-`cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
-command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
-or `refused` when no turn is open. The turn ends when the agent's prompt ends. On a turn
+`cancel {}` ends the running turn and no other, at once, outside the delivery queue and
+the command slot. It answers `{result}`: `sent`, or `refused` when no turn is open. A
+cancel that comes after the turn's end is refused and changes nothing; the turn ends
+`aborted`, so each delivery it took reads `ended` with outcome `aborted`, never an empty
+answer, and the session takes what comes next as usual.
+
+On an ACP session it sends ACP's `session/cancel`, then answers open interactions
+`cancelled`; the turn ends when the agent's prompt ends. On Claude Code the runner ends
+the turn the endpoint holds open with Claude Code's own abort, and the answer waits for
+the runner's word, up to 1.5 s: `refused` when the runner found that turn no longer
+running (it ended first), and `sent` once the runner aborted it or when its word did not
+come in that time. On a turn
 the agent began that the harness's cancel can't stop (OpenCode 2), its work may go on: the
 first `cancel` of that turn adds a `moxi` chat item `goes-on` saying so and that a release
 ends the turn.

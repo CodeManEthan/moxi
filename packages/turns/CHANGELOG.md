@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A watcher hears a Claude Code answer while it is written.** `Session.watch(stream=True)`
+  gets `ReplyText` with more of the main loop's answer as the model writes it and
+  `ReplyTool` by the tool's name when a tool call starts; the watch's `reply` holds what
+  came before it. No thinking text and no tool input or output. Every caller still gets
+  the turn's one end with its final text. The socket protocol adds `watch`'s `stream`
+  param, its `stream` and `reply` result fields, the `reply.text` and `reply.tool`
+  notifications and the capability `reply-stream`.
+- **A caller can cancel a running Claude Code turn** with `Session.cancel()`, as ACP
+  sessions can: the running turn alone ends, `aborted`, and a cancel after its end reads
+  `refused`.
+- Both need the Claude Code runner 0.3.25, which names `turn.step` (Claude Code 2.1.296
+  has it). A session whose runner is older offers neither, and a streaming watch on it
+  says so and goes on as before; run `moxi install turns` again and restart the session.
+
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
