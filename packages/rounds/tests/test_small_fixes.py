@@ -1262,8 +1262,9 @@ def test_broken_with_a_proof_opens_records_shows_lists_and_commissions(
     (["--proof", "comms:77"], 2, "--broken and --proof go together"),
     (["--broken", "later", "--proof", "comms:77"], 2, "is none of use, data, landings"),
     (["--broken", "data", "--proof", "a hunch"], 3, "is not a pointer"),
-    (["--broken", "data", "--proof", "comms:77", "--flow", "small"], 3,
-     "what is missing is --flow fix"),
+    (["--broken", "data", "--proof", "comms:77", "--flow", "full"], 3,
+     "the flow full takes no such mark: it has a design step and no level above it in "
+     "the tiers (track, fix, small, full); what is missing is --flow fix"),
 ])
 def test_broken_without_a_proof_or_with_a_wrong_one_is_refused(project, capsys,
                                                                write_config, more, code,
@@ -1278,13 +1279,13 @@ def test_broken_without_a_proof_or_with_a_wrong_one_is_refused(project, capsys,
 
 
 @pytest.mark.parametrize(("more", "missing"), [
-    ([], "--flow fix"), (["--flow", "small"], "--flow fix"),
+    ([], "--flow fix"), (["--flow", "full"], "--flow fix"),
     (["--flow", "fix", "--checklist", "public-surface"], "--checklist none"),
     (["--flow", "fix"], None),
-], ids=["no flow", "a flow with a design", "marks that step up", "no marks said"])
+], ids=["no flow", "a flow with no mark", "marks that step up", "no marks said"])
 def test_a_broken_opening_that_lacks_an_option_is_given_the_whole_command(
         project, capsys, write_config, more, missing):
-    write_config('[defaults]\nflow = "small"\n' + GROUPED + CHECKLIST)
+    write_config('[defaults]\nflow = "full"\n' + GROUPED + CHECKLIST)
     name = "proj-a/a-round"
     opens = ["open", name, "--description", "TEXT"]
 
@@ -1310,10 +1311,9 @@ def test_the_missing_flow_is_one_the_config_has_without_a_design(project, capsys
     write_config('[flows.fix]\nsteps = [ { step = "design", by = "lead" }, '
                  f'{{ step = "build", by = "builder" }}, {finish} ]\n[flows.quick]\n'
                  f'steps = [ {{ step = "build", by = "builder" }}, {finish} ]\n')
-    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "fix",
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "full",
                  "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
-    assert "what is missing is --flow " in (said := capsys.readouterr().err)
-    assert "what is missing is --flow fix" not in said
+    assert "what is missing is --flow quick" in capsys.readouterr().err
 
 
 def test_the_help_says_broken_never_speaks_for_what_may_break_later(capsys):
@@ -1399,15 +1399,15 @@ def test_asked_with_broken_a_design_step_or_a_wrong_pointer_is_refused(
     assert not (project.rounds / "a-round").exists()
 
 
-def test_asked_and_broken_with_a_design_step_are_refused_in_the_same_words(
+def test_on_a_flow_with_a_design_step_asked_is_refused_and_broken_taken(
         project, capsys, write_config):
     write_config(GROUPED)
-    said = []
-    for more in (["--asked", "comms:91"], ["--broken", "use", "--proof", "comms:77"]):
-        assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "small",
-                     *more, "--as", "lead"]) == 3
-        said.append(capsys.readouterr().err.splitlines()[0])
-    assert said[0].replace("--asked", "--broken") == said[1]
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "small",
+                 "--asked", "comms:91", "--as", "lead"]) == 3
+    assert "--asked is for a round whose flow has no design step, and the flow small " \
+           "has one; what is missing is --flow fix" in capsys.readouterr().err
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "small",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 0
 
 
 def test_an_asked_opening_that_lacks_checklist_none_is_given_the_whole_command(
@@ -1473,6 +1473,129 @@ def test_an_index_row_made_before_asked_is_made_again(project, capsys, write_con
     assert main(["list", PROJ, "--json"]) == 0
     [row] = json.loads(capsys.readouterr().out)["rounds"]
     assert (row["asked"], row["broken"]) == ("comms:91", None)
+
+
+# -- the mark on every flow with a level above it ----------------------------------------
+
+#: Tiers with a flow above `full`, so that `full` has a level above it.
+ABOVE_FULL = ('tiers = ["track", "fix", "small", "full", "most"]\n[flows.most]\nsteps = [\n'
+              + "".join(f'  {{ step = "{one}", by = "helper" }},\n' for one in (
+                  "design", "verify-design", "build", "verify-build", "finish", "retro"))
+              + "]\n")
+
+
+@pytest.mark.parametrize("config", ["[projects.proj-a]\n", GROUPED],
+                         ids=["any", "grouped"])
+def test_broken_on_small_is_taken_shown_listed_and_tells_nobody(
+        project, capsys, write_config, monkeypatch, config):
+    write_config(config + CHECKLIST)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+
+    assert main(["open", name, "--description", "a", "--flow", "small", "--broken",
+                 "data", "--proof", "comms:77", "--as", "lead"]) == 0
+
+    said = capsys.readouterr().out
+    assert said.endswith("broken: data, proof comms:77\n")
+    assert "told" not in said
+    assert comms.calls == []
+    assert main(["show", name, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["broken"] == {"broken": "data",
+                                                              "proof": "comms:77"}
+    assert main(["list", PROJ]) == 0
+    assert "broken: data, proof comms:77" in capsys.readouterr().out
+
+
+def test_broken_on_the_last_flow_of_the_tiers_is_refused_and_names_one_that_takes_it(
+        project, capsys, write_config):
+    write_config('tiers = ["track", "fix", "small"]\n')
+
+    assert main(["open", "proj-a/a-round", "--description", "TEXT", "--flow", "small",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    assert "the flow small takes no such mark: it has a design step and no level above " \
+           "it in the tiers (track, fix, small); what is missing is --flow fix" in said
+    whole = "moxi rounds open proj-a/a-round --description TEXT --flow fix --broken use " \
+            "--proof PTR"
+    assert whole in said
+    assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_broken_on_a_flow_the_tiers_do_not_list_is_refused(project, capsys,
+                                                         write_config):
+    write_config('[flows.own]\nsteps = [ { step = "design", by = "lead" }, '
+                 '{ step = "build", by = "builder" }, { step = "finish", by = "builder" } ]\n')
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "own",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
+    assert "the flow own takes no such mark" in capsys.readouterr().err
+
+
+def test_broken_on_full_is_taken_where_the_tiers_have_a_flow_above_it(
+        project, capsys, write_config):
+    write_config(ABOVE_FULL)
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "full",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 0
+    assert main(["open", "proj-a/b-round", "--description", "a", "--flow", "most",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
+    assert "the flow most takes no such mark" in capsys.readouterr().err
+
+
+def test_broken_with_marks_that_step_up_to_a_flow_with_a_level_above_is_taken(
+        project, capsys, write_config, monkeypatch):
+    write_config(ABOVE_FULL + "[projects.proj-a]\n" + CHECKLIST)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "fix",
+                 "--checklist", "public-surface", "--broken", "use", "--proof",
+                 "comms:77", "--as", "lead"]) == 0
+
+    said = capsys.readouterr().out
+    assert "stepped up to full" in said and said.endswith("broken: use, proof comms:77\n")
+    assert comms.calls == []
+
+
+def test_broken_with_marks_that_step_up_to_full_is_refused(project, capsys,
+                                                         write_config):
+    write_config("[projects.proj-a]\n" + CHECKLIST)
+
+    assert main(["open", "proj-a/a-round", "--description", "TEXT", "--flow", "fix",
+                 "--checklist", "public-surface", "--broken", "use", "--proof",
+                 "comms:77", "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    assert "the items --checklist marks step this one up to the flow full, which takes " \
+           "no such mark: it has a design step and no level above it" in said
+    whole = "moxi rounds open proj-a/a-round --description TEXT --flow fix --broken use " \
+            "--proof PTR --checklist none"
+    assert whole in said
+    assert not (project.rounds / "a-round").exists()
+    assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_a_refusal_on_a_flow_with_a_design_step_names_it_and_leaves_checklist_out(
+        project, capsys, write_config):
+    write_config("[projects.proj-a]\n" + CHECKLIST)
+
+    assert main(["open", "proj-a/a-round", "--description", "TEXT", "--flow", "small",
+                 "--broken", "use", "--proof", "a hunch", "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    whole = "moxi rounds open proj-a/a-round --description TEXT --flow small --broken " \
+            "use --proof PTR"
+    assert whole in said and "--checklist" not in said
+    assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_the_help_of_broken_no_longer_holds_it_to_grouped_projects(capsys):
+    assert main(["open", "--help"]) == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "for a round whose flow, once open, has a level above it in the tiers or no " \
+           "design step" in said
+    assert "for a flow with no design step (--flow fix) where the project keeps small " \
+           "fixes on its list" not in said.split("--asked PTR")[0]
 
 
 # -- by itself ---------------------------------------------------------------------------

@@ -38,9 +38,13 @@ whose flow has no design step, after any step up its checklist marks make, is op
 only by a group (`small_fixes.make`), with `asked` for what the person asked to have now,
 or with `broken` and `proof` for a fix to something broken in use, losing messages or
 data, or stopping other builds from landing. The opening records the fields and
-tells the project's lead. A flow with a design step refuses `asked` and `broken`
-(`small_fixes.opening_unmet`). Every opening records the projects that keep small fixes
-on a list then, since a commission in the round goes by the project the build is in.
+tells the project's lead. A flow with a design step refuses `asked`; `broken` is taken
+on every flow that takes the mark once the round is open, after any step up its
+checklist marks make (`small_fixes.takes_mark`): one with a level above it, and one
+with no design step. A round that follows a flow with a design step went past no list,
+so nobody is told of its `broken` (`small_fixes.opening_unmet`). Every opening records
+the projects that keep small fixes on a list then, since a commission in the round goes
+by the project the build is in.
 
 Nothing says that a new round is the work of one that was dropped. So an opening gives
 the questions a dropped round of the project left on the project's list, and whoever
@@ -73,7 +77,9 @@ class Opened:
     None. `failed` pairs
     each after-append callback that raised with what it raised. `inherits` are the
     standing rulings of the project it starts from, by id. `untold` says why nobody
-    was told of an opening with `broken` or `asked`, and is None otherwise."""
+    was told of an opening with `broken` or `asked`, and is None otherwise. `tells`
+    is False for an opening with `broken` whose round follows a flow with a design step
+    once open: it went past no list, so nobody is told of it."""
 
     name: str
     round_dir: Path
@@ -85,6 +91,7 @@ class Opened:
     failed: tuple[tuple[Callable, Exception], ...] = ()
     stepped: dict | None = None
     untold: str | None = None
+    tells: bool = True
 
 
 def open_round(name: str, *, description: str, by: str, flow: str | None = None,
@@ -117,8 +124,9 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
     - `group`: the names of the small fixes a group's round is opened for; only
       `small_fixes.make` gives it.
     - `broken` and `proof`: what is broken now, one of `small_fixes.BROKEN_REASONS`,
-      and the pointer that shows it, given together; the project's lead is told
-      through `comms` (comms' teller, `telling.LOAD` to load it, None for none).
+      and the pointer that shows it, given together; where the round follows a flow
+      with no design step once open, the project's lead is told through `comms`
+      (comms' teller, `telling.LOAD` to load it, None for none).
     - `asked`: the pointer to where the person asked to have it now, of a shape
       `record` takes; not with `broken`, and told to the lead the same way.
 
@@ -248,16 +256,26 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                 unmet.append(Unmet(why, again))
         return unmet
 
+    def once_open() -> tuple[str, list]:
+        # The flow the round follows once open: the one its checklist marks step it up
+        # to, else its own.
+        if marked and not flows.has(steps, DESIGN):
+            move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
+                                       settings)
+            if move.steps is not None:
+                return move.flow, move.steps
+        return flow, steps
+
     def small_fixes_held(view):
         if steps is None:
             return None
-        design_after = bool(marked) and not flows.has(steps, DESIGN) and flows.has(
-            stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
-                                settings).steps or [], DESIGN)
+        after = once_open()
+        design_after = (bool(marked) and not flows.has(steps, DESIGN)
+                        and flows.has(after[1], DESIGN))
         return small_fixes.opening_unmet(
             name=name, project=home.project, flow=flow, steps=steps,
             design_after=design_after, settings=settings, group=group, broken=broken,
-            proof=proof, asked=asked)
+            proof=proof, asked=asked, after=after)
 
     def opened(view, result):
         fields = {"description": description, "flow": flow, "steps": flows.recorded(steps),
@@ -288,12 +306,13 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                            act=make_round_dir,
                            event=opened, opens=True, wait_s=wait_s, at=at)
     untold = None
-    if broken is not None:
+    tells = broken is None or not flows.has(once_open()[1], DESIGN)
+    if broken is not None and tells:
         untold = small_fixes.tell_broken(name, broken, proof, lead=home.lead, comms=comms)
     elif asked is not None:
         untold = small_fixes.tell_asked(name, asked, lead=home.lead, comms=comms)
     return Opened(name=name, round_dir=round_dir, flow=flow, steps=tuple(steps),
-                  untold=untold,
+                  untold=untold, tells=tells,
                   event=written.events[0], failed=written.failed, inherits=inherited,
                   stepped=written.events[1] if len(written.events) > 1 else None,
                   left=dropping.left_behind(written.view.project_state, home,

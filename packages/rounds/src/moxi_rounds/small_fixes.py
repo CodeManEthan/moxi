@@ -89,8 +89,8 @@ from pathlib import Path
 from moxi import files
 
 from . import checklist as marks
-from . import (flows, folders, log, needs, on_hold, paths, pointers, questions, telling,
-               write)
+from . import (flows, folders, log, needs, on_hold, paths, pointers, questions, stepping,
+               telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Locked, NoLog, Refused, RoundsError, UnfencedTest, Unmet
@@ -1158,16 +1158,28 @@ def _fix_only_flow(settings) -> str | None:
     return FLOW if FLOW in fits else next(iter(fits), None)
 
 
+def takes_mark(flow: str | None, steps, settings) -> bool:
+    """Whether a round that follows the flow `flow`, with the step entries `steps`, once
+    open, takes the mark of a fix to something broken: a flow with a level above it
+    (`stepping.next_level`), and a flow with no design step, where the mark is a way past
+    the list."""
+    return (not flows.has(steps, DESIGN)
+            or stepping.next_level(flow, settings, steps) is not None)
+
+
 def broken_options(settings, project: str, *, flow: str | None = None,
                    broken: str | None = None, asked: bool = False) -> str:
     """The options of `moxi rounds open` that take a fix to something broken past the
     list, whole: the flow (`flow`, else one with no design step), the reason and the
-    proof, and `--checklist none` where the project has a checklist; with `asked`, those
-    of what the person asked to have now, `--asked PTR` in place of the reason and the
-    proof."""
+    proof, and `--checklist none` where the project has a checklist and the flow has no
+    design step; with `asked`, those of what the person asked to have now, `--asked PTR`
+    in place of the reason and the proof."""
     flow = flow or _fix_only_flow(settings) or "NAME"
     options = (f"--flow {flow} --asked PTR" if asked else
                f"--flow {flow} --broken {broken or '|'.join(BROKEN_REASONS)} --proof PTR")
+    steps = flows.read(settings).get(flow)
+    if steps is not None and flows.has(steps, DESIGN):
+        return options
     return f"{options} --checklist none" if marks.items(settings, project) else options
 
 
@@ -1202,35 +1214,42 @@ def check_broken(broken: str | None, proof: str | None,
 
 def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bool,
                   settings, group: Sequence[str] | None, broken: str | None,
-                  proof: str | None, asked: str | None = None) -> list[Unmet]:
+                  proof: str | None, asked: str | None = None,
+                  after: tuple[str, list] | None = None) -> list[Unmet]:
     """What refuses an opening of the round `name` in the flow `flow` for small fixes:
-    `--broken` or `--asked` for a flow with a design step, said with what is missing (a
-    flow with none, or `--checklist none`), and a proof or a pointer of no known shape;
-    and, where the project's setting is `grouped`, a flow with no design step
-    (`design_after` false: neither the flow nor a step up at its opening has one) opened
-    by no group and with neither."""
+    `--broken` on a round that takes no mark (`takes_mark`) once open, its flow being
+    `after`, `(name, steps)`, after any step up its checklist marks make (`flow` and
+    `steps` when None), said with what is missing (another flow, or `--checklist
+    none`); `--asked` for a flow with a design step, said the same way; and a proof or a
+    pointer of no known shape. And, where the project's setting is `grouped`, a flow with
+    no design step (`design_after` false: neither the flow nor a step up at its opening
+    has one) opened by no group and with neither."""
     unmet = []
     listed = flows.has(steps, DESIGN)
-    if broken is not None or asked is not None:
-        given = "--broken" if broken is not None else "--asked"
+    if broken is not None:
         again = (f"moxi rounds open {name} --description TEXT "
-                 + broken_options(settings, project, broken=broken, asked=asked is not None,
+                 + broken_options(settings, project, broken=broken, flow=flow))
+        after_flow, after_steps = (flow, steps) if after is None else after
+        if not takes_mark(after_flow, after_steps, settings):
+            unmet.append(_no_mark(name, project, flow, after_flow, settings, broken))
+        found = pointers.unmet(proof, again, names="what shows it broken")
+        if found is not None:
+            unmet.append(found)
+        return unmet
+    if asked is not None:
+        again = (f"moxi rounds open {name} --description TEXT "
+                 + broken_options(settings, project, asked=True,
                                   flow=None if listed else flow))
         if listed:
-            fits = _fix_only_flow(settings)
-            missing = ("no flow of the config is without one and has a build: give "
-                       "rounds' config such a flow, and name it with --flow"
-                       if fits is None else f"what is missing is --flow {fits}")
             unmet.append(Unmet(
-                f"{given} is for a round whose flow has no {DESIGN} step, and the flow "
-                f"{flow} has one; {missing}", again))
+                f"--asked is for a round whose flow has no {DESIGN} step, and the flow "
+                f"{flow} has one; {_missing_flow(settings)}", again))
         elif design_after:
             unmet.append(Unmet(
-                f"{given} is for a round whose flow has no {DESIGN} step, and the items "
+                f"--asked is for a round whose flow has no {DESIGN} step, and the items "
                 "--checklist marks step this one up to a flow with one; what is missing "
                 "is --checklist none", again))
-        found = (pointers.unmet(proof, again, names="what shows it broken")
-                 if broken is not None else pointers.unmet(asked, again))
+        found = pointers.unmet(asked, again)
         if found is not None:
             unmet.append(found)
         return unmet
@@ -1242,6 +1261,34 @@ def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bo
                           f"{add_command(project)}, then moxi rounds fix group "
                           f"{project} --open", settings=settings, home=project))
     return unmet
+
+
+def _missing_flow(settings) -> str:
+    """What names the flow of a fix to something broken that a refusal gives."""
+    fits = _fix_only_flow(settings)
+    return ("no flow of the config is without one and has a build: give rounds' config "
+            "such a flow, and name it with --flow" if fits is None
+            else f"what is missing is --flow {fits}")
+
+
+def _no_mark(name: str, project: str, flow: str, after_flow: str, settings,
+             broken: str) -> Unmet:
+    """The refusal of `--broken` on the round `name`, opened in the flow `flow`, that
+    follows `after_flow` once open, a flow that takes no mark."""
+    tiers = ", ".join(settings["tiers"])
+    why = (f"it has a {DESIGN} step and no level above it in the tiers ({tiers})")
+    if after_flow != flow:
+        return Unmet(
+            f"--broken marks a round as a fix for something broken, and the items "
+            f"--checklist marks step this one up to the flow {after_flow}, which takes "
+            f"no such mark: {why}; what is missing is --checklist none",
+            f"moxi rounds open {name} --description TEXT "
+            + broken_options(settings, project, broken=broken, flow=flow))
+    return Unmet(
+        f"--broken marks a round as a fix for something broken, and the flow {flow} "
+        f"takes no such mark: {why}; {_missing_flow(settings)}",
+        f"moxi rounds open {name} --description TEXT "
+        + broken_options(settings, project, broken=broken))
 
 
 def opened_fields(*, settings, group: Sequence[str] | None, broken: str | None,
