@@ -7,8 +7,10 @@
     moxi tunnel repair [--yes] [--json]
 
 TARGET is `<module>/<name>`, or the bare name when only one module declares it. Every act
-that changes a provider's config prints its warning lines and asks once, `[y/N]`; `--yes`
-answers yes and the lines are still printed. With no terminal and no `--yes` it refuses.
+that changes a provider's config prints its lines, a question first, and asks the person
+once, `[y/N]`; for the person at their own terminal `--yes` answers yes and the lines are
+still printed. For any other run `--yes` is read as nothing: the act changes nothing and
+the refusal names the command for the person to run at their own terminal.
 
 Exit codes: 0 ok; 1 a provider command failed, its stderr shown unchanged; 2 usage; 3
 refused (a prerequisite is missing, the port is taken, no confirmation, a bad declaration,
@@ -34,10 +36,11 @@ from moxi import exit as codes
 from moxi import files
 from moxi.config import ConfigError
 
-from . import acts
-from .errors import Refused, TunnelError
+from . import acts, asking
+from .errors import TunnelError
 
 _PROVIDERS = ("tailscale", "cloudflare")
+_YES = "answer yes, for the person at their own terminal; the lines still print"
 
 
 def _port(text: str) -> int:
@@ -76,7 +79,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--hostname", metavar="H", help="the hostname (Cloudflare only)")
     p.add_argument("--replace", action="store_true",
                    help="take over the port from config Moxi did not apply; a copy is kept")
-    p.add_argument("--yes", action="store_true", help="answer yes; the lines still print")
+    p.add_argument("--yes", action="store_true", help=_YES)
     p.add_argument("--json", action="store_true", help="print JSON")
 
     p = verbs.add_parser("remove", help="turn a target off",
@@ -85,32 +88,31 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("target", metavar="TARGET")
     p.add_argument("--forget", action="store_true",
                    help="drop it from the record and leave the live config alone")
-    p.add_argument("--yes", action="store_true", help="answer yes; the lines still print")
+    p.add_argument("--yes", action="store_true", help=_YES)
     p.add_argument("--json", action="store_true", help="print JSON")
 
     p = verbs.add_parser("repair", help="put every entry right that tunnel can",
                          description="Settle every pending replace, then re-apply missing, "
                                      "moved and half-done entries and move renamed ones to "
                                      "the machine's new name.")
-    p.add_argument("--yes", action="store_true", help="answer yes; the lines still print")
+    p.add_argument("--yes", action="store_true", help=_YES)
     p.add_argument("--json", action="store_true", help="print JSON")
     return parser
 
 
+def _command(args) -> tuple[str, ...]:
+    """The act's command as the person runs it at their own terminal."""
+    return asking.command(args.verb, getattr(args, "target", None),
+                          provider=getattr(args, "provider", None),
+                          port=getattr(args, "port", None),
+                          hostname=getattr(args, "hostname", None),
+                          replace=getattr(args, "replace", False),
+                          forget=getattr(args, "forget", False), program=args.program)
+
+
 def _asker(args):
     out = sys.stderr if getattr(args, "json", False) else sys.stdout
-
-    def ask(lines: list[str]) -> bool:
-        for line in lines:
-            print(line, file=out)
-        if args.yes:
-            return True
-        if not (sys.stdin and sys.stdin.isatty()):
-            raise Refused("there is no terminal to confirm on", "add --yes")
-        print("Go ahead? [y/N] ", end="", file=out, flush=True)
-        return sys.stdin.readline().strip().lower() in ("y", "yes")
-
-    return ask
+    return asking.asker(_command(args), yes=args.yes, out=out)
 
 
 def _status(args, out) -> int:
@@ -185,6 +187,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tunnel") -> int
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
     name = f"{prog} {args.verb}"
+    args.program = tuple(prog.split())
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except TunnelError as exc:

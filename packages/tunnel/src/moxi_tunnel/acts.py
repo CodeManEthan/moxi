@@ -305,7 +305,7 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
             locks.none_held()
             if not ask(list(current.lines)):
                 raise Refused("not confirmed; nothing was changed",
-                              "run it again and answer y, or add --yes")
+                              "run it again and answer y")
             asked = current.signature
         act: _Act | None = None
         try:
@@ -442,7 +442,8 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
         entry = Entry(reach=target.reach, provider=name, host=host, port=choice.port,
                       target=loop, state=State.APPLYING, form=form)
         url = api.url(host, choice.port)
-        lines = [f"{key}: {ts_.verb(target.reach)} {url} to {ts_.proxy(loop)} "
+        lines = [warn.add_question(key, url, entry.exposure),
+                 f"{key}: {ts_.verb(target.reach)} {url} to {ts_.proxy(loop)} "
                  f"({entry.exposure})", *choice.lines, *place.lines(host, choice.port,
                                                                     replaced=choice.replace)]
         more, ct = warn.add_lines(provider=name, host=host, url=url, module=target.module,
@@ -622,7 +623,8 @@ def _plan_cloudflare(rec: Record, key: str, target: declare.Target, old: Entry |
                       f"moxi tunnel repair, or moxi tunnel remove {key}")
     entry = _cloudflare_entry(rec, key, target, prov, place, hostname, old=None)
     url = api.url(entry.host, entry.port)
-    lines = [f"{key}: Cloudflare {url} to {cf_.service(loop)} ({entry.exposure})",
+    lines = [warn.add_question(key, url, entry.exposure),
+             f"{key}: Cloudflare {url} to {cf_.service(loop)} ({entry.exposure})",
              *place.lines(entry.host, entry.port)]
     more, _ = warn.add_lines(provider="cloudflare", host=entry.host, url=url,
                              module=target.module, reach=target.reach,
@@ -711,6 +713,7 @@ def _plan_switch(rec: Record, key: str, target: declare.Target, old: Entry,
     url = api.url(entry.host, entry.port)
     lines.insert(0, f"{key}: switch {api.url(old.host, old.port)} ({old.provider}) to {url} "
                     f"({entry.provider}, {entry.exposure})")
+    lines.insert(0, warn.switch_question(key, old.provider, entry.provider))
     more, ct = warn.add_lines(provider=entry.provider, host=entry.host, url=url,
                               module=target.module, reach=target.reach,
                               exposure=entry.exposure, warned=rec.warned_ct)
@@ -867,12 +870,14 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
             _refuse_newer_cloudflare(rec)
         data = dict(rec=rec, key=key, old=old)
         if record.names_pending(old):
-            lines = [f"{key}: undo the replace on port {old.port} that has not finished; "
+            lines = [warn.remove_question(key, None),
+                     f"{key}: undo the replace on port {old.port} that has not finished; "
                      "nothing of it is live"]
             return _Plan(lines, ("undo", key, tuple(lines)), core, data=dict(data, kind="undo"))
         ts_old = record.old_tailscale(old)
         if forget:
-            lines = [f"{key}: forget {url}. Tunnel drops it from its record and leaves the "
+            lines = [warn.forget_question(key),
+                     f"{key}: forget {url}. Tunnel drops it from its record and leaves the "
                      "live config as it is."]
             if old.provider == "tailscale":
                 lines.append(f"Remove it by hand later with: {_hand_off(old)}")
@@ -881,7 +886,8 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
             return _Plan(lines, ("forget", key, tuple(lines)), core,
                          data=dict(data, kind="forget"))
         if old.provider == "cloudflare":
-            lines = [f"{key}: remove {url}", "Paired devices lose this address."]
+            lines = [warn.remove_question(key, url), f"{key}: remove {url}",
+                     "Paired devices lose this address."]
             data = dict(data, kind="remove-cloudflare")
             if ts_old is not None:
                 more = _plan_old_removal(key, ts_old)
@@ -900,7 +906,8 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
                           f"remove it by hand with {_hand_off(old)}, then moxi tunnel "
                           f"remove {key} --forget; or keep it with moxi tunnel remove "
                           f"{key} --forget")
-        lines = [f"{key}: remove {url}" + (" (its live config is already gone)" if gone
+        lines = [warn.remove_question(key, None if gone else url),
+                 f"{key}: remove {url}" + (" (its live config is already gone)" if gone
                                            else ""), "Paired devices lose this address."]
         return _Plan(lines, ("remove", key, gone, tuple(lines)), core,
                      data=dict(data, kind="remove", ts=prov, serve=serve, gone=gone))
@@ -1215,6 +1222,9 @@ def repair(*, ask: Confirm) -> Outcome:
         elif agree != "ok":
             lines.append(f"cloudflared: {why}: bring it into step with the record")
             acts.append(("step", agree, why))
+        if acts:
+            lines.insert(0, warn.repair_question(
+                sum(1 for one in acts if one[0] in ("act", "settle"))))
         signature = ("repair", tuple(acts), tuple(lines))
         data = dict(rec=rec, decls=decls, ts=ts, ct=ct_hosts, held=held)
         if not acts:
