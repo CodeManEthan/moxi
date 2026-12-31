@@ -18,6 +18,8 @@ from moxi_rounds.errors import Refused
 from moxi_rounds.gitreads import Git
 
 ROUND = "proj-a/a-round"
+#: The id of the one finding a report here lists.
+FINDING = "L" + "1"
 
 
 @pytest.fixture
@@ -335,12 +337,12 @@ def test_the_recorded_looks_fold_into_the_verdict(opened, repo):
 def report(path: Path, head: str, *pages: str, verdict: str = "publishable",
            finding: str | None = None, name: str = "report") -> Path:
     """A build report by `critic` at `head`, with a look at each of `pages`; with
-    `finding`, the minor L1 in that state."""
+    `finding`, the minor `FINDING` in that state."""
     lines = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"',
              'pass = "full"', 'by = "critic"', 'model = "a-model"', 'stage = "B1"',
              f'head = "{head}"']
     if finding is not None:
-        lines += ["", "[[finding]]", 'id = "L1"', 'severity = "minor"',
+        lines += ["", "[[finding]]", f'id = "{FINDING}"', 'severity = "minor"',
                   f'state = "{finding}"', 'text = "the label wraps early"']
         if finding == "open":
             lines.append('goes = "fix"')
@@ -434,7 +436,7 @@ def test_a_look_with_no_page_change_since_is_kept_under_the_leads_mark(opened, r
     verdicts.record(ROUND, report(opened, tip, "page.html", finding="open"),
                     by="critic")
     fixed = work.commit("notes.txt", "the fix")
-    fixes.fix(ROUND, "B1.L1", [fixed], no_behaviour_change=True, by="planner")
+    fixes.fix(ROUND, f"B1.{FINDING}", [fixed], no_behaviour_change=True, by="planner")
 
     assert not seen(opened).look.owed
 
@@ -446,7 +448,7 @@ def test_a_fix_the_lead_marked_still_owes_a_look_when_it_changes_a_page(opened, 
     verdicts.record(ROUND, report(opened, tip, "page.html", finding="open"),
                     by="critic")
     fixed = work.commit("page.html", "<p>the label fixed</p>")
-    fixes.fix(ROUND, "B1.L1", [fixed], no_behaviour_change=True, by="planner")
+    fixes.fix(ROUND, f"B1.{FINDING}", [fixed], no_behaviour_change=True, by="planner")
     checking.check(ROUND, "B1", by="coder")
 
     assert seen(opened).look.owed
