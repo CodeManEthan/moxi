@@ -12,8 +12,13 @@ from fake_launcher import FakeLauncher
 from fake_tailscale import HOST
 from moxi.terminal import pasted_line
 from moxi_tunnel import acts, asking, cli, confirm as warn, locks, record
+from moxi_tunnel import tailscale as ts
+from moxi_tunnel.errors import ReadError
 
 GATEWAY = f"https://{HOST}:8461/"
+#: The real `asking.launcher`, which the autouse `launcher` fixture stands in for in every
+#: other test.
+LOAD_LAUNCHER = asking.launcher
 
 
 def run(capsys, *argv) -> tuple[int, str, str]:
@@ -265,6 +270,84 @@ def test_an_act_that_failed_after_a_change_keeps_the_yes_used(alpha, tailscale, 
     assert door.named("free") == [] and door.requests[rid]["state"] == "used"
 
 
+class Crash(BaseException):
+    pass
+
+
+def _replace_left_applying(tailscale, yes, monkeypatch) -> None:
+    """A `--replace` of port 8461 stopped after its `applying` commit: the foreign config is
+    still live and its copy pending, which `repair` finishes."""
+    tailscale.foreign(8461, "http://127.0.0.1:3000")
+
+    def hit(name):
+        if name == "replace-applying":
+            raise Crash
+
+    monkeypatch.setattr(acts, "_step", hit)
+    with pytest.raises(Crash):
+        acts.add("alpha/gateway", replace_=True, ask=yes)
+    monkeypatch.setattr(acts, "_step", lambda name: None)
+
+
+def _fail_fresh_reads(monkeypatch, armed: dict) -> None:
+    """Once `armed["pass"]` is a number, that many more fresh reads of the serve config
+    answer and every one after them fails."""
+    real = ts.Tailscale.serve_config
+
+    def serve_config(self, *, fresh=False):
+        if fresh and armed["pass"] is not None:
+            if armed["pass"] == 0:
+                raise ReadError("tailscale serve status timed out")
+            armed["pass"] -= 1
+        return real(self, fresh=fresh)
+
+    monkeypatch.setattr(ts.Tailscale, "serve_config", serve_config)
+
+
+def test_a_repair_that_failed_after_finishing_a_replace_keeps_the_yes_used(
+        alpha, tailscale, capsys, yes, door, monkeypatch):
+    _replace_left_applying(tailscale, yes, monkeypatch)
+    rid = ask(capsys, door, "repair")
+    door.answer(rid, "allowed")
+    armed = {"pass": None}
+    _fail_fresh_reads(monkeypatch, armed)
+    real_remove_copy = ts.Tailscale.remove_copy
+
+    def remove_copy(self, copy):
+        real_remove_copy(self, copy)
+        armed["pass"] = 1  # the settle's own read after it answers, repair's next fails
+
+    monkeypatch.setattr(ts.Tailscale, "remove_copy", remove_copy)
+    before = len(tailscale.changes())
+    code, _, err = run(capsys, "repair", "--request", rid)
+    assert code == 1 and "timed out" in err
+    assert len(tailscale.changes()) > before and ts.parts(tailscale.serve, 8461) == {}
+    assert door.named("free") == [] and door.requests[rid]["state"] == "used"
+
+
+def test_a_repair_that_failed_before_any_change_gives_the_yes_back(
+        alpha, tailscale, capsys, yes, door, monkeypatch):
+    acts.add("alpha/gateway", ask=yes)
+    tailscale.set_serve({})
+    rid = ask(capsys, door, "repair")
+    door.answer(rid, "allowed")
+    armed = {"pass": None}
+    _fail_fresh_reads(monkeypatch, armed)
+    real_do_repair = acts._do_repair
+
+    def do_repair(plan, act):
+        armed["pass"] = 0  # its first read under the locks fails
+        return real_do_repair(plan, act)
+
+    monkeypatch.setattr(acts, "_do_repair", do_repair)
+    before, made = record.read().entries, len(tailscale.changes())
+    code, _, err = run(capsys, "repair", "--request", rid)
+    assert code == 1 and "timed out" in err
+    assert len(tailscale.changes()) == made and record.read().entries == before
+    assert [c[2] for c in door.named("free")] == [rid]
+    assert door.requests[rid]["state"] == "allowed"
+
+
 def test_the_person_with_a_request_uses_it_too(alpha, tailscale, capsys, door, person):
     rid = ask(capsys, door, "add", "alpha/gateway")
     door.answer(rid, "allowed")
@@ -277,3 +360,61 @@ def test_a_request_with_no_launcher_to_read_it(alpha, tailscale, capsys, person,
     person["answer"] = False
     code, _, err = run(capsys, "add", "alpha/gateway", "--request", "r1")
     assert code == 3 and "can't be read" in err and the_command("add", "alpha/gateway") in err
+
+
+# -- loading the launcher -----------------------------------------------------------------
+
+def _stand_in_launcher(site, *, interfaces: set[int], calls=asking.CALLS) -> None:
+    """A stand-in `launcher` module on the site, offering `interfaces` and an API module
+    with `calls`, each a function that does nothing."""
+    site.module("launcher", settings=None)
+    site.write("moxi_launcher/module.py",
+               "SUMMARY = 'A launcher made for a test.'\n"
+               f"INTERFACES = frozenset({sorted(interfaces)!r})\n"
+               "API = 'moxi_launcher.api'\n")
+    site.write("moxi_launcher/api.py",
+               "".join(f"def {name}(*args, **kwargs):\n    return None\n\n"
+                       for name in calls))
+
+
+def test_the_launcher_at_its_interface_with_every_call_is_asked(site):
+    _stand_in_launcher(site, interfaces={11, 12})
+    api, why = LOAD_LAUNCHER()
+    assert why is None and api.__name__ == "moxi_launcher.api"
+    assert all(callable(getattr(api, name)) for name in asking.CALLS)
+
+
+def test_an_older_launcher_is_none_to_ask(site):
+    _stand_in_launcher(site, interfaces={10, 11})
+    assert LOAD_LAUNCHER() == (None, "no launcher at interface 12 is installed to ask the "
+                                     "person through")
+
+
+def test_a_launcher_that_lacks_a_call_is_none_to_ask(site):
+    _stand_in_launcher(site, interfaces={12},
+                       calls=[c for c in asking.CALLS if c != "use_approval"])
+    assert LOAD_LAUNCHER() == (None, "no launcher at interface 12 is installed to ask the "
+                                     "person through")
+
+
+def test_a_launcher_whose_load_raises_is_none_to_ask(monkeypatch):
+    import moxi.modules
+
+    def load(name, *, interface=None):
+        raise RuntimeError("its record\ncan't be read")
+
+    monkeypatch.setattr(moxi.modules, "load", load)
+    assert LOAD_LAUNCHER() == (None, "the launcher can't be loaded (its record can't be "
+                                     "read)")
+
+
+def test_an_unfenced_write_in_the_launchers_load_passes_through(monkeypatch):
+    import moxi.modules
+    from moxi.paths import UnfencedTest
+
+    def load(name, *, interface=None):
+        raise UnfencedTest("a write to a real place")
+
+    monkeypatch.setattr(moxi.modules, "load", load)
+    with pytest.raises(UnfencedTest):
+        LOAD_LAUNCHER()
