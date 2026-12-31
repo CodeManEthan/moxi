@@ -695,3 +695,199 @@ def test_held_says_the_field_in_words():
 def test_forced_is_not_among_the_allowed_fields():
     assert ("forced",) not in wf.ALLOWED_EVENT_FIELDS
     assert all(isinstance(one, tuple) and one for one in wf.ALLOWED_EVENT_FIELDS)
+
+
+# -- a job its condition reads that calls a workflow decides nothing here ---------------------
+
+
+GATED = """\
+on: push
+jobs:
+  gate:
+    uses: ./.github/workflows/gate.yml
+  mid:
+    needs: gate
+    runs-on: x
+    outputs:
+      ok: ${{ steps.r.outputs.ok }}
+    steps: [{id: r, run: echo}]
+  deploy:
+    needs: [gate, mid]
+    if: READ
+    runs-on: x
+    steps: [{run: ./deploy}]
+"""
+
+
+@pytest.mark.parametrize("read", [
+    "needs.gate.outputs.ok == 'yes'",
+    "needs.gate.result == 'success'",
+    "Needs['gate'].Outputs.ok == 'yes'",
+    "toJSON(needs) != ''",
+    "needs.mid.outputs.ok == 'yes'",
+    "needs.mid.result == 'success'",
+])
+def test_a_job_whose_condition_reads_a_call_directly_or_through_a_job_is_never_alike(read):
+    text = flow(GATED.replace("READ", read))
+    assert wf.decides(text, "deploy") is None
+    assert not wf.alike(text, text, "deploy")
+    assert wf.held_by(text, "deploy") is None
+    assert wf.skippable(text) == ()
+    assert wf.skipped_with(text) == ()
+
+
+@pytest.mark.parametrize("read", ["needs.gate.outputs.ok == 'yes'",
+                                  "needs.mid.result == 'success'"])
+def test_a_call_that_passes_what_a_build_writes_leaves_the_job_waited_for(read):
+    gate = ("    uses: ./.github/workflows/gate.yml\n"
+            "    with: {message: '${{ github.event.head_commit.message }}'}\n")
+    text = flow(GATED.replace("READ", read).replace(
+        "    uses: ./.github/workflows/gate.yml\n", gate))
+    assert wf.decides(text, "deploy") is None
+    assert not wf.alike(text, text, "deploy")
+    assert wf.skippable(text) == ()
+
+
+def test_a_job_whose_condition_reads_no_call_stays_alike_beside_one():
+    text = flow(GATED.replace("needs: [gate, mid]", "needs: [mid]").replace(
+        "READ", "github.ref == 'refs/heads/main'"))
+    assert wf.alike(text, text, "deploy")
+    assert [one.key for one in wf.skippable(text)] == ["deploy"]
+
+
+# -- only a job with no if: of its own is skipped with a skipped one ---------------------------
+
+
+TANGLED = DEPLOY + """\
+  audit:
+    needs: deploy
+    if: contains(github.event.head_commit.message, 'go')
+    runs-on: x
+    steps: []
+  after_audit:
+    needs: audit
+    runs-on: x
+    steps: []
+  call_job:
+    needs: deploy
+    if: always()
+    uses: ./.github/workflows/called.yml
+  after_call:
+    needs: call_job
+    runs-on: x
+    steps: []
+  own_if:
+    needs: deploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: x
+    steps: []
+  after_own_if:
+    needs: own_if
+    runs-on: x
+    steps: []
+  smoke:
+    needs: deploy
+    runs-on: x
+    steps: []
+  report:
+    needs: smoke
+    runs-on: x
+    steps: []
+"""
+
+
+def test_a_job_with_an_if_of_its_own_is_neither_skipped_with_nor_walked_through():
+    found = flow(TANGLED)
+    assert [one.key for one in wf.skippable(found)] == ["deploy", "own_if"]
+    assert [one.key for one in wf.skipped_with(found)] == ["after_own_if", "smoke", "report"]
+    assert wf.held_by(found, "audit") is not None
+    assert [one.key for one in wf.skipped_with(found, [found.job("deploy")])] == [
+        "smoke", "report"]
+    assert wf.skipped_with(found, []) == ()
+
+
+# -- github.* and github[*] read the whole of github ----------------------------------------
+
+
+@pytest.mark.parametrize("read", ["contains(github.*, 'go')", "contains(github[*], 'go')",
+                                  "contains(GitHub . *, 'go')", "toJSON(github.*.message)"])
+def test_a_star_on_github_itself_holds_the_job(read):
+    text = flow(_read(read))
+    held = wf.held_by(text, "deploy")
+    assert held is not None
+    assert held.field.startswith("github.*")
+    assert held.words.endswith("which Moxi can't tell apart from what a build writes")
+    assert not wf.alike(text, text, "deploy")
+    assert wf.skippable(text) == ()
+
+
+@pytest.mark.parametrize("condition", ["contains(github.*, 'pull')",
+                                       "contains(github[*], 'pull')",
+                                       "contains(github.event.*, 'x')",
+                                       "contains(github['event'][*], 'x')"])
+def test_a_star_on_github_or_its_event_reads_the_event(condition):
+    text = f"on: [push, pull_request]\njobs:\n  one:\n    if: {condition}\n    runs-on: x\n"
+    assert wf.speaks_of_pull_request(flow(text).job("one")) is True
+
+
+# -- a }} in single quotes doesn't end the expression ------------------------------------------
+
+
+@pytest.mark.parametrize("before", ["'}}'", "'it''s }} here'", "'{0}}}'", "''"])
+def test_a_close_in_quotes_does_not_end_the_expression(before):
+    read = f"format({before}, github.event.head_commit.message)"
+    text = flow(DEPLOY.replace("  STAGE: one", f"  STAGE: \"${{{{ {read} }}}}\""))
+    held = wf.held_by(text, "deploy")
+    assert (held.field, held.where) == ("github.event.head_commit.message",
+                                        "the file's top-level env")
+    fed = flow(DEPLOY.replace("steps: [{id: r, run: echo}]",
+                              f"steps: [{{id: r, run: \"echo ${{{{ {read} }}}}\"}}]"))
+    held = wf.held_by(fed, "deploy")
+    assert (held.field, held.where) == ("github.event.head_commit.message",
+                                        "build, a job its condition reads,")
+    assert not wf.alike(fed, fed, "deploy")
+
+
+def test_the_expressions_of_a_value_are_cut_by_one_reader():
+    text = "a ${{ x }} b ${{ format('}}', y) }} c ${{ 'it''s' }} ${{ z"
+    assert [text[start:end] for start, end in wf.expressions_in(text)] == [
+        "${{ x }}", "${{ format('}}', y) }}", "${{ 'it''s' }}", "${{ z"]
+    one = "${{ github.event_name == 'push' && contains('}}', github.ref) }}"
+    assert wf.expressions_in(one) == [(0, len(one))]
+    on = "on: [push, pull_request]\njobs:\n  one:\n    if: \"COND\"\n    runs-on: x\n"
+    assert not wf.speaks_of_pull_request(flow(on.replace("COND", one)).job("one"))
+    two = "${{ github.event_name == 'push' }} && ${{ github.event_name != 'push' }}"
+    assert wf.speaks_of_pull_request(flow(on.replace("COND", two)).job("one"))
+
+
+# -- a pattern Python can't compile is not known -----------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["[z-a]", "src/[9-0]*"])
+def test_a_pattern_python_can_t_compile_is_not_known(text):
+    with pytest.raises(wf.Unknown) as caught:
+        wf.pattern(text)
+    assert caught.value.why.startswith(f"the pattern {text!r} can't be read")
+    on = f"on:\n  push:\n    branches: ['{text}']\n" + JOBS
+    assert push(on) == wf.NOT_KNOWN
+    assert push(on.replace("branches", "paths")) == wf.NOT_KNOWN
+
+
+# -- the ordinary conditions stay excused --------------------------------------------------
+
+
+@pytest.mark.parametrize("read", [
+    "github.ref == 'refs/heads/main'",
+    "github.event.repository.full_name == 'a/b'",
+    "github.event.repository.default_branch == 'main'",
+    "github.event.sender.login == 'me'",
+    "github.event.pusher.name == 'me'",
+    "github.event.deleted == false",
+    "github.event.pull_request.head.sha != ''",
+    "vars.DEPLOY == 'yes'",
+])
+def test_an_ordinary_condition_stays_excused(read):
+    text = flow(ON_ITS_OWN.replace("READ == 'yes'", read))
+    assert wf.held_by(text, "deploy") is None
+    assert wf.alike(text, text, "deploy")
+    assert [one.key for one in wf.skippable(text)] == ["deploy"]

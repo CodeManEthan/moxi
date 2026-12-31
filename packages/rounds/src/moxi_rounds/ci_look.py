@@ -11,8 +11,9 @@ the target's commit here (`ci_workflows`).
 **What it says**, each on lines of its own: where the project is and as whom gh is
 signed in there; its CI, each workflow file with what it runs for; what a build would
 wait for, by the three cases `ci_github.read_required` gives; the jobs whose own `if:`
-may skip them, which aren't waited for when it does, and each job that needs one of
-them, all the way down; each job such a skip would hold, since what decides it reads a
+may skip them, which aren't waited for when it does, and each job with no `if:` of its
+own that needs one of them, all the way down, but never through a job meant for a pull
+request, which a build is held by; each job such a skip would hold, since what decides it reads a
 field of the run's event that a build may write (`ci_workflows.held_by`), with that
 field; and, where a build would be held
 for ever, why: a test that runs only for a pull request (Moxi opens none, so the line to
@@ -337,8 +338,9 @@ def _say_by_files(found: Look, files: wf.Files, target: str, states,
         return
     parts = []
     for flow in (*waited, *pull_only):
-        skippable = wf.skippable(flow) + wf.skipped_with(flow)
-        parts.append(f"{flow.file_name}, every job" if not skippable else flow.file_name)
+        excused, _meant = _excused(flow, target, pull_only=flow in pull_only)
+        excused += wf.skipped_with(flow, excused)
+        parts.append(f"{flow.file_name}, every job" if not excused else flow.file_name)
     found.say(f"A build would wait for: {_names(parts)}. {lead}")
     for flow in by_paths:
         found.say(f"{flow.file_name} is not waited for where a build changes no file its "
@@ -351,20 +353,29 @@ def _say_by_files(found: Look, files: wf.Files, target: str, states,
     _say_states(found, (*waited, *pull_only), states, states_problem)
 
 
+def _excused(flow: wf.Workflow, target: str, *,
+             pull_only: bool) -> tuple[tuple[wf.Job, ...], tuple[wf.Job, ...]]:
+    """The skippable jobs of `flow` a build's run may skip and go unwaited for, and those
+    meant for a pull request, which a build's run that skips them is held by. In a workflow
+    that runs only for pull requests every skippable job is of the first kind: the
+    workflow itself is the hold."""
+    also_pull = not pull_only and wf.for_pull_request(flow, target).word in (wf.RUNS,
+                                                                             wf.BY_PATHS)
+    excused, meant = [], []
+    for job in wf.skippable(flow):
+        (meant if also_pull and wf.speaks_of_pull_request(job) else excused).append(job)
+    return tuple(excused), tuple(meant)
+
+
 def _say_skippable(found: Look, waited: Sequence[wf.Workflow],
                    pull_only: Sequence[wf.Workflow], target: str) -> None:
-    skipped, meant = [], []
-    for flow in waited:
-        also_pull = wf.for_pull_request(flow, target).word in (wf.RUNS, wf.BY_PATHS)
-        for job in wf.skippable(flow):
-            if also_pull and wf.speaks_of_pull_request(job):
-                meant.append(f"{job.name}, in {flow.file_name}")
-            else:
-                skipped.append(f"{job.name}, in {flow.file_name}")
-    for flow in pull_only:
-        skipped += [f"{job.name}, in {flow.file_name}" for job in wf.skippable(flow)]
-    with_it = [f"{job.name}, in {flow.file_name}" for flow in (*waited, *pull_only)
-               for job in wf.skipped_with(flow)]
+    skipped, meant, with_it = [], [], []
+    for flow in (*waited, *pull_only):
+        excused, held = _excused(flow, target, pull_only=flow in pull_only)
+        skipped += [f"{job.name}, in {flow.file_name}" for job in excused]
+        meant += [f"{job.name}, in {flow.file_name}" for job in held]
+        with_it += [f"{job.name}, in {flow.file_name}"
+                    for job in wf.skipped_with(flow, excused)]
     if skipped:
         found.say(f"Not waited for when its own condition skips it: {'; '.join(skipped)}.")
     if with_it:
