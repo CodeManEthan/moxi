@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi-memory-ingest --rebuild`, `--relabel`, `--all` and `--walk --asked` on a machine
+  where memory was never set up now say so on stderr, name `moxi install memory
+  --setup-only`, and exit 3, so a script that asked for one doesn't take it for done. The
+  starts Moxi makes by itself, the timer's plain `--walk` among them, still exit 0.
+
 - Memory indexes uploaded chats by default when sessions offers interface 23. Use
   `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
   gives app-qualified ids that `read_session` can open.
