@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
+  workflow, directly or through the jobs it needs; names as skipped with a skipped job only
+  the jobs with no condition of their own, and never one that needs a job meant for a pull
+  request; holds a job that reads `github.*` or `github[*]`; reads a `}}` in single quotes
+  as text inside a `${{ }}`; and says a filter pattern Python can't read, such as `[z-a]`,
+  is not known, as is a branch whose protection is anything but missing, null or an
+  object.
+
 - `moxi rounds ci KEY` names each job that a skip would hold, since what decides it reads
   a field of the run's event that a build may write: its commits' messages and authors, a
   pull request's title, description, labels or draft state, whether the push was forced,

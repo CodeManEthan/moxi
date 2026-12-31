@@ -45,7 +45,10 @@ the file's top-level `env`, in any letter case. Such a job is never `alike` and 
 `skippable`. `speaks_of_pull_request(job)` says whether a job's `if:` may mean it for pull
 requests: it names them, or reads the run's event in any way but the one that shows a
 push alone. `skippable` gives the jobs an `if:` of their own may skip and that may be
-excused for it, and `skipped_with` the jobs that need one of them, all the way down.
+excused for it, and `skipped_with` the jobs with no `if:` of their own that need one of
+them, all the way down. A job whose `if:` reads one that calls a workflow, anywhere down
+what it needs, decides nothing here. `github.*` and `github[*]` read the whole of
+`github`, and a `}}` in single quotes doesn't end a `${{ }}`.
 """
 
 from __future__ import annotations
@@ -89,11 +92,12 @@ _NEEDS_NAMED = re.compile(r"\bneeds\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*'([^']*)'\s
                           r"\[\s*\"([^\"]*)\"\s*\])", re.IGNORECASE)
 _NEEDS = re.compile(r"\bneeds\b", re.IGNORECASE)
 #: What in an `if:` reads the event that started the run: `github.event_name` in either
-#: spelling, `github.event` or the `github` context whole, and an index of `github` that
-#: isn't a plain name.
+#: spelling, `github.event` or the `github` context whole, a `*` under either, and an
+#: index of `github` that isn't a plain name.
 _EVENT_READ = re.compile(r"\bgithub\s*(?:\.\s*event_name\b|\[\s*['\"]event_name['\"]\s*\]"
                          r"|\.\s*event\b(?!\s*[.\[])|\[\s*['\"]event['\"]\s*\](?!\s*[.\[])"
-                         r"|\[\s*[^'\"\s]|(?![\w.\[\s-]))", re.IGNORECASE)
+                         r"|(?:\.\s*event\b|\[\s*['\"]event['\"]\s*\])\s*(?:\.\s*\*|\[\s*\*\s*\])"
+                         r"|\[\s*[^'\"\s]|\.\s*\*|(?![\w.\[\s-]))", re.IGNORECASE)
 _PULL_WORDS = re.compile(r"pull_request|refs/pull/|\bgithub\s*(?:\.\s*(?:head_ref|base_ref)\b|"
                          r"\[\s*['\"](?:head_ref|base_ref)['\"]\s*\]|"
                          r"\.\s*event\s*\.\s*number\b)", re.IGNORECASE)
@@ -151,7 +155,6 @@ _WORD = re.compile(r"[A-Za-z_][\w-]*")
 _INDEX = re.compile(r"\[\s*(?:'([^']*)'|\"([^\"]*)\")\s*\]")
 _STAR_INDEX = re.compile(r"\[\s*\*\s*\]")
 _PLAIN = re.compile(r"[A-Za-z_][\w-]*\Z")
-_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 _PUSH_ONLY = re.compile(r"(?:github\s*(?:\.\s*event_name|\[\s*'event_name'\s*\])\s*==\s*"
                         r"'push'|'push'\s*==\s*github\s*(?:\.\s*event_name|"
                         r"\[\s*'event_name'\s*\]))", re.IGNORECASE)
@@ -366,7 +369,10 @@ def pattern(text: str) -> re.Pattern:
             continue
         out.append(re.escape(char))
         position += 1
-    return re.compile("".join(out))
+    try:
+        return re.compile("".join(out))
+    except re.error as exc:
+        raise Unknown(f"the pattern {text!r} can't be read: {exc}") from None
 
 
 def _patterns(filters: Mapping, key: str) -> list[str] | None:
@@ -557,6 +563,9 @@ def reads_of(job: Job) -> tuple[str, ...] | None:
 
 
 def _closure(flow: Workflow, start: Iterable[str]) -> dict[str, object] | None:
+    """Each job of `start` whole, with every job it needs, all the way down; None where
+    one can't be tied to its lines or calls a workflow, whose result and outputs come from
+    another file."""
     jobs = flow.raw.get("jobs", {})
     found: dict[str, object] = {}
     left = list(start)
@@ -565,7 +574,7 @@ def _closure(flow: Workflow, start: Iterable[str]) -> dict[str, object] | None:
         if key in found:
             continue
         one = flow.job(key)
-        if one is None or one.problem is not None or key not in jobs:
+        if one is None or one.problem is not None or key not in jobs or _calls(flow, key):
             return None
         found[key] = jobs[key]
         left += [need for need in one.needs if need not in found]
@@ -576,10 +585,11 @@ def decides(flow: Workflow, key: str) -> str | None:
     """Everything in `flow`'s file that decides whether its job `key` runs, as one text
     two files can be compared by; None where the job can't be tied to its lines.
 
-    It is None, too, for a job that calls a workflow (`uses:`), and for every job of a
-    workflow that `workflow_call` starts: what decides those lies partly in another file
-    (the called one, or the caller's `with:` and `secrets:`), which this text doesn't hold.
-    So such a job is never `alike`, and is never excused by its own condition."""
+    It is None, too, for a job that calls a workflow (`uses:`), for a job whose `if:` reads
+    one that does, directly or through the jobs it needs, and for every job of a workflow
+    that `workflow_call` starts: what decides those lies partly in another file (the called
+    one, or the caller's `with:` and `secrets:`), which this text doesn't hold. So such a
+    job is never `alike`, and is never excused by its own condition."""
     if flow.problem is not None or CALLED in flow.events:
         return None
     job = flow.job(key)
@@ -691,9 +701,12 @@ def _spelled(names: Sequence[str | None]) -> str:
 def _judged(names: tuple[str | None, ...]) -> tuple[str, str] | None:
     """None where a read of `github` reads no field a build writes; else the field as
     spelled and the words for it."""
-    if names and names[0] is not None and names[0] != "event":
+    if names and names[0] not in (None, "*", "event"):
         return None
     under = names[1:]
+    if names and names[0] == "*":
+        spelled = _spelled(names)
+        return spelled, f"{spelled}, which Moxi can't tell apart from what a build writes"
     if any(under[:len(one)] == one for one in ALLOWED_EVENT_FIELDS):
         return None
     spelled = _spelled(names)
@@ -705,11 +718,43 @@ def _judged(names: tuple[str | None, ...]) -> tuple[str, str] | None:
     return spelled, spelled
 
 
+def expressions_in(text: str) -> list[tuple[int, int]]:
+    """Where each `${{ }}` of `text` begins and ends, as the slice of the whole of it. A
+    `}}` in single quotes (with `''` inside) doesn't end one, and one that isn't closed
+    runs to the end of `text`."""
+    found: list[tuple[int, int]] = []
+    position = text.find("${{")
+    while position >= 0:
+        at, quoted = position + 3, False
+        while at < len(text):
+            if quoted:
+                if text.startswith("''", at):
+                    at += 2
+                    continue
+                quoted = text[at] != "'"
+            elif text[at] == "'":
+                quoted = True
+            elif text.startswith("}}", at):
+                break
+            at += 1
+        end = min(at + 2, len(text))
+        found.append((position, end))
+        position = text.find("${{", end)
+    return found
+
+
+def _inside(text: str, start: int, end: int) -> str:
+    inner = text[start + 3:end]
+    return inner[:-2] if inner.endswith("}}") else inner
+
+
 def _expressions(value: object, *, whole: bool) -> list[str]:
     """The expressions in a value of a workflow file: the value whole where `whole`, and
     every `if:` below it whole; else what stands in each `${{ }}`."""
     if isinstance(value, str):
-        return [value] if whole else _EXPRESSION.findall(value)
+        if whole:
+            return [value]
+        return [_inside(value, start, end) for start, end in expressions_in(value)]
     if isinstance(value, dict):
         out = []
         for key, one in value.items():
@@ -798,10 +843,11 @@ def _push_only(condition: str) -> bool:
     """Whether `condition` is the run's event being a push, `&&` other parts that read no
     event, with no `||` and no `!` around it."""
     text = condition.strip()
-    if text.startswith("${{") and text.endswith("}}"):
-        text = text[3:-2].strip()
     if "${{" in text:
-        return False
+        spans = expressions_in(text)
+        if spans != [(0, len(text))] or not text.endswith("}}"):
+            return False
+        text = _inside(text, 0, len(text)).strip()
     parts = _top_level_and(text)
     if parts is None:
         return False
@@ -855,16 +901,19 @@ def skippable(flow: Workflow) -> tuple[Job, ...]:
                  and held_by(flow, one.key) is None)
 
 
-def skipped_with(flow: Workflow) -> tuple[Job, ...]:
+def skipped_with(flow: Workflow, start: Iterable[Job] | None = None) -> tuple[Job, ...]:
     """The jobs of `flow` with no `if:` of their own that a skipped job may skip with it:
-    each that needs one of `skippable`, or one of these, all the way down."""
-    reached = {one.key for one in skippable(flow)}
+    each that needs one of `start` (`skippable` where it isn't given), or one of these, all
+    the way down. A job with an `if:` of its own is neither named nor walked through, since
+    that `if:` decides whether it runs when a job it needs is skipped."""
+    reached = {one.key for one in (skippable(flow) if start is None else start)}
     found: list[Job] = []
     grew = True
     while grew:
         grew = False
         for one in flow.jobs:
-            if one.key not in reached and any(need in reached for need in one.needs):
+            if (one.key not in reached and one.condition is None and one.problem is None
+                    and any(need in reached for need in one.needs)):
                 reached.add(one.key)
                 found.append(one)
                 grew = True

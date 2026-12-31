@@ -458,3 +458,56 @@ def test_a_job_held_through_a_job_it_reads_or_the_top_level_env_is_named(project
 def test_what_is_not_compared_names_a_step_s_own_look_up_and_vars():
     assert "what a step of such a job looks up by itself" in ci_look.NOT_COMPARED
     assert "vars value" in ci_look.NOT_COMPARED
+
+
+TANGLE = ("on: [push, pull_request]\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+          "  deploy:\n    if: github.ref == 'refs/heads/main'\n    runs-on: x\n    steps: []\n"
+          "  smoke:\n    needs: deploy\n    runs-on: x\n    steps: []\n"
+          "  audit:\n    needs: deploy\n"
+          "    if: contains(github.event.head_commit.message, 'go')\n"
+          "    runs-on: x\n    steps: []\n"
+          "  after_audit:\n    needs: audit\n    runs-on: x\n    steps: []\n"
+          "  call_job:\n    needs: deploy\n    if: always()\n"
+          "    uses: ./.github/workflows/called.yml\n"
+          "  after_call:\n    needs: call_job\n    runs-on: x\n    steps: []\n"
+          "  preview:\n    if: github.event_name != 'push'\n    runs-on: x\n    steps: []\n"
+          "  after_preview:\n    needs: preview\n    runs-on: x\n    steps: []\n"
+          "  gate:\n    uses: ./.github/workflows/gate.yml\n"
+          "  gated:\n    needs: gate\n    if: needs.gate.outputs.ok == 'yes'\n"
+          "    runs-on: x\n    steps: []\n"
+          "  after_gated:\n    needs: gated\n    runs-on: x\n    steps: []\n")
+
+
+def _named_in(lines: list[str], start: str) -> set[str]:
+    found = set()
+    for line in lines:
+        if line.startswith(start):
+            found |= {one.split(", in ")[0] for one in
+                      line.removeprefix(start).removesuffix(".").split("; ")}
+    return found
+
+
+def test_no_job_stands_in_two_lines_of_the_look_that_contradict(project, gh, capsys):
+    flows(project, gh, test=TANGLE)
+    lines = looked(capsys)
+    excused = (_named_in(lines, "Not waited for when its own condition skips it: ")
+               | _named_in(lines, "Not waited for when a job it needs is skipped by its "
+                                  "condition: "))
+    held = {line.split(", in ")[0].removeprefix("A build is held whenever ")
+            for line in lines if ", in test.yml, is" in line or "is held whenever" in line}
+    assert excused == {"deploy", "smoke"}, lines
+    assert held == {"audit", "call_job", "preview", "gated"}
+    assert not excused & held
+    assert not any("after_" in one for one in lines), lines
+
+
+def test_a_job_that_needs_one_meant_for_a_pull_request_is_waited_for(project, gh, capsys):
+    meant = ("on: [push, pull_request]\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+             "  preview:\n    if: github.event_name != 'push'\n    runs-on: x\n"
+             "    steps: []\n"
+             "  after_preview:\n    needs: preview\n    runs-on: x\n    steps: []\n")
+    flows(project, gh, test=meant)
+    lines = looked(capsys)
+    assert lines[2].startswith("A build would wait for: test.yml, every job.")
+    assert not any(one.startswith("Not waited for") for one in lines)
+    assert not any("after_preview" in one for one in lines)

@@ -271,13 +271,15 @@ def _rule_checks(pages: list) -> list[Check] | str:
 def _plain_names_none(found: object) -> bool:
     if not isinstance(found, dict) or found.get("protected") is not False:
         return False
-    protection = found.get("protection") or {}
+    protection = found.get("protection")
+    protection = {} if protection is None else protection
     if not isinstance(protection, dict):
         return False
-    wanted = protection.get(REQUIRED_CHECKS) or {}
+    wanted = protection.get(REQUIRED_CHECKS)
+    wanted = {} if wanted is None else wanted
     if not isinstance(wanted, dict):
         return False
-    return not wanted.get("contexts") and not wanted.get("checks")
+    return all(wanted.get(one) in (None, []) for one in ("contexts", "checks"))
 
 
 def _refused(what: str, found: Refusal) -> Required:

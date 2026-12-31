@@ -259,3 +259,38 @@ def test_a_free_refusal_with_a_branch_whose_protection_is_not_a_table_is_not_kno
     found = required(gh, tmp_path)
     assert found.case == ci_github.NOT_KNOWN
     assert "can't be read" in found.why
+
+
+@pytest.mark.parametrize("body", [
+    {"protection": []},
+    {"protection": ""},
+    {"protection": 0},
+    {"protection": False},
+    {"protection": {"required_status_checks": []}},
+    {"protection": {"required_status_checks": ""}},
+    {"protection": {"required_status_checks": False}},
+    {"protection": {"required_status_checks": {"contexts": "", "checks": []}}},
+    {"protection": {"required_status_checks": {"contexts": [], "checks": 0}}},
+    {"protection": {"required_status_checks": {"contexts": {}, "checks": []}}},
+])
+def test_a_free_refusal_with_a_protection_that_is_empty_but_not_null_is_not_known(
+        gh, tmp_path, body):
+    gh_kit.free_private(gh).answer(PATHS["branch"],
+                                   {"name": "main", "protected": False, **body})
+    found = required(gh, tmp_path)
+    assert found.case == ci_github.NOT_KNOWN
+    assert "can't be read" in found.why
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"protection": None},
+    {"protection": {}},
+    {"protection": {"required_status_checks": None}},
+    {"protection": {"required_status_checks": {"contexts": None, "checks": []}}},
+])
+def test_a_free_refusal_with_a_protection_missing_or_null_names_none(gh, tmp_path, body):
+    gh_kit.free_private(gh).answer(PATHS["branch"],
+                                   {"name": "main", "protected": False, **body})
+    found = required(gh, tmp_path)
+    assert (found.case, found.is_free_private) == (ci_github.NONE, True)
