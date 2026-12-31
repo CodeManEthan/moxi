@@ -4772,6 +4772,33 @@ def _serve(args, out) -> int:
     return serving.main(probe_only=args.probe)
 
 
+# -- build -------------------------------------------------------------------------------
+
+def _declare_build(verbs) -> None:
+    said = ("Send a stage's build that is placed in the cloud to a Claude cloud session: "
+            "its start commit is pushed to the build's cloud branch, the project's "
+            "cloud_build.start task is started with the build's brief, and the send is "
+            "recorded. A gate that fails places the build here and exits 3; a refusal "
+            "that may pass exits 75, and running it again joins what is going.")
+    parser = verbs.add_parser("build", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("--cloud", action="store_true",
+                        help="send the build to a cloud session (the only form)")
+    _writes(parser)
+
+
+def _build(args, out) -> int:
+    from . import cloud_build
+
+    if not args.cloud:
+        raise BadArgument("build sends a build to a cloud session only",
+                          f"moxi rounds build {args.target} {args.stage} --cloud")
+    cloud_build.send(args.target, args.stage, by=_actor(args),
+                     say=lambda line: print(line, file=out, flush=True))
+    return codes.OK
+
+
 # -- place -------------------------------------------------------------------------------
 
 def _declare_place(verbs) -> None:
@@ -5034,6 +5061,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_verdict,
     _declare_commission,
     _declare_brief,
+    _declare_build,
     _declare_claim,
     _declare_check,
     _declare_precheck,
@@ -5069,6 +5097,7 @@ _VERBS: dict[str, Callable] = {
     # keep-sorted start
     "ask": _ask,
     "brief": _brief,
+    "build": _build,
     "check": _check,
     "claim": _claim,
     "commission": _commission,
