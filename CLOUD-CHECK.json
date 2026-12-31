@@ -1,0 +1,17 @@
+{
+  "tip": "41ad419130302de44a1470cd913e55db2585c472",
+  "base": "84833db5b80aefafe7ee90ec7de4b481bbd3523e",
+  "command": "uv run --locked moxi-dev check --base 84833db5b80aefafe7ee90ec7de4b481bbd3523e",
+  "exit": 0,
+  "packages": {
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 5
+  },
+  "duration_s": 792,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248. Readers turns, launcher, ui, rounds, statusline also passed."
+}
