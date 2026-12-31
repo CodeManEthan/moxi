@@ -333,8 +333,8 @@ A shell left over does not make the command a failure: the command ran.
 
 - `outcome` is one of `answer`, `aborted` (Esc), `error`, `refusal`.
 - `answer` on `ended` is the final text of the turn that took the delivery: on Claude
-  Code the assistant's final visible text; on a Codex host the turn's last agent message
-  on the main thread. It is null, never "", when the turn had no text, on both harnesses
+  Code the assistant's final visible text, the text after the turn's last tool call if
+  it made one; on a Codex host the turn's last agent message on the main thread. It is null, never "", when the turn had no text, on both harnesses
   (a Claude Code turn with no visible text, a Codex turn with no agent message or an
   empty one), and where the harness gives none (an OpenCode host). Every delivery the
   turn took, steers included, ends with the same `answer`. On Claude Code a steer can go
@@ -881,11 +881,16 @@ open main-loop turn's text streamed so far, `{turn_id, session_id, text}`, when 
 any, and then `reply.text` and `reply.tool` notifications come on this connection: so
 nothing streamed falls between `reply` and the first `reply.text`. The harness streams
 only while a watch asks for it: the stream starts when the first such watch does, and
-the text a turn wrote before then comes in neither `reply` nor a `reply.text`, only in
-its `turn.ended`. A first such watch that comes mid-turn gets no `reply`. An endpoint that
-doesn't know `stream` ignores it and answers no `stream`, which reads as false. A watch
-that asks for no stream gets neither notification. The final text is the `turn.ended`
-and the delivery's `ended` as without the stream, and the turn ends once.
+the text a turn wrote before then isn't given: it comes in neither `reply` nor a
+`reply.text`, and `turn.ended` carries no text. A first such watch that comes mid-turn
+gets no `reply`. An endpoint that doesn't know `stream` ignores it and answers no
+`stream`, which reads as false. A watch that asks for no stream gets neither
+notification. The `turn.ended` and the delivery's `ended` are as without the stream, and
+the turn ends once. The stream carries the whole turn's text, while the `answer` on
+`ended` holds only its last part, the text after the turn's last tool call; text before
+and after a tool call joins with no space, so a reader puts the break at the
+`reply.tool` itself. The last tenth of a second of a cancelled turn's text can be
+missing from the stream: Claude Code aborts the runner's last post with the turn.
 
 ### `stops.handle` and `stops.answer`
 

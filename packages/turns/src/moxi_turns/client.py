@@ -1408,8 +1408,12 @@ class Watch:
 
     `streams` says whether the watch gets the reply stream (`ReplyText`, `ReplyTool`);
     `reply` is the open turn's text as streamed before the subscription, or None. The
-    stream starts when the first watch asks for it: text written before that is in
-    neither `reply` nor an event, only in the turn's end."""
+    stream starts when the first watch asks for it: text written before that isn't
+    given, in neither `reply` nor an event, and `TurnEnded` carries no text. The stream
+    carries the whole turn's text, while a delivery's `Ended.answer` holds only the text
+    after its last tool call; text before and after a tool call joins with no space, so
+    a reader puts the break at the `ReplyTool`. The last tenth of a second of a
+    cancelled turn's text can be missing from the stream."""
 
     def __init__(self, client: ipc.Client, facts: Facts, *, streams: bool = False,
                  reply: ReplyText | None = None):
