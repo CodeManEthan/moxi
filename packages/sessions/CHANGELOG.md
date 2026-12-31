@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An older session opens in place and on its own page from the Sessions list: the page asks
+  the archive folders once when no live folder has the session, and keeps asking there for
+  its earlier turns, subagents, pane and shells. It says where the session is kept and that
+  it can't be resumed from there, and draws no `Resume`, command or message box. Shells that
+  couldn't all be read are said so; the window block and other pages never ask.
 - The Sessions find looks through the older sessions too and shows their matches under
   the group's heading, and the line that said it left them out is gone. The address
   keeps how far the group was opened (`more=archived:N`, `program=archived:N`). A late

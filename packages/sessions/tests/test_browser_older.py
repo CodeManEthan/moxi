@@ -1,10 +1,16 @@
 """The group of older sessions at the foot of the Sessions list, through the page server
 and the shell. The states of its folders are hard to seed with a walk, so `/api/archived`
 answers from a stand-in, with made-up folders and sessions; the real route stands where a
-test says so."""
+test says so.
+
+Opening one goes through the real page server: a made-up folder kept for older sessions
+is set up for the shell, and its session is read from there, in place and on its own
+page. A folder that doesn't answer, a server that knows no key for older sessions, and
+shells that couldn't all be read are stand-ins of the route that answers them."""
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from pathlib import Path
@@ -12,7 +18,9 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from moxi_sessions.testing import ClaudeTranscript
 from test_browser_list import claude, env_of, group, open_list, row, sid
+from test_browser_opened import open_row
 from test_browser_typed import typed_shell  # noqa: F401 -- the shell with prompt matches, as a fixture
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
@@ -132,8 +140,10 @@ def ui_contexts(ui_contexts, case):
     """Apply the same stand-in to the fresh contexts used for pictures."""
     def seeded(*args, **kwargs):
         context = ui_contexts(*args, **kwargs)
-        if case is not None:
+        if case is not None and (case == "no-live" or case in ANSWERS or case in OTHER):
             stand_in(context.pages[0], "closed-one" if case == "no-live" else case)
+        elif case is not None:
+            kept_stand_in(context.pages[0], args[0], case)
         return context
 
     return seeded
@@ -301,3 +311,260 @@ def test_a_later_read_of_the_list_keeps_the_group_open(older_shell, ui_contexts,
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(older.locator("moxi-ui-row")).to_have_count(2)
     expect(older.locator('[data-action="older"]')).to_have_count(0)
+
+
+# -- opening one ----------------------------------------------------------------------------
+
+#: The older session, kept only in the folder set up for older sessions, and its subagent.
+KEPT_SID = "0190d000-0000-7000-8000-00000000a001"
+KEPT_AGENT = "a0190d0000000001"
+KEPT_NAME = "chart tooltips from the spring"
+PANEL = "#moxi-panel > moxi-sessions-page"
+SESSION_READS = re.compile(r"/m/sessions/api/(window|subagents|session|shells)\?")
+PAST = "**/m/launcher/api/sessions?session=*"
+#: What a folder that doesn't answer makes the page server say.
+AWAY = f"{ONE} isn't answering. The session is kept there; try again when it is back."
+KEPT_ROUTES = {case: f"claude/{KEPT_SID}#older-{case}" for case in ("kept", "shells-unread", "away")}
+#: The group opened, with the older session's row; the address keeps no row opened in place.
+OPENED_ROUTE = "?more=archived:1#older-opened-row"
+
+
+def kept_session(root: Path, at: float) -> None:
+    """The older session: a named Claude Code session of twelve turns, with a subagent."""
+    t = ClaudeTranscript(root, session_id=KEPT_SID, cwd="/work/atlas", project="-work-atlas", start=at - 3600)
+    t.title(KEPT_NAME)
+    for n in range(12):
+        t.user(f"older turn {n}", origin="human")
+        t.assistant(f"older reply {n}")
+    sub = t.subagent(KEPT_AGENT, agent_type="Explore", description="chart")
+    sub.user("look")
+    sub.assistant("looked at it")
+    t.write()
+
+
+@pytest.fixture(scope="module")
+def kept_shell(ui_shells, tmp_path_factory):
+    """Two live sessions, and one older session in a folder set up for older sessions."""
+    base = tmp_path_factory.mktemp("older-kept")
+    kept_dir = base / "old-claude-projects"
+    config = base / "config-home"
+    (config / "sessions").mkdir(parents=True)
+    (config / "sessions" / "config.toml").write_text(f"[claude]\narchives = [{json.dumps(str(kept_dir))}]\n",
+                                                   encoding="utf-8")
+    options = env_of(base)
+    options["env"]["MOXI_SESSIONS_CONFIG_HOME"] = str(config)
+    shell = ui_shells(**options)
+    root = Path(shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
+    claude(root, 1, time.time() - 600, name="Checkout layout", work_dir="storefront")
+    claude(root, 2, time.time() - 1200, name="Copy review", work_dir="editor")
+    kept_session(kept_dir, time.time() - 50 * DAY_S)
+    shell.kept_dir = str(kept_dir)
+    return shell
+
+
+def kept_group(shell) -> dict:
+    """The group's answer, standing in for the walk: the older session alone."""
+    at = time.time() - 50 * DAY_S
+    one = older_row(1, at, session=KEPT_SID, name=KEPT_NAME, path=f"{shell.kept_dir}/-work-atlas/{KEPT_SID}.jsonl",
+                    subagents=1)
+    return answer([kept(shell.kept_dir, count=1)], count=1, rows=[one])
+
+
+def kept_words(shell) -> str:
+    return f"Kept in {shell.kept_dir}. It can't be resumed from there."
+
+
+def reads_of(page) -> list[str]:
+    """The reads of one session the page makes from here on."""
+    reads: list[str] = []
+    page.on("request", lambda request: reads.append(request.url) if SESSION_READS.search(request.url) else None)
+    return reads
+
+
+def resumable(page) -> None:
+    """launcher's answer, where launcher is installed: it could resume the session."""
+    entry = {"request_id": "r-1", "created_at": "2026-11-08T09:00:00+00:00", "harness": "claude",
+             "target": "slot", "slot": "3", "cwd": "/work/atlas", "project_key": None, "actor": "ann",
+             "identity": None, "state": "started", "session_id": KEPT_SID, "live": False, "resumable": True,
+             "why": None, "hint": None, "unread": None, "held_by": None, "resume_of": None,
+             "relaunch_of": None, "parked": None}
+    page.route(PAST, lambda route: route.fulfill(json={"state": "up", "detail": None, "sessions": [entry]}))
+
+
+def own_words(view, shell) -> str:
+    return page_words(view).replace(shell.kept_dir, "")
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("case", ["opened-row"])
+@pytest.mark.parametrize("width", [1280, 720])
+def test_a_row_of_the_group_opens_in_place_with_where_it_is_kept(kept_shell, ui_contexts, ui_render, case, width):
+    page = ui_contexts(kept_shell, viewport={"width": width, "height": 900}).pages[0]
+    reads = reads_of(page)
+    view = open_list(page, OPENED_ROUTE)
+    older = group(view, "archived")
+    one, det = open_row(older, "claude", KEPT_SID)
+    expect(det.locator('[data-line="kept"]')).to_have_text(kept_words(kept_shell))
+    expect(det.locator('[data-line="session"]')).to_contain_text("claude")
+    expect(det.locator('[data-line="reply"]')).to_contain_text("older reply 11")
+    # No Resume and no command, whatever launcher says.
+    expect(det.locator(".foot > *")).to_have_text(["Open", "Copy id"])
+    expect(det.locator('[data-line="resume"]')).to_have_count(0)
+    assert reads and all("archived=1" in url for url in reads if KEPT_SID in url), reads
+    assert not re.search(r"archiv", own_words(view, kept_shell), re.IGNORECASE)
+    page.wait_for_function("() => document.documentElement.scrollWidth <= innerWidth")
+    ui_render(page, module="sessions", route=OPENED_ROUTE)
+
+
+def test_the_open_link_of_a_row_of_the_group_finds_the_session_on_its_page(kept_shell, ui_contexts):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    page.route(ARCHIVED, lambda route: route.fulfill(json=kept_group(kept_shell)))
+    view = open_list(page)
+    older = group(view, "archived")
+    older.locator('[data-action="older"]').click()
+    _, det = open_row(older, "claude", KEPT_SID)
+    det.get_by_role("link", name="Open", exact=True).click()
+    expect(page.locator(PANEL).locator('[data-part="head"] [data-line="kept"]')).to_have_text(kept_words(kept_shell))
+
+
+def open_kept(page, route: str | None = None):
+    page.goto(f"/m/sessions/{route if route is not None else f'claude/{KEPT_SID}'}")
+    return page.locator(PANEL)
+
+
+def kept_stand_in(page, shell, case: str) -> None:
+    """A render case's stand-ins, also in the fresh contexts its pictures are taken in."""
+    resumable(page)
+    if case == "opened-row":
+        page.route(ARCHIVED, lambda route: route.fulfill(json=kept_group(shell)))
+    elif case == "shells-unread":
+        shells_stand_in(page, 200)
+    elif case == "away":
+        window_stand_in(page, {"status": 422, "json": {"detail": AWAY}})
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("case", ["kept"])
+@pytest.mark.parametrize("width", [1280, 720])
+def test_the_page_of_an_older_session_says_where_it_is_kept_and_offers_no_resume(kept_shell, ui_contexts, ui_render,
+                                                                                 case, width):
+    page = ui_contexts(kept_shell, viewport={"width": width, "height": 900}).pages[0]
+    reads = reads_of(page)
+    panel = open_kept(page, KEPT_ROUTES[case])
+    head = panel.locator('[data-part="head"]')
+    expect(head.locator('[data-line="name"]')).to_have_text(KEPT_NAME)
+    expect(head.locator('[data-line="kept"]')).to_have_text(kept_words(kept_shell))
+    expect(panel.locator('li.msg[data-role="user"] [data-line="text"]').last).to_have_text("older turn 11")
+    expect(panel.locator('section[data-part="subagents"]')).to_have_attribute("data-state", "listed")
+    # No Resume, no command and no message box, whatever launcher says.
+    expect(head.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    expect(head.locator('[data-line="resume"]')).to_have_count(0)
+    expect(panel.locator("moxi-sessions-chat")).to_have_count(0)
+    expect(head.locator('[data-line="shells-unread"]')).to_have_count(0)
+    # The first read of the turns asks as always, and once more with the key; every read
+    # after the one that answered carries it.
+    windows = [url for url in reads if "/api/window" in url]
+    assert "archived=1" not in windows[0] and "archived=1" in windows[1], windows
+    later = reads[reads.index(windows[1]) + 1:]
+    assert later and all("archived=1" in url for url in later if "/api/session?" in url or "/api/shells" in url), later
+    for kind in ("subagents", "session", "shells"):
+        assert any(f"/api/{kind}?" in url and "archived=1" in url for url in reads), (kind, reads)
+    assert not re.search(r"archiv", own_words(panel, kept_shell), re.IGNORECASE)
+    page.wait_for_function("() => document.documentElement.scrollWidth <= innerWidth")
+    # Earlier turns, Refresh and a subagent in the pane carry the key too.
+    del reads[:]
+    panel.get_by_role("button", name="Earlier turns").click()
+    expect(panel.locator('li.msg[data-role="user"] [data-line="text"]').first).not_to_have_text("older turn 7")
+    head.get_by_role("button", name="Refresh", exact=True).click()
+    panel.locator('section[data-part="subagents"] [data-action="subagent"]').first.click()
+    pane = panel.locator("moxi-sessions-pane")
+    expect(pane.locator('li.msg[data-role="assistant"] [data-line="text"]').last).to_have_text("looked at it")
+    assert reads and all("archived=1" in url for url in reads), reads
+    assert any(KEPT_AGENT in url for url in reads), reads
+    ui_render(page, module="sessions", route=KEPT_ROUTES[case])
+
+
+@pytest.mark.parametrize("width", [1280, 720])
+def test_a_subagents_address_under_an_older_session_opens_its_pane(kept_shell, ui_contexts, width):
+    page = ui_contexts(kept_shell, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_kept(page, f"claude/{KEPT_SID}/{KEPT_AGENT}")
+    expect(panel.locator('[data-part="head"] [data-line="kept"]')).to_have_text(kept_words(kept_shell))
+    pane = panel.locator("moxi-sessions-pane")
+    expect(pane.locator('li.msg[data-role="assistant"] [data-line="text"]').last).to_have_text("looked at it")
+
+
+def shells_stand_in(page, status: int) -> None:
+    def fulfil(route):
+        if "archived=1" not in route.request.url:
+            route.fallback()
+        elif status == 200:
+            route.fulfill(json={"entries": [], "complete": False})
+        else:
+            route.fulfill(status=status, json={"detail": AWAY})
+
+    page.route(re.compile(r"/m/sessions/api/shells\?"), fulfil)
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("case", ["shells-unread"])
+@pytest.mark.parametrize("width", [1280, 720])
+@pytest.mark.parametrize("status", [200, 422])
+def test_an_older_session_whose_shells_could_not_all_be_read_says_so(kept_shell, ui_contexts, ui_render, case, width,
+                                                                       status):
+    page = ui_contexts(kept_shell, viewport={"width": width, "height": 900}).pages[0]
+    if status != 200:
+        page.unroute(re.compile(r"/m/sessions/api/shells\?"))
+        shells_stand_in(page, status)
+    panel = open_kept(page, KEPT_ROUTES[case])
+    head = panel.locator('[data-part="head"]')
+    expect(head.locator('[data-line="kept"]')).to_have_text(kept_words(kept_shell))
+    expect(head.locator('[data-line="shells-unread"]')).to_have_text(
+        "Moxi couldn't read all of this session's background shells.")
+    if status == 200:
+        ui_render(page, module="sessions", route=KEPT_ROUTES[case])
+
+
+def window_stand_in(page, older: dict) -> None:
+    """The turns' read of the older session: as the real route without the key, and
+    `older` with it."""
+    def fulfil(route):
+        if "archived=1" in route.request.url and KEPT_SID in route.request.url:
+            route.fulfill(**older)
+        else:
+            route.fallback()
+
+    page.route(re.compile(r"/m/sessions/api/(window|session)\?"), fulfil)
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("case", ["away"])
+@pytest.mark.parametrize("width", [1280, 720])
+def test_the_page_says_so_when_where_it_is_kept_is_not_answering(kept_shell, ui_contexts, ui_render, case, width):
+    page = ui_contexts(kept_shell, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_kept(page, KEPT_ROUTES[case])
+    expect(panel.locator('section[data-part="window"] [data-line="refused"]')).to_contain_text(AWAY)
+    expect(panel.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    page.wait_for_function("() => document.documentElement.scrollWidth <= innerWidth")
+    ui_render(page, module="sessions", route=KEPT_ROUTES[case])
+
+
+def test_an_older_server_that_knows_no_such_key_keeps_the_first_refusal(kept_shell, ui_contexts):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    window_stand_in(page, {"status": 400, "json": {"detail": "unknown key: archived"}})
+    panel = open_kept(page)
+    line = panel.locator('section[data-part="window"] [data-line="refused"]')
+    expect(line).to_contain_text(f"no claude session {KEPT_SID} was found")
+    expect(line).not_to_contain_text("unknown key")
+    expect(panel.locator('[data-line="kept"]')).to_have_count(0)
+
+
+def test_the_window_block_never_asks_for_an_older_session(kept_shell, ui_contexts, ui_component_check):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    reads = reads_of(page)
+    block = ui_component_check(page, "sessions", "window", {"harness": "claude", "session": KEPT_SID},
+                               keep=True).locator
+    view = block.locator('section[data-part="window"]')
+    expect(view).to_have_attribute("data-state", "refused")
+    block.get_by_role("button", name="Refresh", exact=True).click()
+    expect(view).to_have_attribute("data-state", "refused")
+    assert reads and not any("archived=1" in url for url in reads), reads

@@ -5,7 +5,7 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 
 import { NO_FILTERS, NOT_RUNNING, queryOf, refresh } from "../src/list.ts";
 import {
-  addOlder, NOT_DOWNLOADED, OLDER_EMPTY, OLDER_LABEL, OlderReader, olderPath, olderRow, olderView, openOlder,
+  addOlder, NOT_DOWNLOADED, OLDER_HELD, olderShown, OLDER_EMPTY, OLDER_LABEL, OlderReader, olderPath, olderRow, olderView, openOlder,
   takeOlder, toggleOlderProgram,
 } from "../src/older.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
@@ -91,6 +91,20 @@ test("an opened row is the list's own, its time the last change, not downloaded 
   assert.equal(drawn.fact, null);
   assert.equal(drawn.name, "atlas · started Nov 1 15:02");
   assert.equal(olderRow(row("old-2", 5), LIST, UTC).state.words, NOT_RUNNING);
+});
+
+test("a row of the group opens in place as the list's rows do, and is open while the list holds it opened", () => {
+  const one = row("old-1", at("2026-11-01 15:12"));
+  const closed = olderRow(one, LIST, UTC);
+  assert.equal(closed.opens, true);
+  assert.equal(closed.open, false);
+  assert.equal(closed.heldIn, OLDER_HELD);
+  const opened = olderRow(one, { ...LIST, opened: [closed.key] }, UTC);
+  assert.equal(opened.open, true);
+  const state = takeOlder(null, answer({ rows: [one] }), NONE).state;
+  assert.equal(olderShown(state, closed.key).session, "old-1");
+  assert.equal(olderShown(state, "claude/none"), null);
+  assert.equal(olderShown(null, closed.key), null);
 });
 
 test("the opened group pages by 30 with Show, and its last line is the sessions a program started", () => {

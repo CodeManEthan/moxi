@@ -5,7 +5,9 @@
 // of its own (a Codex thread, an OpenCode child) reads as that session, with a link to its
 // own page.
 //
-// The page sets `opened`, what the pane reads, and `onClose`, which closes the pane; the
+// The page sets `opened`, what the pane reads, `older`, that its reads carry the older
+// sessions' key because the page behind it is an older session's, and `onClose`, which
+// closes the pane; the
 // parent session's button closes it too, since the parent is the page behind it.
 // Selecting one of its own subagents opens that one's page.
 
@@ -32,18 +34,20 @@ export class SessionPane extends SessionView {
 
   static properties = {
     opened: { attribute: false },
+    older: { attribute: false },
     onClose: { attribute: false },
   };
 
   opened: Target | null = null;
+  older = false;
   onClose: () => void = () => {};
   #shows: string | null = null;
 
   protected willUpdate(): void {
-    const route = this.opened !== null ? routeOf(this.opened) : null;
+    const route = this.opened !== null ? `${routeOf(this.opened)}${this.older ? " older" : ""}` : null;
     if (route === this.#shows) return;
     this.#shows = route;
-    this.openSession(this.opened);
+    this.openSession(this.opened, { older: this.older });
   }
 
   protected pick(entry: EntryView): void {

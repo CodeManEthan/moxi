@@ -464,18 +464,29 @@ function listKeys(list: ListState): Set<string> {
   return keys;
 }
 
+/** What `held_in` says of a row the group's route gives: a folder kept for older sessions
+ * holds it. Its session is read with the older sessions' key. */
+export const OLDER_HELD = "archive";
+
+/** The group's row for `key` (`<harness>/<session>`), among its rows or its program
+ * sessions' rows; null when it holds none. */
+export function olderShown(state: OlderState | null, key: string): ListRow | null {
+  if (state === null) return null;
+  return [...state.rows, ...state.program.rows].find((row) => keyOf(row) === key) ?? null;
+}
+
 /** A row of the group: the list's own, its time the session's last change (no prompt is
- * read here), `not downloaded` after `not running in Moxi`, and no cache fact. */
+ * read here), `not downloaded` after `not running in Moxi`, and no cache fact. It opens in
+ * place as the list's rows do, and its read carries the older sessions' key. */
 export function olderRow(row: ListRow, list: ListState, times: Times): RowView {
   const today = list.today;
-  const view = rowView(row, today, today, false, times, list.query.find);
+  const view = rowView(row, today, today, list.opened.includes(keyOf(row)), times, list.query.find);
   const words = [NOT_RUNNING, row.not_downloaded === true ? NOT_DOWNLOADED : null, subagentsLead(row)]
     .filter((word): word is string => word !== null).join(" · ");
   return {
     ...view,
     time: typeof row.changed === "number" ? timeWords(row.changed, today, today, times) : null,
     state: { ...view.state, words },
-    opens: false,
   };
 }
 

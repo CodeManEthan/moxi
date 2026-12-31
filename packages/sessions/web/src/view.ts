@@ -12,6 +12,11 @@
 // reason. A tool result that failed and a message its harness wrote for a failed request
 // each start with a word that says so, in the heavier weight.
 //
+// Only sessions' page reads an older session, one that only a folder kept for older
+// sessions holds (`asksOlder`, `OlderAsk`): when its first read of the turns is refused it
+// asks once more with the older sessions' key, and once that answers every later read of
+// the opening carries it. The window block and every other place ask as always.
+//
 // What selecting a subagent or the parent session does is the component's: the page
 // navigates to its route, the block opens it in place. The page also draws its own header
 // over the turns, so the turns and the subagents are each a part it can place.
@@ -23,8 +28,8 @@ import { api, times } from "/m/ui/client.js";
 import { Feed, failureWhy, parseListing, parseWindow, refusedText } from "./feed.ts";
 import type { Listing, Row, WindowAnswer } from "./feed.ts";
 import {
-  headerFields, headingOf, keepEarlier, listingView, pages, parentOf, routeOf, subagentsPath, textView, unknownLine,
-  windowPath, windowView,
+  headerFields, headingOf, keepEarlier, listingView, OlderAsk, pages, parentOf, routeOf, subagentsPath, textView,
+  unknownLine, windowPath, windowView,
 } from "./views.ts";
 import type { EntryView, Field, Item, Pages, Target } from "./views.ts";
 
@@ -32,6 +37,8 @@ export abstract class SessionView extends LitElement {
   #target: Target | null = null;
   #window: Feed<WindowAnswer> | null = null;
   #listing: Feed<Listing> | null = null;
+  /** The opening's ask for an older session; null where the view never asks for one. */
+  #older: OlderAsk | null = null;
   /** The newest window the earlier pages were read before. */
   #latest: WindowAnswer | null = null;
   /** Pages read by "Earlier", oldest first. */
@@ -64,25 +71,67 @@ export abstract class SessionView extends LitElement {
     return this.#target;
   }
 
-  /** Shows `target`, read afresh; null shows none. */
-  protected openSession(target: Target | null): void {
+  /** Whether this view reads a session that only a folder kept for older sessions holds:
+   * sessions' own page does, the window block never. */
+  protected get asksOlder(): boolean {
+    return false;
+  }
+
+  /** Whether the open session's reads carry the older sessions' key. */
+  protected get isOlder(): boolean {
+    return this.#older?.older === true;
+  }
+
+  /** Whether the open session is taken for an older one: its reads carry the key, or the
+   * read with the key was refused in the page server's words (its folder isn't answering). */
+  protected get takenOlder(): boolean {
+    return this.isOlder || this.#older?.refused === true;
+  }
+
+  /** The open session was found among the older ones: the reads made without the key are
+   * made again with it. The turns' own read already answered. */
+  protected olderFound(): void {
+    void this.#listing?.refresh();
+    this.requestUpdate();
+  }
+
+  /** Shows `target`, read afresh; null shows none. `older` opens it as an older session
+   * from the start, as the page's pane does under an older session's page. */
+  protected openSession(target: Target | null, { older = false }: { older?: boolean } = {}): void {
     this.#close();
     this.#target = target;
+    this.#older = null;
+    if (target !== null && (older || this.asksOlder)) {
+      // A later opening's reads are not this one's: a find that comes late changes nothing.
+      const ask: OlderAsk = new OlderAsk(() => {
+        if (this.#older === ask) this.olderFound();
+      }, { kept: older });
+      this.#older = ask;
+    }
     this.#latest = null;
     this.#earlier = [];
     this.#pagingLine = null;
     this.#expanded = new Set();
     if (target !== null) {
-      this.#window = new Feed<WindowAnswer>(() => api("sessions", windowPath(target)), parseWindow,
+      const ask = this.#older;
+      const read = (older: boolean) => api("sessions", windowPath(target, null, older));
+      this.#window = new Feed<WindowAnswer>(() => (ask !== null ? ask.read(read) : read(false)), parseWindow,
                                             () => this.#windowRead());
       // A Claude Code subagent's listing would be its parent's; it lists none of its own.
       if (target.agent === null) {
-        this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target)), parseListing,
+        this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target, this.isOlder)), parseListing,
                                           () => this.requestUpdate());
       }
       this.refreshSession();
     }
     this.requestUpdate();
+  }
+
+  /** A press on `Refresh`: an opening of its own, which may ask once more for an older
+   * session; then the session's routes are read again. */
+  protected refreshByHand(): void {
+    this.#older?.again();
+    this.refreshSession();
   }
 
   /** Reads the session's routes again. */
@@ -121,7 +170,7 @@ export abstract class SessionView extends LitElement {
     this.#pagingLine = null;
     this.requestUpdate();
     try {
-      const answer = await api("sessions", windowPath(target, before));
+      const answer = await api("sessions", windowPath(target, before, this.isOlder));
       if (this.#window !== window) return;
       const value = answer.status === 200 ? parseWindow(answer.data) : null;
       if (value !== null) {
@@ -190,7 +239,7 @@ export abstract class SessionView extends LitElement {
       <div class="bar">
         <h2>${headingOf(answer, target)}</h2>
         ${actions}
-        <button type="button" data-action="refresh" ?disabled=${feed.reading} @click=${() => this.refreshSession()}>Refresh</button>
+        <button type="button" data-action="refresh" ?disabled=${feed.reading} @click=${() => this.refreshByHand()}>Refresh</button>
       </div>
       ${view.state === "loading" ? html`<div class="placeholder"></div>` : nothing}
       ${view.line !== null ? html`<p class="problem" data-line=${view.state} role="status">${view.line}</p>` : nothing}
