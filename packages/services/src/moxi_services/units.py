@@ -75,7 +75,7 @@ def leaving(row: UserRow) -> Iterator[None]:
     leaves the row out of every later plan; it goes with the row."""
     where = _gone_path(row.name)
     where.parent.mkdir(parents=True, exist_ok=True)
-    moxi.files.atomic_write(where, f"{row.created}\n")
+    moxi.files.atomic_write(where, f"{row.created}\n")  # noqa: MX7 -- a stored machine stamp, never shown
     try:
         yield
     finally:
