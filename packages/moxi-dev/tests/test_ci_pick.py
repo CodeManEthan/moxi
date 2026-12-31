@@ -268,7 +268,7 @@ def test_a_base_in_the_history_is_scoped_by_the_check_s_pick(scratch, form):
     assert outputs["whole"] == "false" and outputs["base"] == base
     assert json.loads(outputs["other"]) == [
         {"os": "windows-latest", "group": "group-5", "packages": ["remote"]},
-        {"os": "macos-latest", "group": "group-3", "packages": ["remote"]}]
+        {"os": "macos-latest", "group": "group-3", "packages": ["remote"], "bound": 1350}]
     for empty in ("browser", "rounds_windows", "rounds_macos", "every_os",
                   "browser_other", "secrets"):
         assert outputs[empty] == "[]", empty

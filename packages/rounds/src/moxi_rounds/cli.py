@@ -2718,6 +2718,8 @@ def _verdict(args, out) -> int:
               f"{one.head[:12]}, {one.pass_} pass by {one.by}, model {one.model}",
               file=out)
         print(f"merge-base with the target: {base}", file=out)
+        if done.set_said is not None:
+            print(f"set: {done.set_said}", file=out)
     else:
         print(f"recorded for {done.name}: {one.verdict} for v{one.design} of its "
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
@@ -3926,6 +3928,15 @@ def _ci_checked(ran, args, out) -> int:
     return codes.OK if ran.passed else codes.ERROR
 
 
+def _result_file(recorded) -> str:
+    """The file a cloud check's outcome `recorded` was read from, as the read line names
+    it: a part's file with its part's branch for a pair (`cloud_split.result_place`)."""
+    from . import cloud_split
+
+    file, branch, part = cloud_split.result_place(recorded)
+    return file if part is None else f"{file} of part {part} on {branch}"
+
+
 def _cloud_checked(ran, args, out) -> int:
     from . import cloud_check
 
@@ -3960,7 +3971,7 @@ def _cloud_checked(ran, args, out) -> int:
     elif ran.state == cloud_check.UNFINISHED:
         how = "recorded before" if ran.already else "recorded"
         cause = cloud_check.cut_cause(ran.ran)
-        print(f"read: {cloud_check.RESULT_FILE} at "
+        print(f"read: {_result_file(ran.ran)} at "
               f"{str(ran.ran.get('result_commit'))[:12]}, exit "
               f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end"
               if cause == cloud_check.UNFINISHED else
@@ -3977,7 +3988,8 @@ def _cloud_checked(ran, args, out) -> int:
     else:
         recorded = ran.ran
         how = "recorded before" if ran.already else "recorded"
-        print(f"read: {cloud_check.RESULT_FILE} at {str(recorded.get('result_commit'))[:12]}, "
+        print(f"read: {_result_file(recorded)} at "
+              f"{str(recorded.get('result_commit'))[:12]}, "
               f"exit {recorded.get('result_exit')}; {how} as exit "
               f"{recorded.get('exit_code')}", file=out)
         for one in recorded.get("environment_failures") or ():
@@ -4901,7 +4913,8 @@ def _declare_show(verbs) -> None:
             "each open build's level and what the merge "
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
-            "ended, its numbers. Nothing is recorded. A project's rounds are listed "
+            "ended, its numbers; to a person, with no launch stamp, each open build's "
+            "usual usage too. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -4914,6 +4927,11 @@ def _show(args, out) -> int:
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    if not args.as_json and found.state is not None:
+        from . import build_usage
+
+        out.writelines(f"{line}\n" for line in build_usage.show_lines(
+            found.name, found.state.history))
     return codes.OK
 
 

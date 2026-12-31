@@ -10,6 +10,9 @@ import sysconfig
 from pathlib import Path
 
 import pytest
+from loadout_kit import GIT_BASH_TMP_WARNING, guard_text
+from test_muse_runner import _python as _portable_python
+from test_muse_runner import muse_call
 
 from moxi_loadout import grok_calls, hook_runner
 from moxi_loadout.hook_reach import reach
@@ -258,18 +261,19 @@ def runner(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
 
     def start(body, *, command=None, event="PreToolUse", matcher=None, missing=None, args=None,
-              timeout_s=10, previous=()):
+              timeout_s=10, previous=(), harness="grok"):
         entry = dict(event=event, command=command, matcher=matcher, timeout=timeout_s)
         if previous:
             entry["previous"] = previous
         if missing == "json":
             table.write_text("{", encoding="utf-8")
         elif missing != "table":
-            table.write_text(json.dumps({"hooks": {"guard": entry} if not missing else {},
+            key = "muse" if harness == "muse" else "hooks"
+            table.write_text(json.dumps({key: {"guard": entry} if not missing else {},
                                          "rules": {}}), encoding="utf-8")
         if isinstance(body, dict):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        return subprocess.run([program, *(args if args is not None else ["grok", table, "guard"])],
+        return subprocess.run([program, *(args if args is not None else [harness, table, "guard"])],
                               input=body, capture_output=True, timeout=15)
     return start, call_dir
 
@@ -294,6 +298,88 @@ def test_runner_faults_are_a_single_stderr_line_and_exit_one(runner, case):
     assert proc.stderr.startswith(b"moxi-loadout-hook: ")
 
 
+@pytest.mark.parametrize("platform, text, want", [
+    ("win32", f"{GIT_BASH_TMP_WARNING}\r\nno\nmore\n", "no\nmore\n"),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\nno", "no"),
+    ("win32", f"no\n{GIT_BASH_TMP_WARNING}\nmore", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\nno\n{GIT_BASH_TMP_WARNING}", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\n{GIT_BASH_TMP_WARNING}\nno", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\n", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING} \nno", None),
+    ("linux", f"{GIT_BASH_TMP_WARNING}\nno", None),
+])
+def test_guard_text_only_drops_a_single_windows_startup_warning(platform, text, want):
+    assert guard_text(text, platform=platform) == (text if want is None else want)
+
+
+@pytest.mark.parametrize("harness", ["muse", "grok"])
+@pytest.mark.parametrize("case", ["traceback", "missing-program", "bash-warning"])
+def test_a_crashed_guard_reports_one_line(runner, harness, case):
+    start, cwd = runner
+    body = (muse_call("write_file", {"path": "one"}, cwd) if harness == "muse"
+            else call("write", {"file_path": "one"}, cwd))
+    if case == "traceback":
+        command = _portable_python("import sys; sys.stderr.reconfigure(encoding='utf-8'); "
+                                   "print('{\"decision\":\"block\"}'); "
+                                   "raise RuntimeError('é' * 220)")
+        code, detail = 1, ("RuntimeError: " + "é" * 220)[:200]
+    elif case == "missing-program":
+        missing = "moxi-loadout-test-no-such-program"
+        command = missing
+        if hook_runner._shell("", dict(os.environ))[0] == "powershell.exe":
+            command = (f"try {{ & {missing} }} catch {{ "
+                       "[Console]::Error.WriteLine($_.Exception.Message); exit 127 }")
+        code, detail = 127, None
+    else:
+        command = _portable_python(f"import sys; print({GIT_BASH_TMP_WARNING!r}, "
+                                   "file=sys.stderr); sys.exit(1)")
+        code, detail = 1, ""
+
+    proc = start(body, command=command, harness=harness)
+    assert (proc.returncode, proc.stdout) == (1, b"")
+    [line] = proc.stderr.decode("utf-8").splitlines()
+    prefix = f"moxi-loadout-hook: PreToolUse hook exited with code {code}"
+    if detail is None:
+        assert line.startswith(prefix + ": ")
+        assert missing in line.removeprefix(prefix + ": ")
+    else:
+        assert line == (f"{prefix}: {detail}" if detail else prefix)
+
+
+@pytest.mark.parametrize("harness", ["muse", "grok"])
+@pytest.mark.parametrize("crashes_first", [False, True])
+def test_a_crash_in_one_part_preserves_the_other_parts_limit(runner, harness, crashes_first):
+    start, cwd = runner
+    if harness == "muse":
+        body = muse_call("edit_file", {"path": "one", "edits": [
+            {"find": "a", "replace": "x"}, {"find": "b", "replace": "y"}]}, cwd)
+        first = "part['old_string'] == 'a'"
+    else:
+        patch = "*** Begin Patch\n*** Add File: one\n+x\n*** Add File: two\n+y\n*** End Patch"
+        body = call("apply_patch", {"patch": patch}, cwd)
+        first = "Path(part['file_path']).name == 'one'"
+    command = _portable_python(f"""
+import json, sys
+from pathlib import Path
+part = json.load(sys.stdin)['tool_input']
+first = {first}
+if first == {crashes_first!r}:
+    raise RuntimeError('crash')
+specific = {{'hookEventName': 'PreToolUse',
+             'permissionDecision': 'ask' if first else 'deny',
+             'permissionDecisionReason': 'first asks' if first else 'second refused'}}
+print(json.dumps({{'hookSpecificOutput': specific}}))
+""")
+    proc = start(body, command=command, harness=harness)
+    assert (proc.returncode, proc.stderr) == (0, b"")
+    assert json.loads(proc.stdout) == {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": ("second refused" if crashes_first else
+                                     "The hook gave an answer that limits the call and then "
+                                     "failed on another part of it"),
+    }}
+
+
 def test_real_runner_accepts_utf8_and_large_stdin_in_the_call_dir(runner):
     start, cwd = runner
     work_dir = cwd / "süb földer"
@@ -314,7 +400,8 @@ sys.exit(2)
 """)
     proc = start(body, command=command, matcher="Bash")
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"] == "téšt\nsecond line"
+    reason = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert guard_text(reason) == "téšt\nsecond line"
 
 
 def test_claude_stdin_and_denial_pass_through_with_inherited_grok_variables(runner):
@@ -330,7 +417,8 @@ sys.stderr.buffer.write(b'guard refusal\\n')
 sys.exit(2)
 """)
     proc = start(body_bytes, command=command, matcher="Read")
-    assert (proc.returncode, proc.stdout, proc.stderr) == (2, body_bytes, b"guard refusal\n")
+    assert (proc.returncode, proc.stdout, guard_text(proc.stderr.decode("utf-8"))) == (
+        2, body_bytes, "guard refusal\n")
 
 
 @pytest.mark.parametrize(("name", "fields", "event", "matcher", "extra"), [
@@ -354,7 +442,9 @@ def test_stop_runs_for_other_reasons(runner, reason):
     proc = start(call("", {}, cwd, event="Stop", reason=reason), event="Stop",
                  command=_python("import sys; sys.stderr.write('refused'); sys.exit(2)"))
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout) == {"decision": "block", "reason": "refused"}
+    answer = json.loads(proc.stdout)
+    answer["reason"] = guard_text(answer["reason"])
+    assert answer == {"decision": "block", "reason": "refused"}
 
 
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
@@ -416,7 +506,11 @@ def test_incomplete_unicode_keeps_the_guard_answer(runner, source, want):
     start, cwd = runner
     proc = start(call("write", {}, cwd), command=_python(source))
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout) == want
+    got = json.loads(proc.stdout)
+    specific = got.get("hookSpecificOutput", {})
+    if "permissionDecisionReason" in specific:
+        specific["permissionDecisionReason"] = guard_text(specific["permissionDecisionReason"])
+    assert got == want
 
 
 @pytest.mark.parametrize("answer", ["exit-two", "json", "claude"])
@@ -435,7 +529,7 @@ subprocess.Popen([sys.executable, '-P', '-c', 'import time; time.sleep(10)'])
 """)
     proc = start(body, command=command, timeout_s=3)
     if answer == "claude":
-        assert (proc.returncode, proc.stderr) == (2, b"refused")
+        assert (proc.returncode, guard_text(proc.stderr.decode("utf-8"))) == (2, "refused")
     else:
         assert proc.returncode == 0, proc.stderr
         assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -470,7 +564,6 @@ print('{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReas
 @pytest.mark.parametrize(("source", "want"), [
     ("print('a line of ordinary stdout')", ""),
     ("print('{broken JSON')", ""),
-    ("raise SystemExit(1)", ""),
     ("print('{\"hookSpecificOutput\":{\"permissionDecision\":\"defer\"}}')",
      "The hook deferred its decision and Grok would let the call proceed"),
 ])
@@ -509,7 +602,8 @@ if name == 'gone.md':
 """)
     proc = start(call("apply_patch", {"patch": _PATCH}, cwd), command=guard, matcher="Edit, Write")
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"] == "refused"
+    reason = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert guard_text(reason) == "refused"
     assert (cwd / "seen").read_text().splitlines() == ["new.md", "old.md", "moved.md", "gone.md"]
 
 
@@ -523,8 +617,32 @@ print(' '.join(sorted(set(sys.modules) - before)))
     proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True, check=True)
     loaded = proc.stdout.split()
     assert [name for name in loaded if name.startswith("moxi")] == [
-        "moxi_loadout", "moxi_loadout.grok_calls", "moxi_loadout.hook_runner"]
+        "moxi_loadout", "moxi_loadout.hook_calls", "moxi_loadout.hook_runner"]
     assert {"asyncio", "tomllib", "typing", "yaml"}.isdisjoint(loaded)
+
+
+def test_a_grok_call_loads_only_groks_table(tmp_path):
+    table = tmp_path / "t.json"
+    table.write_text(json.dumps({"hooks": {"g": {"event": "PreToolUse", "command": "exit 0",
+                                                 "matcher": "", "timeout": 5}}}))
+    body = json.dumps(call("write", {"file_path": "x", "content": ""}, tmp_path))
+    probe = f"""
+import io, sys
+before = set(sys.modules)
+sys.argv = ['moxi-loadout-hook', 'grok', {str(table)!r}, 'g']
+sys.stdin = io.TextIOWrapper(io.BytesIO({body.encode()!r}))
+from moxi_loadout.hook_runner import main
+code = main()
+sys.stderr.write(' '.join(sorted(set(sys.modules) - before)))
+sys.exit(code)
+"""
+    proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+    expected = ["moxi_loadout", "moxi_loadout.grok_calls", "moxi_loadout.hook_calls",
+                "moxi_loadout.hook_runner"]
+    if os.name == "nt":
+        expected.append("moxi_loadout.hook_windows")
+    assert [name for name in proc.stderr.split() if name.startswith("moxi")] == expected
 
 
 def test_timeout_ends_the_hook_and_its_child(runner):

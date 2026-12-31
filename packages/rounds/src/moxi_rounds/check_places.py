@@ -220,13 +220,15 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
 def cuts_at(state: states.State, stage: str, *, tip: str | None, full: bool = False
             ) -> dict[str, tuple[dict, ...]]:
     """The cuts of the stage's build at `tip` on record, oldest first, by the place each
-    is of: those of its full check with `full`, else those of its other checks."""
-    from . import cloud_check
+    is of: those of its full check with `full`, else those of its other checks. A pair
+    that ended because a part took no parts at the tip, or could bring nothing, is none
+    (`cloud_split.counts_as_cut`): its whole check goes there as before."""
+    from . import cloud_check, cloud_split
 
     found: dict[str, tuple[dict, ...]] = {}
     for cut in cloud_check.cuts(state, stage):
         if (tip is not None and cut.get("commit") == tip
-                and (cut.get("full") is True) == full):
+                and (cut.get("full") is True) == full and cloud_split.counts_as_cut(cut)):
             place = cloud_check.cut_place(cut)
             found[place] = (*found.get(place, ()), cut)
     return found

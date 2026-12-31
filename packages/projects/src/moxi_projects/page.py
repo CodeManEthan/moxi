@@ -191,8 +191,10 @@ PACKAGE = lb.Out("table", items={"name": _TEXT, "short_summary": _TEXT, "summary
 #: one ticked when no `key` was sent; empty without turns. `changeable`: whether this
 #: request carries the mark of a page opened from the operator's own terminal, so that
 #: its `POST /api/packages-set` would be taken; `note` the words for why not, else null.
+#: `left_out`: every name the list of project `key` holds, in the order kept, shown or
+#: not, so that a page that writes the list can send back the names it doesn't show.
 PACKAGES = {"packages": lb.Out("list", items=PACKAGE), "changeable": lb.Out("bool"),
-            "note": _MAYBE_SAYS}
+            "note": _MAYBE_SAYS, "left_out": _NAMES}
 #: The list as written: the project's key as stored, and the names its agents aren't
 #: told about now.
 LEFT_OUT = {"key": _TEXT, "left_out": _NAMES}

@@ -262,7 +262,7 @@ def test_the_modules_shape_sends_every_field_a_component_carries():
 
     row = _one(_ok(home=True, home_as="row", order=900))
     assert set(row) == set(_COMPONENT.items)
-    assert {"home_as", "about", "group", "order", "band_unless"} <= set(_COMPONENT.items)
+    assert {"home_as", "about", "group", "order", "band_unless", "phone_needs"} <= set(_COMPONENT.items)
 
 
 CATALOGUE = {"version": 1, "source": "bundled", "modules": [
@@ -1136,3 +1136,99 @@ def test_a_catalogue_row_carries_what_its_install_brings_or_null_when_unknown(tm
     view = ModuleSnapshot(cwd=tmp_path, run=_catalogue_run([catalogue], [])).read()
     brings = {row["name"]: row["brings"] for row in catalogue_value(view)["modules"]}
     assert brings == {"memory": ["secrets", "turns"], "notes": None, "odd": None, "usage": []}
+
+
+def test_a_page_keeps_the_modules_its_phone_screen_needs_and_a_wrong_value_reads_as_none():
+    def page(**extra):
+        return _one(_ok(script="page.js", place="page", **extra), name="page")
+
+    assert page(phone_needs=[])["phone_needs"] == []
+    assert page(phone_needs=["turns"])["phone_needs"] == ["turns"]
+    assert page(phone_needs=("turns", "cache", "turns"))["phone_needs"] == ["turns", "cache"]
+    assert page()["phone_needs"] is None
+    for wrong in ("turns", ["Turns"], ["turns", 3], [""], {"turns": True}, True, None, 0):
+        assert page(phone_needs=wrong)["phone_needs"] is None, wrong
+    assert _one(_ok(home=True, phone_needs=[]))["phone_needs"] is None
+
+
+_READ = {"path": "/api/rows", "kind": "read", "gateway": True}
+_STREAM = {"path": "/api/stream", "kind": "read", "gateway": True, "stream": True}
+_DESK_READ = {"path": "/api/rows", "kind": "read", "gateway": False}
+_ACT = {"path": "/api/do", "kind": "act", "gateway": True, "confirmed": True,
+        "status": "/api/rows"}
+_BAD_ACT = {"path": "/api/do", "kind": "act", "gateway": True, "confirmed": False,
+            "status": "/api/rows"}
+
+
+def _paged(name, *, needs=None, **page):
+    decl = _ok(**{"script": "page.js", "place": "page", **page})
+    if needs is not None:
+        decl["phone_needs"] = needs
+    return _listed(name, page="p.q:R", components={"page": decl})
+
+
+def _export(*routes):
+    return {"assets": ["page.js"], "routes": list(routes)}
+
+
+def _phone(listing, mounts):
+    return {row["name"]: (row["has_phone_page"], row["has_phone_acts"])
+            for row in modules_value(listing, mounts, {})["modules"]}
+
+
+def test_a_page_is_the_phones_when_it_says_so_and_the_gateway_reads_it():
+    listing = [_paged("services", needs=[]), _paged("usage"), _paged("cache", needs=[]),
+               _paged("comms", needs=[]), _paged("memory", needs=[]), _listed("notes")]
+    mounts = {"services": _export(_READ), "usage": _export(_READ),
+              "cache": _export(_STREAM, _DESK_READ), "comms": _export(_READ, _BAD_ACT)}
+    assert _phone(listing, mounts) == {
+        "services": (True, False),
+        "usage": (False, False),
+        "cache": (False, False),
+        "comms": (False, False),
+        "memory": (False, False),
+        "notes": (False, False),
+    }
+
+
+def test_a_phone_page_needs_a_read_of_every_module_it_names():
+    listing = [_paged("sessions", needs=["turns"]), _listed("turns")]
+    assert _phone(listing, {"sessions": _export(_READ)})["sessions"] == (False, False)
+    for turns in (_export(_STREAM), _export(_DESK_READ), _export(_READ, _BAD_ACT)):
+        mounts = {"sessions": _export(_READ), "turns": turns}
+        assert _phone(listing, mounts)["sessions"] == (False, False), turns
+    mounts = {"sessions": _export(_READ), "turns": _export(_READ)}
+    assert _phone(listing, mounts) == {"sessions": (True, False), "turns": (False, False)}
+    assert _phone([_paged("sessions", needs=["sessions"])],
+                  {"sessions": _export(_READ)})["sessions"] == (True, False)
+
+
+def test_a_phone_page_has_acts_when_it_or_a_module_it_names_has_one_the_gateway_reaches():
+    listing = [_paged("sessions", needs=["turns"]), _listed("turns"),
+               _paged("services", needs=[])]
+    mounts = {"sessions": _export(_READ), "turns": _export(_READ, _ACT),
+              "services": _export(_READ, _ACT)}
+    assert _phone(listing, mounts) == {"sessions": (True, True), "turns": (False, False),
+                                       "services": (True, True)}
+    mounts["turns"] = _export(_READ)
+    assert _phone(listing, mounts)["sessions"] == (True, False)
+
+
+def test_a_page_that_is_not_placed_is_no_phone_page():
+    unplaced = _paged("services", needs=[], script="gone.js")
+    assert _phone([unplaced], {"services": _export(_READ)})["services"] == (False, False)
+    no_page = dict(_paged("services", needs=[]), page=None)
+    assert _phone([no_page], {"services": _export(_READ)})["services"] == (False, False)
+
+
+def test_uis_own_row_says_home_and_the_modules_page_are_the_phones():
+    from moxi_ui import module
+    from moxi_ui.loopback.routes import export
+
+    assert module.COMPONENTS["page"]["phone_needs"] == []
+    for name in set(module.COMPONENTS) - {"page"}:
+        assert "phone_needs" not in module.COMPONENTS[name], name
+    own = export(PAGE)
+    listing = [_listed("ui", page=module.PAGE, components=module.COMPONENTS)]
+    assert _phone(listing, {"ui": own}) == {"ui": (True, False)}
+    assert _phone(listing, {}) == {"ui": (False, False)}

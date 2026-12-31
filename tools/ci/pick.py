@@ -79,6 +79,10 @@ SPLITS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
 #: `(None, group)` for the group on every system, or `(system, group)` for one leg.
 GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     (None, "group-1"): 1800,
+    # On GitHub's macOS runners the launcher's suite took 827 s and cloud's 877 s, too
+    # near the default; at this bound each group still ends inside its job's 75 minutes.
+    ("macos-latest", "group-2"): 1350,
+    ("macos-latest", "group-3"): 1350,
     # The launcher's suite needs about 2,000 s, judging by a run cut at 92%.
     ("windows-latest", "group-2"): 2700,
 }

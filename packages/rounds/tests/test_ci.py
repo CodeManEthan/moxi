@@ -2040,10 +2040,79 @@ def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypat
 
     [row] = ci_rows()
 
-    assert row.state == "warn" and "gh auth status does not exit 0" in row.detail
+    assert row.state == "warn" and "gh auth status --active does not exit 0" in row.detail
     assert row.problem == "Moxi could not verify your GitHub CLI login to read CI"
     assert "moxi rounds check ROUND B<n> --full" in row.fix_words
     assert row.fix_command == "gh auth login"
+
+
+def gh_accounts(tmp_path, monkeypatch, *, active_ok: bool, other_ok: bool,
+                knows_active: bool = True) -> Path:
+    """A gh that answers `auth status` for an active account and a second one, and
+    writes each argv it was given to the file it returns."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    asked = tmp_path / "asked.jsonl"
+    console_script(bin_dir, "gh", textwrap.dedent(f"""\
+        import json, sys
+        with open({str(asked)!r}, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(sys.argv[1:]) + "\\n")
+        active = "--active" in sys.argv
+        if active and not {knows_active!r}:
+            sys.stderr.write("unknown flag: --active\\n")
+            raise SystemExit(1)
+        ok = {active_ok!r} if active else {active_ok!r} and {other_ok!r}
+        raise SystemExit(0 if ok else 1)
+        """))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return asked
+
+
+def asked_of(asked: Path) -> list[list[str]]:
+    return [json.loads(line) for line in asked.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_doctor_reads_ci_when_only_a_second_gh_account_is_invalid(
+        repo, write_config, monkeypatch, tmp_path):
+    default_ci(write_config)
+    monkeypatch.delenv("GH_HOST", raising=False)
+    asked = gh_accounts(tmp_path, monkeypatch, active_ok=True, other_ok=False)
+
+    [row] = ci_rows()
+
+    assert (row.name, row.state) == ("ci proj-a", "ok")
+    assert asked_of(asked) == [["auth", "status", "--active"]]
+
+
+def test_the_doctor_warns_when_the_active_gh_account_is_invalid(
+        repo, write_config, monkeypatch, tmp_path):
+    default_ci(write_config)
+    monkeypatch.setenv("GH_HOST", "git.example")
+    asked = gh_accounts(tmp_path, monkeypatch, active_ok=False, other_ok=True)
+
+    [row] = ci_rows()
+
+    assert row.state == "warn"
+    assert ("gh auth status --active --hostname git.example does not exit 0"
+            in row.detail)
+    assert row.fix_command == "gh auth login"
+    assert asked_of(asked) == [["auth", "status", "--active", "--hostname", "git.example"]]
+
+
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_the_doctor_reads_a_gh_without_active_as_before(
+        repo, write_config, monkeypatch, tmp_path, logged_in):
+    default_ci(write_config)
+    monkeypatch.delenv("GH_HOST", raising=False)
+    asked = gh_accounts(tmp_path, monkeypatch, active_ok=logged_in, other_ok=True,
+                        knows_active=False)
+
+    [row] = ci_rows()
+
+    assert row.state == ("ok" if logged_in else "warn")
+    if not logged_in:
+        assert "gh auth status does not exit 0" in row.detail
+    assert asked_of(asked) == [["auth", "status", "--active"], ["auth", "status"]]
 
 
 def test_the_doctor_names_the_unlock_even_with_an_env_token(
@@ -2078,6 +2147,13 @@ def test_the_doctor_names_the_unlock_even_with_an_env_token(
     (["gh", "run", "list", "-R", "owner/repo"], "github.com: {oauth_token: file}", {}, False),
     (["gh", "auth", "status"], "github.com: {oauth_token: file}", {}, False),
     (["gh", "auth", "status"], "github.com: {oauth_token: file, users: {other: {}}}", {}, True),
+    (["gh", "auth", "status", "--active"],
+     "github.com: {oauth_token: file, users: {other: {}}}", {}, False),
+    (["gh", "auth", "status", "--active"], "github.com: {users: {me: {oauth_token: x}}}",
+     {}, True),
+    (["gh", "auth", "status", "--active", "--hostname", "git.example"],
+     "github.com: {users: {}}\ngit.example: {oauth_token: file, users: {other: {}}}", {},
+     False),
     (["gh", "api", "--hostname", "git.example", "user"],
      "github.com: {oauth_token: file}", {"GH_TOKEN": "test-token"}, True),
     (["gh", "api", "--hostname=git.example", "user"],
@@ -2151,7 +2227,7 @@ def test_the_core_doctor_keeps_rounds_rows_when_gh_hangs(
     console_script(bin_dir, "gh", textwrap.dedent(f"""\
         import os, sys, time
         from pathlib import Path
-        assert sys.argv[1:] == ["auth", "status"]
+        assert sys.argv[1:3] == ["auth", "status"]
         if Path({str(hang)!r}).exists():
             ready = Path({str(ready)!r})
             staging = ready.with_suffix(".tmp")
