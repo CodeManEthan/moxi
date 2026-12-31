@@ -90,6 +90,39 @@ ASKED = ("rounds asks: Keep track of this project's work with rounds? (suggested
          "to set it later: moxi config set rounds tracked_projects --add proj-c")
 
 
+def _list_fault(problem, fix):
+    """A `ConfigError` on `tracked_projects`, as a read or a write that can't be made."""
+    from moxi import config
+
+    def refused(*_args, **_kwargs):
+        raise config.ConfigError("config.toml", own.TRACKED, problem, fix)
+
+    return refused
+
+
+def _rounds_lines(written) -> list[str]:
+    """Every note and warning projects shows for rounds, in the order a person reads."""
+    return [line for line in (*written.notes, *written.warnings)
+            if line.startswith("rounds")]
+
+
+def _why(problem, fix) -> str:
+    return f"config.toml: key '{own.TRACKED}': {problem}; fix: {fix}"
+
+
+def _no_seen(key, problem, fix) -> str:
+    """The whole line a person sees when a no could not be written."""
+    return (f"rounds: rounds' {own.TRACKED} may still hold {key} ({_why(problem, fix)}); "
+            f"to take it off: moxi config set rounds {own.TRACKED} --remove {key}")
+
+
+def _yes_seen(key, problem, fix) -> str:
+    """The whole line a person sees when a yes could not be written."""
+    return (f"rounds's answer to 'track' failed (ConfigError: {_why(problem, fix)}), "
+            f"so the project is added without it; to set it: "
+            f"moxi config set rounds {own.TRACKED} --add {key}")
+
+
 def tracked() -> list:
     return own.load()[own.TRACKED]
 
@@ -215,6 +248,46 @@ def test_a_list_that_cannot_be_cleared_names_the_command_and_the_remove_stands(
 
     with pytest.raises(api.NotFound):
         api.get("proj-c")
+
+
+def test_a_no_whose_list_cannot_be_read_names_remove_and_a_yes_names_add(
+        listing, monkeypatch):
+    # The file is empty and the read fails, so whether the key stands in the list is
+    # not known. A no names the command that takes it off; a yes still names --add.
+    monkeypatch.setattr(own, "load", _list_fault("can't be read", "repair the file"))
+
+    denied = add(track="no")
+    added = add(key="proj-d", track="yes")
+
+    no_line = _no_seen("proj-c", "can't be read", "repair the file")
+    yes_line = _yes_seen("proj-d", "can't be read", "repair the file")
+    assert _rounds_lines(denied) == [no_line]
+    assert "--remove" in no_line and "--add" not in no_line
+    assert _rounds_lines(added) == [yes_line]
+    assert "--add" in yes_line and "--remove" not in yes_line
+
+
+def test_a_no_whose_list_cannot_be_written_names_remove_and_a_yes_names_add(
+        write_config, capsys, monkeypatch):
+    from moxi import config
+
+    write_config('tracked_projects = ["proj-c"]\n')
+    capsys.readouterr()
+    fault = _list_fault("is locked", "wait")
+    monkeypatch.setattr(config, "remove_item", fault)
+    monkeypatch.setattr(config, "add_item", fault)
+
+    denied = add(track="no")
+    added = add(key="proj-d", track="yes")
+
+    no_line = _no_seen("proj-c", "is locked", "wait")
+    yes_line = _yes_seen("proj-d", "is locked", "wait")
+    assert _rounds_lines(denied) == [no_line]
+    assert "--remove" in no_line and "--add" not in no_line
+    assert tracked() == ["proj-c"]
+    assert _rounds_lines(added) == [yes_line]
+    assert "--add" in yes_line and "--remove" not in yes_line
+    assert tracked() == ["proj-c"]
 
 
 def test_the_refusal_is_unchanged_beside_the_question(round_log, capsys):

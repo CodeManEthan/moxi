@@ -15,8 +15,11 @@ sentence names it.
 **The question.** At an add, `questions(fields)` puts one: keep track of the project's
 work with rounds, yes or no, yes suggested. `answer` acts on it: yes puts the project's
 key in `tracked_projects`, no takes every spelling of it out of the list, keys matched in
-any case. An add with nobody to ask turns nothing on: projects prints the question's
-`later`, the command that adds the key. The question is not put at a set.
+any case. Where a no can't read or write the list, it returns the sentence `on_removed`
+returns: the list may still hold the key, and the command that takes it off. A yes that
+can't read or write the list raises `moxi.config.ConfigError`, and projects names the
+question's `later`, the command that adds the key. An add with nobody to ask turns
+nothing on: projects prints that same `later`. The question is not put at a set.
 
 **A removed project.** `on_removed(project)` takes every spelling of the project's key
 out of `tracked_projects`, so a new project of that name starts untracked. It leaves the
@@ -87,6 +90,13 @@ def _removing(key: str) -> str:
     return f"moxi config set rounds {own.TRACKED} --remove {key}"
 
 
+def _staying(key: str, exc: ConfigError) -> str:
+    """The one sentence when `tracked_projects` can't be read or written for `key`:
+    the list may still hold it, and the command that takes it off."""
+    return (f"rounds' {own.TRACKED} may still hold {key} ({exc}); to take it "
+            f"off: {_removing(key)}")
+
+
 def questions(fields):
     """The one question of an add of the project `fields["key"]`."""
     return [{"key": TRACK, "text": "Keep track of this project's work with rounds?",
@@ -95,15 +105,21 @@ def questions(fields):
 
 def answer(project, key, value):
     """Act on `value` for the question `key` about `project`, just added: yes puts its
-    key in `tracked_projects`, no takes it out. Returns what it did. Raises
-    `moxi.config.ConfigError` when the list can't be read or written."""
+    key in `tracked_projects`, no takes it out. Returns what it did. A no whose list
+    can't be read or written returns the sentence that names the list and the command
+    that takes the key off. A yes whose list can't be read or written raises
+    `moxi.config.ConfigError`."""
     if key != TRACK:
         return None
     if value == YES:
         own.track(project.key, by=BY)
         return (f"{project.key} is tracked with rounds: a round opened there with no "
                 "flow named follows the flow track unless the project sets its own")
-    if own.untrack(project.key, by=BY):
+    try:
+        taken = own.untrack(project.key, by=BY)
+    except ConfigError as exc:
+        return _staying(project.key, exc)
+    if taken:
         return f"{project.key} is no longer tracked with rounds"
     return None
 
@@ -115,8 +131,7 @@ def on_removed(project) -> str | None:
     try:
         own.untrack(project.key, by=BY)
     except ConfigError as exc:
-        return (f"rounds' {own.TRACKED} may still hold {project.key} ({exc}); to take it "
-                f"off: {_removing(project.key)}")
+        return _staying(project.key, exc)
     return None
 
 
