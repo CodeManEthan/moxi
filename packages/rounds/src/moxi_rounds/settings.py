@@ -364,6 +364,17 @@ PLACE_CLOUD = "cloud"
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
                     "full_wait_s": 1800, "remote": "origin", "packages_max": 0,
                     "not_packages": (), "start": "", "at_once": 2, "push_env": {}}
+#: The key of `cloud_check` beside `CLOUD_CHECK_KEYS` that reads as nothing when left out
+#: (`cloud_split`): a table that has a check whose pick holds every package of its `with`
+#: run in two parts, each by a session of the cloud task its `start` names.
+CLOUD_SPLIT = "split"
+#: The keys of `cloud_check.split`, each required: how many parts a check is run in
+#: (`parts`, `CLOUD_SPLIT_PARTS` alone), the packages a build's pick must all hold for its
+#: check to be split (`with`, at least one), and the cloud task that runs one part
+#: (`start`).
+CLOUD_SPLIT_KEYS = ("parts", "with", "start")
+#: The one number of parts `cloud_check.split` takes.
+CLOUD_SPLIT_PARTS = 2
 #: The keys of a project's `cloud_build` table, each with what it reads when left out:
 #: `start`, the cloud task (of the cloud module's `tasks`) a build is sent to, empty for no
 #: build to go to the cloud by itself; `at_once`, how many cloud places the project's
@@ -1146,10 +1157,10 @@ def _check_cloud_check(file, where, value) -> None:
                           'give it as a table: cloud_check = { branch = "claude/cloud-check-'
                           '{slug}-{stage}-{tip8}", wait_s = 4500 }')
     for other in value:
-        if other not in CLOUD_CHECK_KEYS:
+        if other not in CLOUD_CHECK_KEYS and other != CLOUD_SPLIT:
             raise ConfigError(file, f"{where}.{other}", "is not a key of cloud_check",
                               "remove it; cloud_check takes "
-                              + ", ".join(CLOUD_CHECK_KEYS))
+                              + ", ".join([*CLOUD_CHECK_KEYS, CLOUD_SPLIT]))
     if "branch" in value:
         _check_cloud_branch(file, f"{where}.branch", value["branch"])
     if "wait_s" in value:
@@ -1187,6 +1198,54 @@ def _check_cloud_check(file, where, value) -> None:
                               "may have going at once")
     if "push_env" in value:
         _check_push_env(file, f"{where}.push_env", value["push_env"])
+    if CLOUD_SPLIT in value:
+        _check_cloud_split(file, f"{where}.{CLOUD_SPLIT}", value[CLOUD_SPLIT])
+
+
+def _check_cloud_split(file, where, value) -> None:
+    """`cloud_check.split`: a table of `CLOUD_SPLIT_KEYS`, each given, `parts` being
+    `CLOUD_SPLIT_PARTS`, `with` a list of at least one package's name and `start` a cloud
+    task's name. An empty table splits nothing."""
+    example = (f'split = {{ parts = {CLOUD_SPLIT_PARTS}, with = ["launcher", "ui"], '
+               'start = "check-part" }')
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, "is not a table", f"give it as a table: {example}")
+    if not value:
+        return
+    for other in value:
+        if other not in CLOUD_SPLIT_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of cloud_check.split",
+                              "remove it; split takes " + ", ".join(CLOUD_SPLIT_KEYS))
+    for key in CLOUD_SPLIT_KEYS:
+        if key not in value:
+            raise ConfigError(file, f"{where}.{key}", "is missing, and split needs "
+                              + ", ".join(CLOUD_SPLIT_KEYS), f"give all three: {example}")
+    parts = value["parts"]
+    if (isinstance(parts, bool) or not isinstance(parts, int)
+            or parts != CLOUD_SPLIT_PARTS):
+        raise ConfigError(file, f"{where}.parts", f"is {parts!r}, and a check is split in "
+                          f"{CLOUD_SPLIT_PARTS} parts alone",
+                          f"give parts = {CLOUD_SPLIT_PARTS}, or remove split")
+    named = value["with"]
+    if not isinstance(named, list) or not all(
+            isinstance(one, str) and one.strip() for one in named):
+        raise ConfigError(file, f"{where}.with", "is not a list of packages' names",
+                          'name each as check.pick prints it: with = ["launcher", "ui"]')
+    if not named:
+        raise ConfigError(file, f"{where}.with", "is empty, so it would split every check",
+                          "name the packages a build's pick must all hold for its check "
+                          'to be split: with = ["launcher", "ui"]')
+    start = value["start"]
+    if not isinstance(start, str) or not start.strip():
+        raise ConfigError(file, f"{where}.start", f"is {start!r}, not a cloud task's name",
+                          "name the cloud module's task that runs one part of a check")
+
+
+def cloud_split(settings, repo: str) -> dict | None:
+    """The repo's `cloud_check.split` table, None where it sets none or an empty one."""
+    table = build_setting(settings, repo, "cloud_check")
+    found = table.get(CLOUD_SPLIT) if isinstance(table, Mapping) else None
+    return dict(found) if isinstance(found, Mapping) and found else None
 
 
 def _check_push_env(file, where, value) -> None:
@@ -3123,6 +3182,9 @@ __all__ = [
     "CLOUD_BUILD_KEYS",
     "CLOUD_CHECK_FIELDS",
     "CLOUD_CHECK_KEYS",
+    "CLOUD_SPLIT",
+    "CLOUD_SPLIT_KEYS",
+    "CLOUD_SPLIT_PARTS",
     "COMMAND",
     "DEFAULT_FINISH",
     "DRIFT_MERGE_ALWAYS",
@@ -3166,6 +3228,7 @@ __all__ = [
     "check_text",
     "cloud_build",
     "cloud_check",
+    "cloud_split",
     "core_pressure_max",
     "fill_figures",
     "fill_memory",

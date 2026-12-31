@@ -24,6 +24,7 @@ from moxi.config import ConfigError
 
 from . import archived, archives, catalog, cloud, codex
 from .archived import ArchiveKey, FileRecord
+from .errors import Unreadable
 from .find import Listed, _list_dir
 from .shape import CLAUDE, CODEX, UNKNOWN
 from .source import ARCHIVE
@@ -53,6 +54,26 @@ def _not_downloaded(st: os.stat_result) -> bool:
     if sys.platform == "darwin":
         return _mac_offline(st)
     return False
+
+
+def check_file_data(path: str, st: os.stat_result | None = None) -> None:
+    """Try reading a marked file when it is opened on request. A metadata lookup
+    that fails leaves the regular reader to report its own error."""
+    if st is None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+    if not _not_downloaded(st):
+        return
+    try:
+        with open(path, "rb") as fh:
+            if fh.read(1):
+                return
+    except OSError:
+        pass
+    raise Unreadable(f"{path} is not on this disk. Download the file or make it available "
+                     "offline, then try again.") from None
 
 
 def _lock_path(key: ArchiveKey) -> Path:

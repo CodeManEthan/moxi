@@ -595,7 +595,7 @@ FILL = {
     ("[[decision]]", "text"): '"it searches twice"', ("", "switches"): '"listed"',
     ("[[switch]]", "id"): '"N1"', ("[[switch]]", "key"): '"rounds:notices.timer"',
     ("[[switch]]", "what"): '""', ("[[switch]]", "how"): '"turn the timer on"',
-    ("[[switch]]", "needs"): '"operator"',
+    ("[[switch]]", "needs"): '"operator"', ("[[switch]]", "pick"): '"off"',
 }
 
 

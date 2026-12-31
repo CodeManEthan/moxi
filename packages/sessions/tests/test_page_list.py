@@ -157,7 +157,7 @@ def test_the_list_routes_are_reads_and_none_is_the_gateways():
     assert set(found["/api/more"]["query"]) == {"group", "kind", "before", "now",
                                                 "harness", "since", "until", "folder",
                                                 "find", "project", "typed"}
-    assert set(found["/api/session"]["query"]) == {"harness", "session"}
+    assert set(found["/api/session"]["query"]) == {"archived", "harness", "session"}
     assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",
                                                    "project", "typed"}
     assert found["/api/more"]["query"]["kind"]["values"] == ["main", "program"]
@@ -191,9 +191,9 @@ def every_leaf() -> dict[str, str | None]:
 #: Within one row: the string leaves that are an id, a word of a fixed set, a model's name,
 #: a gap's time or a link sessions makes from a cloud session's id, and so carry no mark;
 #: the ones a person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "held_in", "link", "model", "activity.who", "project",
+ROW_PLAIN = {"app", "harness", "session", "held_in", "link", "model", "activity.who", "project",
              "gaps[].since", "gaps[].until", "gaps[].found_at"}
-ROW_REDACT = {"name", "activity.text", "prompt.text"}
+ROW_REDACT = {"name", "title", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.
 ROW_AT = ("/api/list groups[].rows[]", "/api/more rows[]", "/api/more groups[].rows[]",
@@ -215,6 +215,7 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
         "/api/list harness_names.opencode", "/api/list harness_names.muse",
         "/api/list harness_names.grok", "/api/list harness_names.antigravity",
         "/api/list harness_names.pi", "/api/list harness_names.copilot",
+        "/api/list harness_names.chat",
         "/api/list groups[].key", "/api/list groups[].before",
         "/api/more group", "/api/more kind", "/api/more before",
         "/api/more groups[].key", "/api/more groups[].before",
@@ -234,7 +235,7 @@ def test_what_a_person_or_a_model_wrote_is_redact_and_every_work_dir_and_path_is
         "/api/session start_hooks[].text"}
     assert {k for k, v in found.items() if v == "path"} == _in_rows(ROW_PATH) | {
         "/api/list roots[].root", "/api/list home", "/api/session resume.folder",
-        "/api/session home", "/api/folders folders[].folder"}
+        "/api/session archive_root", "/api/session home", "/api/folders folders[].folder"}
 
 
 # -- the list -------------------------------------------------------------------------------

@@ -432,7 +432,9 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
 #: values it was launched with, as `/api/running` sends them, null where it set none. `run`
 #: is its run as `moxi launcher log` reads it (`listing.run_state`): `running`, `ended`,
 #: `gone` (its process went with no end written) or `-` (not known yet, or a failed row's),
-#: null when it could not be read.
+#: null when it could not be read. `again` is true when the reader may run that launch
+#: again from Home's box (`pagehandlers.made_again`): one they made that did not fail, is
+#: no relaunch, resume or fork, did not work in a scratch folder and recorded its sources.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), harness_name=_text(), target=_text(), state=_text(),
@@ -443,6 +445,7 @@ LAUNCH = _table(
     model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
     resume_of=_text(nullable=True), run=_text(nullable=True), title=_text(nullable=True),
+    again=Out("bool"),
 )
 #: With `request`, `launches` holds that launch's row once it is written, and `refused`
 #: the refusal of a page launch that was refused before its row was; `why` is the sentence

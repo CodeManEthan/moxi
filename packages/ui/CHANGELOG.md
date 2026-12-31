@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Module layout checks and `ui_render` require `allow_desk_line=True` to accept the phone's desk line.
+- On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
+  it why not. A session that ends while a page is open goes there too, past a page that
+  holds; only the gateway's marked 403, a push stream refused with it or no key counts,
+  and a 403 without the mark is one refused read, so the page stays.
+- On the phone the band ends with `This phone is <name>`, the name the phone was paired
+  under, and `Sign out`, its last stop for Tab.
+- On the phone the shell mounts no side panel at any width, and Home counts what needs you
+  for itself there.
+- On the phone the band holds only the pages a paired phone reads (with the full install,
+  Home, Sessions, Services and Modules), and another installed module's page says it
+  opens at the desk, with a link to Home, in place of a page of failed reads.
+- For module authors: a page component may carry `phone_needs`, the modules beside its own
+  that its phone screen is made of; a list, even an empty one, says the page is a paired
+  phone's. The Modules page's value gives each module's row `has_phone_page` and
+  `has_phone_acts`, worked out from it and from what the gateway reaches, and ui's own
+  page says `[]`.
 - The phone's offline page shows when Moxi last answered as a row between rules, the
   key on the left and the day and time on the right, and leaves the row out when it
   isn't known. The retry line sits close under `Try again`, and a last line says that

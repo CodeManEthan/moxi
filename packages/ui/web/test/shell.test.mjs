@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bandEntries, bandTab, isCurrent, isHomeRoute, loadPanel, pageName, settingsShown, topName, where } from "../src/shell.ts";
+import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, phoneFoot, phoneNameOf, settingsShown, signInPath, signOutLine, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", windowed: false });
@@ -69,6 +69,58 @@ test("the band holds the shell's own two pages with no module, and never Setting
   assert.deepEqual(names(bandEntries([])), ["daily:ui/:Home", "setup:ui/modules:Modules"]);
   const full = bandEntries([mod("ui", "Modules", "setup", 500), mod("alpha", "Settings", "daily", 1)]);
   assert.deepEqual(full.filter((e) => e.module === "ui").map((e) => e.route), ["", "modules"]);
+});
+
+/** The full install as the phone sees it: each row's `has_phone_page` as the shell reads it. */
+const phoneMod = (name, title, group, order, hasPhonePage, extra = {}) => ({
+  name, page: { title, group, order, ...extra }, refused: null, hasPhonePage });
+const fullInstall = (turns = true) => [
+  phoneMod("ui", "Modules", "setup", 500, true),
+  phoneMod("sessions", "Sessions", "daily", 20, turns),
+  phoneMod("turns", "Live sessions", "daily", 25, false, { band_unless: ["sessions"] }),
+  phoneMod("usage", "Usage", "daily", 30, false),
+  phoneMod("comms", "Comms", "daily", 40, false),
+  phoneMod("services", "Services", "setup", 30, true),
+  phoneMod("loadout", "Loadout", "setup", 40, false),
+];
+
+test("on the phone the band keeps only the phone's pages, in the desk's groups and order", () => {
+  assert.deepEqual(names(bandEntries(fullInstall(), true)), [
+    "daily:ui/:Home", "daily:sessions/:Sessions", "setup:services/:Services", "setup:ui/modules:Modules"]);
+  // Without turns Sessions is not the phone's, and its band_unless still keeps Live sessions out.
+  const noTurns = fullInstall(false).filter((item) => item.name !== "turns");
+  assert.deepEqual(names(bandEntries(noTurns, true)), [
+    "daily:ui/:Home", "setup:services/:Services", "setup:ui/modules:Modules"]);
+  // The desk is unchanged.
+  assert.deepEqual(names(bandEntries(fullInstall())), [
+    "daily:ui/:Home", "daily:sessions/:Sessions", "daily:usage/:Usage", "daily:comms/:Comms",
+    "setup:services/:Services", "setup:loadout/:Loadout", "setup:ui/modules:Modules"]);
+  assert.deepEqual(names(bandEntries(fullInstall(), false)), names(bandEntries(fullInstall())));
+});
+
+test("on the phone the small install's band is Home and Modules, and an emptied group leaves none", () => {
+  const small = [phoneMod("ui", "Modules", "setup", 500, true)];
+  assert.deepEqual(names(bandEntries(small, true)), ["daily:ui/:Home", "setup:ui/modules:Modules"]);
+  const dailyGone = [phoneMod("ui", "Modules", "setup", 500, true), phoneMod("usage", "Usage", "daily", 30, false),
+                     phoneMod("services", "Services", "setup", 30, true)];
+  const entries = bandEntries(dailyGone, true);
+  assert.deepEqual(names(entries), ["daily:ui/:Home", "setup:services/:Services", "setup:ui/modules:Modules"]);
+  // ui's own row carries Home and Modules: a row that says no takes both out.
+  const uiOff = [phoneMod("ui", "Modules", "setup", 500, false), phoneMod("services", "Services", "setup", 30, true)];
+  assert.deepEqual(names(bandEntries(uiOff, true)), ["setup:services/:Services"]);
+  assert.deepEqual(names(bandEntries([], true)), []);
+});
+
+test("on the phone a placed page that isn't the phone's gets the desk line, and nothing else does", () => {
+  const [ui, sessions, turns, usage] = fullInstall();
+  assert.equal(atDeskOnly(true, usage), true);
+  assert.equal(atDeskOnly(true, turns), true);
+  assert.equal(atDeskOnly(true, sessions), false);
+  assert.equal(atDeskOnly(true, ui), false);
+  assert.equal(atDeskOnly(true, { ...ui, hasPhonePage: false }), false);
+  assert.equal(atDeskOnly(true, { name: "notes", page: null, refused: null, hasPhonePage: false }), false);
+  for (const item of fullInstall()) assert.equal(atDeskOnly(false, item), false);
+  assert.equal(deskLine("Usage"), "Usage opens at the desk, on the computer's Moxi page.");
 });
 
 test("the current entry: the module's page, and on the shell's own routes Home or Modules only", () => {
@@ -280,4 +332,36 @@ test("a band with no names leaves Tab alone", () => {
     assert.equal(bandTab(from, 0, false, true), null);
     assert.equal(bandTab(from, 0, true, true), null);
   }
+});
+
+test("the phone's foot names the phone when /gw/phone gave a name, and is Sign out alone without one", () => {
+  assert.equal(phoneFoot("Pixel"), "This phone is Pixel");
+  assert.equal(phoneFoot(null), null);
+  assert.equal(phoneNameOf(200, { name: "Pixel" }), "Pixel");
+  assert.equal(phoneNameOf(200, { name: "  Pixel 9  " }), "Pixel 9");
+  for (const [status, data] of [[403, null], [200, { name: "" }], [200, { name: " " }], [200, { name: 7 }],
+                                [200, null], [200, ["Pixel"]], [0, null], [503, { name: "Pixel" }]]) {
+    assert.equal(phoneNameOf(status, data), null, JSON.stringify([status, data]));
+  }
+});
+
+test("on the phone Sign out is the band's last stop, and Tab from it closes the band", () => {
+  // Home, Sessions, Services, Modules, then Sign out: five stops, Settings hidden.
+  assert.equal(bandTab("button", 5, false, false), "first");
+  assert.equal(bandTab(3, 5, false, false), null);
+  assert.equal(bandTab(4, 5, false, false), "close");
+  assert.equal(bandTab("button", 5, true, false), null);
+  // A small install's band: Home, Modules, Sign out.
+  assert.equal(bandTab(2, 3, false, false), "close");
+});
+
+test("Sign out goes to the sign-in page on 200 or 403, and otherwise says why not", () => {
+  assert.equal(signOutLine(200, "box.example.ts.net"), null);
+  assert.equal(signOutLine(403, "box.example.ts.net"), null);
+  assert.equal(signOutLine(0, "box.example.ts.net"), "Not signed out: no answer from the computer.");
+  assert.equal(signOutLine(503, "box.example.ts.net"),
+               "Not signed out: Moxi on box.example.ts.net has no address for phones right now.");
+  assert.equal(signOutLine(500, "box.example.ts.net"), "Not signed out: the computer answered 500.");
+  assert.equal(signOutLine(404, "box.example.ts.net"), "Not signed out: the computer answered 404.");
+  assert.equal(signInPath("4d26e0b6e9a6e924"), "/signin?n=4d26e0b6e9a6e924");
 });

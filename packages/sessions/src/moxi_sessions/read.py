@@ -46,10 +46,10 @@ from typing import Any, BinaryIO, NamedTuple
 
 from moxi import files
 
-from . import antigravity, claude, codex, copilot, cowork, grok, muse, pi
+from . import antigravity, chat, claude, codex, copilot, cowork, grok, muse, pi
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, MUSE, OPENCODE, PI,
+from .shape import (ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, MUSE, OPENCODE, PI,
                     UNKNOWN, Marker, Record, Request, known)
 from .source import Header, Source, file_header, opencode_header, sessions_root_of, unpack
 
@@ -344,11 +344,11 @@ class Window:
 # --- the forward read ----------------------------------------------------------------------
 
 #: The file mapper each harness uses; OpenCode maps database rows in its snapshot.
-MAPPERS = {CLAUDE: claude.Mapper, CODEX: codex.Mapper, OPENCODE: None, MUSE: muse.Mapper,
+MAPPERS = {CHAT: chat.Mapper, CLAUDE: claude.Mapper, CODEX: codex.Mapper, OPENCODE: None, MUSE: muse.Mapper,
            GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper, PI: pi.Mapper,
            COPILOT: copilot.Mapper}
 #: The feed kind each harness uses; OpenCode feeds database rows rather than file lines.
-FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
+FEEDS = {CHAT: "file", CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
          GROK: "file", ANTIGRAVITY: "file", PI: "file", COPILOT: "file"}
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
@@ -360,6 +360,8 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
     tracking files beside it. `helpers` and `turns` are Copilot's alone: a read of every
     agent's lines, and the turns an earlier read held."""
     mapper = MAPPERS[source.harness]
+    if mapper is chat.Mapper:
+        return chat.Mapper(session_id=source.session_id, keep_raw=keep_raw, turn_id=prompt_id)
     if mapper is claude.Mapper:
         if cowork.is_audit_source(source):
             return cowork.AuditMapper(session_id=source.session_id, agent_id=source.agent_id,
@@ -399,7 +401,7 @@ def _skipper(source: Source, mapper: Any,
         return None
     if source.harness == CLAUDE:
         return mapper.skip
-    if source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
+    if source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT, CHAT):
         return None
     return lambda raw: (not mapper.busy
                         and not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy))
@@ -901,7 +903,7 @@ def _muse_provider_before(src: Source, *, window_start: int, block: int,
 
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
-    if src.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
+    if src.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT, CHAT):
         try:
             reader = read_back(src.path, block=block, limit=limit, end=end, offsets=True)
         except OSError as read_exc:
@@ -1266,6 +1268,8 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         if not _optional_str(obj.get("provider", 0)):
             return None
         return dict(obj)
+    if harness == CHAT:
+        return dict(obj) if _optional_str(obj.get("turn_id", 0)) else None
     if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
     if harness == COPILOT:
@@ -1399,6 +1403,9 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
     if fields is None:
         number = 0
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, helpers=helpers)
+    elif src.harness == CHAT:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, prompt_id=fields.get("turn_id"))
     elif src.harness == COPILOT:
         number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, helpers=helpers,
@@ -1459,6 +1466,8 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
         if mapper.loads is not None:
             new["loads"] = mapper.loads.to_json()
         prompt_ids = tuple(mapper.started)
+    elif src.harness == CHAT:
+        new["turn_id"] = mapper.turn_id
     elif src.harness == CODEX:
         new["state"] = mapper.state.to_json()
     elif src.harness == MUSE:
@@ -1508,8 +1517,11 @@ def opens_turn(record: Record) -> bool | None:
     session runs from a user message (a `USER_INPUT` record, the `unmapped` one whose
     content can't be read among them) to just before the next: True for that record,
     False for every other, a malformed one or one whose step is unknown included. The
-    records before the first user message are a turn of their own. `window` and the turns
-    of `moxi_sessions.view` both count by this."""
+    records before the first user message are a turn of their own. Chat also counts by
+    user message, so a backward read cut before a turn's first line still counts it.
+    `window` and the turns of `moxi_sessions.view` both count by this."""
+    if record.harness == CHAT:
+        return record.kind == "message" and record.raw_kind == "message" and record.role == "user"
     if record.harness != ANTIGRAVITY:
         return None
     return record.raw_kind == _USER_INPUT
@@ -1518,7 +1530,7 @@ def opens_turn(record: Record) -> bool | None:
 class _Turns:
     """Records newest first, counted into turns: a turn is a run of one `turn_id`.
     Records whose turn is unknown (a file's opening lines) join the run they fall in and
-    count as no turn. In an Antigravity session a turn runs from a user message to just
+    count as no turn. In a chat or Antigravity session a turn runs from a user message to just
     before the next (`opens_turn`): read backward, the user message is the last record of
     its turn, and the record before it opens another. Every record there counts in the
     turn it falls in, and the records before the first user message are a turn too."""
@@ -1576,7 +1588,7 @@ def window(source: Any, *, turns: int = 5, before: Any = None,
     """The last `turns` turns of a session as records, oldest first, read backward.
 
     A turn starts at a Claude user line with a new `promptId`, a Codex turn start, an
-    OpenCode user message, or an Antigravity user message (`opens_turn`), and runs to the
+    OpenCode or chat user message, or an Antigravity user message (`opens_turn`), and runs to the
     next; an Antigravity session's records before its first user message are a turn of
     their own. `before` (a `Window.before`) reads the
     turns before an earlier window's instead of the last ones. `limit` bounds the bytes a

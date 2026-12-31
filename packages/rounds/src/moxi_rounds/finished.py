@@ -254,6 +254,15 @@ def _landed(state: states.State) -> dict[int, str]:
     return found
 
 
+def landed_stages(state: states.State) -> frozenset[str]:
+    """The stages of the round with a build that has a landing of its own on record,
+    as `_landed` reads one."""
+    from . import builds
+
+    landed = _landed(state)
+    return frozenset(one.stage for one in builds.builds(state) if one.n in landed)
+
+
 def ready(state: states.State) -> Ready | None:
     """The round's readiness, or None while its line is not due (see the module's
     docstring)."""

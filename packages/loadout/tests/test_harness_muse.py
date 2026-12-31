@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from dataclasses import replace
 
 import loadout_kit as kit
@@ -12,8 +13,24 @@ from moxi_dev.testing import toml_string
 
 from moxi import config, paths, place
 
-from moxi_loadout import borrowed, globalfile, harness, install, ledger, takes, teardown, writes
+from moxi_loadout import (
+    borrowed,
+    doctor,
+    entries,
+    globalfile,
+    harness,
+    hook_files,
+    install,
+    ledger,
+    muse_calls,
+    shell_rules,
+    stores,
+    takes,
+    teardown,
+    writes,
+)
 from moxi_loadout.planner import Resolution, Scope
+from test_muse_runner import guard, muse_call
 
 
 @pytest.fixture
@@ -811,6 +828,349 @@ def _servers(loadout, *names):
 
 def _read_settings(path):
     return json.loads(path.read_bytes())
+
+
+def _guard(loadout, *, command="exit 2", matcher="Read", event="PreToolUse",
+           harnesses=("muse",), servers=()):
+    kit.manifest(loadout, f"""
+[user]
+hooks = ["guard"]
+mcp = {json.dumps(list(servers))}
+[hook.guard]
+event = {json.dumps(event)}
+matcher = {json.dumps(matcher)}
+command = {json.dumps(command)}
+harnesses = {json.dumps(list(harnesses))}
+""" + "".join(f'[mcp.{name}]\ncommand = "serve"\nharnesses = ["muse"]\n' for name in servers))
+
+
+def test_muse_places_a_strict_group_and_reports_missing_runner_and_table(loadout, monkeypatch):
+    _guard(loadout)
+    target = harness.settings_file("muse")
+    table = stores.hooks_path()
+    assert install.install().code == 0
+    assert not harness.present(["muse"])
+    before = _read_settings(target)
+    [group] = before["hooks"]["PreToolUse"]
+    assert group["matcher"] == "read_file"
+    [handler] = group["hooks"]
+    assert set(handler) == {"command", "timeout", "type"}
+    assert handler["type"] == "command"
+    assert handler["timeout"] > _read_settings(table)["muse"]["guard"]["timeout"]
+    rewritten = json.dumps({**before, "tui": {"show": True}}, sort_keys=True).encode()
+    target.write_bytes(rewritten)
+    assert _rows(install.status())["hook", "guard"].state == "ok"
+    assert install.install().code == 0
+    assert target.read_bytes() == rewritten
+
+    table.unlink()
+    assert _rows(install.status())["hook", "guard"].state == "missing"
+    check = next(r for r in doctor.rows() if r.name == "hooks")
+    assert "hook table is missing" in check.detail
+    assert install.install().code == 0
+    assert _rows(install.status())["hook", "guard"].state == "ok"
+
+    def no_script(name):
+        raise FileNotFoundError(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paths, "script", no_script)
+        assert _rows(install.status())["hook", "guard"].reason == hook_files.RUNNER_MISSING
+        assert "runner is missing" in next(r for r in doctor.rows() if r.name == "hooks").detail
+        install.install()
+        assert target.read_bytes() == rewritten
+        assert "guard" in _read_settings(table)["muse"]
+
+
+@pytest.mark.parametrize("event, matcher, written", [
+    ("PreToolUse", "Bash", None),
+    ("PreToolUse", "Monitor", None),
+    ("PreToolUse", "Read|Edit", "edit_file|read_file"),
+    ("PreToolUse", "mcp__two-b__ping", None),
+    ("Stop", "Read", None),
+    ("UserPromptSubmit", "Read", None),
+    ("SubagentStart", "*", "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+])
+def test_muses_matcher_only_filters_calls_that_can_be_named(loadout, event, matcher, written):
+    _guard(loadout, matcher=matcher, event=event)
+    assert install.install().code == 0
+    [group] = _read_settings(harness.settings_file("muse"))["hooks"][event]
+    assert group.get("matcher") == written
+
+
+def test_an_unlisted_absent_muse_does_not_get_hooks(loadout):
+    kit.manifest(loadout, '[user]\nhooks = ["guard"]\n[hook.guard]\nevent = "PreToolUse"\n'
+                           'matcher = "Read"\ncommand = "exit 2"\n')
+    assert install.install().code == 0
+    assert not harness.home("muse").exists()
+    assert not stores.hooks_path().exists()
+
+
+@pytest.mark.parametrize("target, other", [("muse", "grok"), ("grok", "muse")])
+def test_scoped_muse_and_grok_hook_updates_keep_the_other_command(loadout, monkeypatch,
+                                                                  target, other):
+    kit.use_grok()
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    muse = harness.settings_file("muse")
+    table = stores.hooks_path()
+    _guard(loadout, harnesses=("muse", "grok"))
+    assert install.install().code == 0
+    before = _read_settings(table)
+    grok_text = grok.read_bytes()
+    muse_text = muse.read_bytes()
+    _guard(loadout, command="exit 0", harnesses=("muse", "grok"))
+    scope = Scope(item=("hook", "guard"))
+    todo = entries._todo
+
+    def selected(run, scope):
+        actions, followers = todo(run, scope)
+        return [a for a in actions if a.entry and a.entry.harness == target], followers
+
+    with monkeypatch.context() as patch:
+        patch.setattr(entries, "_todo", selected)
+        rows = install.install(scope).rows
+        assert next(r for r in rows if r.name == "guard" and r.harness == target).state == (
+            "partly" if os.name == "nt" and target == "grok" else "ok")
+    actual = _read_settings(table)
+    active = hook_files.RUNNER_SECTIONS[target]
+    waiting = hook_files.RUNNER_SECTIONS[other]
+    assert actual[active]["guard"]["command"] == "exit 0"
+    assert actual[waiting] == before[waiting]
+    row = next(r for r in install.status().rows if r.name == "guard" and r.harness == other)
+    assert row.state == "stale"
+    assert grok.read_bytes() == grok_text
+    assert muse.read_bytes() == muse_text
+
+
+@pytest.mark.parametrize("act", ["disable", "remove", "uninstall"])
+def test_muse_takes_out_only_its_hook(loadout, act):
+    _guard(loadout)
+    target = harness.settings_file("muse")
+    assert install.install().code == 0
+    data = _read_settings(target)
+    personal = {"matcher": "Edit", "hooks": [{"type": "command", "command": "exit 0"}]}
+    data["hooks"]["PreToolUse"].insert(0, personal)
+    data["tui"] = {}
+    _settings(data)
+    if act == "uninstall":
+        assert teardown.teardown() == 0
+    else:
+        if act == "disable":
+            assert writes.disable("hook:guard@muse")
+        else:
+            assert writes.remove("hook", "guard")
+        assert install.install(Scope(item=("hook", "guard"))).code == 0
+    assert _read_settings(target) == {
+        "schema_version": 1, "hooks": {"PreToolUse": [personal]}, "tui": {},
+    }
+    assert not stores.hooks_path().exists()
+
+
+def _permissions(loadout, push="push", status="status"):
+    kit.manifest(loadout, f"""
+[user]
+permissions = ["ask-git", "deny-push", "allow-log"]
+[permissions.ask-git]
+harnesses = ["muse"]
+ask = [{{shell = ["git", "{status}"]}}]
+[permissions.deny-push]
+harnesses = ["muse"]
+deny = [{{shell = ["git", "{push}"]}}]
+[permissions.allow-log]
+harnesses = ["muse"]
+allow = [{{shell = ["git", "log"]}}]
+""")
+
+
+def test_muse_shares_one_permission_hook_and_keeps_scoped_rules(loadout):
+    target = _settings({"tui": {}})
+    policy = target.with_name("approval-policy.json")
+    policy.write_text("{}", encoding="utf-8")
+    _permissions(loadout)
+    assert install.install().code == 0
+    table = stores.hooks_path()
+    [group] = _read_settings(target)["hooks"]["PreToolUse"]
+    assert set(group) == {"hooks"}
+    assert group["hooks"][0]["command"].endswith(muse_calls.RULES_HOOK)
+    original = target.read_bytes()
+    before = table.read_bytes()
+    assert install.install().code == 0
+    assert target.read_bytes() == original and table.read_bytes() == before
+    rows = _rows(install.status())
+    assert rows["permissions", "allow-log"].state == "partly"
+    assert rows["permissions", "ask-git"].state == rows["permissions", "deny-push"].state == "ok"
+    _permissions(loadout, push="fetch", status="diff")
+    scope = Scope(item=("permissions", "deny-push"))
+    assert install.install(scope).code == 0
+    assert _read_settings(table)["rules"] == {
+        "ask-git": {"ask": [["git", "status"]]},
+        "deny-push": {"deny": [["git", "fetch"]]},
+    }
+    assert _rows(install.status())["permissions", "ask-git"].state == "stale"
+    assert target.read_bytes() == original
+    assert writes.disable("permissions:deny-push@muse")
+    assert install.install(scope).code == 0
+    assert _read_settings(table)["rules"] == {"ask-git": {"ask": [["git", "status"]]}}
+    assert target.read_bytes() == original
+    assert writes.remove("permissions", "ask-git")
+    assert install.install(Scope(item=("permissions", "ask-git"))).code == 0
+    assert _read_settings(target) == {"schema_version": 1, "tui": {}}
+    assert policy.read_text(encoding="utf-8") == "{}"
+    assert not table.exists()
+
+
+def test_muse_rules_report_missing_table_and_block_without_turns(loadout, monkeypatch):
+    _permissions(loadout)
+    target = harness.settings_file("muse")
+    table = stores.hooks_path()
+    with monkeypatch.context() as patch:
+        patch.setattr(shell_rules, "reader", lambda: None)
+        rows = _rows(install.install())
+        assert rows["permissions", "deny-push"].state == "blocked"
+        assert "Install turns" in rows["permissions", "deny-push"].reason
+        assert not target.exists() and not table.exists()
+    assert install.install().code == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(shell_rules, "reader", lambda: None)
+        assert _rows(install.status())["permissions", "deny-push"].state == "blocked"
+        assert table.exists() and target.exists()
+    table.unlink()
+    assert _rows(install.status())["permissions", "deny-push"].state == "missing"
+    assert any(row.name == "hooks" and row.fix_command == "moxi loadout install"
+               for row in doctor.rows())
+    assert install.install().code == 0
+    assert _rows(install.status())["permissions", "deny-push"].state == "ok"
+    assert teardown.teardown() == 0
+    assert not target.exists() and not table.exists()
+
+
+def test_muse_keeps_rules_after_an_interrupted_settings_write(loadout, monkeypatch):
+    _permissions(loadout)
+    target = harness.settings_file("muse")
+    table = stores.hooks_path()
+    write = harness.write
+
+    def interrupted(doc, name, *args, **kwargs):
+        result = write(doc, name, *args, **kwargs)
+        if name == "muse":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(harness, "write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            install.install()
+    assert len(_read_settings(target)["hooks"]["PreToolUse"]) == 1
+    assert _read_settings(table)["rules"]["deny-push"] == {"deny": [["git", "push"]]}
+    assert install.install().code == 0
+    assert len(_read_settings(target)["hooks"]["PreToolUse"]) == 1
+    assert teardown.teardown() == 0
+    assert not target.exists() and not table.exists()
+
+
+def test_muse_keeps_manual_duplicate_and_its_live_table_line(loadout):
+    _guard(loadout)
+    name = "guard"
+    command = hook_files.muse_command(paths.script(hook_files.SCRIPT), name, windows=os.name == "nt")
+    group = hook_files.muse_group(hook_files.hook_data("PreToolUse", "Read", "exit 2", None),
+                                  command, windows=os.name == "nt")
+    target = _settings({"hooks": {"PreToolUse": [group]}})
+    assert install.install().code == 0
+    assert _read_settings(target)["hooks"]["PreToolUse"] == [group, group]
+    assert "run this hook twice" in _rows(install.status())["hook", "guard"].reason
+    assert install.install().code == 0
+    assert _read_settings(target)["hooks"]["PreToolUse"] == [group, group]
+    assert writes.remove("hook", "guard")
+    assert install.install().code == 0
+    assert _read_settings(target)["hooks"]["PreToolUse"] == [group]
+    assert name in _read_settings(stores.hooks_path())["muse"]
+
+
+@pytest.mark.parametrize("first", ["hook", "mcp"])
+def test_muse_hook_and_server_share_ownership_of_created_settings(loadout, first):
+    _guard(loadout, matcher="mcp__.*", servers=("two-b", "a-b", "a_b"))
+    table = stores.hooks_path()
+    target = harness.settings_file("muse")
+    assert install.install().code == 0
+    assert _read_settings(table)["muse_servers"] == {"two_b": "two-b"}
+    if first == "hook":
+        assert writes.remove("hook", "guard")
+    else:
+        for name in ("two-b", "a-b", "a_b"):
+            assert writes.remove("mcp", name)
+    assert install.install().code == 0
+    assert target.exists()
+    assert teardown.teardown() == 0
+    assert not target.exists()
+    assert not table.exists()
+
+
+def test_a_muse_hook_refuses_to_edit_non_json_settings(loadout):
+    _guard(loadout)
+    target = _settings({})
+    before = b'{"schema_version": 1 /* comment */}\n'
+    target.write_bytes(before)
+    out = install.install()
+    assert _rows(out)["hook", "guard"].state == "blocked"
+    assert target.read_bytes() == before
+    assert not stores.hooks_path().exists()
+
+
+@pytest.mark.parametrize(("change", "cut"), [
+    ("first", "table"), ("first", "settings"),
+    ("matcher", "table"), ("matcher", "settings"), ("matcher", "prune"),
+    ("event", "table"), ("event", "settings"), ("event", "prune"),
+])
+def test_muse_keeps_a_guard_at_each_interrupted_write(loadout, monkeypatch, change, cut):
+    seen = loadout / "seen.jsonl"
+    command = guard(seen, code=2, stderr="no")
+    target = harness.settings_file("muse")
+    table = stores.hooks_path()
+    if change != "first":
+        _guard(loadout, command=command)
+        assert install.install().code == 0
+    event = "PostToolUse" if change == "event" else "PreToolUse"
+    matcher = "Edit" if change == "matcher" else "Read"
+    _guard(loadout, command=command, matcher=matcher, event=event)
+    write_table, write_settings = hook_files.atomic_write, harness.write
+    table_steps = iter(("table", "prune"))
+
+    def cut_table(*args, **kwargs):
+        write_table(*args, **kwargs)
+        if next(table_steps) == cut:
+            raise KeyboardInterrupt
+
+    def cut_settings(doc, harness_name, *args, **kwargs):
+        result = write_settings(doc, harness_name, *args, **kwargs)
+        if harness_name == "muse" and cut == "settings":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hook_files, "atomic_write", cut_table)
+        patch.setattr(harness, "write", cut_settings)
+        with pytest.raises(KeyboardInterrupt):
+            install.install()
+    if change != "first" or cut != "table":
+        hooks = _read_settings(target)["hooks"]
+        [standing] = list(hooks)
+        [group] = hooks[standing]
+        tool = "edit_file" if group.get("matcher") == "edit_file" else "read_file"
+        payload = muse_call(tool, {"path": "one.md"}, loadout, event=standing)
+        result = subprocess.run([paths.script(hook_files.SCRIPT), "muse", str(table), "guard"],
+                                input=json.dumps(payload).encode(), capture_output=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        answer = json.loads(result.stdout)
+        reason = (answer["hookSpecificOutput"]["permissionDecisionReason"] if standing == "PreToolUse"
+                  else answer["reason"])
+        assert kit.guard_text(reason) == "no"
+        assert len(seen.read_text(encoding="utf-8").splitlines()) == 1
+    assert install.install().code == 0
+    hooks = _read_settings(target)["hooks"]
+    assert list(hooks) == [event] and len(hooks[event]) == 1
+    assert "previous" not in _read_settings(table)["muse"]["guard"]
+    assert teardown.teardown() == 0
+    assert not target.exists()
 
 
 def test_muse_server_values_survive_rewriting_settings(loadout):

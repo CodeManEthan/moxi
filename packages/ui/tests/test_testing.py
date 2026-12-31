@@ -131,6 +131,37 @@ def test_browser_tests_and_asyncio_run_share_one_pytest_run(tmp_path, ui_browser
     assert "4 passed" in done.stdout, done.stdout
 
 
+@pytest.mark.browser
+def test_a_context_ui_times_opens_alone_runs_behind_another_tests_browser(
+        tmp_path, ui_browser, fixture_site):
+    # The second test names no browser fixture: ui_times opens its context while the test
+    # runs, on the browser the first test left up, which needs Playwright's loop.
+    browsers = _browsers_dir(ui_browser.browser_type.executable_path)
+    (tmp_path / "conftest.py").write_text(textwrap.dedent(f"""
+        import pytest
+
+        @pytest.fixture(scope="module")
+        def ui_shell_options():
+            return {{"site": [{str(fixture_site)!r}]}}
+    """))
+    (tmp_path / "test_late.py").write_text(textwrap.dedent("""
+        def test_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+
+        def test_a_context_through_ui_times(ui_shell, ui_times):
+            page = ui_times.context(ui_shell).pages[0]
+            assert page.evaluate("() => navigator.language") == ui_times.locale
+    """))
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "3 passed" in done.stdout, done.stdout
+
+
 def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell):
     session = ui_shell.session()
     status, view = session.get("/m/ui/api/modules")
@@ -250,6 +281,17 @@ def test_a_shell_anchored_at_home_keeps_the_record_under_its_own_home(fence, tmp
     env = shell_env(tmp_path, anchor_at_home=True)
     assert env["MOXI_ANCHOR_HOME"] == env.get("LOCALAPPDATA", str(tmp_path))
     assert env["MOXI_ANCHOR_HOME"] != str(fence.anchor_home)
+
+
+def test_a_shell_keeps_the_accounts_name_that_getuser_reads_on_windows(tmp_path,
+                                                                     monkeypatch):
+    from moxi_ui.testing.shell import shell_env
+
+    # A page server that asks `getpass.getuser()` finds the name on Windows only here.
+    monkeypatch.setenv("USERNAME", "someone")
+    assert shell_env(tmp_path)["USERNAME"] == "someone"
+    monkeypatch.delenv("USERNAME")
+    assert "USERNAME" not in shell_env(tmp_path)
 
 
 @pytest.fixture(scope="module")
@@ -1612,6 +1654,63 @@ def test_read_clipped_names_each_read_by_the_band_the_page_shows_once_a_width_ha
     assert [(one["width"], one["band"].startswith("band shown"), one["found"]) for one in read] == [
         (one["width"], one["found"] == ["open"], one["found"]) for one in read]
     assert len(read) == (8 if toggle_band else 2)
+
+
+@pytest.mark.parametrize("name", ["check_width", "check_clipped", "read_clipped"])
+def test_module_layout_checks_accept_the_desk_line_only_on_request(name):
+    from moxi_ui.testing import browser
+
+    page = Mock()
+    page.locator("#moxi-panel > .moxi-desk").count.return_value = 1
+    seen = {"scroll": 390, "width": 390, "body": 390, "wide": [], "found": []}
+    page.evaluate.side_effect = lambda script, *args: None if script == browser._READING else seen
+    options = {} if name == "check_width" else {"widths": (390,), "toggle_band": False}
+    check = getattr(browser, name)
+
+    with pytest.raises(AssertionError, match="fixture's page opens at the desk"):
+        check(page, module="fixture", **options)
+    page.wait_for_function.assert_not_called()
+
+    assert check(page, module="fixture", allow_desk_line=True, **options)
+    page.wait_for_function.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["width", "clip", "shots"])
+@pytest.mark.parametrize("allow_desk_line", [False, True])
+def test_checks_and_shots_pass_the_desk_line_option_to_the_opener_only_on_request(
+        entry, allow_desk_line, tmp_path, tmp_path_factory, monkeypatch):
+    from moxi_ui.testing import browser
+
+    opened = Mock()
+
+    def open_page(page, module, route):
+        opened(page, module, route)
+
+    monkeypatch.setattr(browser, "_open_page", opened if allow_desk_line else open_page)
+    page = Mock()
+    page.evaluate.return_value = {"scroll": 390, "width": 390, "body": 390,
+                                  "wide": [], "found": []}
+    options = {"allow_desk_line": True} if allow_desk_line else {}
+    if entry == "width":
+        browser.check_width(page, module="fixture", route="kit", **options)
+    elif entry == "clip":
+        monkeypatch.setattr(browser, "settled", Mock())
+        browser.check_clipped(page, module="fixture", route="kit", widths=(390,),
+                              toggle_band=False, **options)
+    else:
+        request = Mock()
+        request.config.stash = pytest.Stash()
+        request.config.stash[kit._SHOT_WIDTHS] = (390,)
+        request.config.stash[kit._DARK_WIDTHS] = ()
+        request.node.stash = pytest.Stash()
+        request.node.nodeid = "test_render"
+        request.getfixturevalue.return_value.return_value.pages = [page]
+        monkeypatch.setattr(kit, "_open_settled", Mock())
+        monkeypatch.setattr(browser, "settled", Mock())
+        monkeypatch.setattr(browser, "shoot_page", Mock(return_value=([], [])))
+        kit._shoot(request, tmp_path_factory, object(), tmp_path, "fixture:kit", "fixture", "kit",
+                   allow_desk_line=allow_desk_line)
+    opened.assert_called_once_with(page, "fixture", "kit", **options)
 
 
 #: In the page: the box `[left, top, right, bottom]` of the pixels that differ between two
