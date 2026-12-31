@@ -775,6 +775,8 @@ interface ModuleRow {
   refused: Array<{ name: string; reason: string; title: string | null; home_as: string | null }>;
   /** Whether its page is one the phone reads, the gateway reaching every read it needs. */
   has_phone_page?: boolean;
+  /** Whether the phone runs an act of its page's: that, with an act the gateway reaches. */
+  has_phone_acts?: boolean;
 }
 
 interface ModulesValue {
@@ -1725,6 +1727,7 @@ addEventListener("storage", (event) => {
 if (document.getElementById("moxi-shell") !== null) {
   boot({
     gateway: here.gateway,
+    acts: here.acts,
     installed,
     place: (host, module, name, attrs = {}, made = () => {}) => placeMade(host, module, name, attrs, made),
     modules: () => view.modules.filter((item) => item.state === "present").map((item) => ({
@@ -1732,6 +1735,7 @@ if (document.getElementById("moxi-shell") !== null) {
       page: components(item.name).find((comp) => comp.name === "page") ?? null,
       refused: item.refused.find((comp) => comp.name === "page")?.reason ?? null,
       hasPhonePage: item.has_phone_page === true,
+      hasPhoneActs: item.has_phone_acts === true,
     })),
     known: (module) => row(module) !== undefined,
     blocks: () => panelBlocks(view.modules),
