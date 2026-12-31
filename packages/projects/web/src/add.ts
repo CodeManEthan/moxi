@@ -866,6 +866,8 @@ export class ProjectsAdd extends LitElement {
         if (notWritten.length) said.warnings = [...(said.warnings ?? []), ...notWritten];
       }
       this.said = said;
+      const addHasNotices = acted.outcome !== "done" || acted.value.asked.length > 0
+        || (said.warnings?.length ?? 0) > 0;
       if (acted.outcome === "done") {
         this.#rootLook.stop();
         this.#parentLook.stop();
@@ -881,16 +883,14 @@ export class ProjectsAdd extends LitElement {
           composed: true,
           detail: {
             project: acted.value.project,
-            hasNotices: acted.value.warnings.length > 0 || acted.value.asked.length > 0
-              || (said.warnings?.length ?? 0) > 0,
+            hasNotices: addHasNotices,
           },
         }));
       }
       if (acted.outcome !== "refused") document.dispatchEvent(new Event(CHANGED));
       const asked = acted.outcome === "done" && createBody(acted.value.project.key, github, this.#account) !== null;
-      let notices = acted.outcome !== "done" || acted.value.warnings.length > 0 || acted.value.asked.length > 0;
-      if (asked) notices = await this.#makeRepo(acted.value.project, github, this.said) || notices;
-      this.#ended(notices, acted.outcome === "done" ? acted.value.project.key : null, asked);
+      const githubHasNotices = asked && await this.#makeRepo(acted.value.project, github, said);
+      this.#ended(addHasNotices || githubHasNotices, acted.outcome === "done" ? acted.value.project.key : null, asked);
     } catch {
       this.said = { tone: "warn", lines: [MAY_HAVE_ACTED] };
       document.dispatchEvent(new Event(CHANGED));
