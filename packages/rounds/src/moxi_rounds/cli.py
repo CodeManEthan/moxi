@@ -4633,6 +4633,25 @@ def _quiet(args, out) -> int:
                      give_up_minutes=args.give_up_minutes)
 
 
+# -- ci ----------------------------------------------------------------------------------
+
+def _declare_ci(verbs) -> None:
+    said = ("Look at a project's CI: where its repo is and as whom gh is signed in there, "
+            "its workflow files and what each runs for, the checks GitHub requires for "
+            "the branch a build lands on or why they can't be known, and what a build "
+            "would wait for. It only reads, through gh on github.com, and writes nothing.")
+    parser = verbs.add_parser("ci", help=said, description=said)
+    parser.add_argument("key", metavar="KEY", help="the project, by its key")
+
+
+def _ci(args, out) -> int:
+    from . import ci_look
+    from . import settings as own
+
+    return ci_look.run(args.key, settings=own.load(),
+                       say=lambda line: print(line, file=out, flush=True))
+
+
 # -- throughput --------------------------------------------------------------------------
 
 def _declare_throughput(verbs) -> None:
@@ -5095,6 +5114,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_line,
     _declare_land,
     _declare_quiet,
+    _declare_ci,
     _declare_throughput,
     _declare_place,
     _declare_serve,
@@ -5109,6 +5129,7 @@ _VERBS: dict[str, Callable] = {
     "ask": _ask,
     "brief": _brief,
     "check": _check,
+    "ci": _ci,
     "claim": _claim,
     "commission": _commission,
     "drive": _drive,
