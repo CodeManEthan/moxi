@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- On Windows, the OpenCode host starts its next server only once the last one and
-  what it started are gone, or 10 s have passed, also when the server's wrapper had
-  ended first. Before, it could start the next one while the last still ran.
-
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
@@ -26,6 +22,8 @@
 - The OpenCode server no longer stays behind when its host ends, on Linux, macOS or
   Windows, however the host ends: the server and what it started are ended right after it.
   Before, only Linux ended the server when its host was killed. A server that can't be tied to its host is not started.
+  On Windows, the host starts its next server only once the last one and what it started
+  are gone, or 10 s have passed, also when the server's wrapper had ended first.
 - A first OpenCode launch waits while OpenCode installs its plugins' packages, up to 15
   minutes, and says so in its terminal after 5 s. Before, the launch gave up after 10 s
   and the next one began the install again.
