@@ -1,0 +1,30 @@
+{
+  "tip": "c3d5a8f6f873f6de6c84ecfd03a918fcd1feb5eb",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0
+  },
+  "duration_s": 3600,
+  "notes": "BOUND (3600 s) cut the run during the rounds suite at ~29% of 13986 tests (no failures seen up to then), so there is no summary line; packages are read from the per-suite pytest results and lint steps. Suites after rounds, if any, never ran. Static steps and the web tests (486 pass) passed; the 7 suites before rounds passed with 0 failures. git 2.43.0 (PPA blocked by the proxy), so repo ran in its fallback mode; Chromium 1243 was symlinked as 1248."
+}
