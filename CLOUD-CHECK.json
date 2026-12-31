@@ -1,0 +1,36 @@
+{
+  "tip": "32e4e38b0a3505a40552b86416900b00b7390274",
+  "base": "da7565c944532844c8d28bc18b16f7f2a4a31796",
+  "command": "uv run --locked moxi-dev check --base da7565c944532844c8d28bc18b16f7f2a4a31796 (as checker, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=3000, timeout -s INT -k 30 3600)",
+  "exit": 124,
+  "packages": {
+    "ui": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "launcher": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "services": "passed",
+    "loadout": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24,
+    "sessions": 24,
+    "turns": 0,
+    "cache": 0,
+    "comms": 0,
+    "usage": 0,
+    "launcher": 0,
+    "repo": 1,
+    "projects": 13,
+    "services": 0
+  },
+  "duration_s": 3682,
+  "notes": "BOUND 3600 cut the check (SIGINT) during the loadout suite, so no summary line was printed. Loadout was cut mid-run, and any package after it never ran (their names are unknown without the summary). Static steps and the 10 suites listed passed, with no test failures and no reruns needed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248; npm ci ok."
+}
