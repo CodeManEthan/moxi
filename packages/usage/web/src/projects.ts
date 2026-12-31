@@ -2,7 +2,14 @@
 // model (`projects-model.ts`) words everything; this file reads, holds the tab's own state
 // and places what the model returns:
 //
-//   div[data-part=projects]       two sections side by side, one under the other on a
+//   div[data-part=projects]
+//     div[data-part=range-line]   the toolbar over both sections, at every width and first
+//                                 in the page's order, with the range menu
+//                                 (`select[data-part=range]`); it stays while the tab
+//                                 reads, with no place in the range and with no chart
+//     form[data-part=custom]      the two days of a range of one's own, directly under the
+//                                 menu, while they are picked
+//     div.pgrid                   the two sections side by side, one under the other on a
 //                                 phone, each its heading over one box (`.moxi-box`):
 //     section[data-part=charts]   the range's dearest places, one small chart each on one
 //                                 scale, by day or by month, the leading window's periods
@@ -10,9 +17,8 @@
 //                                 right puts the charts' figures in their place, in the
 //                                 kit's table look. A chart opens Sessions filtered to its
 //                                 place.
-//     section[data-part=places]   the places of the tab's range, dearest first, the range
-//                                 select at the head's right and the two days under it
-//                                 while they are picked; the table in the kit's look, a
+//     section[data-part=places]   the places of the tab's range, dearest first; the table
+//                                 in the kit's look, a
 //                                 long name wrapping whole, its count under it, or with no
 //                                 place an empty state with the project icon; a row opens
 //                                 Sessions filtered to it; `Table` opens every figure of
@@ -163,37 +169,39 @@ export class ProjectsTab {
       data-part=${part} aria-expanded=${String(held[key])}
       @click=${() => { held[key] = !held[key]; this.#onChange(); }}>${held[key] ? HIDE_TABLE : TABLE}</button>`;
     return html`<div class="prj" data-part="projects">
-      <section class="moxi-section pcharts" data-part="charts">
-        <div class="moxi-section-head"><h2>${model.chartsHeading}</h2><span class="moxi-note">${model.chartsNote}</span>
-          ${model.charts.length ? html`<span class="moxi-section-acts">${toggle("chartsTable", "charts-table")}</span>` : nothing}</div>
-        ${model.charts.length === 0 ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
-          : held.chartsTable ? html`<div class="moxi-box">${acts.table(model.chartsTable)}</div>`
-          : html`<div class="moxi-box"><div class="mult">${model.charts.map((chart) => this.#chart(chart, model, acts))}</div></div>`}
-      </section>
-      <section class="moxi-section ptable" data-part="places">
-        <div class="moxi-section-head"><h2>${model.tableHeading}</h2><span class="moxi-section-acts">${
-          this.#range(opened, today)}</span></div>
-        ${held.custom || held.range.kind === "custom" ? this.#custom(opened, today) : nothing}
-        ${model.rows === null ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
-          : model.rows.length === 0 ? html`<moxi-ui-empty data-part="count" icon="project" line=${model.count ?? nothing}></moxi-ui-empty>`
-          : html`<div class="moxi-box"><div class="scroll" data-part="place-scroll"><table
-            class=${table?.stale ? "moxi-table stale" : "moxi-table"} data-part="place-rows">
-            <thead><tr><th data-col="name">${model.column}</th><th class="moxi-num" data-col="cost">Cost</th><th
-              class="moxi-num" data-col="output">Output</th></tr></thead>
-            <tbody>${model.rows.map((row) => {
-              const patch = row.patch;
-              const name = patch === null ? html`<span title=${row.title ?? nothing}>${row.name}</span>`
-                : html`<a class="go" href=${acts.sessionsHref} title=${row.title ?? nothing}
-                    @click=${(event: MouseEvent) => acts.open(event, patch)}>${row.name}</a>`;
-              return html`<tr data-row=${row.key}><td class="pn" data-col="name">${name}</td>
-                <td class="moxi-num" data-col="cost" title=${row.why ?? nothing}>${row.cost}</td><td class="moxi-num"
-                  data-col="output">${row.output}</td></tr>`;
-            })}</tbody>
-          </table></div></div>
-          <p class="dim pcount" data-part="count">${model.count}</p>
-          ${model.figures === null ? nothing : html`<p class="acts">${toggle("figures", "figures-toggle")}</p>
-            ${held.figures ? html`<div class="moxi-box">${acts.table(model.figures)}</div>` : nothing}`}`}
-      </section>
+      <div class="moxi-toolbar ptop" data-part="range-line">${this.#range(opened)}</div>
+      ${held.custom || held.range.kind === "custom" ? this.#custom(opened, today) : nothing}
+      <div class="pgrid">
+        <section class="moxi-section pcharts" data-part="charts">
+          <div class="moxi-section-head"><h2>${model.chartsHeading}</h2><span class="moxi-note">${model.chartsNote}</span>
+            ${model.charts.length ? html`<span class="moxi-section-acts">${toggle("chartsTable", "charts-table")}</span>` : nothing}</div>
+          ${model.charts.length === 0 ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
+            : held.chartsTable ? html`<div class="moxi-box">${acts.table(model.chartsTable)}</div>`
+            : html`<div class="moxi-box"><div class="mult">${model.charts.map((chart) => this.#chart(chart, model, acts))}</div></div>`}
+        </section>
+        <section class="moxi-section ptable" data-part="places">
+          <div class="moxi-section-head"><h2>${model.tableHeading}</h2></div>
+          ${model.rows === null ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
+            : model.rows.length === 0 ? html`<moxi-ui-empty data-part="count" icon="project" line=${model.count ?? nothing}></moxi-ui-empty>`
+            : html`<div class="moxi-box"><div class="scroll" data-part="place-scroll"><table
+              class=${table?.stale ? "moxi-table stale" : "moxi-table"} data-part="place-rows">
+              <thead><tr><th data-col="name">${model.column}</th><th class="moxi-num" data-col="cost">Cost</th><th
+                class="moxi-num" data-col="output">Output</th></tr></thead>
+              <tbody>${model.rows.map((row) => {
+                const patch = row.patch;
+                const name = patch === null ? html`<span title=${row.title ?? nothing}>${row.name}</span>`
+                  : html`<a class="go" href=${acts.sessionsHref} title=${row.title ?? nothing}
+                      @click=${(event: MouseEvent) => acts.open(event, patch)}>${row.name}</a>`;
+                return html`<tr data-row=${row.key}><td class="pn" data-col="name">${name}</td>
+                  <td class="moxi-num" data-col="cost" title=${row.why ?? nothing}>${row.cost}</td><td class="moxi-num"
+                    data-col="output">${row.output}</td></tr>`;
+              })}</tbody>
+            </table></div></div>
+            <p class="dim pcount" data-part="count">${model.count}</p>
+            ${model.figures === null ? nothing : html`<p class="acts">${toggle("figures", "figures-toggle")}</p>
+              ${held.figures ? html`<div class="moxi-box">${acts.table(model.figures)}</div>` : nothing}`}`}
+        </section>
+      </div>
     </div>`;
   }
 
@@ -213,7 +221,7 @@ export class ProjectsTab {
           @click=${(event: MouseEvent) => acts.open(event, patch)}>${body}</a>`;
   }
 
-  #range(opened: string | null, today: string) {
+  #range(opened: string | null) {
     const shown = held.custom ? "custom" : rangeInForce(held.range, opened).kind;
     const pick = (event: Event) => {
       const key = (event.target as HTMLSelectElement).value as TabRangeKey;
@@ -255,7 +263,8 @@ export class ProjectsTab {
  * the theme's tokens: the fields' height, a table that goes to its box's edges inside its
  * round corners, the charts' grid, and the names that wrap whole. */
 export const PROJECTS_STYLES = css`
-  .prj { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 32px; align-items: start; }
+  .prj .ptop { margin: 0 0 16px; }
+  .pgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 32px; align-items: start; }
   .prj .moxi-section { margin: 0; }
   .prj .moxi-section-head { min-height: 36px; }
   .prj .moxi-section-head .act { color: var(--moxi-text-dim); }
@@ -273,7 +282,7 @@ export const PROJECTS_STYLES = css`
   .plot .shade { position: absolute; inset: 0; width: 100%; height: 100%; }
   .plot .shade rect { fill: var(--moxi-bg-sunken); }
   .plot moxi-ui-spark { position: absolute; inset: 0; display: block; --moxi-spark-width: 100%; --moxi-spark-height: 100%; }
-  .prj .pcustom { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0 0 12px;
+  .prj .pcustom { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: -8px 0 16px;
                   font-size: var(--moxi-font-size-sm); color: var(--moxi-text-dim); }
   /* A table that is all its box holds goes to the box's edges, and scrolls inside its round
      corners. */
@@ -290,6 +299,6 @@ export const PROJECTS_STYLES = css`
   .pcount { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .ptable .acts { padding: 4px 0 8px; }
   @media (max-width: 720px) {
-    .prj { grid-template-columns: minmax(0, 1fr); }
+    .pgrid { grid-template-columns: minmax(0, 1fr); }
   }
 `;
