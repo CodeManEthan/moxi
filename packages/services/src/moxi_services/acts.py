@@ -1957,7 +1957,7 @@ def _remove_body(ident: str, *, by: str, lines: list[str]):
         with _locked():
             _same_row(row)
             if row.form == "written":
-                with leaving(row.name):
+                with leaving(row):
                     return _remove_written(row, by, lines)
             if state.is_wrapped(row):
                 return _remove_wrapped(row, by, lines)
@@ -1993,12 +1993,19 @@ def _claim(row: UserRow) -> Iterator[None]:
 
 def _mark_removing(row: UserRow, by: str) -> tuple[UserRow, bool]:
     """Mark `row` as being removed, under the core lock: the row as marked, and True
-    when this run set the mark, False when an earlier run left it."""
+    when this run set the mark, False when an earlier run left it. Only the row this
+    removal resolved, told by its `created`: a row added again under its name meanwhile
+    is refused, with nothing marked and no listener called."""
     with _locked():
         now = store.get(row.name)
         if now is None:
             raise Refused(f"no service is named {row.name}",
                           "`moxi services list` shows every row's id")
+        if now.created != row.created:
+            raise Refused(f"{row.id} was added again meanwhile, so this removal is "
+                          "refused and nothing is marked; `moxi services remove "
+                          f"{row.name}` removes the one there now",
+                          f"moxi services remove {row.name}")
         if now.removing:
             return now, False
         return store.write(lambda c: store.set_removing(c, row.name, by=by)), True
