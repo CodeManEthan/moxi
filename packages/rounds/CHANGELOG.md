@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi doctor rounds`'s `ci <repo>` row warns when the repo's `ci.status` command
+  names the fields it prints with `--json` and `attempt` is not among them, naming the
+  word to add: the lander tells a run repeated by hand by its attempt. The built-in
+  command prints it; a command that names no `--json` fields is not read for it.
 - A gating job the lander cancelled itself before it gave a verdict never counts as
   green, whether the run's attempt is known or not: a batch's read that would be green
   only with that job left out stays cancelled, so the batch reruns it, waits or goes
