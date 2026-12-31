@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+from moxi import exit as codes
+
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_ui.testing import phone as phone_module
 from moxi_ui.testing.phone import HOST, PhoneBridge, gateway_shell, hold_port
@@ -106,9 +108,12 @@ def test_on_in_gateway_mode_passes_and_writes_no_unit(tmp_path_factory, fixture_
         units = [path for path in shell.home.rglob("*")
                  if path.suffix in (".service", ".socket", ".plist")]
         assert units == []
+        # A run with no terminal isn't the person's: the child decides, and its code is
+        # the command's. The gateway is off all the same.
         done = shell.moxi("ui", "gateway", "disable")
-        assert done.returncode == 0, done.stdout + done.stderr
-        assert "moxi tunnel remove ui/gateway" in done.stdout
+        assert done.returncode == codes.REFUSED, done.stdout + done.stderr
+        assert "the gateway is off" in done.stdout
+        assert "moxi tunnel remove" in done.stdout + done.stderr
     finally:
         shell.stop()
 
