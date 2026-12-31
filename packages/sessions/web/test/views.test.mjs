@@ -5,7 +5,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
-  askMore, isMomentKind, MOMENT_MAX, momentSides,
+  askMore, isMomentKind, MOMENT_MAX, momentSides, openRoute, subagentTarget, UNDER_PARENT,
 } from "../src/views.ts";
 import {
   AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
@@ -147,6 +147,40 @@ test("the record of the moment is the answer's here, and none for other reads", 
   assert.equal(pages(moment, []).startLine, START_LINE);
   assert.equal(pages(WINDOW, []).here, null);
   assert.equal(pages({ ...moment, has_earlier: true }, []).hasEarlier, false);
+});
+
+test("a subagent opens where its harness keeps it, for every harness", () => {
+  const under = [];
+  for (const harness of HARNESSES) {
+    const target = subagentTarget(harness, "s1", "a1");
+    if (UNDER_PARENT.includes(harness)) {
+      under.push(harness);
+      assert.deepEqual(target, { harness, session: "s1", agent: "a1" });
+    } else {
+      assert.deepEqual(target, { harness, session: "a1", agent: null });
+    }
+  }
+  assert.deepEqual(under.sort(), ["claude", "copilot", "muse"]);
+});
+
+test("archived goes with each read of the window and the subagents when asked", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { archived: true, withState: true }),
+               "api/window?harness=claude&session=s1&archived=1&with_state=1");
+  assert.equal(windowPath({ ...target, agent: "a1" }, "4096", { archived: true }),
+               "api/window?harness=claude&session=s1&agent=a1&before=4096&archived=1");
+  assert.equal(windowPath(target, null, { archived: false }), "api/window?harness=claude&session=s1");
+  assert.equal(subagentsPath(target, { archived: true, at: 5 }), "api/subagents?harness=claude&session=s1&archived=1");
+  assert.equal(subagentsPath(target, {}), "api/subagents?harness=claude&session=s1");
+});
+
+test("Open in Sessions names the session or subagent shown, and the archive it came from", () => {
+  const target = { harness: "claude", session: "s1", agent: "a1" };
+  assert.equal(openRoute(target, WINDOW), "claude/s1/a1");
+  assert.equal(openRoute(target, null), "claude/s1/a1");
+  assert.equal(openRoute(target, { ...WINDOW, archive_root: "/older" }), "claude/s1/a1?archived=1");
+  assert.equal(openRoute({ harness: "codex", session: "t 2", agent: null }, { ...WINDOW, archive_root: "/older" }),
+               "codex/t%202?archived=1");
 });
 
 test("the state the block tells its page", () => {

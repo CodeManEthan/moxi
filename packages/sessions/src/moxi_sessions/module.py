@@ -180,7 +180,13 @@ COMPONENTS = {
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},
                    "agent": {"type": "string",
-                             "doc": "a Claude Code subagent's id, under its parent session"},
+                             "doc": "a subagent's id: opened under its parent session for "
+                                    "Claude Code, Muse Code and Copilot CLI, and as the "
+                                    "session for a harness whose subagents are sessions of "
+                                    "their own"},
+                   "archived": {"type": "bool",
+                                "doc": "look in archive folders too when no live folder has "
+                                       "the session"},
                    "at": {"type": "string",
                           "doc": "a moment in epoch seconds: the block shows the records "
                                  "around it, the nearest marked, in place of the last "

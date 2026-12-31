@@ -74,7 +74,8 @@ export abstract class SessionView extends LitElement {
     return this.#ask;
   }
 
-  /** Shows `target`, read afresh with what `ask` asks; null shows none. */
+  /** Shows `target`, read afresh with what `ask` asks (`archived` among it, which each
+   * read of the window and the subagents then sends); null shows none. */
   protected openSession(target: Target | null, ask: Ask = {}): void {
     this.#close();
     this.#target = target;
@@ -88,7 +89,7 @@ export abstract class SessionView extends LitElement {
                                             () => this.#windowRead());
       // A Claude Code subagent's listing would be its parent's; it lists none of its own.
       if (target.agent === null) {
-        this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target)), parseListing,
+        this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target, this.#ask)), parseListing,
                                           () => this.requestUpdate());
       }
       this.refreshSession();

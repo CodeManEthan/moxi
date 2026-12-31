@@ -67,6 +67,13 @@ export const AGENT_OWN_SESSION = "Only a Claude Code, Muse Code or Copilot subag
 /** The harnesses whose subagent opens under its parent's session, by its agent id. */
 export const UNDER_PARENT: readonly string[] = ["claude", "muse", "copilot"];
 
+/** Where the subagent `agent` of `session` is read, as its harness keeps it: under its
+ * parent's session for a harness in `UNDER_PARENT`, else as a session of its own, by its
+ * id. */
+export function subagentTarget(harness: Harness, session: string, agent: string): Target {
+  return UNDER_PARENT.includes(harness) ? { harness, session, agent } : { harness, session: agent, agent: null };
+}
+
 /** The route `route` (the part of the URL after `/m/sessions/`) names: `""` for the
  * list, `<harness>/<session>`, or `<harness>/<session>/<agent>` for a harness in
  * `UNDER_PARENT`. Each part is
@@ -100,6 +107,8 @@ export function routeOf(target: Target): string {
 
 /** What a read of a session asks besides the session. */
 export interface Ask {
+  /** Look in archive folders too when no live folder has the session (`archived=1`). */
+  archived?: boolean;
   /** Answer a transcript that can't be shown with its state (`with_state=1`). */
   withState?: boolean;
   /** The moment to read around, epoch seconds, in place of the last turns. */
@@ -155,13 +164,24 @@ export function windowPath(target: Target, before: string | null = null, ask: As
     if (ask.earlier !== undefined) query.set("earlier", String(ask.earlier));
     if (ask.later !== undefined) query.set("later", String(ask.later));
   }
+  if (ask.archived === true) query.set("archived", "1");
   if (ask.withState === true) query.set("with_state", "1");
   return `api/window?${query}`;
 }
 
-/** `/api/subagents`' query for `target`'s session. */
-export function subagentsPath(target: Target): string {
-  return `api/subagents?${new URLSearchParams({ harness: target.harness, session: target.session })}`;
+/** `/api/subagents`' query for `target`'s session, looking in archive folders too when
+ * `ask` says `archived`. */
+export function subagentsPath(target: Target, ask: Ask = {}): string {
+  const query = new URLSearchParams({ harness: target.harness, session: target.session });
+  if (ask.archived === true) query.set("archived", "1");
+  return `api/subagents?${query}`;
+}
+
+/** The sessions page's route that opens what `answer` shows of `target`: with
+ * `?archived=1` when the answer came from an archive folder. */
+export function openRoute(target: Target, answer: WindowAnswer | null): string {
+  const route = routeOf(target);
+  return typeof answer?.archive_root === "string" && answer.archive_root !== "" ? `${route}?archived=1` : route;
 }
 
 // -- numbers and times ----------------------------------------------------------------------

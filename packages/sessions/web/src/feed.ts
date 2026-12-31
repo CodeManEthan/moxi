@@ -135,6 +135,8 @@ export interface WindowAnswer {
   has_later?: boolean;
   /** What a stored cloud copy doesn't hold, a line each; absent from an older server. */
   lacks?: string[];
+  /** The archive folder the session was read from; absent for a live folder's. */
+  archive_root?: string;
   records: Row[];
   /** With `with_state`: the state, and, for all but `shown`, sessions' line for it. */
   state?: WindowState;
