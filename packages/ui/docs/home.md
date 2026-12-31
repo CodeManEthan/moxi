@@ -238,8 +238,9 @@ On the desk layout each value has one place:
 ### On the phone
 
 Home on the phone is the rows, a component of the desk's `log` section among them. The
-shell says on every phone page, first under the top
-line, `This phone reads only here.` A row's
+shell says on every phone page, first under the top line, `This phone reads only here.`,
+and Home adds what stays at the desk: `Launch and answer at the desk.`, or `Launch at the
+desk.` while the phone's acts are mounted; with no launcher installed, nothing. A row's
 component runs on the phone too, so every route and topic it reads must be one the
 gateway serves, with paths and free text marked. Leave out an act the phone cannot reach.
 

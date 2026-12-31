@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- On the phone the reads-only line is absent where the phone can act on the page: where
+  the shell mounts the phone's acts and the page's row says `has_phone_acts`. Every other
+  signed-in page keeps it, a page that opens at the desk included.
+- For module authors: `phoneLine(page, text)` in `client.js` adds a page's own sentence
+  after `This phone reads only here.`, and stands alone where the line is absent; `null`
+  takes it away. The shell takes it only from the page it placed last, an element inside
+  it at any depth included, and clears it when the panel changes. At the desk it does
+  nothing.
+- On the phone Home says `Launch and answer at the desk.` after the reads-only line, or
+  `Launch at the desk.` while the phone's acts are mounted; without launcher, nothing.
+- A sheet for an act a page runs itself says `Do this at the desk: the phone can't run
+  it.` on the phone.
 - Module layout checks and `ui_render` require `allow_desk_line=True` to accept the phone's desk line.
 - On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
   it why not. A session that ends while a page is open goes there too, past a page that
