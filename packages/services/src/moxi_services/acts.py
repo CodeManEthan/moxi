@@ -2017,7 +2017,7 @@ def _same_row(row: UserRow) -> UserRow:
 def _tag(row: UserRow) -> str:
     """What every process of a listener's call for `row` carries, as
     `moxi.proc.RUN_TAG_ENV`."""
-    return f"moxi-services-removal:{row.name}:{row.created}"
+    return f"moxi-services-removal:{row.name}:{row.created}"  # noqa: MX7 -- a machine tag, never shown
 
 
 def _call_listeners(row: UserRow, *, earlier: bool,
