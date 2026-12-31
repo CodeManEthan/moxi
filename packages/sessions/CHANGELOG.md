@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi doctor sessions`' `cloud` row reads the sign-in of every Claude Code account the
+  core's `accounts` setting lists, and names each one that isn't signed in with
+  claude.ai by its id and config folder. Its fix says that a signed-out default account
+  stops pulls for all accounts.
 - Upload Claude's web data export as a zip or `conversations.json`. Each conversation
   appears under Chat in Sessions. The importer reports messages outside the newest
   branch. Interface 23 adds the chat harness, app-qualified chat ids and `ChatSession`
