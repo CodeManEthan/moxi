@@ -156,6 +156,30 @@ def test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor(page
     expect(popup(piece)).to_have_count(0)
 
 
+def test_save_template_waits_for_the_read_of_the_template_as_typed_and_saves_that(page, shell, work_dir, unsaved):
+    piece = kit.open_home(page)
+    title(piece).click()
+    found = popup(piece)
+    save = found.get_by_role("button", name="Save template")
+    expect(save).to_be_enabled()
+    # The read of the template as typed is held: the answer kept is the one for the
+    # template before the edit, which saves that template.
+    held = []
+    page.route(NAME, lambda route: held.append(route) if "kept" in route.request.url else route.continue_())
+    with page.expect_request(lambda request: NAME.search(request.url) is not None and "kept" in request.url):
+        found.get_by_role("textbox", name="The template as written").fill("<project>-kept")
+    expect(save).to_be_disabled()
+    assert len(held) == 1, held
+    held[0].continue_()
+    expect(save).to_be_enabled()
+    with page.expect_request(lambda request: request.url.endswith(SAVE)) as sent:
+        save.click()
+    assert json.loads(sent.value.post_data)["value"] == "<project>-kept", sent.value.post_data
+    expect(found).to_have_count(0)
+    expect(title(piece)).to_have_accessible_name(f"Title: {work_dir.name}-kept")
+    page.unroute(NAME)
+
+
 def test_a_name_typed_in_the_title_is_for_one_launch_and_kept_after_a_refused_one(page, shell, work_dir, unsaved):
     save_template(shell, "<project>-tpl")
     piece = kit.open_home(page)
