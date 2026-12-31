@@ -124,13 +124,28 @@ def focused(locator) -> bool:
     return locator.evaluate("element => element.matches(':focus')")
 
 
+#: The element that has the focus, followed into shadow roots, as a short line.
+FOCUSED = """() => {
+  const parts = [];
+  for (let at = document.activeElement; at; at = at.shadowRoot?.activeElement ?? null) {
+    const label = at.getAttribute('aria-label');
+    parts.push(at.localName + (at.id ? `#${at.id}` : '') + (at.classList.length ? `.${[...at.classList].join('.')}` : '')
+               + (label ? `[${label.slice(0, 40)}]` : ''));
+  }
+  return parts.join(' > ');
+}"""
+
+
 def tab_to(page, locator, most: int = 16, *, back: bool = False) -> None:
-    """Tab on, or back with `back`, from where the focus is until `locator` has it."""
+    """Tab on, or back with `back`, from where the focus is until `locator` has it; failing,
+    it names the element that had the focus before the first press and after each."""
+    seen = [page.evaluate(FOCUSED)]
     for _ in range(most):
         if focused(locator):
             return
         page.keyboard.press("Shift+Tab" if back else "Tab")
-    assert focused(locator), f"Tab never reached {locator}"
+        seen.append(page.evaluate(FOCUSED))
+    assert focused(locator), f"Tab never reached {locator}; the focus went " + " | ".join(seen)
 
 
 def open_by_keys(page, piece, *, back: bool = False):
@@ -415,6 +430,9 @@ def test_a_long_dir_and_a_long_name_cut_off_nothing_and_scroll_nothing_sideways(
     expect(face(piece)).to_have_attribute("aria-label", f"Where it works: Folder {LONG_DIR}")
     nothing_cut(page, width, height)
     ui_width_check(page, width=width, height=height)
+    # The clipped-text check presses the shell's band button in the top line, which keeps
+    # the focus; the keys start from the box, as a person typing in it does.
+    piece.locator("textarea").focus()
     menu = open_by_keys(page, piece)
     expect(menu.locator(f'.prow[data-place="agent:{LONG_NAME}"] .nm')).to_have_text(LONG_NAME)
     nothing_cut(page, width, height, toggle_band=False)
