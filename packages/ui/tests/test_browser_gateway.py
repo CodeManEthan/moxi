@@ -522,16 +522,17 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     clock = r"\d{1,2}:\d{2} [AP]M" if ui_times.clock == "12-hour" else r"\d{2}:\d{2}"
     expect(row.locator(".time")).to_have_text(re.compile(rf"^checked {clock}$"))
     ui_times.check(home)
-    # No spot and no sentence: the rows start under the shell's line, which says the
-    # phone only reads and sits first under the top line.
+    # No spot and no sentence of its own: the rows start under the shell's line, which
+    # says the phone only reads and what stays at the desk, and sits first under the top
+    # line.
     expect(home.locator(".spot")).to_have_count(0)
     expect(home.get_by_text("Nothing needs you.")).to_have_count(0)
     reads = page.locator("#moxi-reads")
-    expect(reads).to_have_text("This phone reads only here.")
+    expect(reads).to_have_text("This phone reads only here. Launch and answer at the desk.")
     expect(home).not_to_contain_text("This phone reads only")
     top, line = page.locator(".moxi-top").bounding_box(), reads.bounding_box()
     rows = home.locator(".rows").bounding_box()
-    assert top["y"] + top["height"] <= line["y"] and line["y"] + line["height"] <= rows["y"] < 100
+    assert top["y"] + top["height"] <= line["y"] and line["y"] + line["height"] <= rows["y"] < line["y"] + line["height"] + 20
     assert line["x"] + 18 == rows["x"] + 2, "the line starts where the rows' labels do"
     expect(page.locator("#moxi-settings")).to_be_hidden()
     row.click()
@@ -560,8 +561,10 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     page.locator("#moxi-pages-button").click()
     page.locator("#moxi-pages a[data-module=fixture]").click()
     expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
-    expect(reads).to_be_visible()
-    assert reads.bounding_box() == line
+    # In the same place, without Home's sentence.
+    expect(reads).to_have_text("This phone reads only here.")
+    there = reads.bounding_box()
+    assert (there["x"], there["y"], there["width"]) == (line["x"], line["y"], line["width"])
 
 
 #: What an install adds to the fixture's announcement to have two of the desk's sections.
@@ -641,7 +644,7 @@ def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points
     # `confirmRun` opens its sheet in the desk mode, and the page's act never runs.
     kit.get_by_role("button", name="Replace…").click()
     sheet = page.locator("moxi-ui-confirm")
-    expect(sheet.locator("p.desk")).to_have_text("Do this at the desk: the phone only reads here.")
+    expect(sheet.locator("p.desk")).to_have_text("Do this at the desk: the phone can't run it.")
     expect(sheet.get_by_role("button", name="Replace the file")).to_have_count(0)
     sheet.get_by_role("button", name="Close").click()
     expect(sheet).not_to_be_attached()

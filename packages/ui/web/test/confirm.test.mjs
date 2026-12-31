@@ -110,5 +110,5 @@ test("plain lines are paragraphs and each run of marked lines is one change bloc
 
 test("each mark has a sign that reads without colour", () => {
   assert.deepEqual(MARK_SIGN, { added: "+", removed: "−", same: " " });
-  assert.match(DESK_RUN, /at the desk/);
+  assert.equal(DESK_RUN, "Do this at the desk: the phone can't run it.");
 });

@@ -5,7 +5,9 @@
 // one with the lowest `order`. With none, or with one that did not load, it says
 // `Nothing needs you.`, unless a row needs the user, when it stays empty; while a piece
 // is loading it says nothing. The phone gets no spot at all: its Home is the rows, under
-// the shell's line that says the phone only reads.
+// the shell's line that says the phone only reads, and Home adds what stays at the desk
+// (`homeSentence`): `Launch and answer at the desk.`, or `Launch at the desk.` while the
+// phone's acts are mounted; with no launcher installed, nothing.
 //
 // A main piece that shows a side panel at the window's right edge says how wide it is with
 // a `moxi-home-side` event, and Home moves its column to the centre of what the panel
@@ -60,12 +62,12 @@
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import { components, gateway, gatewayActs, installed, navigate, phoneLine, place, subscribe } from "/m/ui/client.js";
 
 import "./home-count.ts";
 import { countOf, failingAt, SENDERS_EVENT } from "./home-count-model.ts";
 import type { Count, Handed } from "./home-count-model.ts";
-import { anyNeeds, CLEAR_PX, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, handedFacts, inOrder, readFacts, readReport, readSide,
+import { anyNeeds, CLEAR_PX, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, handedFacts, homeSentence, inOrder, readFacts, readReport, readSide,
          rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "./home-model.ts";
 import type { About, HandedFact, KeyedFact, RowReport } from "./home-model.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
@@ -250,6 +252,7 @@ export class UiHome extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.#sayDesk();
     addEventListener("moxi-page-frame", this.#onFrame);
     this.#stop = subscribe("ui", "modules", (data) => {
       this.modules = Array.isArray(data?.modules) ? data.modules : [];
@@ -266,6 +269,7 @@ export class UiHome extends LitElement {
   protected willUpdate(changed: PropertyValues): void {
     this.#focused = this.#focusInRows();
     if (!changed.has("modules") || this.modules === null) return;
+    this.#sayDesk();
     // The phone has no sections: the log's components are rows there.
     const sections = homeSections(this.modules);
     const seated: HomeSeat[] = !gateway() ? sections
@@ -275,6 +279,11 @@ export class UiHome extends LitElement {
     this.#seatFacts(homeFacts(this.modules).filter((item) => installed(item.module)));
     this.#handFacts();
     if (!gateway()) void this.#seatMain(mainPiece(this.modules.filter((mod) => installed(mod.name))));
+  }
+
+  /** On the phone, tells the shell's reads-only line what stays at the desk. */
+  #sayDesk(): void {
+    if (gateway()) phoneLine(this, homeSentence(gatewayActs(), installed("launcher")));
   }
 
   /** Whether Home is the desk layout: on the desk, with a `tools` component installed. */

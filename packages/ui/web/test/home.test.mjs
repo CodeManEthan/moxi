@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, FIGURES_MAX, handedFacts, inOrder, optionsReserve, readFacts, readReport, REPORT_FIGURES_MAX, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
+import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, FIGURES_MAX, handedFacts, homeSentence, inOrder, optionsReserve, readFacts, readReport, REPORT_FIGURES_MAX, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
 
 const entry = (key, order, detail) => ({ key, order, report: readReport(detail) });
 const keys = (entries) => shownRows(entries).map((item) => item.key);
@@ -356,4 +356,11 @@ test("with no panel, or no room for the desk's column and the panel, the column 
   assert.equal(deskBeside(999, 400), null);
   assert.equal(columnMoves(1000, 356, DESK_CLEAR_PX), true);
   assert.equal(columnMoves(1000, 356), false);
+});
+
+test("Home's sentence for the phone says what stays at the desk, and none without launcher", () => {
+  assert.equal(homeSentence(false, true), "Launch and answer at the desk.");
+  assert.equal(homeSentence(true, true), "Launch at the desk.");
+  assert.equal(homeSentence(false, false), null);
+  assert.equal(homeSentence(true, false), null);
 });

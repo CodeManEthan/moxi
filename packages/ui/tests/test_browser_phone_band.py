@@ -816,6 +816,40 @@ def test_with_the_acts_on_a_page_the_phone_does_not_read_keeps_the_line(full_gw,
     assert policy_errors(errors) == [], errors
 
 
+# --- Home's sentence ---------------------------------------------------------------------
+
+HOME_ACTS_OFF = "Launch and answer at the desk."
+HOME_ACTS_ON = "Launch at the desk."
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize(("acts", "words"), [(False, HOME_ACTS_OFF), (True, HOME_ACTS_ON)], ids=["acts-off", "acts-on"])
+def test_homes_sentence_says_what_stays_at_the_desk(full_gw, phones, ui_width_check, width, acts, words):
+    page, errors = phones(full_gw, width, acts=acts)
+    home_on(page)
+    expect(page.locator("html")).to_have_attribute("data-gateway-acts", "on" if acts else "off")
+    reads = page.locator("#moxi-reads")
+    expect(reads).to_have_text(f"{READS} {words}")
+    expect(reads.locator("[data-line=sentence]")).to_have_text(words)
+    ui_width_check(page, width=width)
+    # Home's sentence stays Home's: on Services it is gone, with the line or without it.
+    page.goto(ORIGIN + "/m/services/")
+    expect(page.locator("#moxi-panel moxi-services-page")).to_be_attached()
+    expect(reads.locator("[data-line=sentence]")).to_have_count(0)
+    assert policy_errors(errors) == [], errors
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("acts", [False, True], ids=["acts-off", "acts-on"])
+def test_without_launcher_home_sets_no_sentence(small_gw, phones, width, acts):
+    page, errors = phones(small_gw, width, acts=acts)
+    home = home_on(page)
+    expect(home.locator(".rows")).to_be_attached()
+    expect(page.locator("#moxi-reads")).to_have_text(READS)
+    expect(page.locator("#moxi-reads [data-line=sentence]")).to_have_count(0)
+    assert policy_errors(errors) == [], errors
+
+
 def as_acting_phone(page) -> None:
     """`as_phone`, with the phone's acts on."""
     _marked(page, acts="on")
@@ -867,3 +901,14 @@ def test_a_pages_sentence_standing_alone_cuts_off_no_text(ui_shell, ui_contexts,
     fixture_open(page, ui_shell.url)
     expect(page.locator("#moxi-reads")).to_have_text("Set while connecting.")
     ui_render(page, module="fixture")
+
+
+@pytest.mark.render
+@pytest.mark.parametrize(("marked", "words"), [(as_phone, HOME_ACTS_OFF), (as_acting_phone, HOME_ACTS_ON)],
+                         ids=["acts-off", "acts-on"])
+def test_homes_sentence_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on_page, marked, words):
+    on_page.append(marked)
+    page = ui_contexts(desk_shell, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    expect(page.locator("#moxi-reads")).to_have_text(f"{READS} {words}")
+    ui_render(page, module="ui")
