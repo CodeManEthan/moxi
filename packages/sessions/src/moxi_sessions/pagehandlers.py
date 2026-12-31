@@ -57,7 +57,8 @@ helper of its file, each helper's own after it, as its listings give them.
 
 **Refusals.** A session no root holds, a root that cannot be read, a subagent the listing
 does not hold, an `agent` for a harness whose subagents are sessions of their own, a
-`before` that does not parse for its harness, and a source a read cannot open are each a
+`before` that does not parse for its harness, an `at` asked with `turns` or `before`, a
+`kind`, `earlier` or `later` asked without `at`, and a source a read cannot open are each a
 422 whose text is the reason; that text can name a root or a file. So are, for the list,
 a filter, a group, a kind or a place that is not one, a time that is not a number, an id
 that is not a main session's, and a config that cannot be read. A well-formed `before`
@@ -105,8 +106,8 @@ from .read import window as read_window
 from .shape import CLAUDE, CODEX, COPILOT, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
 from .source import ARCHIVE, HarnessRoot, Source
-from .view import (INT as _INT, STRING as _STRING, cut_message, harness_label, header_row,
-                   put as _put, view_row)
+from .view import (AROUND_DEFAULT, INT as _INT, STRING as _STRING, cut_message,
+                   harness_label, header_row, put as _put, records_around, view_row)
 from .writer import writer
 
 #: The interface of projects' read API the fold into projects needs: `for_paths`.
@@ -308,9 +309,20 @@ async def window_route(call: Any) -> dict[str, Any]:
 
 def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
-    `turns` turns (5 unless asked), or the turns before `before`."""
+    `turns` turns (5 unless asked), or the turns before `before`. With
+    `at=[&kind=][&earlier=][&later=]` instead of `turns` and `before`: the records around
+    the moment `at` (`view.records_around`)."""
     query = call.query
     harness, session, agent = query["harness"], query["session"], query.get("agent")
+    at = _seconds(query, "at")
+    moment = {name: query.get(name) for name in ("kind", "earlier", "later")}
+    if at is None and any(value is not None for value in moment.values()):
+        raise lb.Refused("kind, earlier and later go with at, the moment to read around")
+    if at is not None and (query.get("turns") is not None or query.get("before") is not None):
+        raise lb.Refused("at reads the records around a moment: it takes no turns or before")
+    for name in ("earlier", "later"):
+        if (moment[name] or 0) < 0:
+            raise lb.Refused(f"{name} is a number of records, 0 or more")
     turns = query.get("turns", TURNS_DEFAULT)
     if turns < 1:
         raise lb.Refused("turns is a number of turns, 1 or more")
@@ -322,18 +334,27 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     source = source or _source(harness, session)
     target = _subagent(source, agent) if agent is not None else source
     path = target.source.path if agent is not None else source.path
+    around = None
     try:
         if record_only:
             archivewalk.check_file_data(path)
-        read = read_window(target, turns=turns, before=before)
-        header = read.header
+        if at is not None:
+            around = records_around(
+                target, at, moment["kind"],
+                AROUND_DEFAULT if moment["earlier"] is None else moment["earlier"],
+                AROUND_DEFAULT if moment["later"] is None else moment["later"])
+        if around is None:
+            read = read_window(target, turns=turns, before=before)
+            header, found = read.header, read.records
+        else:
+            header, found = around.header_of(), around.records
     except Unreadable as exc:
         raise lb.Refused(exc.reason) from None
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    rows = [_window_row(record) for record in read.records]
+    rows = [_window_row(record) for record in found]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
-    return {
+    answer: dict[str, Any] = {
         "shape": SHAPE,
         "harness_names": {name: harness_label(name) for name in HARNESSES},
         "harness": harness,
@@ -342,13 +363,18 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
         "path": str(path),
         "header": header_row(header, rows),
         "last_activity": max(times) if times else None,
-        "turns": turns,
-        "has_earlier": read.has_earlier,
-        "before": None if read.before is None else str(read.before),
-        "ended": read.ended,
-        "lacks": cloud.lacks_of(session) if harness == CLAUDE and not record_only else [],
-        "records": rows,
     }
+    if around is None:
+        answer.update({"turns": turns, "has_earlier": read.has_earlier,
+                       "before": None if read.before is None else str(read.before),
+                       "ended": read.ended})
+    else:
+        answer.update({"here": around.here, "has_earlier": around.has_earlier,
+                       "has_later": around.has_later})
+    answer["lacks"] = (cloud.lacks_of(session) if harness == CLAUDE and not record_only
+                       else [])
+    answer["records"] = rows
+    return answer
 
 
 def _window_row(record: Any) -> dict[str, Any]:
