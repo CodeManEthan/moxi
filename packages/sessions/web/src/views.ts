@@ -1,7 +1,7 @@
 // What sessions' page and window block show for each state of their data, worked out with
 // no DOM so the Node tests can read it. Every string here goes into the page as text.
 
-import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
+import type { Entry, Failure, Header, Listing, Row, WindowAnswer, WindowState } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
 import type { Times } from "/m/ui/client.js";
 
@@ -98,12 +98,19 @@ export function routeOf(target: Target): string {
 
 // -- the routes' queries --------------------------------------------------------------------
 
+/** What a read of a session asks besides the session. */
+export interface Ask {
+  /** Answer a transcript that can't be shown with its state (`with_state=1`). */
+  withState?: boolean;
+}
+
 /** `/api/window`'s query for `target`, with `before` for the turns before an earlier
- * answer. */
-export function windowPath(target: Target, before: string | null = null): string {
+ * answer, and what `ask` asks. */
+export function windowPath(target: Target, before: string | null = null, ask: Ask = {}): string {
   const query = new URLSearchParams({ harness: target.harness, session: target.session });
   if (target.agent !== null) query.set("agent", target.agent);
   if (before !== null) query.set("before", before);
+  if (ask.withState === true) query.set("with_state", "1");
   return `api/window?${query}`;
 }
 
@@ -390,9 +397,10 @@ export function unknownLine(unknown: string[]): string | null {
 /** The window as it is drawn. */
 export interface WindowView {
   /** `loading`, `up`, `refused` (the page server said why it can't read this session),
-   * `failed` (the read failed; the last window read is kept), or `gone` (sessions went
-   * away; nothing is drawn). */
-  state: "loading" | "up" | "refused" | "failed" | "gone";
+   * `missing`, `offline` or `unreadable` (asked with its state, the page server said why
+   * the transcript can't be shown), `failed` (the read failed; the last window read is
+   * kept), or `gone` (sessions went away; nothing is drawn). */
+  state: "loading" | "up" | "refused" | "missing" | "offline" | "unreadable" | "failed" | "gone";
   answer: WindowAnswer | null;
   line: string | null;
 }
@@ -400,9 +408,36 @@ export interface WindowView {
 export function windowView(data: FeedState<WindowAnswer>): WindowView {
   if (data.gone) return { state: "gone", answer: null, line: null };
   if (data.refused !== null) return { state: "refused", answer: null, line: data.refused };
-  if (data.failure !== null) return { state: "failed", answer: data.value, line: data.failure.why };
+  const said = data.value?.state;
+  if (data.failure === null && said !== undefined && said !== "shown") {
+    return { state: said, answer: null, line: data.value?.line ?? null };
+  }
+  if (data.failure !== null) {
+    return { state: "failed", answer: said !== undefined && said !== "shown" ? null : data.value, line: data.failure.why };
+  }
   if (data.loading || data.value === null) return { state: "loading", answer: null, line: null };
   return { state: "up", answer: data.value, line: null };
+}
+
+/** What the window block tells its page of the transcript: its state, and sessions' line
+ * for all but `shown`. */
+export interface StateSaid {
+  state: WindowState;
+  line: string | null;
+}
+
+/** The state the block tells its page, or null while there is none to tell (the first
+ * read, or sessions gone). A refusal is `unreadable` with its reason, and so is a failed
+ * read with no window read before it; a failed read keeps the state of the window kept. */
+export function stateSaid(data: FeedState<WindowAnswer>): StateSaid | null {
+  if (data.gone) return null;
+  if (data.refused !== null) return { state: "unreadable", line: data.refused };
+  const value = data.value;
+  if (value === null) {
+    return data.failure !== null ? { state: "unreadable", line: data.failure.why } : null;
+  }
+  const state = value.state ?? "shown";
+  return { state, line: state === "shown" ? null : value.line ?? null };
 }
 
 /** The records of the newest window and the earlier pages read before it (oldest page

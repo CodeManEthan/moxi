@@ -26,10 +26,11 @@ import {
   headerFields, headingOf, keepEarlier, listingView, pages, parentOf, routeOf, subagentsPath, textView, unknownLine,
   windowPath, windowView,
 } from "./views.ts";
-import type { EntryView, Field, Item, Pages, Target } from "./views.ts";
+import type { Ask, EntryView, Field, Item, Pages, Target } from "./views.ts";
 
 export abstract class SessionView extends LitElement {
   #target: Target | null = null;
+  #ask: Ask = {};
   #window: Feed<WindowAnswer> | null = null;
   #listing: Feed<Listing> | null = null;
   /** The newest window the earlier pages were read before. */
@@ -64,16 +65,22 @@ export abstract class SessionView extends LitElement {
     return this.#target;
   }
 
-  /** Shows `target`, read afresh; null shows none. */
-  protected openSession(target: Target | null): void {
+  /** What the open session's reads ask besides the session. */
+  protected get ask(): Ask {
+    return this.#ask;
+  }
+
+  /** Shows `target`, read afresh with what `ask` asks; null shows none. */
+  protected openSession(target: Target | null, ask: Ask = {}): void {
     this.#close();
     this.#target = target;
+    this.#ask = { ...ask };
     this.#latest = null;
     this.#earlier = [];
     this.#pagingLine = null;
     this.#expanded = new Set();
     if (target !== null) {
-      this.#window = new Feed<WindowAnswer>(() => api("sessions", windowPath(target)), parseWindow,
+      this.#window = new Feed<WindowAnswer>(() => api("sessions", windowPath(target, null, this.#ask)), parseWindow,
                                             () => this.#windowRead());
       // A Claude Code subagent's listing would be its parent's; it lists none of its own.
       if (target.agent === null) {
@@ -121,7 +128,7 @@ export abstract class SessionView extends LitElement {
     this.#pagingLine = null;
     this.requestUpdate();
     try {
-      const answer = await api("sessions", windowPath(target, before));
+      const answer = await api("sessions", windowPath(target, before, this.#ask));
       if (this.#window !== window) return;
       const value = answer.status === 200 ? parseWindow(answer.data) : null;
       if (value !== null) {

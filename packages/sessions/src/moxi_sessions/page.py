@@ -317,6 +317,8 @@ PLACE_MAX = ID_MAX + 64
 ARCHIVED_ASKED = "1"
 #: The one value of the query key `typed`.
 TYPED_ASKED = "1"
+#: `with_state`'s one value: the window answers a transcript it can't show with its state.
+WITH_STATE_ASKED = "1"
 
 _TEXT = lb.Out("string")
 _MAYBE = lb.Out("string", nullable=True)
@@ -456,6 +458,12 @@ HEADER = lb.Out("table", items={
 #: is the place in `records` of the one nearest it, `has_earlier` and `has_later` say
 #: whether the session has more on that side, and `turns`, `before` and `ended` are left
 #: out. A session with no record time answers as without `at`.
+#:
+#: Asked with `with_state=1`, the answer carries `state`: `shown` with the records, or,
+#: with only the session as asked, its `line` and no records, `missing` (no folder sessions
+#: reads has the session, or its listing has no such subagent), `offline` (a folder that
+#: has it, or may have it, doesn't answer, or the lookup is slow) or `unreadable` (it is
+#: there and can't be read). Without it each of those is a 422, its text the line.
 WINDOW = {
     "archive_root": _PATH,
     "shape": _INT,
@@ -474,6 +482,8 @@ WINDOW = {
     "ended": _MAYBE,
     "lacks": _WORDS,
     "records": lb.Out("list", items=RECORD),
+    "state": _TEXT,
+    "line": lb.Out("string", mark="scrub"),
 }
 
 #: One subagent. `session` and `agent` are what to ask `/api/window` for (and the
@@ -751,6 +761,7 @@ WINDOW_QUERY = {
     "kind": lb.Field("enum", required=False, values=MOMENT_KINDS),
     "earlier": lb.Field("int", required=False, max=AROUND_MAX),
     "later": lb.Field("int", required=False, max=AROUND_MAX),
+    "with_state": lb.Field("enum", required=False, values=(WITH_STATE_ASKED,)),
 }
 SUBAGENTS_QUERY = {"archived": _ARCHIVE_QUERY, "harness": _HARNESS, "session": _ID}
 

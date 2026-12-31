@@ -2,8 +2,8 @@
 a real shell that starts sessions' real page server: the contract check, reading only
 sessions' own routes; the session's view; a subagent opened in the block itself, with
 Back; a Claude Code subagent named by the `agent` attribute; a session the page server
-can't find, shown with its reason; the link that opens sessions' page at the session's
-route; and the 360 px width check.
+can't find, shown with sessions' line; the state the block tells its page; the link that
+opens sessions' page at the session's route; and the 360 px width check.
 
 The records are written by `moxi_sessions.testing`'s builders under the roots the shell's
 environment names (see `browser_seed`).
@@ -44,9 +44,9 @@ def texts(block, role: str):
 
 @pytest.mark.parametrize(("attrs", "route"), [
     ({"harness": "claude", "session": SESSION},
-     f"/m/sessions/api/window?harness=claude&session={SESSION}"),
+     f"/m/sessions/api/window?harness=claude&session={SESSION}&with_state=1"),
     ({"harness": "claude", "session": SESSION, "agent": AGENT},
-     f"/m/sessions/api/window?harness=claude&session={SESSION}&agent={AGENT}"),
+     f"/m/sessions/api/window?harness=claude&session={SESSION}&agent={AGENT}&with_state=1"),
     ({"harness": "codex", "session": THREAD},
      f"/m/sessions/api/subagents?harness=codex&session={THREAD}"),
 ])
@@ -98,13 +98,45 @@ def test_the_agent_attribute_opens_a_claude_subagent(seeded, ui_contexts, ui_tim
     ui_times.check(page)
 
 
+MISSING = "This session's transcript isn't in any folder Sessions reads."
+#: Collects every state the blocks tell the page, oldest first, in `window.__said`.
+_JS_LISTEN = """() => {
+  window.__said = [];
+  document.addEventListener("moxi-window-state", (event) => window.__said.push(event.detail));
+}"""
+
+
+def said(page) -> list[dict]:
+    return page.evaluate("() => window.__said")
+
+
 def test_a_session_the_page_server_cannot_find_shows_why(seeded, ui_contexts, ui_times, ui_component_check):
     page = ui_times.context().pages[0]
+    page.evaluate(_JS_LISTEN)
     block = ui_component_check(page, "sessions", "window",
                                {"harness": "codex", "session": "nosuch"}, keep=True).locator
     view = block.locator('section[data-part="window"]')
-    expect(view).to_have_attribute("data-state", "refused")
-    expect(view.locator('[data-line="refused"]')).to_contain_text("no codex session nosuch")
+    expect(view).to_have_attribute("data-state", "missing")
+    expect(view.locator('[data-line="missing"]')).to_have_text(MISSING)
+    page.wait_for_function("() => window.__said.length > 0")
+    assert said(page) == [{"state": "missing", "line": MISSING}]
+    ui_times.check(page)
+
+
+def test_the_block_tells_its_page_once_per_state(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    page.evaluate(_JS_LISTEN)
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "claude", "session": SESSION}, keep=True).locator
+    view = block.locator('section[data-part="window"]')
+    expect(view).to_have_attribute("data-state", "up")
+    page.wait_for_function("() => window.__said.length > 0")
+    with page.expect_response(lambda answer: "/m/sessions/api/window?" in answer.url):
+        block.get_by_role("button", name="Refresh").click()
+    expect(block.get_by_role("button", name="Refresh")).to_be_enabled()
+    expect(view).to_have_attribute("data-state", "up")
+    # A read that leaves the state as it was tells the page nothing.
+    assert said(page) == [{"state": "shown", "line": None}]
     ui_times.check(page)
 
 
