@@ -140,12 +140,17 @@ export class Runner {
   }
 
   /** Presses `act` with `body`: a new job id, sent once. Nothing is sent while a press of
-   * the same act is under way. Gives the press, or null when none was sent. */
+   * the same act is under way. Gives the press, or null when none was sent. A press that is
+   * sent ends what the other acts ended in: what a press ended in stays readable until it is
+   * closed or something else is pressed. Another act's press that still runs stays. */
   press(act: Act, body: Record<string, unknown> = {}): Press | null {
     if (this.#closed || this.busy(act)) return null;
     const job = jobId(this.#seams.random());
     const grant = typeof body.grant === "string" ? body.grant : null;
     const press: Press = { act, job, grant, state: "sending", status: null, refusal: null, seen: {}, since: {} };
+    for (const other of [...this.presses.keys()]) {
+      if (other !== act && !this.busy(other)) this.presses.delete(other);
+    }
     this.presses.set(act, press);
     this.#seams.changed();
     void this.#send(press, { ...body, job });
