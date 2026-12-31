@@ -650,6 +650,8 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
         if problem := _muse_skill(want, fields, dest if root is None else None):
             return _carry(plan, want, "blocked", problem, REFUSED,
                           filename=filename, root=root, machine=machine)
+    if harness == "antigravity" and kind == "skill" and root is None:
+        _antigravity_skill(want, name)
     from moxi.place import Item
 
     shared = root is not None and dest is not None \
@@ -664,19 +666,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
 
 
 def _antigravity_present() -> bool:
-    from moxi import harnesses
+    from moxi_loadout import presence
 
-    for path in (harnesses.config_dir("antigravity"), harnesses.own_dir("antigravity")):
-        if path is None:
-            continue
-        try:
-            if next(path.iterdir(), None) is not None:
-                return True
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            return True
-    return False
+    return presence.is_present("antigravity")
 
 
 def muse_agent_dirs(plan: Plan) -> dict[tuple[Path, bool], list[Want]]:
@@ -764,8 +756,25 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
     dest = _own_dest(plan, want.harness, "skill", skill)
     if want.harness == "muse" and (problem := _muse_skill(want, fields, dest)):
         return _carry(plan, want, "blocked", problem, REFUSED, filename=skill)
+    if want.harness == "antigravity":
+        if not fields:
+            return _carry(plan, want, "blocked",
+                          f"Antigravity lists no skill without frontmatter. Add a name and "
+                          f"a description to {want.source / 'SKILL.md'}.", REFUSED,
+                          filename=skill)
+        _antigravity_skill(want, skill)
     want.item = Item(want.source, want.harness, skill, dest=dest)
     return want
+
+
+def _antigravity_skill(want: Want, name: str) -> None:
+    """Mark `want`, a user skill, `partly` when Antigravity reads a skill of the same
+    name from a folder it reads first (`takes.ANTIGRAVITY_FIRST_SKILLS`)."""
+    if found := borrowed.antigravity_first_skill(name):
+        want.partly = " ".join(filter(None, (
+            want.partly, f"Antigravity reads the skill of this name at {found} first, so "
+                         "this one isn't used; remove that copy to use this one.")))
+        want.mendable = True
 
 
 def _muse_skill(want: Want, fields: Mapping, dest: Path | None) -> str:

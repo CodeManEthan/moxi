@@ -379,6 +379,9 @@ _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
 }
 
 _MUSE_RUN = "Muse Code 1.5.5 run"
+#: How a place in a row (`Takes.kind_files`, `Takes.presence_dirs`) that is under the
+#: harness's own folder (`moxi.harnesses.own_dir`) starts, where that isn't its home.
+OWN_DIR = "<own>/"
 PROJECT_SHARED_SKILLS = ".agents/skills"
 _MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
     "global": (
@@ -398,12 +401,29 @@ _MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
 }
 
 
+_AGY_RUN = "Antigravity CLI 1.6.4 run"
+_ANTIGRAVITY_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
+    "skill": (
+        Borrows("~/.gemini/skills", _AGY_RUN),
+        Borrows(PROJECT_SHARED_SKILLS, _AGY_RUN),
+        Borrows("~/.agents/skills", _AGY_RUN),
+    ),
+}
+#: The folders under the home where a skill of Antigravity's own wins over one of the same
+#: name in its config folder, in the order it reads them: its program's own folder, then
+#: the one Gemini CLI shares with it.
+ANTIGRAVITY_FIRST_SKILLS = (f"{OWN_DIR}skills", "~/.gemini/skills")
+
+
 @dataclass(frozen=True)
 class Takes:
     """One harness's row.
 
     `settings_name` is the file its hooks and settings go in and `global_name` its
-    global text, both in its home (`moxi_loadout.harness.home`). `agent` is how it takes
+    global text, both in its home (`moxi_loadout.harness.home`). `kind_files` gives, by
+    kind (`hook`, `permissions`, `mcp`), a file of its own for a kind where the harness
+    keeps that kind elsewhere; a place starting with `OWN_DIR` is under the harness's own
+    folder, any other under its home. A kind it doesn't name goes in `settings_name`. `agent` is how it takes
     an agent file, and `agent_suffix` how that file's name ends there. `hook`,
     `permissions` and `mcp` are how it takes those kinds. `global_form` is how it gets
     the global text: `imports`, a line naming each file, or `block`, the assembled text.
@@ -452,6 +472,7 @@ class Takes:
     hook_limits: Mapping[str, int] = field(default_factory=dict)
     hook_trust: bool = False
     borrows: Mapping[str, tuple[Borrows, ...]] = field(default_factory=dict)
+    kind_files: Mapping[str, str] = field(default_factory=dict)
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -545,6 +566,17 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           events=tuple(muse_calls.EVENTS),
           event_values=muse_calls.EVENT_VALUES,
           borrows=_MUSE_BORROWS),
+    Takes("antigravity", "hooks.json", "AGENTS.md",
+          agent=Kind(None, "loadout writes no agent files for Antigravity"),
+          hook=Kind(None, "loadout writes no hooks for Antigravity"),
+          permissions=Kind(None, "loadout writes no permission rules for Antigravity"),
+          mcp=Kind(None, "loadout writes no MCP servers for Antigravity"),
+          place_dirs={"skill": "skills"},
+          presence_dirs=(".", OWN_DIR),
+          hide_absent_forms=True,
+          borrows=_ANTIGRAVITY_BORROWS,
+          kind_files={"hook": "hooks.json", "mcp": "mcp_config.json",
+                      "permissions": f"{OWN_DIR}settings.json"}),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.
@@ -575,5 +607,5 @@ def with_own_keys(kind: str) -> list[str]:
     return [row.name for row in ROWS.values() if row.kind(kind).own_keys is not None]
 
 
-__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Borrows", "Kind", "Tool", "Takes",
+__all__ = ["ANTIGRAVITY_FIRST_SKILLS", "OWN_DIR", "CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Borrows", "Kind", "Tool", "Takes",
            "ROWS", "TOML_HARNESS", "names", "with_own_keys"]

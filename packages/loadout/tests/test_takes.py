@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import harnesses
+from moxi import harnesses, paths
 
 from moxi_loadout import borrowed, convert, entries, harness, settings, takes
 
@@ -51,8 +51,10 @@ def test_opencode_skill_switches_match_launcher():
 
 
 def test_a_run_goes_through_the_cores_table_then_loadouts_own_rows():
-    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok", "muse"]
-    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok", "muse"]
+    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok", "muse",
+                                                "antigravity"]
+    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok", "muse",
+                                                       "antigravity"]
 
 
 def test_every_harness_has_a_place_in_a_project_for_what_it_takes():
@@ -69,6 +71,10 @@ def test_a_harnesss_files_are_in_its_home(name, tmp_path, monkeypatch):
     if env:
         monkeypatch.setenv(env, str(tmp_path / "elsewhere"))
         expected = tmp_path / "elsewhere"
+    elif harnesses.built_in()[name].config_dir.startswith("~/"):
+        # No variable moves it: its folder is under the home, whatever XDG_CONFIG_HOME says.
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere"))
+        expected = paths.home() / harnesses.built_in()[name].config_dir.removeprefix("~/")
     else:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere"))
         expected = tmp_path / "elsewhere" / name
