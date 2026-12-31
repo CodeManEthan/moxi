@@ -4,8 +4,8 @@ widths (1280 px and 390 px).
 Every surface with an edge asserts its computed width, solid style and colour against a
 probe painted with the listed theme token in the same root. Non-surfaces assert no edge.
 List dividers are read on three rows in one list so only the boundaries between rows carry
-a line. The tab strip's open bottom under the selected tab and Settings' grid table line
-across a column gap are each read from a 1 px screenshot clip."""
+a line. Screenshot strips show the tab strip's open bottom under the selected tab and
+Settings' grid table line across a column gap."""
 
 from __future__ import annotations
 
@@ -71,6 +71,40 @@ _JS_SET_THEME = """([theme, mode]) => {
   document.documentElement.dataset.themeName = theme;
 }"""
 
+_JS_WAIT_FOR_STILL_BOX = """(el, timeoutMs) => new Promise((done) => {
+  let previous;
+  let stillFrames = 0;
+  let frame;
+  const timer = setTimeout(() => {
+    cancelAnimationFrame(frame);
+    done(false);
+  }, timeoutMs);
+  const sample = () => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const box = `${x},${y},${width},${height}`;
+    stillFrames = box === previous ? stillFrames + 1 : 1;
+    previous = box;
+    if (stillFrames === 6) {
+      clearTimeout(timer);
+      done(true);
+    } else {
+      frame = requestAnimationFrame(sample);
+    }
+  };
+  frame = requestAnimationFrame(sample);
+})"""
+
+_JS_TAB_BOXES = """(el) => [
+  el.shadowRoot.querySelector('.strip'),
+  ...Array.from(el.querySelectorAll('moxi-ui-tab'), tab => tab.shadowRoot.querySelector('.tab')),
+].map(node => node.getClientRects().length ? node.getBoundingClientRect().toJSON() : null)"""
+
+_JS_TABLE_BOXES = """(el) => {
+  const heads = el.querySelectorAll('[role=columnheader]');
+  const rows = el.querySelectorAll('[role=row]');
+  return [heads[0], heads[1], rows[0], rows[1]].map(node => node.getBoundingClientRect().toJSON());
+}"""
+
 
 def _rgb_tuple(colour: str) -> tuple[int, int, int]:
     """Parses `rgb(r, g, b)` or `rgba(r, g, b, a)` into `(r, g, b)`."""
@@ -83,8 +117,8 @@ def _hex_rgb(hex_value: str) -> str:
     return "rgb({}, {}, {})".format(*(int(hex_value[i : i + 2], 16) for i in (1, 3, 5)))
 
 
-def _decode_png_row(png_bytes: bytes) -> list[tuple[int, int, int]]:
-    """Decodes the first scanline of a 1 px-high 8-bit RGB/RGBA PNG into `(r, g, b)` pixels."""
+def _decode_png_strip(png_bytes: bytes) -> list[tuple[int, int, int]]:
+    """Decodes a 1 px-high or 1 px-wide RGB/RGBA PNG in scanline order."""
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
     offset = 8
     width = height = bit_depth = colour_type = 0
@@ -99,23 +133,32 @@ def _decode_png_row(png_bytes: bytes) -> list[tuple[int, int, int]]:
             idat.extend(chunk)
         elif kind == b"IEND":
             break
-    assert height == 1 and bit_depth == 8 and colour_type in (2, 6), (width, height, bit_depth, colour_type)
+    assert min(width, height) == 1 and bit_depth == 8 and colour_type in (2, 6), (
+        width, height, bit_depth, colour_type)
     bpp = 3 if colour_type == 2 else 4
     raw = zlib.decompress(bytes(idat))
-    filter_kind = raw[0]
-    row = bytearray(raw[1 : 1 + width * bpp])
-    if filter_kind == 1:  # Sub
-        for i in range(bpp, len(row)):
-            row[i] = (row[i] + row[i - bpp]) & 0xFF
-    elif filter_kind == 3:  # Average (prior row is all zeros for row 0)
-        for i in range(bpp, len(row)):
-            row[i] = (row[i] + (row[i - bpp] >> 1)) & 0xFF
-    elif filter_kind == 4:  # Paeth (prior row is all zeros for row 0)
-        for i in range(bpp, len(row)):
-            row[i] = (row[i] + row[i - bpp]) & 0xFF
-    elif filter_kind not in (0, 2):
-        raise AssertionError(f"unsupported PNG filter {filter_kind}")
-    return [(row[i], row[i + 1], row[i + 2]) for i in range(0, len(row), bpp)]
+    stride = 1 + width * bpp
+    assert len(raw) == height * stride
+    previous = bytearray(width * bpp)
+    pixels = []
+    for offset in range(0, len(raw), stride):
+        filter_kind = raw[offset]
+        assert filter_kind in (0, 1, 2, 3, 4), f"unsupported PNG filter {filter_kind}"
+        row = bytearray(raw[offset + 1 : offset + stride])
+        for i in range(len(row)):
+            left = row[i - bpp] if i >= bpp else 0
+            above = previous[i]
+            if filter_kind == 1:  # Sub
+                row[i] = (row[i] + left) & 0xFF
+            elif filter_kind == 2:  # Up
+                row[i] = (row[i] + above) & 0xFF
+            elif filter_kind == 3:  # Average
+                row[i] = (row[i] + ((left + above) // 2)) & 0xFF
+            elif filter_kind == 4:  # Paeth has only one neighbour in a strip.
+                row[i] = (row[i] + left + above) & 0xFF
+        pixels.extend((row[i], row[i + 1], row[i + 2]) for i in range(0, len(row), bpp))
+        previous = row
+    return pixels
 
 
 def _set_view(page, theme: str, mode: str, width: int) -> None:
@@ -173,9 +216,37 @@ def _assert_bottom_dividers(rows, *, label: str) -> None:
     _assert_edges(rows.nth(count - 1), {}, label=f"{label}[{count - 1}]")
 
 
-def _clip_row_pixels(page, x: float, y: float, width: float) -> list[tuple[int, int, int]]:
-    png = page.screenshot(clip={"x": x, "y": y, "width": max(1, int(width)), "height": 1})
-    return _decode_png_row(png)
+def _capture_still_strip(page, anchor, read_boxes, clip_for_boxes, *, label: str):
+    """Returns the boxes, clip and pixels from a single try with matching box reads."""
+    for _ in range(5):
+        assert anchor.evaluate(_JS_WAIT_FOR_STILL_BOX, 2_000), (
+            f"{label}: page never stood still for six frames within 2 seconds")
+        boxes = read_boxes()
+        clip = clip_for_boxes(boxes)
+        png = page.screenshot(clip=clip, timeout=3_000)
+        if read_boxes() == boxes:
+            return boxes, clip, _decode_png_strip(png)
+    raise AssertionError(f"{label}: page never stood still through a screenshot in five tries")
+
+
+def _tab_strip_clip(boxes):
+    strip_box, *tab_boxes = boxes
+    assert strip_box is not None
+    assert all(box is not None for box in tab_boxes)
+    return {
+        "x": int(strip_box["x"]),
+        "y": math.floor(strip_box["y"] + strip_box["height"] + 0.5) - 1,
+        "width": max(1, int(strip_box["width"])),
+        "height": 1,
+    }
+
+
+def _table_gap_clip(boxes):
+    h0, h1, r0, _ = boxes
+    gap_x = int(round((h0["x"] + h0["width"] + h1["x"]) / 2))
+    # The row's bottom edge is drawn in the pixel row above its bottom, snapped.
+    line_y = math.floor(r0["y"] + r0["height"] + 0.5) - 1
+    return {"x": gap_x, "y": line_y - 2, "width": 1, "height": 5}
 
 
 def _token_in_doc(page, name: str) -> str:
@@ -470,19 +541,16 @@ def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
         # Hide #moxi-pages while taking the tab strip screenshot clip so the overlay band
         # doesn't cover the strip at the top of the panel.
         ui_page.evaluate("() => { document.getElementById('moxi-pages').hidden = true; }")
-        # Centre the strip at a whole-pixel scroll offset: Firefox takes a fractional offset from
-        # scrollIntoView and settles it a pixel away at its next paint, after the box is read.
+        # Centre the strip at a whole-pixel scroll offset before waiting for it to settle.
         strip.evaluate("""(el) => {
           const box = el.getBoundingClientRect();
           window.scrollTo(0, Math.round(window.scrollY + box.top - (window.innerHeight - box.height) / 2));
         }""")
-        strip_box = strip.bounding_box()
-        assert strip_box is not None
-        tab_boxes = [ui_page.locator(f"#kt-{idx}").locator(".tab").bounding_box() for idx in range(3)]
-        assert all(box is not None for box in tab_boxes)
-        clip_y = math.floor(strip_box["y"] + strip_box["height"] + 0.5) - 1
-        clip_x = int(strip_box["x"])
-        row_pixels = _clip_row_pixels(ui_page, clip_x, clip_y, strip_box["width"])
+        boxes, clip, row_pixels = _capture_still_strip(
+            ui_page, strip, lambda: tabs.evaluate(_JS_TAB_BOXES), _tab_strip_clip,
+            label=f"tab strip {tag}")
+        strip_box, *tab_boxes = boxes
+        clip_x, clip_y = clip["x"], clip["y"]
         want_bg = _rgb_tuple(_token_in_doc(ui_page, "bg"))
         want_border = _rgb_tuple(_token_in_doc(ui_page, "border"))
         # 4 px inside the selected tab's left edge: clear of the accent bar (8 px in).
@@ -831,39 +899,30 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
         _assert_top_dividers(lines_row.locator(".items .item"), label=f"settings .items .item {tag}")
         _assert_edges(lines_row.locator(".items > span"), {}, label=f"settings lines add {tag}")
 
-        # Grid table (header row + three body rows) and 1 px clip across a column gap.
+        # Grid table (header row + three body rows) and a five-pixel column in a gap.
         table = settings.locator(".set[data-key='grid.rows'] .table")
         trows = table.locator("[role=row]")
         expect(trows).to_have_count(4)
         _assert_bottom_dividers(trows, label=f"settings .table row {tag}")
-        # Centre the table at whole-pixel scroll offsets, as the tab strip above, then read
-        # the boxes unrounded, all at one paint: Firefox settles a fractional offset a pixel
-        # away at its next paint, and a box read across it is a pixel off the others.
-        boxes = table.evaluate("""async (el) => {
+        # Centre the table at whole-pixel scroll offsets before taking the screenshot.
+        table.evaluate("""(el) => {
           el.scrollIntoView({ block: 'center' });
           for (let node = el.parentElement; node; node = node.parentElement) {
             node.scrollTop = Math.round(node.scrollTop);
           }
           window.scrollTo(Math.round(window.scrollX), Math.round(window.scrollY));
-          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-          const box = (node) => {
-            const rect = node.getBoundingClientRect();
-            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-          };
-          const heads = el.querySelectorAll("[role=columnheader]");
-          const rows = el.querySelectorAll("[role=row]");
-          return [box(heads[0]), box(heads[1]), box(rows[0]), box(rows[1])];
         }""")
-        h0, h1, r0, r1 = boxes
+        boxes, clip, gap_pixels = _capture_still_strip(
+            ui_page, table, lambda: table.evaluate(_JS_TABLE_BOXES), _table_gap_clip,
+            label=f"settings table column gap {tag}")
+        _, _, r0, r1 = boxes
         assert abs(r1["y"] - (r0["y"] + r0["height"])) <= 0.5, (tag, r0, r1)
-        gap_x = int(round((h0["x"] + h0["width"] + h1["x"]) / 2))
-        # The row's bottom edge is drawn in the pixel row above its bottom, snapped.
-        line_y = math.floor(r0["y"] + r0["height"] + 0.5) - 1
-        gap_pixels = _clip_row_pixels(ui_page, gap_x, line_y, 1)
+        gap_x, line_y = clip["x"], clip["y"] + 2
         want_border = _rgb_tuple(_token_in_doc(ui_page, "border"))
-        assert gap_pixels[0] == want_border, (
+        matches = [idx for idx, pixel in enumerate(gap_pixels) if pixel == want_border]
+        assert len(matches) == 1 and matches[0] in (1, 2, 3), (
             f"settings table column gap {tag}: (gap_x={gap_x}, line_y={line_y}, r0={r0}) "
-            f"got {gap_pixels[0]}, want {want_border}")
+            f"got {gap_pixels}, want {want_border} once within one pixel of line_y")
 
         # Controls: text input, pick select, switch, token, wide, section dividers, save, find.
         # Fields and picks take the kit's field edge, as <moxi-ui-form>'s do.

@@ -123,6 +123,13 @@ code { font-family: var(--moxi-font-mono); }
 .moxi-pages a[aria-current="page"] { color: var(--moxi-accent); font-weight: 600; }
 .moxi-pages a[aria-current="page"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px;
                                             height: 2px; background: var(--moxi-accent); }
+/* On the phone the band's foot, after its groups: the phone's name, dim, and `Sign out`,
+   the one thing in the band that acts, in the accent. Wider it sits at the band's end. */
+.moxi-pages-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-left: auto;
+                   min-width: 0; }
+.moxi-pages-foot p { margin: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+.moxi-signout { padding: 0; border: 0; background: none; color: var(--moxi-accent); font: inherit;
+                font-weight: 600; cursor: pointer; }
 
 a:focus-visible, button:focus-visible {
   outline: 2px solid var(--moxi-accent);
@@ -166,6 +173,9 @@ a:focus-visible, button:focus-visible {
 
 .moxi-message h1 { margin: 0 0 8px; font-size: 1.25em; }
 .moxi-message p { margin: 0 0 8px; color: var(--moxi-text-dim); }
+/* On the phone, a page that opens at the desk: the line, then a link to Home. */
+.moxi-desk .moxi-bar { margin-top: 12px; }
+.moxi-desk a { color: var(--moxi-accent); font-weight: 600; text-decoration: none; }
 
 /* At a phone's width the top line is 40 px tall and the band is a list, one name per line,
    its current page in the accent at 600 with no underline. */
@@ -177,6 +187,9 @@ a:focus-visible, button:focus-visible {
   .moxi-pages-group { display: block; }
   .moxi-pages-group + .moxi-pages-group { margin-top: 16px; }
   .moxi-pages a { display: block; line-height: 32px; }
+  .moxi-pages-foot { display: block; margin: 16px 0 0; padding-top: 10px; border-top: 1px solid var(--moxi-border); }
+  .moxi-pages-foot p { line-height: 32px; }
+  .moxi-signout { display: block; line-height: 32px; }
   .moxi-pages a::before, .moxi-pages a[aria-current="page"]::after { content: none; }
   .moxi-reads { padding: 22px 18px 0; }
   .moxi-notice, .moxi-status, .moxi-band, .moxi-review { padding: 8px 16px; }

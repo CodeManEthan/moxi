@@ -32,6 +32,9 @@ from moxi_comms.context import CONTEXT_BLOCK
 from moxi_dev.testing import PROC_WAIT_S, toml_string
 
 NAME = "coder"
+#: A reason turns' `codex_host_refusal` might give: the wrapper and the doctor repeat it
+#: and decide nothing about the system themselves.
+STAND_IN_REFUSAL = "the app-server's socket path is too long here"
 SEAT = "Seat instructions here.\n"
 #: A seat text longer than any start share, with a line only its end holds.
 LONG_SEAT = "".join(f"seat line {n}: keep this.\n" for n in range(900)) + "THE LAST LINE\n"
@@ -299,7 +302,7 @@ def test_a_turns_host_refusal_stops_before_the_extra_question(
 
     def host_refusal(env=None):
         seen["env"] = env
-        return "it doesn't run on Windows yet"
+        return STAND_IN_REFUSAL
 
     monkeypatch.setattr(moxi_turns, "codex_host_refusal", host_refusal, raising=False)
     monkeypatch.setattr(
@@ -308,8 +311,7 @@ def test_a_turns_host_refusal_stops_before_the_extra_question(
     launch = plan(args("--name", NAME, "--no-window"), cwd=str(tmp_path))
     refused = codex_wrapper._cannot_start("host", launch)
     assert refused is not None
-    assert str(refused) == ("turns' Codex host can't start here: it doesn't run on "
-                            "Windows yet")
+    assert str(refused) == f"turns' Codex host can't start here: {STAND_IN_REFUSAL}"
     assert refused.code == moxi_exit.ERROR
     assert seen["env"]["MOXI_COMMS_NAME"] == NAME
 
@@ -322,11 +324,11 @@ def test_the_wrapper_prints_turns_host_refusal_and_exits_error(
     monkeypatch.setattr(codex_wrapper, "tools_endpoint", lambda: (None, "not asked"))
     monkeypatch.setattr(
         moxi_turns, "codex_host_refusal",
-        lambda env=None: "it doesn't run on Windows yet", raising=False)
+        lambda env=None: STAND_IN_REFUSAL, raising=False)
     code = codex_wrapper.main(["--name", NAME, "--no-window"], prog="moxi comms codex")
     assert code == moxi_exit.ERROR
-    assert ("moxi comms codex: turns' Codex host can't start here: it doesn't run on "
-            "Windows yet") in capsys.readouterr().err
+    assert (f"moxi comms codex: turns' Codex host can't start here: {STAND_IN_REFUSAL}"
+            in capsys.readouterr().err)
 
 
 @pytest.mark.parametrize("has_answer", [False, True])

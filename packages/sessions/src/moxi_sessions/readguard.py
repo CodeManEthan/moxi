@@ -97,6 +97,7 @@ pass for `Read` and Pi's `read`. Everything else under a session folder passes, 
 `files/`, `research/` and `checkpoints/` among them. The root is compared by its path
 text, as a Cowork root is, so judging opens no session folder.
 
+The chat upload store is a transcript root.
 A refusal names `--harness <h>` in its `moxi sessions` commands for every harness but
 Claude Code.
 
@@ -907,7 +908,7 @@ def _configured() -> tuple:
             return _config_cache[1]
     settings = current()
     roots = tuple((harness, str(settings[k])) for harness, k in ROOT_KEYS.items()
-                  if settings[k] is not None)
+                  if k is not None and settings[k] is not None)
     kept = tuple((harness, archive_dir) for harness in ARCHIVE_KEYS
                  for archive_dir in archive_dirs(harness))
     found = (roots, frozenset(settings[ESCAPES_KEY]), kept)

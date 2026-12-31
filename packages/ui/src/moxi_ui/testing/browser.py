@@ -641,7 +641,8 @@ def check_component(page: Any, module: str, name: str,
 
 def check_width(page: Any, *, module: str | None = None, name: str = "page",
                 attrs: Mapping[str, str] | None = None, route: str = "",
-                width: int = PHONE_WIDTH, height: int = 800) -> dict[str, Any]:
+                width: int = PHONE_WIDTH, height: int = 800,
+                allow_desk_line: bool = False) -> dict[str, Any]:
     """The width check: at a viewport `width` CSS px wide (360 by default) the document
     has no horizontal scroll, and no element reaches past its right edge (where a parent
     that doesn't scroll would cut it off).
@@ -656,15 +657,15 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
     With no `module` it checks the page as it is. With `module` and `name` `page` it
     first opens that module's panel at `route` through `navigate()`; with another `name`
     it first places that component (with `attrs`) in the panel, once the page has settled
-    as `check_component` places, where it is left. Raises
-    `AssertionError` naming the elements that reach past the right edge; returns the
-    widths it measured.
+    as `check_component` places, where it is left. The shell's desk line raises
+    `AssertionError` unless `allow_desk_line=True`. The check also raises for elements
+    that reach past the right edge and otherwise returns the widths it measured.
     """
     page.set_viewport_size({"width": width, "height": height})
     if module is not None:
         _on_shell(page)
         if name == "page":
-            _open_page(page, module, route)
+            _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         else:
             settled(page)
             mark = f"{module}.{name}.{time.monotonic_ns()}"
@@ -684,11 +685,26 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
     return seen
 
 
-def _open_page(page: Any, module: str, route: str) -> None:
-    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn."""
+def _open_requested_page(page: Any, module: str, route: str, *, allow_desk_line: bool) -> None:
+    # Tests that supply their own opener can take just the page, module and route.
+    if allow_desk_line:
+        _open_page(page, module, route, allow_desk_line=True)
+    else:
+        _open_page(page, module, route)
+
+
+def _open_page(page: Any, module: str, route: str, *, allow_desk_line: bool = False) -> None:
+    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn:
+    its page or the shell's desk line. Raise if the desk line stands without opt-in."""
     page.evaluate("async ([m, r]) => (await import('/m/ui/client.js')).navigate(m, r)",
                   [module, route])
-    page.locator(f"#moxi-panel > moxi-{module}-page").wait_for(state="attached")
+    page.locator(f"#moxi-panel > moxi-{module}-page, #moxi-panel > .moxi-desk").first.wait_for(
+        state="attached")
+    if page.locator("#moxi-panel > .moxi-desk").count():
+        if not allow_desk_line:
+            raise AssertionError(f"{module}'s page opens at the desk. Pass allow_desk_line=True "
+                                 "to check the desk line.")
+        return
     page.wait_for_function(
         f"() => document.querySelector('#moxi-panel > moxi-{module}-page')"
         "?.shadowRoot?.querySelector('*') != null", timeout=RENDER_MS)
@@ -722,18 +738,20 @@ def _flip_band(page: Any, *, show: bool) -> None:
 def read_clipped(page: Any, *, module: str | None = None, route: str = "",
                  widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
                  toggle_band: bool = True,
-                 ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
-    """What the clipped-text check finds, without raising: one entry for each width and
-    band state it read, with the `width`, the `band` (`band hidden`, `band shown`, `band
-    hidden again` or `band shown again`) and `found`, a line for each element cut off (see
-    `check_clipped`, which raises on any).
+                 ellipsis_share: float = ELLIPSIS_SHARE,
+                 allow_desk_line: bool = False) -> list[dict[str, Any]]:
+    """What the clipped-text check finds, without raising on clipping: one entry for each
+    width and band state it read, with the `width`, the `band` (`band hidden`, `band shown`,
+    `band hidden again` or `band shown again`) and `found`, a line for each element cut off
+    (see `check_clipped`, which raises on any).
 
     With `toggle_band`, at each width it reads the page with the shell's band of pages
     hidden, shown, hidden again and shown again, toggled through its button, and leaves it
     hidden. Without it, it reads the page once at each width, in the band state the page
     is in. At each width it reads the band only once the page has drawn a frame at that
     width. With `module` it first opens that module's panel at `route` through
-    `navigate()`; with none it reads the page as it is.
+    `navigate()`; with none it reads the page as it is. The shell's desk line raises
+    `AssertionError` unless `allow_desk_line=True`.
     """
     if module is not None:
         _on_shell(page)
@@ -747,7 +765,7 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
         # `_flip_band`): a band read before then holds the old width's state.
         page.evaluate(_NEXT_FRAME)
         if module is not None and not read:
-            _open_page(page, module, route)
+            _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
         for at, show in enumerate(states):
             if toggled and (at > 0 or _band_open(page)):
@@ -764,7 +782,8 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
 def check_clipped(page: Any, *, module: str | None = None, route: str = "",
                   widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
                   toggle_band: bool = True,
-                  ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
+                  ellipsis_share: float = ELLIPSIS_SHARE,
+                  allow_desk_line: bool = False) -> list[dict[str, Any]]:
     """The clipped-text check: at each of `widths` (CSS px; 1280, 1440, 1920 and 390 by
     default), no text and no control on the page is cut off by the layout.
 
@@ -803,11 +822,13 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
     at each width with the shell's band of pages hidden, shown, hidden again and shown
     again, toggled through its button, leaving it hidden. With `module` it first opens
     that module's panel at `route` through `navigate()`; with none it reads the page as it
-    is. Raises `AssertionError` naming each element cut off, at what width and band state,
-    and the text it hides; returns what it read at each width and state.
+    is. The shell's desk line raises `AssertionError` unless `allow_desk_line=True`.
+    The check also raises for each element cut off, naming its width, band state and
+    the text it hides. Otherwise it returns what it read at each width and state.
     """
     read = read_clipped(page, module=module, route=route, widths=widths, height=height,
-                        toggle_band=toggle_band, ellipsis_share=ellipsis_share)
+                        toggle_band=toggle_band, ellipsis_share=ellipsis_share,
+                        allow_desk_line=allow_desk_line)
     what = f"{module}'s page" if module else page.url
     cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]]
     if cut:

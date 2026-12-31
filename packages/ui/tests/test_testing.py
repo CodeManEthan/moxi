@@ -1656,6 +1656,63 @@ def test_read_clipped_names_each_read_by_the_band_the_page_shows_once_a_width_ha
     assert len(read) == (8 if toggle_band else 2)
 
 
+@pytest.mark.parametrize("name", ["check_width", "check_clipped", "read_clipped"])
+def test_module_layout_checks_accept_the_desk_line_only_on_request(name):
+    from moxi_ui.testing import browser
+
+    page = Mock()
+    page.locator("#moxi-panel > .moxi-desk").count.return_value = 1
+    seen = {"scroll": 390, "width": 390, "body": 390, "wide": [], "found": []}
+    page.evaluate.side_effect = lambda script, *args: None if script == browser._READING else seen
+    options = {} if name == "check_width" else {"widths": (390,), "toggle_band": False}
+    check = getattr(browser, name)
+
+    with pytest.raises(AssertionError, match="fixture's page opens at the desk"):
+        check(page, module="fixture", **options)
+    page.wait_for_function.assert_not_called()
+
+    assert check(page, module="fixture", allow_desk_line=True, **options)
+    page.wait_for_function.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["width", "clip", "shots"])
+@pytest.mark.parametrize("allow_desk_line", [False, True])
+def test_checks_and_shots_pass_the_desk_line_option_to_the_opener_only_on_request(
+        entry, allow_desk_line, tmp_path, tmp_path_factory, monkeypatch):
+    from moxi_ui.testing import browser
+
+    opened = Mock()
+
+    def open_page(page, module, route):
+        opened(page, module, route)
+
+    monkeypatch.setattr(browser, "_open_page", opened if allow_desk_line else open_page)
+    page = Mock()
+    page.evaluate.return_value = {"scroll": 390, "width": 390, "body": 390,
+                                  "wide": [], "found": []}
+    options = {"allow_desk_line": True} if allow_desk_line else {}
+    if entry == "width":
+        browser.check_width(page, module="fixture", route="kit", **options)
+    elif entry == "clip":
+        monkeypatch.setattr(browser, "settled", Mock())
+        browser.check_clipped(page, module="fixture", route="kit", widths=(390,),
+                              toggle_band=False, **options)
+    else:
+        request = Mock()
+        request.config.stash = pytest.Stash()
+        request.config.stash[kit._SHOT_WIDTHS] = (390,)
+        request.config.stash[kit._DARK_WIDTHS] = ()
+        request.node.stash = pytest.Stash()
+        request.node.nodeid = "test_render"
+        request.getfixturevalue.return_value.return_value.pages = [page]
+        monkeypatch.setattr(kit, "_open_settled", Mock())
+        monkeypatch.setattr(browser, "settled", Mock())
+        monkeypatch.setattr(browser, "shoot_page", Mock(return_value=([], [])))
+        kit._shoot(request, tmp_path_factory, object(), tmp_path, "fixture:kit", "fixture", "kit",
+                   allow_desk_line=allow_desk_line)
+    opened.assert_called_once_with(page, "fixture", "kit", **options)
+
+
 #: In the page: the box `[left, top, right, bottom]` of the pixels that differ between two
 #: PNGs given in base64, null when none does, or their two sizes when those differ.
 _JS_DIFFERING = """async (pngs) => {

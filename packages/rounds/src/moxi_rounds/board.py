@@ -87,7 +87,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import (answering, builds, checking, ci, closing, cloud_check, corrections,
+from . import (answering, build_place, builds, checking, ci, closing, cloud_check, corrections,
                decisions, drift, findings, finish_actions, flows, holds, leads, log, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
@@ -1099,10 +1099,12 @@ ACT_WORDS: dict[str, str] = {
     "build.level": "level set",
     "drive.did": "driver acted", "drive.ended": "queue job ended",
     "step.claimed": "step claimed", "step.worker": "step worker set",
+    "build.placed": "build placed",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
     "check.sending": "check being sent to a cloud session",
     "check.sent": "send to a cloud session ended",
+    "check.split-requested": "check asked of two cloud sessions",
     "check.unfinished": "check in a cloud session not finished",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
@@ -1282,6 +1284,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "later.waits": None,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
+    "build.placed": steps.COMMISSION,
     "build.handed_in": steps.VERIFY_BUILD,
     "build.level": steps.COMMISSION,
     "drive.did": None, "drive.ended": None,
@@ -1291,6 +1294,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "check.requested": steps.CHECK,
     "check.sending": steps.CHECK,
     "check.sent": steps.CHECK,
+    "check.split-requested": steps.CHECK,
     "check.unfinished": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
@@ -1422,7 +1426,8 @@ def _facts(part_: Part, column: str, stage: str | None,
                   ["head", data.get("head")], ["idle", data.get("idle")],
                   ["shares", ", ".join(f"{one['round']} {one['stage']}"
                                        for one in data.get("shares", ())) or None],
-                  ["problem", (data.get("problem") or {}).get("reason")]]
+                  ["problem", (data.get("problem") or {}).get("reason")],
+                  ["placed", build_place.placed_words(build_place.placed_of(state, stage))]]
     elif column == steps.FINISH and stage is not None:
         facts += [["still off", ", ".join(still_off(state, stage)) or None]]
     return [{"key": key, "value": _fact_word(value)} for key, value in facts

@@ -1815,7 +1815,7 @@ def test_the_table_bounds_group_1_everywhere_and_group_2_on_windows_alone():
     bounds = {(row["os"], row["group"]): row.get("bound")
               for row in PICK.rows(PICK.workspace(REPO))["other"]}
     held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
-    held["windows-latest", "group-2"] = 1800
+    held["windows-latest", "group-2"] = 2700
     assert bounds == {(system, group): held.get((system, group))
                       for system in PICK.SYSTEMS for group in PICK.group_legs(system)}
 

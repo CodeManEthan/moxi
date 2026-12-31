@@ -79,8 +79,8 @@ SPLITS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
 #: `(None, group)` for the group on every system, or `(system, group)` for one leg.
 GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     (None, "group-1"): 1800,
-    # The launcher's suite needs about 1,400 s of its own there.
-    ("windows-latest", "group-2"): 1800,
+    # The launcher's suite needs about 2,000 s, judging by a run cut at 92%.
+    ("windows-latest", "group-2"): 2700,
 }
 
 #: The package that runs in its own jobs, one per system, each in the legs named here

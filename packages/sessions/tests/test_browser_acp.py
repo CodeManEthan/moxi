@@ -783,6 +783,8 @@ def test_a_value_matching_the_pattern_in_its_middle_is_answered(full_shell, ui_c
 
 #: The line a phone's page shows in the waiting list's place, and its two sentences.
 LINE = '[data-line="waiting"]'
+SESSIONS_LINE = "Sessions opens at the desk, on the computer's Moxi page."
+DESK = "#moxi-panel > .moxi-desk"
 NO_ASKS = "No agent is waiting on you."
 ASKS_UNREAD = "Can't read what is waiting on you right now."
 HAS_TURNS = pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -908,15 +910,18 @@ def test_the_desk_says_nothing_where_no_request_is_open(full_shell, ui_contexts)
     expect(panel.get_by_role("heading", name="Waiting on you")).to_have_count(0)
 
 
-def test_a_phone_without_turns_says_nothing_of_what_waits(small_shell, ui_contexts):
+def test_a_phone_without_turns_shows_the_desk_line_and_no_waiting_line(small_shell, ui_contexts):
     page = ui_contexts(small_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
     page.add_init_script(NO_WORKER)
     through_gateway_without_acts(page)
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
-    panel = open_phone_list(page)
-    expect(panel.locator(LINE)).to_have_count(0)
-    expect(panel).to_have_text("")
+    page.goto("/m/sessions/")
+    desk = page.locator(DESK)
+    expect(desk.locator("[data-line=desk]")).to_have_text(SESSIONS_LINE)
+    expect(desk.get_by_role("link", name="Home", exact=True)).to_be_visible()
+    expect(page.locator(PANEL)).to_have_count(0)
+    expect(page.locator(LINE)).to_have_count(0)
     assert not any("/m/turns/" in url for url in asked)
 
 
@@ -1055,7 +1060,7 @@ def test_through_the_gateway_the_phone_says_no_agent_waits_and_fits_with_the_act
 
 
 @pytest.mark.parametrize("width", [360, 400])
-def test_through_the_gateway_a_phone_without_turns_says_nothing_and_fits(
+def test_through_the_gateway_a_phone_without_turns_shows_the_desk_line_and_fits(
         small_gw, paired, ui_width_check, width):
     origin = small_gw[0].ORIGIN
     page, seen = paired(small_gw)
@@ -1063,10 +1068,11 @@ def test_through_the_gateway_a_phone_without_turns_says_nothing_and_fits(
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     page.goto(f"{origin}/m/sessions/")
-    panel = page.locator(PANEL)
-    expect(panel).to_be_attached()
-    expect(panel.locator(LINE)).to_have_count(0)
-    expect(panel).to_have_text("")
+    desk = page.locator(DESK)
+    expect(desk.locator("[data-line=desk]")).to_have_text(SESSIONS_LINE)
+    expect(desk.get_by_role("link", name="Home", exact=True)).to_be_visible()
+    expect(page.locator(PANEL)).to_have_count(0)
+    expect(page.locator(LINE)).to_have_count(0)
     ui_width_check(page, width=width)
     assert not any("/m/turns/" in url for url in asked)
     assert policy_errors(seen) == [], seen
