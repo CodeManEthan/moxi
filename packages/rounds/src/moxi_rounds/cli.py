@@ -4805,6 +4805,52 @@ def _serve(args, out) -> int:
     return serving.main(probe_only=args.probe)
 
 
+# -- build -------------------------------------------------------------------------------
+
+def _declare_build(verbs) -> None:
+    said = ("Send a stage's build that is placed in the cloud to a Claude cloud session: "
+            "its start commit is pushed to the build's cloud branch, the project's "
+            "cloud_build.start task is started with the build's brief, and the send is "
+            "recorded. With --wait it reads the round's log and the branch again every "
+            "90 s until a report is at the branch's tip or the build ends. A gate that "
+            "fails places the build here and exits 3; a session that gave no report in "
+            "cloud_build.wait_s, or a branch that holds anything else, places it here "
+            "and exits 1; a refusal that may pass exits 75, and running it again joins "
+            "what is going. With --take-in it takes in a report that came after the "
+            "command ended, refused unless the worktree is still clean at the build's "
+            "base.")
+    parser = verbs.add_parser("build", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("--cloud", action="store_true",
+                        help="send the build to a cloud session (the only form)")
+    parser.add_argument("--wait", action="store_true",
+                        help="wait for the session, reading again every 90 s")
+    parser.add_argument("--take-in", dest="take_in", action="store_true",
+                        help="take in a report that came late, and nothing else")
+    _writes(parser)
+
+
+def _build(args, out) -> int:
+    from . import cloud_build
+
+    if not args.cloud:
+        raise BadArgument("build sends a build to a cloud session only",
+                          f"moxi rounds build {args.target} {args.stage} --cloud")
+    def say(line: str) -> None:
+        print(line, file=out, flush=True)
+
+    if args.take_in:
+        if args.wait:
+            raise BadArgument("--take-in takes a report in and waits for nothing",
+                              f"moxi rounds build {args.target} {args.stage} --cloud "
+                              "--take-in")
+        cloud_build.take_in(args.target, args.stage, by=_actor(args), say=say)
+        return codes.OK
+    cloud_build.send(args.target, args.stage, by=_actor(args), wait=args.wait, say=say)
+    return codes.OK
+
+
 # -- place -------------------------------------------------------------------------------
 
 def _declare_place(verbs) -> None:
@@ -4819,16 +4865,21 @@ def _declare_place(verbs) -> None:
             "record a new placing of a build whose step is not marked for the queue and "
             "that no claim holds: --here places it here and marks it to build here, "
             "--cloud takes that mark off and places it as its mark would, taking a cloud "
-            "place where one is free and the week allows it.")
+            "place where one is free and the week allows it. With --cloud-open and a "
+            "project in place of the round, open the project's cloud to its builds "
+            "again after a cloud build's report named a connector.")
     parser = verbs.add_parser("place", help=said, description=said)
-    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
-    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("target", metavar="ROUND",
+                        help="the round, <project>/<slug>; with --cloud-open, the project")
+    parser.add_argument("stage", metavar="STAGE", nargs="?", help="the stage, B<n>")
     moved = parser.add_mutually_exclusive_group()
     moved.add_argument("--here", action="store_true",
                        help="place the build here and mark it to build here")
     moved.add_argument("--cloud", action="store_true",
                        help="take the mark to build here off and place the build again, "
                             "in a cloud session where it fits and a place is free")
+    moved.add_argument("--cloud-open", dest="cloud_open", action="store_true",
+                       help="open the project's cloud to its builds again")
     parser.add_argument("--record", metavar="PTR",
                         help="with --here or --cloud: the pointer to why it is placed so")
     parser.add_argument("--json", dest="as_json", action="store_true",
@@ -4841,6 +4892,22 @@ def _place(args, out) -> int:
 
     from . import build_place
 
+    if args.cloud_open:
+        if args.stage is not None or "/" in args.target:
+            raise BadArgument("--cloud-open names a project, not a round's stage",
+                              "moxi rounds place PROJECT --cloud-open --record PTR")
+        if not args.record:
+            raise BadArgument("--cloud-open needs --record PTR",
+                              f"moxi rounds place {args.target} --cloud-open --record PTR")
+        found = build_place.open_cloud(args.target, record=args.record)
+        print(f"{args.target}: its cloud takes builds again" if found is not None
+              else f"{args.target}: its cloud was open to builds already", file=out)
+        if found is not None:
+            print(f"it was shut for: {found['why']}", file=out)
+        return codes.OK
+    if args.stage is None:
+        raise BadArgument("place names a round's stage",
+                          f"moxi rounds place {args.target} B<n>")
     if args.here or args.cloud:
         flag = "--here" if args.here else "--cloud"
         if not args.record:
@@ -5073,6 +5140,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_verdict,
     _declare_commission,
     _declare_brief,
+    _declare_build,
     _declare_claim,
     _declare_check,
     _declare_precheck,
@@ -5108,6 +5176,7 @@ _VERBS: dict[str, Callable] = {
     # keep-sorted start
     "ask": _ask,
     "brief": _brief,
+    "build": _build,
     "check": _check,
     "claim": _claim,
     "commission": _commission,
