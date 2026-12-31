@@ -1,0 +1,17 @@
+{
+  "tip": "0ffc88cc3cc8a15b33bf80f7ffeab97d16ff4034",
+  "base": "da7565c944532844c8d28bc18b16f7f2a4a31796",
+  "command": "uv run --locked moxi-dev check --base da7565c944532844c8d28bc18b16f7f2a4a31796",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2292,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy), older than 2.54; Chromium symlinked from preinstalled 1243 as 1248 and launched fine. launcher 16245 passed, 10 skipped; all readers passed."
+}
