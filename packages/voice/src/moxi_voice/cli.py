@@ -79,6 +79,13 @@ def _hear(path: str) -> int:
     except hear.NotReadable as exc:
         _err(str(exc))
         return codes.USAGE
+    if not hear.library_present():
+        from moxi.cli import install_hint
+
+        _err(f"the speech library {hear.LIBRARY_DISTRIBUTION} is missing from voice's "
+             f"environment, so nothing can be heard; reinstall voice to bring it back "
+             f"({install_hint(models.MODULE)})")
+        return codes.REFUSED
     model = chosen(None)
     code = fetch(model)
     if code != codes.OK:

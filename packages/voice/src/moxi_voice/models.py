@@ -191,10 +191,17 @@ def download(model: Model, *, say: Callable[[str], None] = print,
     """Download, check and unpack `model`, and put it in its place in one step.
 
     `opener` opens the address (`urllib.request.urlopen` by default). Call it only after
-    the person's yes (`ensure`)."""
+    the person's yes (`ensure`). A model another run installed by the time the lock is
+    held is returned as it is: nothing is fetched and its folder isn't touched."""
     base = models_dir(env)
     files.private_dir(base)
     with files.lock(base / f".{model.name}.lock", timeout_s=0):
+        # Another run may have put the model in place while this one asked its question.
+        found = installed(model, env)
+        if found is not None:
+            say(f"The speech model {model.name} is already installed in "
+                f"{model_dir(model, env)}.")
+            return found
         part, unpack = _partials(model, env)
         _clear(part, unpack)
         try:

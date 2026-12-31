@@ -4,12 +4,14 @@
 of channels as one channel of samples between -1 and 1. `text(model, model_dir, sound)`
 turns them into words with the model's recognizer. The recognizer of each row of the
 models table is one function in `_LOADERS`, keyed by the row's name. sherpa-onnx is
-imported only when a recognizer is made.
+imported only when a recognizer is made; `library_present()` looks for it without
+loading it.
 """
 
 from __future__ import annotations
 
 import array
+import importlib.util
 import os
 import sys
 import wave
@@ -20,6 +22,9 @@ from .models import Model
 
 #: The most processor threads one recognizer takes.
 THREADS_MAX = 4
+#: The speech library the recognizers come from: its import name and its distribution.
+LIBRARY = "sherpa_onnx"
+LIBRARY_DISTRIBUTION = "sherpa-onnx"
 
 
 class NotReadable(Exception):
@@ -73,6 +78,14 @@ def _integers(raw: bytes, width: int) -> array.array:
     if sys.byteorder == "big":
         values.byteswap()
     return values
+
+
+def library_present() -> bool:
+    """True when the speech library can be imported. Loads nothing."""
+    try:
+        return importlib.util.find_spec(LIBRARY) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def _threads() -> int:

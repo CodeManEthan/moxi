@@ -9,6 +9,8 @@ person's voice is in it: 16-bit mono at 16 kHz, 3.5 s.
 """
 
 import array
+import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -138,6 +140,30 @@ def test_a_file_with_no_words_says_so(tmp_path, model, server, recognizer, perso
     quiet = write_wav(tmp_path / "quiet.wav", bytes(3200))
     assert cli.main(["hear", str(quiet)]) == 1
     assert "no words were heard in" in capsys.readouterr().err
+
+
+def test_hear_without_the_speech_library_names_the_reinstall_and_asks_nothing(
+        model, server, person, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", None)
+    person[1].append("y")
+    assert cli.main(["hear", str(SENTENCE)]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip().splitlines() == [
+        "moxi voice: the speech library sherpa-onnx is missing from voice's environment, "
+        "so nothing can be heard; reinstall voice to bring it back "
+        "(install it: moxi install voice)"]
+    assert person[0] == [] and server.requests == []
+    assert models.installed(model) is None
+
+
+def test_importing_the_package_and_looking_for_the_library_loads_no_sherpa_onnx():
+    probe = ("import sys, moxi_voice, moxi_voice.api, moxi_voice.cli, moxi_voice.hear\n"
+             "assert moxi_voice.hear.library_present() in (True, False)\n"
+             "print('sherpa_onnx' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                          timeout=60)
+    assert (done.returncode, done.stdout.strip()) == (0, "False"), done.stderr
 
 
 def test_file_instructions_name_the_command_for_that_file(monkeypatch):

@@ -2,10 +2,17 @@
 against a stand-in server on this machine."""
 
 import dataclasses
+import hashlib
+import io
+import subprocess
+import sys
+import tarfile
+import textwrap
+import urllib.request
 
 import pytest
 
-from moxi import modules, paths, terminal
+from moxi import files, modules, paths, terminal
 from moxi_voice import cli, models
 
 
@@ -111,6 +118,92 @@ def test_what_a_killed_run_left_is_no_model_and_the_next_install_clears_it(
     assert cli.main(["models", "install"]) == 0
     assert sorted(p.name for p in base.iterdir() if not p.name.endswith(".lock")) == [
         "parakeet"]
+
+
+def tree(root_dir):
+    """Each file under `root_dir`, with its bytes and its time of change."""
+    return sorted((str(path.relative_to(root_dir)), path.read_bytes(), path.stat().st_mtime_ns)
+                  for path in root_dir.rglob("*") if path.is_file())
+
+
+def test_a_model_another_run_installed_while_this_one_asked_is_kept_as_it_is(
+        model, server, monkeypatch):
+    monkeypatch.setattr(terminal, "person", lambda **kwargs: True)
+    where = models.model_dir(model) / model.top_dir
+    opened = []
+    before = []
+
+    def the_other_run_finishes_while_the_person_answers(text):
+        where.mkdir(parents=True)
+        for name in model.needs:
+            (where / name).write_bytes(b"the other run's " + name.encode())
+        before.extend(tree(models.model_dir(model)))
+        return True
+
+    def opener(*args, **kwargs):
+        opened.append(args)
+        return urllib.request.urlopen(*args, **kwargs)
+
+    assert models.installed(model) is None
+    found = models.ensure(model, ask=the_other_run_finishes_while_the_person_answers,
+                          opener=opener, say=lambda line: None)
+    assert found == where
+    assert opened == [] and server.requests == []
+    assert tree(models.model_dir(model)) == before
+
+
+#: Holds the lock file it is given until its standard input closes, on any system.
+HOLDER = textwrap.dedent("""
+    import sys
+    from moxi import files
+    with files.lock(sys.argv[1]):
+        print("held", flush=True)
+        sys.stdin.read()
+""")
+
+
+def test_a_second_download_while_one_runs_is_refused_and_sends_nothing(
+        model, server, person, capsys):
+    base = models.models_dir()
+    files.private_dir(base)
+    holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(base / ".parakeet.lock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with pytest.raises(files.LockTimeout):
+            models.download(model, say=lambda line: None)
+        person[1].append("y")
+        assert cli.main(["models", "install"]) == 75
+        assert "another download of parakeet runs now" in capsys.readouterr().err
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
+    assert server.requests == []
+    assert models.installed(model) is None and nothing_left()
+
+
+def test_an_archive_with_a_path_out_of_the_unpack_dir_is_refused_and_nothing_is_kept(
+        model, server, person, monkeypatch, capsys):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:bz2") as tar_fh:
+        for name, data in ((f"{model.top_dir}/model.onnx", b"weights"),
+                           (f"{model.top_dir}/tokens.txt", b"a 0\n"),
+                           ("../escaped.txt", b"out"),
+                           ("../../escaped.txt", b"further out")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar_fh.addfile(info, io.BytesIO(data))
+    server.body = buffer.getvalue()
+    monkeypatch.setitem(models.MODELS, "parakeet", dataclasses.replace(
+        model, sha256=hashlib.sha256(server.body).hexdigest(), size_bytes=len(server.body)))
+    person[1].append("y")
+    assert cli.main(["models", "install"]) == 1
+    err = capsys.readouterr().err
+    assert "could not be unpacked" in err and "outside the destination" in err
+    base = models.models_dir()
+    assert not (base / "escaped.txt").exists()
+    assert not (base.parent / "escaped.txt").exists()
+    assert models.installed(models.MODELS["parakeet"]) is None and nothing_left()
 
 
 def test_remove_takes_the_model_away(model, server, person, capsys):
