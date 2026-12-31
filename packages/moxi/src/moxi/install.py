@@ -28,7 +28,9 @@
    checkout never swaps the installed moxi for the checkout's; in a uv tool environment
    the names join the receipt's `no-sources-package` list. On Windows the executables
    the running `moxi` can be are moved aside for the command's run (`_moxi_moved_aside`),
-   since Windows refuses to remove or write over a running one.
+   since Windows refuses to remove or write over a running one. Another program of Moxi's
+   that is still open stops the install there, before it changes a package or a setup
+   (`refuse_if_open`); an install that changes no package doesn't look.
 
    Every module that stays installed keeps its version or goes up, and none is swapped
    for the empty distribution that holds its name on PyPI: the call carries a version
@@ -116,7 +118,7 @@ from pathlib import Path
 
 # `units` is loaded here, before any uv call, since a step after the call uses it: the
 # settle child's command line names one of its flags (`moxi._settle.child_argv`).
-from . import _floors, _sources, names, units
+from . import _floors, _sources, _still_open, names, units
 from ._settle import LEFT, NAMED, REFUSED as VALUE_REFUSED, SET, SETUP_ONLY
 from .cli import normalize, requirements, speakers_of
 from .exit import REFUSED
@@ -720,6 +722,19 @@ def _moxi_moved_aside(env: InstallEnv) -> Iterator[list[Path]]:
                 pass
 
 
+def refuse_if_open(env: InstallEnv, unchanged: str) -> None:
+    """On Windows, raise `InstallError` while a program of `env` is still open
+    (`moxi._still_open`): `unchanged`, then what is open and what to do."""
+    found = _still_open.programs(env.prefix, _moxi_executables(env))
+    if found:
+        one = len(found) == 1
+        shown = _listed(found if len(found) <= 4 else [*found[:4], f"{len(found) - 4} more"])
+        raise InstallError(f"{unchanged}: {shown} {'is' if one else 'are'} still open, and "
+                           f"Windows can't change Moxi while a program of it runs. Close "
+                           f"{'it' if one else 'them'}, then run the same command again.",
+                           exit_code=REFUSED)
+
+
 _SNAPSHOT = "import sys\nfrom moxi.cli import main\nsys.exit(main(['modules', '--json']))\n"
 
 
@@ -1048,9 +1063,11 @@ class Installer:
 
         env = install_env()
         self.env = env
-        self._set_skills_form()
         before = snapshot(env.python)
         present = self.here = _by_name(before)
+        if module not in present or self._chosen(present[module]):
+            refuse_if_open(env, "Nothing was installed or changed")
+        self._set_skills_form()
 
         # step 2 and 3 ------------------------------------------------------------
         if module in present:

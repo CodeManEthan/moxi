@@ -10,7 +10,8 @@
    it refuses the uninstall, naming each one. In a uv tool environment, step 6's
    `uv tool install` re-run is built and checked here too: uv on PATH, a uv new enough
    for the flags it takes, and a receipt it can write back. A no stops the uninstall
-   with nothing changed, and its line names the fix.
+   with nothing changed, and its line names the fix. On Windows so does another program
+   of Moxi's that is still open (`moxi.install.refuse_if_open`).
 2. Its `TEARDOWN`, in a fresh process (`python -m moxi._settle --teardown`), before
    anything is removed, so it still finds the module's units in place. A `TEARDOWN`
    that raises `moxi.modules.Refused` stops the uninstall with its reason (exit 3); any
@@ -197,6 +198,8 @@ class Uninstaller:
         pulled = self._pulled_in(module, dist)
         with tempfile.TemporaryDirectory(prefix="moxi-uninstall-") as scratch:
             plan = self._package_plan(module, pulled, Path(scratch))
+            install.refuse_if_open(env, f"{module} was not uninstalled, and nothing was "
+                                        f"changed")
 
             # step 2 --------------------------------------------------------------
             code = self._teardown(target)

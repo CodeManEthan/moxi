@@ -4,6 +4,12 @@
 
 ## 0.1.17 (2026-12-30)
 
+- On Windows `moxi install` and `moxi uninstall` change nothing while a session or another
+  program of Moxi's is still open: they name it, say to close it and run the same command
+  again, and exit 3. Before, uv stopped halfway and removed Moxi's whole environment, and
+  no `moxi` command started any more. Moxi's own daemons don't count, and an install that
+  changes no package goes on. `uv tool upgrade moxi` is uv's own command and doesn't look:
+  close the open sessions first.
 - `moxi install`, its extras and `moxi uninstall` no longer take a module that stays
   installed to an older version, or to the empty 0.0.0 that holds its name on PyPI. Where
   no released version of an extra fits beside what is installed, nothing changes, the exit
