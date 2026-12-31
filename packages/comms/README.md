@@ -184,6 +184,18 @@ tool install` fetches Python 3.12 if the machine lacks it; otherwise `uv python 
 On Windows, close every session that Moxi started before you install, upgrade or uninstall
 any part of Moxi: Windows can't replace a program that is running.
 
+On Windows `uv tool upgrade moxi` also fails, with `failed to remove file ...
+moxi-comms-daemon.exe`, when it would bring a newer comms, because comms' daemon is running.
+Run these three instead, and name any `--with` extras you had in the last one:
+
+```sh
+moxi uninstall comms
+uv tool upgrade moxi
+moxi install comms
+```
+
+They also repair an upgrade that already failed. Your messages, names and settings stay.
+
 comms' commands run as `moxi comms <verb>`. `moxi shortcut comms` adds a bare `comms`
 command if you want one.
 
