@@ -1851,9 +1851,12 @@ class _Pass:
 
     def guard_read_cancel(self, read: queue_ci.Read, *, batch: str | None = None,
                           head: str | None = None) -> queue_ci.Read:
-        """Leave a lander-cancelled gating job out of the read that caused its cancel. A
-        run read at a later attempt than its cancel's was run again by hand, and is read
-        as itself."""
+        """Leave a lander-cancelled gating job out of the read that caused its cancel, so
+        a red job beside it still reads red. A run read at a later attempt than its
+        cancel's was run again by hand, and is read as itself. A gating job the lander
+        cancelled gave no verdict, so it never counts as green, whether the run's attempt
+        is known or not: a read that would be green only with it left out stays
+        cancelled."""
         records = self.read_cancel_records(batch=batch, head=head, read=read)
         accepted = {
             str(run)
@@ -1873,7 +1876,10 @@ class _Pass:
         own = (accepted - preserved).intersection(read.runs)
         if read.word != queue_ci.CANCELLED or not own:
             return read
-        return dataclasses.replace(read, word=queue_ci.without_cancelled(read, own))
+        word = queue_ci.without_cancelled(read, own)
+        if word == ci.GREEN:
+            return read
+        return dataclasses.replace(read, word=word)
 
     def cancel_running_read(self, read: queue_ci.Read, *, batch: str,
                             start: bool = False) -> bool:

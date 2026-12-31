@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A gating job the lander cancelled itself before it gave a verdict never counts as
+  green, whether the run's attempt is known or not: a batch's read that would be green
+  only with that job left out stays cancelled, so the batch reruns it, waits or goes
+  red, and doesn't land. A red job beside it still reads red, as before.
 - A commission of a small fixes' group's round holds the project's lock as well as the
   round's, as a claim of fixes does, so a claim of one of its fixes comes wholly before
   or after it and no fix is left with two groups' builders. A dropped group's stage
