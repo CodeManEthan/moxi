@@ -15,7 +15,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 import type { Cell, Column, Line, Round, UsageWords, Usual } from "./feed.ts";
 import {
   foldKey, foldsOf, headingWorker, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode,
-  phraseParts, plannedWords, sessionRoute, stageOf, stateTimes, usualWords,
+  phraseParts, plannedWords, savedUsage, sessionRoute, stageOf, stateTimes, usualWords,
 } from "./model.ts";
 import type { Duration, Lengths, Motion, SessionLink } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
@@ -76,6 +76,9 @@ export interface LineHost {
   usual: Readonly<Record<string, Usual>>;
   /** Each repo's usual usage, as the board gives it; left out where it gives none. */
   usage?: Readonly<Record<string, UsageWords>>;
+  /** The range saved for each open build, by its group, as the board gives it; left out
+   * where it gives none. */
+  saved?: Readonly<Record<string, UsageWords>>;
 }
 
 /** A rail of small marks, quiet, one per cell, each named by its state and, with
@@ -146,7 +149,7 @@ export function labelsRow(columns: readonly Column[]): TemplateResult {
 /** A round's lines: the round line, each other line shown, and the folds, each fold's
  * lines drawn under its own line, so the fold still shows, opened; all in one box, so
  * the round's extent reads at a glance. Under a line with an open build go its words
- * (`usualWords`), and under the line of a stage not yet commissioned its repo's usual time
+ * (`usualWords`), with the range of usage saved for it, and under the line of a stage not yet commissioned its repo's usual time
  * and usage (`plannedWords`), plain text in reading order, from the stage column to the
  * box's edge. */
 export function roundLines(round: Round, columns: readonly Column[], host: LineHost): TemplateResult {
@@ -157,7 +160,8 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
     const first = at === 0;
     const lengths = { now: host.now, duration: host.duration };
     const age = lineAge(round, line, columns, lengths);
-    const usual = usualWords(line, host.usual, columns, lengths)
+    const usual = usualWords(line, host.usual, columns, lengths,
+                             savedUsage({ build_usage: host.saved }, round.name, line.stage))
       ?? plannedWords(line, host.usual, host.usage, columns, lengths);
     const lead = first ? host.roundSession(round) : null;
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">

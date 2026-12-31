@@ -707,6 +707,62 @@ def test_a_repo_with_too_few_builds_reads_both_as_not_known_yet(times_shell, tim
         r"run counted; none is on record yet\."))
 
 
+#: The ranges saved for the six-build round's open builds: the one not started has a
+#: range, the one its builder has has none saved.
+SAVED = {f"{SIX_BUILDS}:B4": {
+    "text": "usually 0.2 to 0.8 of the 100 points of Spare's week, if it all ran there; "
+            "Day: rate not steady yet; cloud checks not counted",
+    "title": "Usual usage from 30 of the last 31 landed builds; 1 left out, as not every run "
+             "of theirs was counted: builds made outside the queue are not counted, nor are "
+             "runs with no token count. Cloud checks not counted: rounds sends them where no "
+             "run record is kept."},
+    f"{SIX_BUILDS}:B5": {"text": "no guess was saved", "title": ""}}
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,height,zoom", [(1440, 900, 1), (390, 844, 1), (390, 844, 2)])
+def test_a_commissioned_build_shows_the_range_saved_for_it_started_or_not(
+        times_shell, times_page, theme, width, height, zoom):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    with_usage(page, builds=SAVED)
+    page.emulate_media(color_scheme=theme)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    if zoom != 1:
+        page.evaluate("(zoom) => { document.documentElement.style.zoom = String(zoom); }", zoom)
+    usual = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual')
+    waiting = usual.locator("p", has_text="no start recorded")
+    expect(waiting).to_have_text(re.compile(
+        r"^time-six-build-4 commissioned 3d ago, no start recorded, (usual time not known yet|a "
+        r"guess: built in .+|usually built in .+) · usually 0\.2 to 0\.8 of the 100 points of "
+        r"Spare's week, if it all ran there; Day: rate not steady yet; cloud checks not "
+        r"counted$"))
+    expect(waiting).to_have_attribute("title", re.compile(r"from 30 of the last 31 landed"))
+    running = usual.locator("p", has_text="started")
+    expect(running).to_have_text(re.compile(r"^time-six-build-5 started 2h( \d\dm)? ago, .+ · no "
+                                            r"guess was saved$"))
+    # The stage not yet commissioned keeps today's range, not a saved one.
+    expect(usual.locator("p", has_text="not commissioned yet")).to_contain_text(
+        "usually 0.1 to 0.5 of the 100 points of Spare's week")
+    fits = panel.evaluate(USAGE_FITS)
+    assert fits["wide"] == [] and (zoom != 1 or fits["sideways"] == 0), fits
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_range_saved_for_a_commissioned_build_cuts_off_no_text(
+        ui_shells, ui_shell_options, ui_contexts, ui_render):
+    """The render test of the ranges saved for a round's open builds: one not started with
+    a range and an account with no steady rate, one with its builder and no guess saved."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    with_usage(page, builds=SAVED)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    expect(panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual p',
+                         has_text="no guess was saved")).to_have_count(1)
+    ui_render(page, module="rounds", route=f"round/{SIX_BUILDS}")
+
+
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_the_usual_usage_of_a_stage_not_yet_commissioned_cuts_off_no_text(

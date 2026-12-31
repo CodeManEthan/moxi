@@ -343,26 +343,37 @@ export function rangeWord(lowS: number, highS: number, lengths: Lengths): string
   return lowS === highS ? lengths.duration(lowS) : `${lengths.duration(lowS)} to ${lengths.duration(highS)}`;
 }
 
-/** What an open build's line says of its time, and its title: while with its builder,
- * when the builder started and how long building usually takes in its repo (`usually
- * built in`), the guess for a small project with too few builds (`a guess: built in`), or
- * `usual time not known yet`; once handed over, only when it started; with no start on
- * record, when it was commissioned. Null for a line with no open build. A build past its
- * range reads as before it passed. */
+/** What an open build's line says of its time and usage, and its title: while with its
+ * builder, when the builder started and how long building usually takes in its repo
+ * (`usually built in`), the guess for a small project with too few builds (`a guess: built
+ * in`), or `usual time not known yet`; once handed over, only when it started; with no
+ * start on record, when it was commissioned and how long building usually takes. After
+ * them, the range of usage `saved` for the build at its commission, as the server words it
+ * (`no guess was saved`, `usual usage not known yet`, `<account>: rate not steady yet`
+ * among them), where the board gives one. Null for a line with no open build. A build past
+ * its range reads as before it passed. */
 export function usualWords(line: Line, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
-                           lengths: Lengths): UsualWords | null {
+                           lengths: Lengths, saved: UsageWords | null = null): UsualWords | null {
   const building = line.building;
   if (!building) return null;
   const stage = line.stage ?? "The build";
   if (building.started_at === null) {
     const ago = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
-    return { text: `${stage} commissioned${ago ? ` ${ago} ago` : ""}, no start recorded`, title: "" };
+    const time = timeWords(line.repo ?? "", usual, lengths);
+    return joined({ text: `${stage} commissioned${ago ? ` ${ago} ago` : ""}, no start recorded, ${time.text}`,
+                    title: time.title }, saved);
   }
   const ago = ageWord(building.started_at, lengths);
   const started = `${stage} started${ago ? ` ${ago} ago` : ""}`;
-  if (building.handed_over_at !== null) return { text: started, title: "" };
+  if (building.handed_over_at !== null) return joined({ text: started, title: "" }, saved);
   const time = timeWords(line.repo ?? "", usual, lengths);
-  return { text: `${started}, ${time.text}`, title: time.title };
+  return joined({ text: `${started}, ${time.text}`, title: time.title }, saved);
+}
+
+/** The usage words the board saved for the open build of `round`'s `stage`, by its group
+ * (`<round>:<stage>`); null where it gives none. */
+export function savedUsage(board: Pick<Board, "build_usage">, round: string, stage: string | null): UsageWords | null {
+  return stage === null ? null : board.build_usage?.[`${round}:${stage}`] ?? null;
 }
 
 /** How long building usually takes in `repo`, and its title: `usually built in`, the

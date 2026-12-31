@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The Rounds page says how much a build usually uses beside how long building usually
+  takes: under a stage not yet commissioned its repo's usual building time and usage as
+  they stand today, and under an open build, started or not, the range saved for it at its
+  commission, with `no guess was saved`, `usual usage not known yet` and `rate not steady
+  yet`; the title says what the range rests on and what it leaves out. A build not yet
+  started shows its repo's usual building time too. With usage installed only, in the
+  page's route alone (`usual_usage`, `build_usage`), never in usage's own size, and asked
+  beside the gather so a usage that is missing, busy or failing leaves the page as it was.
+  `moxi rounds show` reads a range whose ends are both under 0.1 as `usually under 0.1`.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with
