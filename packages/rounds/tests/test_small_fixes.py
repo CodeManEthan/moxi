@@ -1772,6 +1772,76 @@ def test_a_later_mark_lets_no_build_past_the_list(project, capsys, write_config)
     assert "keeps small fixes on its list" in refusals[0]
 
 
+def commissioned(name):
+    return main(["commission", "--finished-line", "quiet", name, "--repo", PROJ,
+                 "--branch", "work", "--builder", "coder", "--kind", "work",
+                 "--as", "lead"])
+
+
+def test_broken_on_small_ruled_to_fix_lets_no_build_past_the_list(
+        project, capsys, write_config, monkeypatch):
+    write_config(GROUPED)
+    monkeypatch.setattr(telling, "comms_api", FakeComms)
+    plain = "proj-a/a-round"
+    marked = "proj-a/b-round"
+    opening.open_round(plain, description="a", by="lead", flow="small")
+    assert main(["open", marked, "--description", "a", "--flow", "small", "--broken",
+                 "use", "--proof", "comms:77", "--as", "lead"]) == 0
+    for name in (plain, marked):
+        ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
+    capsys.readouterr()
+
+    refusals = []
+    for name in (plain, marked):
+        assert commissioned(name) == 3
+        refusals.append(capsys.readouterr().err.replace(name, "NAME"))
+
+    assert refusals[0] == refusals[1]
+    assert ADD in refusals[0]
+
+
+def test_broken_whose_marks_stepped_it_up_ruled_back_to_fix_lets_no_build_past_the_list(
+        project, capsys, write_config, monkeypatch):
+    write_config(ABOVE_FULL + GROUPED + CHECKLIST)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--checklist",
+                 "public-surface", "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 0
+    assert comms.calls == []
+    ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
+    capsys.readouterr()
+
+    assert commissioned(name) == 3
+
+    assert ADD in capsys.readouterr().err
+    assert project.repo.git("branch", "--list", "work") == ""
+
+
+def test_broken_on_fix_that_told_the_lead_is_let_past_the_list(
+        project, capsys, write_config, monkeypatch):
+    write_config(GROUPED)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--broken", "use",
+                 "--proof", "comms:77", "--as", "lead"]) == 0
+    assert len(comms.calls) == 1
+    capsys.readouterr()
+
+    assert commissioned(name) == 0
+
+
+def test_broken_on_an_opening_from_before_the_mark_on_a_design_flow_is_let_past(
+        project, capsys, write_config):
+    write_config(GROUPED)
+    name = opened_by_hand(project, "a-round", small_fixes=[PROJ], broken="use",
+                          proof="comms:77")
+
+    assert commissioned(name) == 0
+
+
 def test_the_help_of_mark_names_broken(capsys):
     assert main(["mark", "--help"]) == 0
     said = " ".join(capsys.readouterr().out.split())
