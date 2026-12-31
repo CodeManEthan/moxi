@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import loadout_kit as kit
 import pytest
@@ -92,8 +93,7 @@ def test_places_holding_only_loadouts_things_say_nothing(loadout):
 
 
 def test_the_kinds_not_built_read_off():
-    for kind in ("hook", "permissions", "mcp"):
-        assert takes.ROWS["antigravity"].kind(kind).form is None
+    assert takes.ROWS["antigravity"].kind("hook").form is None
 
 
 @pytest.mark.parametrize("place_at", [f"{takes.OWN_DIR}skills", "~/.gemini/skills"])
@@ -308,3 +308,151 @@ def test_take_refuses_antigravitys_agents(loadout):
     stray = next(s for s in install.status().strays if s.path == str(target))
     assert stray.harness == "antigravity"
     assert strays.not_taken(stray)
+
+
+# -- permission rules and MCP servers -------------------------------------------------------
+
+def _settings_json():
+    return json.loads(harness.kind_file("antigravity", "permissions").read_text("utf-8"))
+
+
+def _permissions(loadout, own=""):
+    kit.manifest(loadout, f"""
+[user]
+permissions = ["git"]
+[permissions.git]
+allow = [{{shell = ["git", "status"]}}]
+ask = [{{shell = ["git", "commit"]}}]
+deny = [{{shell = ["git", "push"]}}]
+{own}
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows writes the regex form")
+def test_rules_go_in_the_cli_settings_as_word_prefixes(loadout):
+    settings = use_antigravity()
+    _permissions(loadout, '[permissions.git.antigravity]\ndeny = ["read_file(/etc/shadow)"]')
+    for outcome in (install.install(), install.status()):
+        assert outcome.code == 0, outcome.text()
+        row = _rows(outcome)["permissions", "git"]
+        assert row.state == "ok", row.reason
+        assert row.target == str(settings)
+    data = _settings_json()
+    assert data["modelProvider"] == "gemini"
+    assert data["permissions"] == {"allow": ["command(git status)"],
+                                   "ask": ["command(git commit)"],
+                                   "deny": ["command(git push)", "read_file(/etc/shadow)"]}
+    assert not any("*" in s for lst in data["permissions"].values() for s in lst)
+
+
+def test_windows_rules_are_prefix_regexes_of_escaped_words():
+    from moxi_loadout import antigravity_settings
+
+    assert antigravity_settings.rule(["git", "status"], windows=True) == \
+        "command(regex:git status( .*)?)"
+    assert antigravity_settings.rule(["a.b", "c+"], windows=True) == \
+        r"command(regex:a\.b c\+( .*)?)"
+
+
+@pytest.mark.parametrize("rule", ["Bash(git status:*)", "command(git status *)",
+                                  "command(git status:*)", "command( git status)",
+                                  "shell(git status)", "command()"])
+def test_a_rule_antigravity_would_ignore_is_blocked_and_named(loadout, rule):
+    settings = use_antigravity()
+    _permissions(loadout, f"[permissions.git.antigravity]\nallow = [{json.dumps(rule)}]")
+    row = _rows(install.install())["permissions", "git"]
+    assert row.state == "blocked" and rule in row.reason
+    assert "permissions" not in json.loads(settings.read_text("utf-8"))
+
+
+def test_a_settings_file_with_a_comment_is_refused_and_left(loadout):
+    settings = use_antigravity()
+    text = '{\n  // mine\n  "modelProvider": "gemini"\n}\n'
+    settings.write_text(text, encoding="utf-8")
+    _permissions(loadout)
+    outcome = install.install()
+    assert _rows(outcome)["permissions", "git"].state not in ("ok", "partly")
+    assert settings.read_text("utf-8") == text
+
+
+def test_uninstalling_rules_leaves_the_persons_settings(loadout):
+    settings = use_antigravity()
+    _permissions(loadout)
+    assert install.install().code == 0
+    kit.manifest(loadout, "[user]\n")
+    assert install.install().code == 0
+    assert json.loads(settings.read_text("utf-8")) == {"modelProvider": "gemini"}
+
+
+def _servers(loadout, body):
+    kit.manifest(loadout, f'[user]\nmcp = ["s1"]\n[mcp.s1]\nharnesses = ["antigravity"]\n'
+                          f'{body}\n')
+    return harness.kind_file("antigravity", "mcp")
+
+
+def test_servers_go_in_the_config_dirs_mcp_file(loadout):
+    use_antigravity()
+    target = _servers(loadout, 'command = "/opt/s1"\nargs = ["a"]\nenv = { T = "lit" }')
+    for outcome in (install.install(), install.status()):
+        assert outcome.code == 0, outcome.text()
+        row = _rows(outcome)["mcp", "s1"]
+        assert row.state == "ok", row.reason
+        assert row.target == str(target)
+    assert json.loads(target.read_text("utf-8")) == {
+        "mcpServers": {"s1": {"command": "/opt/s1", "args": ["a"], "env": {"T": "lit"}}}}
+    _servers(loadout, 'url = "http://127.0.0.1:9/mcp"\nheaders = { X = "lit" }')
+    assert install.install().code == 0
+    assert json.loads(target.read_text("utf-8")) == {
+        "mcpServers": {"s1": {"url": "http://127.0.0.1:9/mcp", "headers": {"X": "lit"}}}}
+
+
+@pytest.mark.parametrize("body, named", [
+    ('command = "/opt/s1"\nargs = ["${HOME}/x"]', "${HOME}/x"),
+    ('command = "/opt/s1"\nenv = { T = "${TOKEN}" }', "${TOKEN}"),
+    ('url = "http://h/${P}"', "${P}"),
+    ('url = "http://h/"\nheaders = { A = "Bearer ${T}" }', "Bearer ${T}"),
+    ('command = "~/bin/s1"', "~/bin/s1"),
+])
+def test_a_server_antigravity_would_send_as_written_is_blocked(loadout, body, named):
+    use_antigravity()
+    target = _servers(loadout, body)
+    row = _rows(install.install())["mcp", "s1"]
+    assert row.state == "blocked" and named in row.reason
+    assert not target.exists()
+
+
+def test_servers_wait_while_agy_would_move_its_old_file_over(loadout):
+    use_antigravity()
+    old = _cli_dir() / "mcp_config.json"
+    old.write_text('{"mcpServers": {"old": {"command": "/x"}}}', encoding="utf-8")
+    target = _servers(loadout, 'command = "/opt/s1"')
+    row = _rows(install.install())["mcp", "s1"]
+    assert row.state == "blocked" and "start agy once" in row.reason
+    assert not target.exists()
+    (harness.home("antigravity") / ".migrated").parent.mkdir(parents=True, exist_ok=True)
+    (harness.home("antigravity") / ".migrated").write_text("", encoding="utf-8")
+    assert _rows(install.install())["mcp", "s1"].state == "ok"
+    assert "s1" in json.loads(target.read_text("utf-8"))["mcpServers"]
+
+
+def test_a_server_file_with_a_comment_is_refused_and_left(loadout):
+    use_antigravity()
+    target = _servers(loadout, 'command = "/opt/s1"')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = '{"mcpServers": {}, // mine\n}\n'
+    target.write_text(text, encoding="utf-8")
+    row = _rows(install.install())["mcp", "s1"]
+    assert row.state not in ("ok", "partly")
+    assert target.read_text("utf-8") == text
+
+
+def test_rules_and_servers_twice_write_nothing(loadout):
+    use_antigravity()
+    kit.manifest(loadout, '[user]\npermissions = ["git"]\nmcp = ["s1"]\n'
+                          '[permissions.git]\ndeny = [{shell = ["git", "push"]}]\n'
+                          '[mcp.s1]\nharnesses = ["antigravity"]\ncommand = "/opt/s1"\n')
+    assert install.install().code == 0
+    files = [harness.kind_file("antigravity", k) for k in ("permissions", "mcp")]
+    before = [f.read_bytes() for f in files]
+    assert install.install().code == 0
+    assert [f.read_bytes() for f in files] == before
