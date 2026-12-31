@@ -49,7 +49,35 @@ refusal a person must mend ends it as a failed gate. A process ended between `SE
 and `SENT` and run again never fires a second time: a pushed branch with no outcome on
 record reads as a session that may be going.
 
-No lock of the round is held while the network is used.
+**The wait** (`--wait`) reads the log and the branch again every `POLL_S`, holding no
+lock and no ticket of the quiet gate meanwhile, and leaves the launcher's command count
+at its first wait. A session that gave no report in `wait_s` from its send, or a branch
+that does not sit on the start commit, ends the command with exit 1 (`BuildFailed`), the
+build placed here and its place given back; the branch stays on the remote. An update of
+the install pending ends it with 75, the session going on.
+
+**The take-in**, with the build's request lock held and the gates read again, so the
+worktree is clean at the build's base:
+
+1. The branch is proved before anything is applied (`prove`): its tip is one commit that
+   changes `REPORT_FILE` alone, on top of commits that sit one on another down to the
+   start commit, none of them a merge. The report is data: no path in it is opened and
+   nothing in it is run.
+2. Each code commit is applied (`git cherry-pick --no-commit`) and committed by `git
+   commit`, hooks on, with its author, its message less `[skip ci]`, and the line
+   `rebuilding.commit_line` gives for the staged tree (`rebuilding.with_line`).
+3. The tree here must equal the session's last code commit's, `REPORT_FILE` aside. If it
+   does not, or a commit is refused, the worktree is put back to the base (`git reset
+   --hard`) and the take-in is refused: exit 1, the build placed here.
+4. The report is written into the round's folder as the build's report
+   (`briefing.report_name`), `TAKEN_IN` is appended and the place is given back. A
+   report whose hand-in is not `done` places the build here: what is left is built
+   here.
+5. Run with no launcher's request id stamped, by hand, the command records the hand-in
+   from that report (`hand_in.hand_in`) and frees the build step of its own claim; run by
+   the queue, the driver hands the job in from the same report.
+
+No lock of the round is held while the network is used or while the command waits.
 """
 
 from __future__ import annotations
@@ -76,6 +104,8 @@ from .gitreads import Git, GitError
 #: The records of a build's send about to be made, and of what became of it.
 SENDING = "build.sending"
 SENT = "build.sent"
+#: The record of a build's commits taken in from its cloud branch.
+TAKEN_IN = "build.taken_in"
 #: The most characters the text of a fire may hold.
 FIRE_CHARS_MAX = 65_536
 #: The file a cloud session writes last, alone in the tip commit of its branch.
@@ -84,6 +114,8 @@ REPORT_FILE = "CLOUD-REPORT.md"
 LOCKS_DIR = "cloud-builds"
 #: How long a try waits for the build's request lock, in seconds.
 REQUEST_LOCK_S = cloud_send.REQUEST_LOCK_S
+#: How long git may take over one commit of the take-in, its hooks included, in seconds.
+COMMIT_TIMEOUT_S = 600.0
 #: How often a waiting send reads the log and the branch again, in seconds.
 POLL_S = 90.0
 #: The sleep a waiting send waits with; a test that fakes it patches this.
@@ -94,7 +126,12 @@ _HELD = 1 << 30
 
 
 def result_of(state: states.State, stage: str, request: Mapping) -> dict | None:
-    """What ended the cloud placing `request` of `stage`; None while it is open."""
+    """What ended the cloud placing `request` of `stage`: its take-in (`TAKEN_IN`); None
+    while it is open."""
+    for one in state.history:
+        if (one["type"] == TAKEN_IN and one.get("stage") == stage
+                and one["n"] > request["n"] and one.get("branch") == request.get("branch")):
+            return one
     return None
 
 
@@ -128,9 +165,9 @@ def read_branch(cwd: Path, *, remote: str, branch: str, start: str | None,
                 within_s: float | None = None) -> cloud_check.Read:
     """What `branch` on `remote` holds, fetched into the repo at `cwd` (the build's
     worktree, whose `FETCH_HEAD` it is): `PENDING` with no branch, at `start`, or above
-    it with no report at its tip; `RESULT` where its tip is one commit that changes
-    `REPORT_FILE` alone and that file holds a hand-in block (`hand_in.parse`), `data`
-    giving the report's text; `UNUSABLE` where the branch does not sit on `start`. With
+    it with no report at its tip; `RESULT` where its tip changes `REPORT_FILE` and that
+    file holds a `## Hand-in` section (`hand_in.parse`), `data` giving the report's text,
+    the rest of the branch being proved by the take-in (`prove`); `UNUSABLE` where the branch does not sit on `start`. With
     `start` None only the head is read. Raises `cloud_check.ReadFailed` when git can't
     read the remote."""
     from . import hand_in
@@ -156,14 +193,71 @@ def read_branch(cwd: Path, *, remote: str, branch: str, start: str | None,
                 f"{branch} is at {head[:12]}, which does not sit on the start commit "
                 f"{start[:12]}",))
         parents = git.parents(head)
-        if len(parents) == 1 and git.changed_paths(parents[0], head) == {REPORT_FILE}:
+        if parents and REPORT_FILE in git.changed_paths(parents[0], head):
             text = git.text_at(head, REPORT_FILE) or ""
-            if hand_in.parse(text) is not None:
+            block = hand_in.parse(text)
+            if block is not None and block.where == hand_in.REPORT:
                 return cloud_check.Read(cloud_check.RESULT, head, (), {"report": text})
     except GitError as exc:
         raise cloud_check.ReadFailed(list(exc.argv), exc.reason) from None
     return cloud_check.Read(cloud_check.PENDING, head, (
         f"{branch} is at {head[:12]}, with no report at its tip yet",))
+
+
+# -- the proof of the branch -------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Proof:
+    """What the proof of a branch found: the code `commits` to take in, oldest first, and
+    `last`, the commit below the report; or `why` it is refused."""
+
+    commits: tuple[str, ...] = ()
+    last: str | None = None
+    why: str | None = None
+
+
+def prove(cwd: Path, *, start: str, tip: str) -> Proof:
+    """Prove the branch at `tip` in the repo at `cwd` before anything of it is applied:
+    `tip` is one commit that changes `REPORT_FILE` alone, on top of commits that sit one
+    on another down to `start`, none of them a merge, and none of them changing
+    `REPORT_FILE` beside other paths. A commit that changes `REPORT_FILE` alone below the
+    tip is a note of the session's and is not taken in. Nothing in the report is read.
+    Raises `GitError` where git can't read the commits."""
+    git = Git(cwd)
+    parents = git.parents(tip)
+    if len(parents) != 1:
+        return Proof(why=f"the tip {tip[:12]} has {len(parents)} parents, not one")
+    if git.changed_paths(parents[0], tip) != {REPORT_FILE}:
+        return Proof(why=f"the tip {tip[:12]} is not the report alone: it changes "
+                         f"{', '.join(sorted(git.changed_paths(parents[0], tip))) or 'nothing'}")
+    if not git.is_ancestor(start, parents[0]):
+        return Proof(why=f"the branch does not sit on the start commit {start[:12]}")
+    chain: list[str] = []
+    at = parents[0]
+    while at != start:
+        below = git.parents(at)
+        if len(below) != 1:
+            return Proof(why=(f"{at[:12]} is a merge commit" if below else
+                              f"the branch does not sit on the start commit {start[:12]}"))
+        chain.append(at)
+        at = below[0]
+    commits = []
+    for one in reversed(chain):
+        changed = git.changed_paths(git.parents(one)[0], one)
+        if changed == {REPORT_FILE}:
+            continue
+        if REPORT_FILE in changed:
+            return Proof(why=f"the commit {one[:12]} changes {REPORT_FILE} beside its code")
+        commits.append(one)
+    return Proof(commits=tuple(commits), last=parents[0])
+
+
+def _without_skip(message: str) -> str:
+    """`message` less `cloud_check.SKIP_CI`, and less a line that held it alone."""
+    lines = [line.replace(cloud_check.SKIP_CI, "").rstrip() for line in message.splitlines()]
+    kept = [line for line, was in zip(lines, message.splitlines(), strict=True)
+            if line or not was.strip()]
+    return "\n".join(kept).strip() + "\n"
 
 
 # -- the ends ----------------------------------------------------------------------------------
@@ -198,7 +292,8 @@ class Found:
     """What the gates read of the build: the round's `name`, the `stage` and its `repo`,
     the `build`, its cloud `placing`, its `worktree`, the `brief` and its stage's base
     brief (`base_brief`, None where it has none), the project's `table` and the
-    check's `remote`, and the gates that do not hold (`unmet`)."""
+    check's `remote`, the gates that do not hold (`unmet`), and the build's take-in
+    (`taken`), which reads no gate, where one is on record."""
 
     name: str
     stage: str
@@ -211,6 +306,7 @@ class Found:
     table: Mapping = field(default_factory=dict)
     remote: str = "origin"
     unmet: list[Unmet] = field(default_factory=list)
+    taken: Mapping | None = None
 
     @property
     def branch(self) -> str:
@@ -270,6 +366,11 @@ def look(state: states.State, *, name: str, stage_id: str, settings, round_dir: 
         found.unmet.append(Unmet(f"{stage_id} of {name} has no open build to send", show))
         return found
     found.build = build
+    taken = [one for one in state.history if one["type"] == TAKEN_IN
+             and one.get("stage") == stage_id and one["n"] > build.n]
+    if taken:
+        found.taken = taken[-1]
+        return found
     placing = build_place.placed_of(state, stage_id)
     if placing is None or placing.get("place") != build_place.CLOUD:
         where = ("has no placing" if placing is None
@@ -638,9 +739,104 @@ class Sender:
 
     def answered(self, found: Found, state: states.State,
                  standing: cloud_place.Standing) -> str:
-        """A report is at the tip of the build's branch."""
-        self.say(f"{self.name} {self.stage}: a report is at the tip of {found.branch}")
-        return ANSWERED
+        """A report is at the tip of the build's branch: take the build in."""
+        return self.take_in(found, standing)
+
+    def _apply(self, worktree: Path, commits: tuple[str, ...]) -> tuple[list[str], str | None]:
+        """Make each of `commits` again in `worktree`, as the module's docstring says: the
+        commits made, and why the take-in is refused where one was."""
+        from . import rebuilding
+
+        git = Git(worktree)
+        made: list[str] = []
+        for one in commits:
+            picked = git.answer("cherry-pick", "--no-commit", one, timeout_s=COMMIT_TIMEOUT_S)
+            if picked.code != 0:
+                return made, f"git could not apply {one[:12]}: {_first_said(picked)}"
+            who = git._run("log", "-1", "--format=%an%x00%ae%x00%aI", one)[1].strip()
+            author, email, date = (who.split("\0") + ["", "", ""])[:3]
+            message = git._run("log", "-1", "--format=%B", one)[1]
+            line, _none = rebuilding.commit_line(worktree)
+            text = rebuilding.with_line(_without_skip(message), line)
+            done = git.answer("commit", "--quiet", "--author", f"{author} <{email}>",
+                              "--date", date, "-F", "-", stdin_data=text,
+                              timeout_s=COMMIT_TIMEOUT_S)
+            if done.code != 0:
+                return made, (f"the commit of {one[:12]} was refused: "
+                              f"{_first_said(done)}")
+            made.append(git._run("rev-parse", "--verify", "HEAD")[1].strip())
+        return made, None
+
+    def _back_to_base(self, worktree: Path, base: str) -> None:
+        """Put the worktree, found clean at `base` by the gates, back there."""
+        git = Git(worktree)
+        git.answer("cherry-pick", "--quit")
+        git.answer("reset", "--hard", "--quiet", base)
+
+    def take_in(self, found: Found, standing: cloud_place.Standing) -> str:
+        """Take the build's commits in from its branch, as section "The take-in" of the
+        module's docstring says, and return `DONE`."""
+        from . import acts, briefing, hand_in
+
+        with self._request_held(found.repo):
+            found, state = self.read()
+            if found.unmet:
+                raise self.refuse(found, found.unmet)
+            standing = self.stand(state, found)
+            if standing.state != ANSWERED:
+                raise TryAgain("the branch changed while it was taken in",
+                               f"{self.command} --wait reads it again")
+            start, tip = self.start_of(state, found), standing.read.head
+            worktree, base = found.worktree, found.build.base
+            try:
+                proof = prove(worktree, start=start, tip=tip)
+            except GitError as exc:
+                raise TryAgain(f"git can't read {found.branch}: {exc.reason}",
+                               f"{self.command} --wait reads it again") from None
+            if proof.why is not None:
+                raise self.end(found, f"its take-in was refused: {proof.why}")
+            made, why = self._apply(worktree, proof.commits)
+            git = Git(worktree)
+            if why is None:
+                head = git._run("rev-parse", "--verify", "HEAD")[1].strip()
+                differs = git.changed_paths(head, proof.last) - {REPORT_FILE}
+                if differs or REPORT_FILE in git.changed_paths(base, head):
+                    why = (f"the tree taken in differs from the session's in "
+                           f"{', '.join(sorted(differs)) or REPORT_FILE}")
+            if why is not None:
+                self._back_to_base(worktree, base)
+                raise self.end(found, f"its take-in was refused: {why}")
+            text = str(standing.read.data["report"])
+            report = self.round_dir / briefing.report_name(self.stage)
+            report.write_text(text, encoding="utf-8")
+            block = hand_in.parse(text)
+            fields = {"stage": self.stage, "branch": found.branch, "start": start,
+                      "tip": tip, "commits": made, "report": report.name,
+                      "state": block.state}
+            self._record(lambda _view: write.Entry(TAKEN_IN, fields))
+            stopped = block.state != "done"
+            if stopped:
+                self.place_here(found, f"its cloud session stopped early (state: "
+                                       f"{block.state}), so what is left is built here")
+            build_place.count(found.repo, self.env).remove(found.branch)
+        self.say(f"{self.name} {self.stage}: {len(made)} commits taken in from "
+                 f"{found.branch}, the tree equal to the session's; report {report}")
+        if acts.launch_id() is None:
+            hand_in.hand_in(self.name, self.stage, report, by=self.by,
+                            settings=self.settings)
+            self._clear_claim()
+            self.say(f"{self.name} {self.stage}: handed in, state {block.state}")
+        return DONE
+
+    def _clear_claim(self) -> None:
+        """Free the build step of this command's own claim, as a mark with no worker by
+        anyone but the driver does."""
+        from . import steps
+
+        self._record(lambda view: write.Entry(step_workers.EVENT, {
+            "step": steps.BUILD, "stage": self.stage,
+            "role": step_workers.role_of(view.state.steps, steps.BUILD), "worker": None,
+            "queued": False, "brief": None, "brief_sha256": None, "harness": None}))
 
     def run(self, *, wait: bool = False) -> str:
         """Send the build, or join what is going; with `wait`, read the log and the
@@ -648,6 +844,9 @@ class Sender:
         tried = said = False
         while True:
             found, state = self.read()
+            if found.taken is not None:
+                self.say(f"{self.name} {self.stage}: its cloud build is taken in")
+                return DONE
             if found.unmet:
                 raise self.refuse(found, found.unmet)
             standing = self.stand(state, found)
@@ -681,6 +880,13 @@ class Sender:
             self._pause()
 
 
+def _first_said(answer) -> str:
+    said = (answer.err or b"").decode(errors="replace") + "\n" + (
+        answer.out or b"").decode(errors="replace")
+    return next((line.strip() for line in said.splitlines() if line.strip()),
+                f"exit {answer.code}")
+
+
 def send(target: str, stage: str, *, by: str, wait: bool = False, settings=None, env=None,
          say: Callable[[str], None] | None = None) -> str:
     """Send the build of `stage` of the round `target` to a cloud session, as the module's
@@ -702,18 +908,21 @@ __all__ = [
     "Found",
     "GateFailed",
     "LOCKS_DIR",
+    "Proof",
     "NotPlaced",
     "POLL_S",
     "REPORT_FILE",
     "SENDING",
     "SENT",
     "Sender",
+    "TAKEN_IN",
     "TryAgain",
     "brief_path",
     "fire_text",
     "kind",
     "look",
     "own_claim",
+    "prove",
     "read_branch",
     "request_lock",
     "result_of",
