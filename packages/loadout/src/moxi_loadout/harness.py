@@ -28,6 +28,10 @@ places (`moxi.paths.home`):
   hook or permission-rule form in loadout.
 - Grok: `$GROK_HOME`, else `~/.grok`: `config.toml` (permission rules and MCP servers, which
   loadout writes itself), `AGENTS.md`, `skills/` and `agents/`.
+- Antigravity: two folders and no variable that moves them. `~/.gemini/config`, its home
+  here: `AGENTS.md`, `skills/`, `agents/`, `hooks.json` and `mcp_config.json`; and its
+  program's own folder, `~/.gemini/antigravity-cli`: `settings.json` (permission rules).
+  Which kind goes in which file is its row's `kind_files` (`kind_file`).
 
 Which harnesses there are, and the names of their files, is `moxi_loadout.takes`'s table.
 
@@ -171,10 +175,31 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
 
 def settings_file(harness: str) -> Path | None:
     """The file a harness's hooks and settings go in: Claude's `settings.json`, Codex's
-    `hooks.json`, OpenCode's `opencode.json`, Grok's `config.toml`, Muse's `settings.json`.
-    Pi's MCP-only file is `mcp.json`."""
+    `hooks.json`, OpenCode's `opencode.json`, Grok's `config.toml`, Muse's `settings.json`,
+    Antigravity's `hooks.json`. Pi's MCP-only file is `mcp.json`. A kind kept in a file of
+    its own is `kind_file`'s."""
     row = takes.ROWS.get(harness)
     return None if row is None else home(harness) / row.settings_name
+
+
+def kind_file(harness: str, kind: str, env: Mapping[str, str] | None = None) -> Path | None:
+    """The file `harness`'s entries of `kind` (`hook`, `permissions`, `mcp`) go in: its
+    row's place for the kind (`Takes.kind_files`), else its settings file."""
+    row = takes.ROWS.get(harness)
+    if row is None:
+        return None
+    return where(harness, row.kind_files.get(kind, row.settings_name), env)
+
+
+def where(harness: str, relative: str, env: Mapping[str, str] | None = None) -> Path:
+    """The path a place in `harness`'s row names: under its own folder when it starts
+    with `takes.OWN_DIR`, else under its home."""
+    if relative == takes.OWN_DIR.rstrip("/") or relative.startswith(takes.OWN_DIR):
+        found = harness_table.own_dir(harness, env)
+        assert found is not None
+        rest = relative.removeprefix(takes.OWN_DIR.rstrip("/")).lstrip("/")
+        return found / rest if rest else found
+    return home(harness, env) / relative
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -199,6 +224,8 @@ def entry_files(harness: str, env: Mapping[str, str] | None = None) -> list[Path
     """Every file of `harness` that loadout's entries go in, for the account `env` names."""
     home_dir, row = home(harness, env), takes.ROWS[harness]
     found = [home_dir / row.global_name, home_dir / row.settings_name]
+    found += [p for p in (where(harness, place, env) for place in row.kind_files.values())
+              if p not in found]
     if harness == "claude":
         found.append(claude_json(env))
     elif harness == "codex":
@@ -258,5 +285,5 @@ def _backups(harness: str) -> Path:
 
 __all__ = ["HARNESSES", "STANDING", "present", "shown", "claude_home",
            "claude_json", "codex_home", "opencode_home", "opencode_xdg_home", "pi_home", "home",
-           "place_dir", "settings_file", "global_file", "rules_file", "entry_files", "Refused",
+           "place_dir", "settings_file", "kind_file", "where", "global_file", "rules_file", "entry_files", "Refused",
            "Doc", "write", "backup"]

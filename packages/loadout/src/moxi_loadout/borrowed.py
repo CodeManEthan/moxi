@@ -242,6 +242,28 @@ def _muse_file_reasons(name: str, config: Mapping, fields_by_file: dict[Path, di
     return []
 
 
+def antigravity_first_skill(name: str, env: Mapping[str, str] | None = None) -> Path | None:
+    """The `SKILL.md` of a skill named `name` that Antigravity reads before its config
+    folder's, from the folders of `takes.ANTIGRAVITY_FIRST_SKILLS` in their order, or None.
+    It lists a skill by its frontmatter's `name`, else by its folder's, and not one
+    without frontmatter."""
+    for place in takes.ANTIGRAVITY_FIRST_SKILLS:
+        skills_dir = (hz.where("antigravity", place, env) if place.startswith(takes.OWN_DIR)
+                      else paths.home(env) / place.removeprefix("~/"))
+        try:
+            files = sorted(skills_dir.glob("*/SKILL.md"))
+        except OSError:
+            continue
+        for file in files:
+            try:
+                fields, _ = convert.read(file)
+            except (OSError, convert.FrontmatterError):
+                continue
+            if (fields.get("name") or file.parent.name) == name:
+                return file
+    return None
+
+
 def muse_skill_off(file: Path, *, root: Path | None = None) -> str:
     """The switch hiding a native Muse skill, when set for this path."""
     config = read_config("muse")
