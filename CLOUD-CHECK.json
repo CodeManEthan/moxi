@@ -1,0 +1,27 @@
+{
+  "tip": "4e3fb1776dc99db959aed3edb4e3f2c070a5be46",
+  "base": "6cc5d7c64daa3c56f8bf202347b7e057e603a6bd",
+  "command": "uv run --locked moxi-dev check --base 6cc5d7c64daa3c56f8bf202347b7e057e603a6bd",
+  "exit": 124,
+  "packages": {
+    "turns": "passed",
+    "comms": "passed",
+    "launcher": "passed",
+    "sessions": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_opencode_host_2.py::test_a_fork_made_in_the_window_is_followed_and_takes_mail"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 45,
+    "comms": 76,
+    "launcher": 10
+  },
+  "duration_s": 3681,
+  "failure_text": {
+    "packages/turns/tests/test_opencode_host_2.py::test_a_fork_made_in_the_window_is_followed_and_takes_mail": "        assert until(lambda: h.session_id == fork)\n        d = s.deliver(\"to the fork\", only_if_idle=True)\n        started = d.wait_started(5)\n>       assert isinstance(started, Started)\nE       AssertionError: assert False"
+  },
+  "notes": "The 3600 s bound (timeout -s INT) cut the check during the sessions suite, so no summary line was printed; sessions and any packages planned after it never finished (the package list here is only those that started). git is 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched OK."
+}
