@@ -199,15 +199,6 @@ def test_an_open_build_at_track_that_changes_a_page_owes_no_page_look(
     assert look.why.startswith("no page look owed: the flow has no ")
 
 
-def test_an_open_build_at_track_that_changes_a_page_gets_no_warning_of_the_judge(
-        repo, write_config, tmp_path, capsys):
-    write_config("")
-    _work(repo, tmp_path)
-
-    assert [one for one in next_step.read(ROUND)["warnings"]
-            if one["what"] == next_step.RENDER_UNJUDGED] == []
-
-
 # -- what still holds the close ----------------------------------------------------------
 
 def test_a_finished_round_at_track_waits_for_nothing(path):

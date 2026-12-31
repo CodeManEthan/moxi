@@ -730,31 +730,67 @@ def web_build(git_repo, tmp_path, write_config, capsys):
     return make
 
 
-def test_a_build_that_changes_web_files_with_no_render_command_is_warned_of(
+def look_of(capsys) -> str | None:
+    """The page look `next` asks of B1's verification, once its check passed, or None."""
+    from moxi_rounds import checking
+
+    checking.check(ROUND, "B1", by="coder")
+    capsys.readouterr()
+    found = json.loads(run(capsys, "next", ROUND, "--json"))
+    [verify] = [one for one in found["groups"] if one["step"] == "verify-build"
+                and one["stage"] == "B1"]
+    return verify.get("look")
+
+
+def test_a_build_that_changes_web_files_with_no_render_command_is_asked_for_a_look(
         web_build, capsys):
-    work = web_build()
-    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+    work = web_build(CHECKED)
+    work.commit("tool.py", "print('a tool')")
+    assert look_of(capsys) is None
 
-    work.commit("page.html", "<p>a page</p>")
+    tip = work.commit("page.html", "<p>a page</p>")
 
-    [one] = warned(capsys, next_step.RENDER_UNJUDGED)
-    assert one["text"] == ("B1 changes web files and proj-a sets no render.command, so no "
-                           "agent looks at its pages")
-    assert "set projects.proj-a.render.command" in one["fix"]
-    assert f"warning: {one['text']}" in run(capsys, "next", ROUND)
+    look = look_of(capsys)
+    assert look.startswith(
+        "B1 changes page files (page.html), and proj-a has no way yet to take their "
+        "pictures, so its reviewer looks: open each changed page in a browser at "
+        f"{tip[:12]} and add a [[look]] for it to the report")
+    found = json.loads(run(capsys, "next", ROUND, "--json"))
+    assert not [one for one in found["warnings"] if "render.command" in one["text"]]
+    [verify] = [one for one in found["groups"] if one["step"] == "verify-build"]
+    assert look not in verify.get("owes", ())
+    text = run(capsys, "next", ROUND)
+    assert f"look:  {look}" in text
+    assert "render.command" not in text
 
 
-def test_a_build_that_changes_no_web_file_is_not_warned_of(web_build, capsys):
-    web_build().commit("tool.py", "print('a tool')")
+def test_the_check_brief_asks_for_the_look_beforehand(web_build, capsys):
+    from moxi_rounds import showing
 
-    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+    web_build(CHECKED).commit("page.html", "<p>a page</p>")
+
+    found = showing.show(ROUND, refresh=False)
+    lines = next_step.stage_lines(found, "B1", ["verify-build"])
+    assert any(line.startswith("look:  B1 changes page files (page.html)")
+               for line in lines)
 
 
-def test_a_build_commissioned_with_a_render_command_is_not_warned_of(web_build, capsys):
-    web_build('[projects.proj-a.render]\ncommand = ["./shoot", "{shots}"]\n').commit(
+def test_a_build_that_changes_no_web_file_is_not_asked_for_a_look(web_build, capsys):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+
+    assert look_of(capsys) is None
+
+
+def test_a_build_commissioned_with_a_render_command_is_not_asked_for_a_look(
+        web_build, capsys):
+    from moxi_rounds import showing
+
+    web_build(CHECKED + 'render = { command = ["./shoot", "{shots}"] }\n').commit(
         "page.html", "<p>a page</p>")
 
-    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+    found = showing.show(ROUND, refresh=False)
+    lines = next_step.stage_lines(found, "B1", ["verify-build"])
+    assert lines and not [line for line in lines if line.startswith("look:")]
 
 
 def test_a_design_edited_since_it_was_frozen_is_warned_of(round_dir, capsys):
