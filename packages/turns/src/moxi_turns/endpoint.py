@@ -854,6 +854,8 @@ class Endpoint:
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
         session's tree; `endpoint_pid` is this process, which serves the endpoint.
+        `capabilities` is what the session offers now, read from the adapter's `can` at
+        each answer: the hello's are as at the open, and `sound` can follow the session.
         `cache_source`, `agent_model` and `cache_store` are the host's report on its prompt
         cache (the OpenCode host's all three, the Codex host's the first), each only when
         it has one: `cache_store` names the kind of store the session is kept in.
@@ -877,6 +879,7 @@ class Endpoint:
                 "mod_version": self.harness.mod_version,
                 "code": code,
             }
+            answer["capabilities"] = list(self.capabilities)
             transport = getattr(self.harness, "transport", None)
             if transport:
                 answer["transport"] = transport
@@ -2865,9 +2868,13 @@ class Endpoint:
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, by: str | None = None,
                 senders: tuple[str, ...] = (), keep: bool = False,
-                invocation: str | None = None) -> Handed:
+                invocation: str | None = None, sound: str | None = None) -> Handed:
         """A new turn now if the session is idle, else when the running turn ends; held at
         a load gate until a load is accepted.
+
+        `sound`: a WAV file's absolute path that goes in beside the text, checked by the
+        caller (`results.check_sound`) on a session that offers `sound`. The adapter
+        judges it again where the delivery takes effect (`no-sound`).
 
         `invocation`: a later brief of a reporting child that lives with its parent,
         carrying its firing's invocation id. The duty line goes ahead of `text`, and the
@@ -2896,8 +2903,12 @@ class Endpoint:
         with self._lock:
             d = self._new("deliver", text, ref, keep=keep, only_if_idle=only_if_idle,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents, by=by,
-                          senders=tuple(senders))
+                          senders=tuple(senders), sound=sound)
             d.invocation = invocation
+            if sound is not None and "sound" not in self.harness.can:
+                self._refuse(d, "no-sound", early=True)
+                self._chat_delivery(d, "failed", "no-sound")
+                return d
             if not only_if_idle:
                 self._admit(d)
                 self._chat_delivery(d, "queued")

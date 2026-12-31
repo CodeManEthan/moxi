@@ -122,6 +122,7 @@ The session's capabilities:
 | `put-in` | no | no | no | no | no | no | no | no | no | no | `put_in` and `shown` |
 | `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
 | `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
+| `sound` | no | model | no | agent | agent | agent | agent | agent | agent | agent | `deliver` with `sound`: a WAV file beside the text |
 | `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
 | `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
 | `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
@@ -131,6 +132,15 @@ The session's capabilities:
 
 `profile` means the ACP profile offers the capability only when the agent version that
 runs and the launch path provide it. The hello is authoritative for that live session.
+
+`model` means a Codex session offers `sound` while its model takes sound, as the app
+server says of each model (`model/list`, a model's `inputModalities` holding `audio`): it
+follows the model when that changes. `agent` means an ACP session offers it when the agent
+said in its `initialize` answer that a prompt may hold sound
+(`agentCapabilities.promptCapabilities.audio`). No harness or model is named in the rule:
+what the session says it takes decides. The hello's capabilities are the ones the endpoint
+opened with; `session` says what the session offers now (its `capabilities`), and a caller
+reads that before it sends a sound.
 
 `put-in` is offered by none of these: only the terminal host (`moxi-turns-terminal-host`),
 which opens an agent tool in the person's own terminal, offers it, with `environ`. Its
@@ -161,7 +171,7 @@ conditional question: "no, a turn is open" is its answer, not a failure of the r
 | -32700 | parse error | a line that is not JSON |
 | -32600 | invalid request | not a JSON-RPC request, a batch, or a line over the cap |
 | -32601 | method not found | a method turns does not have |
-| -32602 | invalid params | params that break this contract: an empty or missing `text`; a `ref` that is not a string, or longer than 256 bytes as UTF-8; `if_turn_number`, `refuse_draft` or `refuse_agents` without `only_if_idle: true`, or of the wrong type; `by` that is not a non-empty string or null; `senders` that is not a list of non-empty strings; a bad `until` or `timeout_ms`; a `wait` with both or neither of `delivery` and `ref`; an unknown command name; `stop_shells` not a boolean, or given with `exit`; `environ`'s `names` not a list, longer than 64, or holding something that is not a variable name; `cached` not a boolean; `keep` not a boolean, or true without a `ref`, or true under a `ref` that a kept end of the session still holds (see `ack`; after its ack the same request is taken); a `round_timeout_ms` that is not a number above 0 and at most 2147483647, or null; an `ack` without a `ref`; a `put_in` `text` without a `ref` or `ref` without a `text`, a `sender` that is not a non-empty string or null, and a `shown` without a `ref` |
+| -32602 | invalid params | params that break this contract: an empty or missing `text`; a `ref` that is not a string, or longer than 256 bytes as UTF-8; `if_turn_number`, `refuse_draft` or `refuse_agents` without `only_if_idle: true`, or of the wrong type; `by` that is not a non-empty string or null; `senders` that is not a list of non-empty strings; a bad `until` or `timeout_ms`; a `wait` with both or neither of `delivery` and `ref`; an unknown command name; `stop_shells` not a boolean, or given with `exit`; `environ`'s `names` not a list, longer than 64, or holding something that is not a variable name; `cached` not a boolean; `keep` not a boolean, or true without a `ref`, or true under a `ref` that a kept end of the session still holds (see `ack`; after its ack the same request is taken); a `round_timeout_ms` that is not a number above 0 and at most 2147483647, or null; an `ack` without a `ref`; a `put_in` `text` without a `ref` or `ref` without a `text`, a `sender` that is not a non-empty string or null, and a `shown` without a `ref`; a `sound` that is not a string, beside `report`, or naming no WAV file (see `deliver`) |
 | -32001 | hello refused | no version in both ranges; `data` names both |
 | -32002 | hello required | a first request other than `rpc.hello`; the connection closes |
 | 1001 | `gone` | the endpoint is ending or has ended |
@@ -364,6 +374,12 @@ A shell left over does not make the command a failure: the command ran.
 - `dropped`: another plugin's hook dropped the prompt.
 - `unsupported`: the harness turned it down after the endpoint offered it (the Claude Code
   gate is not loaded).
+- `no-sound`: the delivery carries a `sound` file and the session took no sound when the
+  delivery was handed over (a Codex model that changed while it waited); nothing went in,
+  the text neither.
+- `sound-gone`: the session reads the `sound` file's content when the delivery is handed
+  over (ACP), and it was gone or could not be read then; nothing went in, the text
+  neither.
 
 A command's refusal `reason` is one of `busy-turn`, `stale-turn`, `draft`, `busy-agents`,
 `not-allowed` (no consent), `in-flight` (one is already running), `rate` (one was accepted
@@ -453,7 +469,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `relaunch.ask` | `{session_id}` | `{asked_at}` |
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
-| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
+| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?, sound?}` | `{delivery, ref, result?}` |
 | `steer` | `{text, ref?, restart_limit?}` | `{delivery, ref, result?, limit_restarted?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
@@ -504,7 +520,7 @@ own events without blocking the loop.
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
 endpoint_version, mod_version, cache_source?, agent_model?, cache_store?, agent_version?,
-transport?, trouble?, after_tool_dropped?, window?, guards?, code}`.
+transport?, trouble?, after_tool_dropped?, window?, guards?, capabilities?, code}`.
 
 - `harness` is one of the names under "Finding an endpoint". A caller with no note for a
   name treats it as a harness it knows nothing about and reads what the session offers
@@ -551,6 +567,10 @@ transport?, trouble?, after_tool_dropped?, window?, guards?, code}`.
   ready, whichever came later. A guard switched on since is not in it until the next ready;
   an empty table is `[]`. It is absent before any table went out, and on every other
   endpoint.
+- `capabilities` lists what the session offers now, as the hello's capabilities are named;
+  it differs from the hello's only where a capability follows the session (`sound` on
+  Codex). An endpoint older than `sound` leaves it out, and a caller then reads the
+  hello's. `hello.json` keeps them as they were when it was written.
 - `code` is `{state, packages, since, why, asked, asks}`. `state` is `current`, `old` or
   `unknown`; `packages` lists the short names of changed packages when old; `since` is
   the update's Unix time when known, and null unless old; `why` explains an unknown
@@ -606,6 +626,21 @@ child's duty line ahead of the text, and when the turn the delivery opens starts
 prompt, or its tie), the duty moves to that invocation, with a fresh candidate and tries;
 an earlier invocation still open then ends `failed`. A session with no report duty refuses
 it as invalid params.
+
+`sound` (a string, the absolute path of a WAV file; needs `sound`) puts the sound in
+beside the text, in the one turn the delivery opens. The endpoint checks the file before
+it records anything: one that is missing, a folder, empty or not a WAV (its first 12 bytes
+are not `RIFF`, a size and `WAVE`) is invalid params, each with its own sentence, which
+names the path. turns adds no size limit of its own. The file stays where it is: turns
+never copies, moves or removes it, and its content goes to the session alone, into no log,
+error or record. A Codex session gets the path (`localAudio`); an ACP agent gets the
+file's content, read when the delivery is handed over (an `audio` block, `audio/wav`),
+so the file must still be there then (else `refused` `sound-gone`). The delivery waits
+for the running turn as any other, and where it takes effect the session is judged
+again: one that takes no sound then settles it `refused` `no-sound`. A session that does not offer `sound` answers the
+`capability` error, and nothing is recorded. An endpoint older than `sound` would ignore
+the param and deliver the text alone, so a caller sends `sound` only to a session whose
+`session` answer names it.
 
 `by` and `senders` change nothing about how the delivery goes in. The endpoint hands them
 to the session's `prompt` listeners on the prompt the delivery raises, as `delivery_by`

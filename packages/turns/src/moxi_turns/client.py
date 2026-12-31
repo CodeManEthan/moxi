@@ -59,6 +59,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import math
+import os
 import threading
 import time
 import weakref
@@ -77,6 +78,7 @@ from .results import (COMMAND_WAIT_S, COMMANDS, ERROR_CAPABILITY, ERROR_GONE, FA
                       Facts, Failed, Gone, Lost, Passed, Ran, Refused, Started, StopFacts,
                       check_ref, from_notification, from_wire)
 from .results import PutIn, Shown
+from .results import check_sound
 
 log = logging.getLogger("moxi.turns.client")
 
@@ -440,15 +442,27 @@ class Session:
 
     @property
     def capabilities(self) -> frozenset[str]:
-        """What the session offers. Known from the first connection's hello; asking
-        before any connection opens the first shared one. Raises `TurnsError` when the
-        endpoint cannot be reached then."""
+        """What the session offers. Known from the first connection's hello, or from the
+        latest `session` answer once it names them (it reads them as they are now);
+        asking before any connection opens the first shared one. Raises `TurnsError`
+        when the endpoint cannot be reached then."""
         if self._capabilities is None:
             try:
                 self._short.get()
             except _NotWritten as exc:
                 raise exc.error from None
+        now = self._info.get("capabilities")
+        if isinstance(now, list) and all(isinstance(name, str) for name in now):
+            return frozenset(now)
         return self._capabilities or frozenset()
+
+    def takes_sound(self) -> bool:
+        """Whether the session takes a sound file beside a delivery's text now: it offers
+        `sound` in its `session` answer, read anew here, since it can follow the session
+        (a Codex session's model). An endpoint too old to say takes none. Raises
+        `TurnsError` when the endpoint cannot be read."""
+        self.refresh()
+        return "sound" in self.capabilities
 
     def _open(self) -> ipc.Client:
         """A new connection past its hello and `session`; what they said is kept."""
@@ -816,7 +830,8 @@ class Session:
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
                 keep: bool = False, report: str | None = None,
-                report_kind: str = "report", invocation: str | None = None) -> Delivery:
+                report_kind: str = "report", invocation: str | None = None,
+                sound: str | os.PathLike | None = None) -> Delivery:
         """Hand `text` to the session as the next input. `report` is the invocation id of
         a child's accepted report this text carries: the endpoint places it by that id
         (into the prompt holding for it) and may settle the delivery at once.
@@ -835,9 +850,19 @@ class Session:
         end until `ack(ref)`, and its waits read that end even once the endpoint has
         ended. One `ref` holds one kept end: while a kept end of the session still holds
         `ref`, a `keep` under it raises `TurnsError` (invalid params) and nothing is
-        handed in."""
+        handed in.
+
+        `sound`: a WAV file that goes in beside `text`, on a session that takes sound
+        (`takes_sound`). The file is checked first, and a path that is missing, a folder,
+        empty or not a WAV raises `ValueError` with its own sentence; a session that takes
+        none raises `TurnsError`, the `capability` error. Either way nothing is handed in,
+        the text neither. The file stays where it is; the session reads it when the
+        delivery takes effect, so it must still be there then. A session whose harness
+        takes no sound at that moment settles the delivery `Refused` `no-sound`, and one
+        that reads the file then and can't, `sound-gone`."""
         _check_text(text)
         ref = check_ref(ref)
+        sound = None if sound is None else str(check_sound(Path(sound).absolute()))
         asker = _asker(by, senders)
         if not only_if_idle and (if_turn_number is not None or refuse_draft
                                  or refuse_agents):
@@ -852,6 +877,10 @@ class Session:
             params["report_kind"] = report_kind
         if invocation is not None:
             params["invocation"] = invocation
+        if sound is not None:
+            if not self.takes_sound():
+                raise _lacks("sound")
+            params["sound"] = sound
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,

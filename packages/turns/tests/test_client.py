@@ -888,3 +888,156 @@ def test_refresh_reads_the_window_and_the_guards_again(make_endpoint):
     fake.held_guards = lambda: ()
     s.refresh()
     assert (s.window, s.guards) == (False, frozenset())
+
+
+# -- a sound file beside the text -------------------------------------------------------
+
+def _wav(path: Path) -> Path:
+    """A short silent WAV file the test makes itself."""
+    import wave
+
+    with wave.open(str(path), "wb") as fh:
+        fh.setnchannels(1)
+        fh.setsampwidth(2)
+        fh.setframerate(16000)
+        fh.writeframes(b"\0\0" * 160)
+    return path
+
+
+def _hearing(can=("deliver", "only-if-idle", "sound")):
+    from fake_harness import FakeHarness
+
+    return FakeHarness(can)
+
+
+def test_a_session_that_takes_sound_gets_the_path_beside_the_text(make_endpoint, tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    before = sound.read_bytes()
+    _, fake = make_endpoint(_hearing())
+    s = turns.find(session_id="s-1")
+    assert s.takes_sound() and "sound" in s.capabilities
+    d = s.deliver("listen to this", sound=sound)
+    assert bare(d.wait_started(2)) == Started("t1")
+    [handed] = fake.submitted
+    assert (handed.text, handed.sound) == ("listen to this", str(sound))
+    assert sound.read_bytes() == before                 # left where it was, as it was
+
+
+def test_a_session_that_takes_no_sound_refuses_it_and_delivers_nothing(make_endpoint,
+                                                                         tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    _, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    assert not s.takes_sound()
+    with pytest.raises(turns.TurnsError) as caught:
+        s.deliver("listen to this", sound=sound)
+    assert caught.value.data == {"capability": "sound"}
+    assert "does not offer sound" in str(caught.value)
+    assert fake.submitted == []
+
+
+def _bad_sound(where: Path, kind: str) -> Path:
+    """A path that fails the sound check in the way `kind` names."""
+    path = where / f"{kind}.wav"
+    if kind == "folder":
+        path.mkdir()
+    elif kind == "empty":
+        path.write_bytes(b"")
+    elif kind == "not-wav":
+        path.write_bytes(b"ID3\x04" + b"\0" * 64)
+    elif kind == "cut-short":
+        path.write_bytes(b"RIFF")
+    return path
+
+
+@pytest.mark.parametrize("kind, says", [
+    ("missing", "there is no sound file at"),
+    ("folder", "is a folder"),
+    ("empty", "is empty"),
+    ("not-wav", "is not a WAV file"),
+    ("cut-short", "is not a WAV file"),
+])
+def test_a_sound_file_that_fails_its_check_sends_nothing(scripted, tmp_path, kind, says):
+    path = _bad_sound(tmp_path, kind)
+    server, s = scripted()
+    with pytest.raises(ValueError, match=says):
+        s.deliver("listen to this", sound=path)
+    assert server.calls == []
+
+
+def test_a_bad_sound_file_is_checked_before_the_session_is_asked(scripted, tmp_path):
+    server, s = scripted({"deliver": _settled({"kind": "started", "turn_id": "t1",
+                                                "delivery": "d-1", "ref": None})})
+    with pytest.raises(ValueError, match="there is no sound file"):
+        s.deliver("listen to this", sound=tmp_path / "none.wav")
+    assert server.calls == []                            # not even a connection
+
+
+def test_an_older_endpoint_is_never_sent_a_sound_it_would_drop(scripted, tmp_path):
+    """An endpoint from before `sound` ignores a param it does not know and would deliver
+    the text alone: its hello and its `session` name no `sound`, so nothing goes out."""
+    sound = _wav(tmp_path / "said.wav")
+    server, s = scripted({"deliver": _settled({"kind": "started", "turn_id": "t1",
+                                                "delivery": "d-1", "ref": None})})
+    with pytest.raises(turns.TurnsError) as caught:
+        s.deliver("listen to this", sound=sound)
+    assert caught.value.data == {"capability": "sound"}
+    assert server.methods() == []
+
+
+def test_the_endpoint_checks_the_file_itself_and_names_the_trouble(make_endpoint,
+                                                                     tmp_path):
+    _, fake = make_endpoint(_hearing())
+    address = turns.find(session_id="s-1").address
+    conn = ipc.connect(address, timeout_s=5)
+    try:
+        conn.hello(protocol.VERSIONS)
+        for path, says in [(str(tmp_path / "none.wav"), "there is no sound file"),
+                           ("said.wav", "is not absolute"),
+                           (str(tmp_path), "is a folder")]:
+            with pytest.raises(ipc.RpcError) as caught:
+                conn.call("deliver", {"text": "x", "sound": path}, timeout_s=5)
+            assert caught.value.code == -32602 and says in caught.value.message
+    finally:
+        conn.close()
+    assert fake.submitted == []
+
+
+def test_an_endpoint_whose_session_takes_none_refuses_the_param(make_endpoint, tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    _, fake = make_endpoint()
+    conn = ipc.connect(turns.find(session_id="s-1").address, timeout_s=5)
+    try:
+        conn.hello(protocol.VERSIONS)
+        with pytest.raises(ipc.RpcError) as caught:
+            conn.call("deliver", {"text": "x", "sound": str(sound)}, timeout_s=5)
+    finally:
+        conn.close()
+    assert caught.value.code == 1002 and caught.value.data == {"capability": "sound"}
+    assert fake.submitted == []
+
+
+def test_what_the_session_takes_is_read_anew_before_each_sound(make_endpoint, tmp_path):
+    """The hello is the one the endpoint opened with; the `session` answer says what the
+    session offers now, and a sound delivery reads it first."""
+    sound = _wav(tmp_path / "said.wav")
+    _, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    assert not s.takes_sound()
+    fake.can = fake.can | {"sound"}
+    assert "sound" not in s.capabilities                 # the last answer, until asked
+    d = s.deliver("now it hears", sound=sound)
+    assert bare(d.wait_started(2)) == Started("t1")
+    fake.can = fake.can - {"sound"}
+    with pytest.raises(turns.TurnsError):
+        s.deliver("and now it does not", sound=sound)
+    assert [x.text for x in fake.submitted] == ["now it hears"]
+
+
+def test_a_sound_recorded_where_the_session_takes_none_settles_no_sound(make_endpoint,
+                                                                        tmp_path):
+    ep, fake = make_endpoint()
+    d = ep.deliver("x", sound=str(_wav(tmp_path / "said.wav")))
+    assert d.early == Refused("no-sound")
+    assert ep.wait(d.id, "ended", 1) == Refused("no-sound", d.id, None)
+    assert fake.submitted == []

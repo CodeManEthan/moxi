@@ -181,6 +181,10 @@ bound. The harness may then run that text although its caller read `lost`; that 
 is the accepted cost of a bound on every delivery, and the harness's late word on it
 changes nothing.
 
+A delivery with a `sound` file is judged again by the adapter at `submit`, after
+`entering` passes: a harness that takes no sound at that moment (a Codex model that
+changed while the delivery waited for the running turn) refuses it `no-sound`.
+
 An only-if-idle delivery carries its preconditions (`Delivery.refuse_draft`,
 `Delivery.refuse_agents`), which the adapter checks with the live facts where the delivery
 takes effect, after `entering` passes. A steer is taken into the running turn or refused
@@ -298,6 +302,15 @@ class Delivery:
     #: A fresh fork's model, as its asker set it; None for the agent's own, and for
     #: every fork (which inherits its parent's).
     model: str | None = None
+    #: A new turn's sound file beside its text: the absolute path of a WAV file that
+    #: `results.check_sound` passed, or None. Only a "deliver" carries one, and only on a
+    #: session whose `can` had `sound` when it was recorded. The adapter judges it again
+    #: where the delivery takes effect: a harness that takes no sound then refuses it
+    #: `no-sound` and hands in nothing, the text neither; one that reads the file then
+    #: and can't refuses it `sound-gone`. The adapter hands the path or
+    #: the file's content to the harness alone, and never copies, moves or removes the
+    #: file, nor puts its content into a log, an error or a record.
+    sound: str | None = None
 
 
 @dataclass(frozen=True)

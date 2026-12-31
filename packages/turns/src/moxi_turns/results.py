@@ -15,8 +15,10 @@ can read a value without paying for the core.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Any, ClassVar
 
 #: What a session offers, as its hello's `capabilities` lists them. `session`, `facts`,
@@ -52,6 +54,7 @@ CAPABILITIES = (
     "put-in",
     "reply-text",
     "shells",
+    "sound",
     "stale-agents",
     "steer",
     "stop-handler",
@@ -90,10 +93,13 @@ OUTCOMES = ("answer", "aborted", "error", "refusal")
 #: Why the endpoint refused a delivery (`Refused.reason` on a delivery). `idle` is a
 #: steer's alone: no turn runs to take the text. `loading`: a Codex host has no accepted
 #: load. `dropped`: another plugin's hook dropped the prompt. `unsupported`: the harness
-#: turned it down after the endpoint offered it. The library adds one reason of its own,
+#: turned it down after the endpoint offered it. `no-sound`: the delivery carries a sound
+#: file and the session took none when it was handed over (a Codex session whose model
+#: changed while it waited). `sound-gone`: the sound file could no longer be read when
+#: the delivery was handed over. The library adds one reason of its own,
 #: `REFUSED_GONE`, which no endpoint sends as a value.
 DELIVERY_REFUSALS = ("busy-turn", "stale-turn", "draft", "busy-agents", "idle", "loading",
-                     "dropped", "unsupported")
+                     "dropped", "unsupported", "no-sound", "sound-gone")
 
 #: Why the endpoint refused a session command (`Refused.reason` on a command): the
 #: delivery reasons it shares, and a command's own: `not-allowed` (no consent),
@@ -200,6 +206,37 @@ def check_ref(ref: Any) -> str | None:
     if size > REF_MAX_BYTES:
         raise ValueError(f"a ref is at most {REF_MAX_BYTES} bytes as UTF-8, not {size}")
     return ref
+
+
+#: The one kind of sound file `deliver` takes, by its media type.
+SOUND_TYPE = "audio/wav"
+
+
+def check_sound(path: Any) -> Path:
+    """The sound file at `path`, absolute, when it is a WAV file with something in it.
+    Reads its first 12 bytes and nothing more. Anything else raises `ValueError` with its
+    own sentence, which names the path and never the content (the endpoint answers it as
+    invalid params)."""
+    if not isinstance(path, (str, os.PathLike)) or not str(path):
+        raise ValueError("sound is the path of a WAV file")
+    sound = Path(path)
+    if not sound.is_absolute():
+        raise ValueError(f"the sound file's path is not absolute: {sound}")
+    try:
+        if sound.is_dir():
+            raise ValueError(f"the sound file is a folder: {sound}")
+        with sound.open("rb") as fh:
+            head = fh.read(12)
+    except FileNotFoundError:
+        raise ValueError(f"there is no sound file at {sound}") from None
+    except OSError as exc:
+        raise ValueError(f"the sound file at {sound} cannot be read: "
+                         f"{exc.strerror or type(exc).__name__}") from None
+    if not head:
+        raise ValueError(f"the sound file at {sound} is empty")
+    if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+        raise ValueError(f"the sound file at {sound} is not a WAV file")
+    return sound
 
 
 def _out(value: Any) -> Any:
@@ -1012,6 +1049,7 @@ __all__ = [
     "Refused",
     "SHELL_UNLISTED",
     "SHOWN_STATES",
+    "SOUND_TYPE",
     "STOP_SHELLS_WAIT_S",
     "SessionEvent",
     "Shells",
@@ -1023,6 +1061,7 @@ __all__ = [
     "TurnSteered",
     "answerable",
     "check_ref",
+    "check_sound",
     "from_notification",
     "from_wire",
     # keep-sorted end
