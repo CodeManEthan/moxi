@@ -1049,10 +1049,12 @@ def test_a_missing_file_gives_no_devices_and_one_that_cant_be_read_raises(tmp_pa
                 ask()
     devices_path(tmp_path).unlink()
     device = _add(devices)
-    refuse(devices_path(tmp_path), 1)
+    # Refused for as long as Windows reads it again, so that it raises on every system.
+    refuse(devices_path(tmp_path), 10 ** 6)
     with pytest.raises(Unread, match="can't be read") as raised:
         devices.all()
     assert isinstance(raised.value.__cause__, PermissionError)
+    refuse(devices_path(tmp_path), 0)
     assert devices.all() == [device]
 
 
