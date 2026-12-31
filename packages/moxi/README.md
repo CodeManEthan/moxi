@@ -56,6 +56,11 @@ An announcement can give optional text about the module.
 - `START_LINE` is one line of up to 300 characters that tells an agent when to reach for
   the package, without the package's name in front. Use `row` when the package's `start`
   row in turns supplies the line.
+- `GUIDE`: a few lines of plain text, the same for every session, that `moxi guide
+  <module>` prints: how to do the common thing, what needs the person, and where the rest
+  is. moxi-dev's contract check holds it to 12 lines and 1,200 characters and asks one of
+  every module with a `START_LINE`; the core refuses only a value that isn't text with
+  something in it, so a longer guide in a module of your own still prints.
 - `SHOWN_ON`: for a module with no page of its own, the modules whose pages show its
   work, each with the words read before that page's title, such as
   `{"repo": "its snapshot shows"}` (read as "its snapshot shows on Git hooks"). Each key
@@ -120,7 +125,7 @@ commands:
   gives its source.
   In `moxi modules --json` the top-level `short_summary` is the core's own line,
   `the core every module builds on`, and each module's object carries its
-  `short_summary`, `start_line` and `shown_on` as declared, empty when omitted. A catalogue row's
+  `short_summary`, `start_line`, `guide` and `shown_on` as declared, empty when omitted. A catalogue row's
   `requires` lists the modules it needs outright besides the core (`[]` for none; a row
   without it leaves them unknown). In `moxi modules --available --json` each row's
   `brings` is what installing it here would add beside it, sorted: `requires` followed
@@ -300,6 +305,14 @@ commands:
   started and didn't finish within 10 minutes, since the environment may then hold mixed
   code. Being behind is a warning, not a failure: a branch moves minutes before its
   installs are updated.
+- `moxi guide <module>` prints the guide the module's announcement gives as `GUIDE`, read
+  from the announcement alone, so it prints while the module's own code can't be
+  imported. A module with no guide gives its summary and names `moxi help <module>`, or
+  says other packages call it when it has no command. A module that isn't installed or
+  can't be read gives the reason and the install line on stderr, and so does a command
+  of the core (`moxi guide install`); both exit 2. `moxi guide` alone lists the installed
+  modules that have a guide. Like `moxi help`, it writes nothing: no stray check and no
+  terminal record.
 - `moxi help [<command>|<module>]` prints the command list, or one command's or module's
   help.
 - `moxi version` prints the versions of `moxi` and the modules it sees, and, with a

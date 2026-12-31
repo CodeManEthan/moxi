@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The contract check holds an announcement's `GUIDE` to 12 lines and 1,200 characters,
+  and refuses a `START_LINE`, fixed or `row`, with no `GUIDE`. A guide with no start
+  line passes.
 - `moxi-dev check --part K/2 --receipt PATH` runs one of two halves of a check: the
   same plan, the whole-tree steps, stamps and lint included, with every suite and
   every session of dependent files under `MOXI_TEST_PART=K/2`, no line-pass reuse and
