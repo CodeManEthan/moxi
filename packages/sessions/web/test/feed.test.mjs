@@ -53,6 +53,18 @@ test("a window answer with its state is read; one that can't be shown has no rec
   assert.equal(parseWindow({ ...WINDOW, state: "lost", line }), null);
 });
 
+test("a window read around a moment is read with its here, and without turns, before or ended", () => {
+  const { turns, before, ended, ...rest } = WINDOW;
+  const moment = parseWindow({ ...rest, here: 0, has_later: true });
+  assert.equal(moment.here, 0);
+  assert.equal(moment.has_later, true);
+  assert.equal(moment.before, null);
+  assert.equal(moment.ended, null);
+  assert.equal(parseWindow({ ...rest, here: 1, has_later: false }), null);
+  assert.equal(parseWindow({ ...rest, here: 0 }), null);
+  assert.equal(parseWindow({ ...rest, here: -1, has_later: false }), null);
+});
+
 test("a listing is read in each of its four states, and not in another", () => {
   for (const state of ["listed", "none", "unreadable", "unsupported"]) {
     assert.equal(parseListing({ ...LISTING, state }).state, state);

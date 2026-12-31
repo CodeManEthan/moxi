@@ -5,6 +5,9 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
+  askMore, isMomentKind, MOMENT_MAX, momentSides,
+} from "../src/views.ts";
+import {
   AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
@@ -109,6 +112,41 @@ test("a window that can't be shown is drawn in its state with sessions' line", (
   assert.deepEqual(windowView(state({ value: shown })), { state: "up", answer: shown, line: null });
   const failure = { status: 0, why: "no answer from the shell" };
   assert.deepEqual(windowView(state({ value: missing, failure })), { state: "failed", answer: null, line: failure.why });
+});
+
+test("a moment's query names at, its kind and each side only when given", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { at: 1793354400.5 }), "api/window?harness=claude&session=s1&at=1793354400.5");
+  assert.equal(windowPath(target, null, { at: 0, kind: "tool", earlier: 90, later: 30, withState: true }),
+               "api/window?harness=claude&session=s1&at=0&kind=tool&earlier=90&later=30&with_state=1");
+  // Without at, kind and the sides ask nothing.
+  assert.equal(windowPath(target, null, { at: null, kind: "user", earlier: 90 }), "api/window?harness=claude&session=s1");
+  assert.ok(isMomentKind("result") && !isMomentKind("thinking") && !isMomentKind(null));
+});
+
+test("each side of a moment offers more up to 480, then the rest in Sessions", () => {
+  const moment = { ...WINDOW, before: null, here: 1, has_earlier: true, has_later: true };
+  assert.deepEqual(momentSides(moment, { at: 1 }), { earlier: "more", later: "more" });
+  assert.deepEqual(momentSides({ ...moment, has_earlier: false, has_later: false }, { at: 1 }), { earlier: null, later: null });
+  assert.deepEqual(momentSides(moment, { at: 1, earlier: MOMENT_MAX, later: 420 }), { earlier: "rest", later: "more" });
+  assert.deepEqual(askMore({ at: 1 }, "earlier"), { at: 1, earlier: 90 });
+  assert.deepEqual(askMore({ at: 1, later: 450 }, "later"), { at: 1, later: MOMENT_MAX });
+  let ask = { at: 1 };
+  const steps = [];
+  while (momentSides(moment, ask).earlier === "more") {
+    ask = askMore(ask, "earlier");
+    steps.push(ask.earlier);
+  }
+  assert.deepEqual(steps, [90, 150, 210, 270, 330, 390, 450, 480]);
+});
+
+test("the record of the moment is the answer's here, and none for other reads", () => {
+  const moment = { ...WINDOW, before: null, here: 1, has_earlier: false, has_later: false };
+  assert.equal(pages(moment, []).here, 1);
+  assert.equal(pages(moment, []).hasEarlier, false);
+  assert.equal(pages(moment, []).startLine, START_LINE);
+  assert.equal(pages(WINDOW, []).here, null);
+  assert.equal(pages({ ...moment, has_earlier: true }, []).hasEarlier, false);
 });
 
 test("the state the block tells its page", () => {
