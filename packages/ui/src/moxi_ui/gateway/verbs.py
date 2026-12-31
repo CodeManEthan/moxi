@@ -12,12 +12,18 @@ key, which a command doesn't hold.
   its sessions at its next tick.
 - `log` prints the audit log's rows.
 - `enable` checks what the gateway needs, sets `gateway.enabled`, starts the shell, waits for it
-  to hold a TCP endpoint, and adds the tunnel entry when there is none, by running `moxi
-  tunnel add ui/gateway` in this terminal so tunnel's own warnings and question show. Turning
-  the gateway on is for the person at their own terminal: from any other run it is refused,
-  as `moxi config set` refuses it (exit 3), unless the gateway is on already.
-- `disable` clears `gateway.enabled`, which ends every phone session within 2 s, and asks
-  whether to remove the tunnel entry too.
+  to hold a TCP endpoint, and adds the tunnel entry when there is none. Turning the gateway on
+  is for the person at their own terminal: from any other run it is refused, as `moxi config
+  set` refuses it (exit 3), unless the gateway is on already.
+- `disable` clears `gateway.enabled`, which ends every phone session within 2 s, and offers
+  to remove the tunnel entry too.
+
+Each of the two takes the person test (`moxi.terminal.person()`) once. For the person, the
+tunnel entry is added or removed in this process, through tunnel's `add` and `remove`: its
+warning lines show, then one question, and its failure is said as `moxi tunnel` says it,
+with the same exit code. A run that isn't the person's runs `moxi tunnel add ui/gateway` or
+`moxi tunnel remove ui/gateway` as a child, which a Moxi command above it never lets read
+as the person's; the child's exit code is the command's.
 """
 
 from __future__ import annotations
@@ -32,7 +38,7 @@ from typing import Any
 
 from moxi import config as core_config
 from moxi import exit as codes
-from moxi import terminal, times
+from moxi import files, terminal, times
 from moxi.paths import Layout, python
 
 from .. import cli, config
@@ -52,6 +58,11 @@ POLL = 0.1
 OFF_QUESTION = "Remove the tunnel entry too? The phone can't use the gateway while it is off."
 OFF_PERSIST = ("While the entry stays, another program could answer the phone whenever Moxi "
                "isn't running.")
+#: What `disable` says when the person keeps the entry.
+OFF_KEPT = ("the tunnel entry stays; the shell keeps its endpoint and answers that the gateway "
+            "is off")
+#: tunnel's question before an add, asked here as `moxi tunnel add` asks it.
+ADD_QUESTION = "Go ahead?"
 
 Refused = cli.Refused
 
@@ -84,6 +95,15 @@ def _moxi(*words: str) -> list[str]:
 
 def _layout() -> Layout:
     return Layout(MODULE)
+
+
+def _tunnel_api() -> Any:
+    """tunnel's API for an act in this process (`add` and `remove` are in its interface 1),
+    or None when no tunnel offers it."""
+    from moxi import modules
+
+    found = modules.load("tunnel", interface=1)
+    return found.api if found.state == modules.PRESENT else None
 
 
 # --- reading ------------------------------------------------------------------------------
@@ -192,15 +212,15 @@ def cmd_log(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
 # --- on, off --------------------------------------------------------------------------------
 
 
-def _set_switch(say: Callable[[str], Any], *, enabled: bool) -> None:
+def _set_switch(say: Callable[[str], Any], *, enabled: bool, person: bool) -> None:
     """Set or unset the gateway's switch.
 
     `moxi config set` refuses to turn a daemon's switch on from a run that isn't the
     person's own, and one started here never is: its walk finds this command above it. So
-    the person test is taken here, and a run that passes sets the switch in this process,
+    the command takes the person test, and a run that passes sets the switch in this process,
     through `moxi.config.set_value`. Any other run goes through `moxi config set`, which
     refuses it in the core's own words, or passes when the switch is on already."""
-    if enabled and terminal.person():
+    if enabled and person:
         applied = core_config.set_value(MODULE, SWITCH, value=True, by=ENABLE)
         say(f"{MODULE}: {SWITCH} set (by {ENABLE})")
         if any(not one.ok for one in applied):
@@ -241,6 +261,83 @@ def _wait_hold(runtime_dir: Any) -> int | None:
         _sleep(POLL)
 
 
+class _Kept(Exception):
+    """The person answered no to `disable`'s question: tunnel's act stops before it
+    changes anything."""
+
+
+def _asking(say: Callable[[str], Any], question: str, *,
+            keep: bool = False) -> Callable[[list[str]], bool]:
+    """The `confirm` tunnel's act calls: it says tunnel's lines, then asks `question` once.
+    With `keep`, a no raises `_Kept` rather than letting tunnel refuse."""
+    def confirm(lines: list[str]) -> bool:
+        for line in lines:
+            say(line)
+        if _ask(question):
+            return True
+        if keep:
+            raise _Kept
+        return False
+
+    return confirm
+
+
+def _act_here(verb: str, act: Callable[[], Any], api: Any) -> tuple[int, Any]:
+    """Run tunnel's `act` in this process: (0, what it gave), or the exit code `moxi tunnel
+    VERB` gives for its failure, said in its words, and None. A failure that isn't
+    tunnel's or the core's lock is raised."""
+    from moxi.config import ConfigError
+
+    try:
+        return codes.OK, act()
+    except files.LockTimeout as exc:
+        reason, fix, code = str(exc), "try again once it is done", exc.exit_code
+    except ConfigError as exc:
+        reason, fix, code = str(exc), exc.fix, exc.exit_code
+    except Exception as exc:
+        if type(exc).__module__.partition(".")[0] != api.__name__.partition(".")[0]:
+            raise
+        reason, fix, code = exc.reason, exc.fix, exc.exit_code
+    print(f"moxi tunnel {verb}: {reason}", file=sys.stderr)
+    if fix:
+        print(f"  fix: {fix}", file=sys.stderr)
+    return code, None
+
+
+def _add_entry(say: Callable[[str], Any], *, person: bool) -> int:
+    """Add the `ui/gateway` entry: in this process for the person, else by the child."""
+    say("adding the tunnel entry ui/gateway:")
+    api = _tunnel_api() if person else None
+    if api is None:
+        return _run(_moxi("tunnel", "add", "ui/gateway"))
+    code, address = _act_here(
+        "add", lambda: api.add(MODULE, "gateway", confirm=_asking(say, ADD_QUESTION)), api)
+    if code == codes.OK:
+        say(f"ui/gateway: {address.url} ({address.exposure})")
+    return code
+
+
+def _remove_entry(say: Callable[[str], Any], address: Any, question: str) -> int:
+    """Remove the `ui/gateway` entry for the person, in this process, with one question: a
+    no keeps it, as the question said."""
+    api = _tunnel_api()
+    if api is None:
+        if _ask(question):
+            return _run(_moxi("tunnel", "remove", "ui/gateway"))
+        say(OFF_KEPT)
+        return codes.OK
+    confirm = _asking(say, question, keep=True)
+    try:
+        code, _ = _act_here(
+            "remove", lambda: api.remove(MODULE, "gateway", confirm=confirm), api)
+    except _Kept:
+        say(OFF_KEPT)
+        return codes.OK
+    if code == codes.OK:
+        say(f"ui/gateway: {address.url} is removed")
+    return code
+
+
 def _doctor_text() -> str:
     from .doctor import gateway_row, read_facts
 
@@ -252,6 +349,7 @@ def cmd_enable(args: argparse.Namespace, say: Callable[[str], Any], *,
            env: Mapping[str, str] | None = None) -> int:
     from .listener import extra_installed
 
+    person = terminal.person()
     _check_runtime(env)
     if not extra_installed():
         raise Refused("the gateway extra isn't installed; run `moxi install ui --with gateway`")
@@ -262,14 +360,13 @@ def cmd_enable(args: argparse.Namespace, say: Callable[[str], Any], *,
             endpoint.check_socket_path(endpoint.socket_path(_layout(), env))
         except endpoint.PathRefused as exc:
             raise Refused(str(exc)) from None
-    _set_switch(say, enabled=True)
+    _set_switch(say, enabled=True, person=person)
     _start_shell(say)
     if kind == "tcp" and _wait_hold(_layout().runtime_dir(env)) is None:
         raise Refused(f"the shell didn't take the gateway's port within {HOLD_WAIT:g} s: "
                       f"{_doctor_text()}")
     if address is None:
-        say("adding the tunnel entry ui/gateway:")
-        return _run(_moxi("tunnel", "add", "ui/gateway"))
+        return _add_entry(say, person=person)
     say(f"the gateway is on at {address.url}")
     return 0
 
@@ -278,7 +375,8 @@ def cmd_disable(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
     from .address import REFUSED
     from .listener import read_tunnel
 
-    _set_switch(say, enabled=False)
+    person = terminal.person()
+    _set_switch(say, enabled=False, person=person)
     say("the gateway is off; every phone session ends within 2 s")
     read = read_tunnel()
     address = read.address
@@ -292,14 +390,13 @@ def cmd_disable(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
     if endpoint.resolve_kind(endpoint.system()) == "tcp" and getattr(address, "form",
                                                                       "http") == "http":
         question += f" {OFF_PERSIST}"
-    if not _tty():
-        say(f"{question} To remove it: moxi tunnel remove ui/gateway")
+    if person:
+        return _remove_entry(say, address, question)
+    if _tty() and not _ask(question):
+        say(OFF_KEPT)
         return 0
-    if _ask(question):
-        return _run(_moxi("tunnel", "remove", "ui/gateway"))
-    say("the tunnel entry stays; the shell keeps its endpoint and answers that the gateway "
-        "is off")
-    return 0
+    say("removing the tunnel entry ui/gateway:")
+    return _run(_moxi("tunnel", "remove", "ui/gateway"))
 
 
 # --- dispatch ---------------------------------------------------------------------------
