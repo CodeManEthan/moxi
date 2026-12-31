@@ -193,13 +193,23 @@ class Result:
     """A search's answer.
 
     `hits`, best first. `rows`: how many rows the search looked through, after its
-    filters, or None when the search wasn't asked to count them. `tokens`: the query as searched. `filling`: a `Filling` while the first full
-    read hasn't finished, else None. `rebuilding`: the start time of a rebuild that is
+    filters, or None when the search wasn't asked to count them. `tokens`: the query as
+    searched. `filling`: a `Filling` while the first full read hasn't finished, else
+    None. `rebuilding`: the start time of a rebuild that is
     running (seconds since the epoch; 0.0 when it hasn't written its time yet), else
     None. `generation`: the index generation read. `unread`: the archive folders sessions'
     config named at the last walk that no run they answered has listed whole, whose
     sessions are not in these results. `widened`: whether hits holding only some of the
     query's tokens were added after those holding every token; False when none was.
+
+    `partial`: the search's `timeout_s` ran out before it had read everything. A pass
+    (every word, then any word, each over `rows` and then `tails`) counts once its rows
+    were ranked and read; an unfinished one adds nothing. What the time cut off is
+    empty: `hits` holds the finished passes' hits, `widened` is False unless such a
+    pass added one, `rows` is None (also when it was asked for), `generation` is None
+    when the index wasn't open yet, `filling` None and `unread` empty when they weren't
+    read. `tokens`, `rebuilding` and `old_sessions` are read before the index is opened
+    and are always set. A search without `timeout_s` is never partial.
     """
 
     hits: tuple[Hit, ...]
@@ -207,10 +217,11 @@ class Result:
     tokens: tuple[str, ...]
     filling: Filling | None
     rebuilding: float | None
-    generation: int
+    generation: int | None
     unread: tuple[str, ...] = ()
     widened: bool = False
     old_sessions: OldSessions = OldSessions()
+    partial: bool = False
 
 
 # -- the query ------------------------------------------------------------------------
@@ -684,10 +695,116 @@ def rebuilding(env: Mapping[str, str] | None = None) -> float | None:
     return running.started if running.started is not None else 0.0
 
 
+class SearchStopped(Exception):
+    """A search's `should_stop` said yes: it gives no answer. No kind of
+    `IndexUnreadable`."""
+
+
+class _TimeUp(Exception):
+    """The search's time ran out: it answers with what it has, as partial."""
+
+
+class _Clock:
+    """A search's deadline and its stop, looked at before each statement and, through
+    SQLite's progress handler, inside one. Once `should_stop` says yes it stays said."""
+
+    def __init__(self, timeout_s: float | None, should_stop):
+        self.ends = (None if timeout_s is None
+                     else time.monotonic() + max(0.0, float(timeout_s)))
+        self.should_stop = should_stop
+        self.stopped = False
+
+    def is_up(self) -> bool:
+        return self.ends is not None and time.monotonic() >= self.ends
+
+    def is_stopped(self) -> bool:
+        if not self.stopped and self.should_stop is not None and self.should_stop():
+            self.stopped = True
+        return self.stopped
+
+    def look(self) -> None:
+        """Raise `SearchStopped` once stopped, else `_TimeUp` once the time is up."""
+        if self.is_stopped():
+            raise SearchStopped("the search was stopped")
+        if self.is_up():
+            raise _TimeUp
+
+    def on_error(self) -> None:
+        """At an error: a stop or the time up is what it is, never an unreadable
+        index. Returns when it is neither."""
+        self.look()
+
+    def on_progress(self) -> int:
+        return 1 if self.is_stopped() or self.is_up() else 0
+
+    def watch(self, conn) -> None:
+        from .state import PROGRESS_STEPS
+
+        if self.ends is not None or self.should_stop is not None:
+            conn.set_progress_handler(self.on_progress, PROGRESS_STEPS)
+
+    def left_s(self) -> float:
+        return max(0.0, self.ends - time.monotonic()) if self.ends is not None else 0.0
+
+
+class _Watched:
+    """A reader's connection whose every statement first looks at the clock and, with
+    a deadline, waits for SQLite's lock only for what is left of it."""
+
+    def __init__(self, conn, clock: _Clock):
+        self._conn = conn
+        self._clock = clock
+
+    def execute(self, sql, params=()):
+        self._clock.look()
+        if self._clock.ends is not None:
+            index.set_busy_wait(self._conn, self._clock.left_s())
+        return self._conn.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+class _Answer:
+    """What a search has read so far: each finished pass's hits, and the facts."""
+
+    def __init__(self, limit: int, scope: OldSessions, *, multi: bool):
+        self.limit = limit
+        self.scope = scope
+        self.multi = multi
+        self.every: dict[str, list[tuple]] = {}
+        self.any: dict[str, list[tuple]] | None = None
+        self.rows: int | None = None
+        self.fill: Filling | None = None
+        self.unread: tuple[str, ...] = ()
+        self.generation: int | None = None
+
+    def hits(self) -> tuple[list[tuple], bool]:
+        found = _merged(self.every, self.limit)
+        widened = False
+        if self.any is not None:
+            shown = {item[2:4] for item in found}
+            more = [item for item in _merged(self.any, self.limit)
+                    if item[2:4] not in shown][:self.limit - len(found)]
+            widened = bool(more)
+            found += more
+        return found, widened
+
+    def widens(self) -> bool:
+        return self.multi and len(_merged(self.every, self.limit)) < self.limit
+
+
+def _merged(parts: Mapping[str, list[tuple]], limit: int) -> list[tuple]:
+    found = [item for part in parts.values() for item in part]
+    found.sort(key=lambda item: item[:4])
+    return found[:limit]
+
+
 def search(query: str, *, project: str | None = None,
            since: float | int | datetime | None = None, harness: str | None = None,
            results: bool = False, subagents: bool = False, scratch: bool = False,
            forks: bool = False, limit: int = 10, counted: bool = True,
+           timeout_s: float | None = None, should_stop=None,
            env: Mapping[str, str] | None = None) -> Result:
     """Search the index for `query` and return the best `limit` hits: those holding
     every token first, then, when they are fewer than `limit`, those holding any token
@@ -701,69 +818,117 @@ def search(query: str, *, project: str | None = None,
     `forks` fork-kind sessions too. `counted` asks for `Result.rows`, how many rows the
     filters let through; without it `rows` is None.
 
+    `timeout_s` bounds the whole search, the opening included: when it runs out the
+    search returns what it has, with `Result.partial` true (see `Result`). `should_stop`
+    is a function looked at before each statement and inside one: once it says yes the
+    search raises `SearchStopped`, also when the time is up too.
+
     Raises `IndexMissing` when there is no index, `IndexUnreadable` when there is one
     that can't be read, and `StateUnreadable` (an `IndexUnreadable`) when the index reads
     but memory's state store doesn't. A query with no token in it finds nothing.
     """
-    import sqlite3
-
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError(f"limit is {limit!r}: give a whole number of hits, at least 1")
     since_at = since_seconds(since)
     tokens = cut(query)
+    clock = _Clock(timeout_s, should_stop)
     rebuild_at = rebuilding(env)
     scope = old_session_scope(env)
-    with index.open_read(env, read_only=True) as reader:
-        conn = reader.conn
+    answer = _Answer(limit, scope, multi=len(tokens) > 1)
+    partial = False
+    try:
+        _search(answer, clock, tokens, env=env, project=project, since_at=since_at,
+                harness=harness, results=results, subagents=subagents, scratch=scratch,
+                forks=forks, counted=counted)
+    except _TimeUp:
+        partial = True
+    found, widened = answer.hits()
+    return Result(hits=tuple(item[-1] for item in found), rows=answer.rows, tokens=tokens,
+                  filling=answer.fill, rebuilding=rebuild_at,
+                  generation=answer.generation, unread=answer.unread, widened=widened,
+                  old_sessions=scope, partial=partial)
+
+
+def _search(answer: _Answer, clock: _Clock, tokens: tuple[str, ...], *, env, project,
+            since_at, harness, results, subagents, scratch, forks, counted) -> None:
+    """Read `answer` step by step: the index opened, its facts, each pass, the count.
+    Raises `_TimeUp` when the time runs out, leaving what was read in `answer`."""
+    import sqlite3
+
+    clock.look()
+    try:
+        reader = index.open_read(env, read_only=True, deadline=clock.ends)
+    except IndexUnreadable:
+        clock.on_error()
+        raise
+    try:
+        clock.look()  # a stop during the opening is seen once it ends
+        answer.generation = reader.generation
+        raw = reader.conn
+        clock.watch(raw)
+        conn = _Watched(raw, clock)
         try:
             with_state = reader.attach_state(STATE) and _has_sessions(conn)
         except sqlite3.DatabaseError as exc:
+            clock.on_error()
             from . import state
 
             raise StateUnreadable(f"{state.path(env)}: {exc}") from None
         try:
             # every statement of the search reads the one snapshot
             conn.execute("BEGIN")
-            tables = ("rows", "tails") if results else ("rows",)
-            filters = {table: _Filters("r", project=project, since=since_at,
-                                       harness=harness, subagents=subagents,
-                                       scratch=scratch, forks=forks, with_state=with_state,
-                                       has_agent=table == "rows")
-                       for table in tables}
-            ranks: dict[str, _Filters | _Sets] = dict(filters)
-            if sets_usable(conn, with_state=with_state):
-                ranks = {table: _Sets(table, project=project, since=since_at,
-                                      harness=harness, subagents=subagents,
-                                      kinds_out=filters[table].kinds_out)
-                         for table in tables}
-            found = []
-            widened = False
-            if tokens:
-                found = _best(conn, ranks, match_every(tokens), limit, every_word=True)
-                if len(tokens) > 1 and len(found) < limit:
-                    shown = {item[2:4] for item in found}
-                    more = [item for item in _best(conn, ranks, match(tokens), limit,
-                                                   every_word=False)
-                            if item[2:4] not in shown][:limit - len(found)]
-                    widened = bool(more)
-                    found += more
-            rows = (sum(_counted(conn, table, table_filters)
-                        for table, table_filters in ranks.items()) if counted else None)
-            from . import roots
-
-            records = roots.read_all(conn)
-            fill = filling(conn, scope=scope, records=records)
-            unread = tuple(roots.not_read_yet(records))
+            _read_all(conn, answer, clock, tokens, project=project, since_at=since_at,
+                      harness=harness, results=results, subagents=subagents,
+                      scratch=scratch, forks=forks, counted=counted,
+                      with_state=with_state)
         except sqlite3.DatabaseError as exc:
+            clock.on_error()
             raise IndexUnreadable(f"{reader.path}: {exc}") from None
         finally:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-        generation = reader.generation
-    hits = tuple(item[-1] for item in found)
-    return Result(hits=hits, rows=rows, tokens=tokens, filling=fill,
-                  rebuilding=rebuild_at, generation=generation, unread=unread,
-                  widened=widened, old_sessions=scope)
+            raw.set_progress_handler(None, 0)
+            if raw.in_transaction:
+                raw.execute("ROLLBACK")
+    finally:
+        reader.close()
+
+
+def _read_all(conn, answer: _Answer, clock: _Clock, tokens: tuple[str, ...], *, project,
+              since_at, harness, results, subagents, scratch, forks, counted,
+              with_state) -> None:
+    from . import roots
+
+    tables = ("rows", "tails") if results else ("rows",)
+    filters: dict[str, _Filters | _Sets] = {
+        table: _Filters("r", project=project, since=since_at, harness=harness,
+                        subagents=subagents, scratch=scratch, forks=forks,
+                        with_state=with_state, has_agent=table == "rows")
+        for table in tables}
+    if sets_usable(conn, with_state=with_state):
+        filters = {table: _Sets(table, project=project, since=since_at, harness=harness,
+                                subagents=subagents, kinds_out=table_filters.kinds_out)
+                   for table, table_filters in filters.items()}
+    # the cheap facts first, so a search out of time nearly always has them
+    records = roots.read_all(conn)
+    fill = filling(conn, scope=answer.scope, records=records)
+    unread = tuple(roots.not_read_yet(records))
+    answer.fill, answer.unread = fill, unread
+    if tokens:
+        _passes(conn, answer, answer.every, filters, match_every(tokens), every_word=True)
+        if answer.widens():
+            answer.any = {}
+            _passes(conn, answer, answer.any, filters, match(tokens), every_word=False)
+    if counted:
+        clock.look()
+        answer.rows = sum(_counted(conn, table, table_filters)
+                          for table, table_filters in filters.items())
+
+
+def _passes(conn, answer: _Answer, into: dict[str, list[tuple]],
+            filters: Mapping[str, _Filters | _Sets], expr: str, *, every_word: bool) -> None:
+    """One pass over each table in turn, each recorded in `into` once ranked and read."""
+    for table, table_filters in filters.items():
+        into[table] = _best(conn, {table: table_filters}, expr, answer.limit,
+                            every_word=every_word)
 
 
 def stamp(epoch: float | None) -> str:
@@ -775,5 +940,5 @@ def stamp(epoch: float | None) -> str:
 
 
 __all__ = ["MAX_TOKENS", "Hit", "Filling", "Result", "IndexMissing", "IndexUnreadable",
-           "StateUnreadable", "cut", "match", "match_every", "since_seconds", "filling",
+           "SearchStopped", "StateUnreadable", "cut", "match", "match_every", "since_seconds", "filling",
            "rebuilding", "search", "stamp", "token_char"]

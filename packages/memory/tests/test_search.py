@@ -790,3 +790,246 @@ def test_the_count_reads_no_row_of_the_big_table(table, filters):
     big = rf"SCAN (r|{table}{'|c' if not filters else ''})( |$)"
     scans = [step for step in plan if re.match(big, step) and "COVERING INDEX" not in step]
     assert scans == [], plan
+
+
+# -- the time limit and the stop --------------------------------------------------------
+
+class Up:
+    """The search's time, run out by the test at a step it names, with no clock."""
+
+    def __init__(self, monkeypatch):
+        self.is_up = False
+        monkeypatch.setattr(search._Clock, "is_up", lambda clock: self.is_up)
+
+    def after(self, monkeypatch, name, calls=1):
+        """Run the time out once `search.<name>` has been called `calls` times."""
+        real = getattr(search, name)
+        seen = []
+
+        def then(*args, **kw):
+            found = real(*args, **kw)
+            seen.append(name)
+            if len(seen) >= calls:
+                self.is_up = True
+            return found
+
+        monkeypatch.setattr(search, name, then)
+
+
+def facts_set(result):
+    return (result.tokens, result.old_sessions) == (("heron", "marsh"),
+                                                    search.old_session_scope())
+
+
+def test_a_search_without_a_time_limit_is_never_partial():
+    made_index()
+    result = api.search("heron marsh", results=True)
+    assert result.partial is False and result.rows is not None
+    assert result.generation is not None
+
+
+def test_time_up_before_the_opening_answers_with_the_facts_alone():
+    made_index()
+    result = api.search("heron marsh", results=True, timeout_s=0)
+    assert result.partial is True
+    assert (result.hits, result.widened, result.rows, result.generation, result.filling,
+            result.unread) == ((), False, None, None, None, ())
+    assert facts_set(result) and result.rebuilding is None
+
+
+def test_time_up_at_the_opening_is_not_an_unreadable_index(monkeypatch):
+    made_index()
+    up = Up(monkeypatch)
+
+    def locked(*args, **kw):
+        up.is_up = True
+        raise index.IndexUnreadable("stayed locked")
+
+    monkeypatch.setattr(index, "open_read", locked)
+    result = api.search("heron marsh", timeout_s=5)
+    assert result.partial and result.generation is None and result.hits == ()
+
+
+def test_time_up_between_two_passes_keeps_the_finished_ones(monkeypatch):
+    made_index()
+    whole = api.search("heron marsh", results=True, limit=50)
+    first = [h for h in api.search("heron marsh", limit=50).hits if h.every_word]
+    up = Up(monkeypatch)
+    up.after(monkeypatch, "_best")  # once every word over rows is ranked and read
+    result = api.search("heron marsh", results=True, limit=50, timeout_s=60)
+    assert result.partial is True
+    assert list(result.hits) == first and len(result.hits) < len(whole.hits)
+    assert (result.widened, result.rows) == (False, None)
+    assert result.generation == whole.generation and facts_set(result)
+    assert (result.filling, result.unread) == (whole.filling, whole.unread)
+
+
+def test_time_up_in_the_any_word_pass_keeps_every_word_hits(monkeypatch):
+    made_index()
+    whole = api.search("heron marsh", results=True, limit=50)
+    assert whole.widened
+    up = Up(monkeypatch)
+    up.after(monkeypatch, "_best", calls=3)  # every word on both, any word on rows
+    result = api.search("heron marsh", results=True, limit=50, timeout_s=60)
+    every = [h for h in whole.hits if h.every_word]
+    assert result.partial and list(result.hits[:len(every)]) == every
+    assert result.widened and result.rows is None
+    assert {h.tier for h in result.hits if not h.every_word} == {1}
+
+
+def test_time_up_in_the_count_keeps_every_hit(monkeypatch):
+    made_index()
+    whole = api.search("heron marsh", results=True)
+    up = Up(monkeypatch)
+    real = search._counted
+
+    def counting(*args):
+        up.is_up = True
+        return real(*args)
+
+    monkeypatch.setattr(search, "_counted", counting)
+    result = api.search("heron marsh", results=True, timeout_s=60)
+    assert result.partial and result.rows is None
+    assert (result.hits, result.widened) == (whole.hits, whole.widened)
+    assert result.generation == whole.generation
+
+
+def test_time_up_before_the_facts_leaves_them_unread(monkeypatch):
+    from moxi_memory import roots
+
+    made_index()
+    with index.writer() as writer:
+        conn = writer.connect()
+        index.meta_set(conn, "first_read", "0")
+        conn.close()
+    assert api.search("heron").filling is not None
+    up = Up(monkeypatch)
+    real = roots.read_all
+
+    def reading(conn):
+        up.is_up = True
+        return real(conn)
+
+    monkeypatch.setattr(roots, "read_all", reading)
+    result = api.search("heron", timeout_s=60)
+    assert result.partial and (result.filling, result.unread, result.hits) == (None, (), ())
+    assert result.generation is not None
+
+
+def test_time_up_inside_a_statement_interrupts_it_and_is_no_unreadable_index(monkeypatch):
+    made_index()
+    up = Up(monkeypatch)
+    monkeypatch.setattr(state, "PROGRESS_STEPS", 1)
+    real = search._Clock.on_progress
+    calls = []
+
+    def progress(clock):
+        calls.append(1)
+        up.is_up = len(calls) > 3
+        return real(clock)
+
+    monkeypatch.setattr(search._Clock, "on_progress", progress)
+    result = api.search("heron marsh", results=True, timeout_s=60)
+    assert result.partial and len(calls) > 3 and result.rows is None
+
+
+def test_time_up_at_the_session_table_is_no_unreadable_state(monkeypatch):
+    made_index()
+    up = Up(monkeypatch)
+    runs_out = [True]
+
+    def broken(self, alias="state"):
+        up.is_up = runs_out[0]
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(index.Reader, "attach_state", broken)
+    result = api.search("heron", timeout_s=60)
+    assert result.partial and result.generation is not None
+    runs_out[0] = up.is_up = False
+    with pytest.raises(search.StateUnreadable):
+        api.search("heron", timeout_s=60)
+
+
+def test_an_unreadable_index_with_time_left_is_still_unreadable():
+    made_index()
+    for suffix in ("-wal", "-shm"):
+        index.db_path(1).with_name(f"index-1.db{suffix}").unlink(missing_ok=True)
+    index.db_path(1).write_bytes(b"this is not a database at all" * 100)
+    with pytest.raises(api.IndexUnreadable):
+        api.search("heron", timeout_s=60)
+    with pytest.raises(api.IndexUnreadable):
+        api.search("heron", should_stop=lambda: False)
+
+
+def test_a_stop_raises_and_gives_no_answer(monkeypatch):
+    made_index()
+    asked = []
+
+    def stop():
+        asked.append(1)
+        return len(asked) > 2
+
+    with pytest.raises(api.SearchStopped):
+        api.search("heron marsh", results=True, should_stop=stop)
+    assert not issubclass(api.SearchStopped, api.IndexUnreadable)
+    assert len(api.search("heron", should_stop=lambda: False).hits) > 0
+
+
+def test_a_stop_wins_over_the_time_up(monkeypatch):
+    made_index()
+    with pytest.raises(api.SearchStopped):
+        api.search("heron", timeout_s=0, should_stop=lambda: True)
+    up = Up(monkeypatch)
+    stopped = []
+    up.after(monkeypatch, "_best")
+    real = search._best
+
+    def then(*args, **kw):
+        found = real(*args, **kw)
+        stopped.append(1)
+        return found
+
+    monkeypatch.setattr(search, "_best", then)
+    with pytest.raises(api.SearchStopped):
+        api.search("heron marsh", results=True, timeout_s=60,
+                    should_stop=lambda: bool(stopped))
+
+
+def test_a_stop_inside_a_statement_or_at_an_error_is_a_stop(monkeypatch):
+    made_index()
+    monkeypatch.setattr(state, "PROGRESS_STEPS", 1)
+    progressed = []
+    real = search._Clock.on_progress
+
+    def progress(clock):
+        progressed.append(1)
+        return real(clock)
+
+    monkeypatch.setattr(search._Clock, "on_progress", progress)
+    with pytest.raises(api.SearchStopped):
+        api.search("heron marsh", should_stop=lambda: len(progressed) > 3)
+
+    def broken(self, alias="state"):
+        progressed.extend([1] * 5)
+        raise sqlite3.DatabaseError("file is not a database")
+
+    progressed.clear()
+    monkeypatch.setattr(index.Reader, "attach_state", broken)
+    with pytest.raises(api.SearchStopped):
+        api.search("heron", should_stop=lambda: len(progressed) > 3)
+
+
+def test_a_stop_during_the_opening_is_seen_when_it_ends(monkeypatch):
+    made_index()
+    real = index.open_read
+    opened = []
+
+    def opening(*args, **kw):
+        reader = real(*args, **kw)
+        opened.append(reader)
+        return reader
+
+    monkeypatch.setattr(index, "open_read", opening)
+    with pytest.raises(api.SearchStopped):
+        api.search("heron", should_stop=lambda: bool(opened))
+    assert len(opened) == 1 and opened[0].conn is None  # closed again

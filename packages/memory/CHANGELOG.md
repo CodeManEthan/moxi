@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi memory search` answers its filters from the index's own indexes and ranks inside
+  them, so a search with a common word on a large index prints in seconds; the hits and
+  their order are as before. A session whose project label changed is found whole under
+  its new label, rows read before the change included, and each hit shows that label.
+  The plain text counts the rows only to say `no match in N rows`. The library's
+  `search()` takes `counted=False` to skip the count (`rows` is then None), `timeout_s`
+  to bound the whole search, with `Result.partial` saying the time ran out, and
+  `should_stop`, which ends it with `SearchStopped`; `moxi_memory.api` offers them as
+  interface 6.
+
 - Memory indexes uploaded chats by default when sessions offers interface 23. Use
   `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
   gives app-qualified ids that `read_session` can open.
