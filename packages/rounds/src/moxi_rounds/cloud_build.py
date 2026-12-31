@@ -54,6 +54,7 @@ No lock of the round is held while the network is used.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -83,6 +84,10 @@ REPORT_FILE = "CLOUD-REPORT.md"
 LOCKS_DIR = "cloud-builds"
 #: How long a try waits for the build's request lock, in seconds.
 REQUEST_LOCK_S = cloud_send.REQUEST_LOCK_S
+#: How often a waiting send reads the log and the branch again, in seconds.
+POLL_S = 90.0
+#: The sleep a waiting send waits with; a test that fakes it patches this.
+_sleep = time.sleep
 #: The place a timed row is counted with: the build took its place when it was placed,
 #: so the send gives its row an end and is never refused for want of a place.
 _HELD = 1 << 30
@@ -372,6 +377,8 @@ class Sender:
         self.clock = cloud_send.Clock()
         self.stamp = quiet.record_stamp()
         self.command = self.kind.command_of(self.name, stage)
+        #: The launcher's command count of this queued run, left at the first wait.
+        self.count = None
 
     # -- what is read ------------------------------------------------------------------
 
@@ -594,48 +601,98 @@ class Sender:
                        settings=self.settings, wait_s=self.lock_wait_s,
                        cloud=link or "unknown")
 
-    def run(self) -> str:
-        """Send the build once, or say where its send stands; the state it ends in."""
-        found, state = self.read()
-        if found.unmet:
-            raise self.refuse(found, found.unmet)
-        standing = self.stand(state, found)
-        if standing.state == UNSENT:
-            try:
-                answer = self.send_once(found, standing)
-            except quiet.Blocked as exc:
-                raise TryAgain(f"an update of the install is pending ({exc}), so nothing "
-                               "was sent", f"{self.command} tries again") from None
-            if answer is not None and answer.outcome == REFUSED:
-                if answer.retry:
-                    raise TryAgain(f"no session was started: {answer.why}",
-                                   f"{self.command} tries again")
-                if not answer.theirs:
-                    raise self.refuse(found, [Unmet(f"no session was started: {answer.why}",
-                                                    answer.fix or "fix what cloud says")])
+    def end(self, found: Found, why: str) -> BuildFailed:
+        """Place the build here for `why`, its place given back, and give the failed end
+        to raise; its branch stays on the remote."""
+        self.place_here(found, why)
+        return BuildFailed(f"{self.name} {self.stage}: {why}; the build is placed here",
+                           f"its branch {found.branch} stays on {found.remote}; moxi "
+                           f"rounds show {self.name}")
+
+    def _try(self, found: Found, standing: cloud_place.Standing) -> None:
+        """One try, and what its answer ends the command with where it ends it."""
+        try:
+            answer = self.send_once(found, standing)
+        except quiet.Blocked as exc:
+            raise TryAgain(f"an update of the install is pending ({exc}), so nothing was "
+                           "sent", f"{self.command} tries again") from None
+        if answer is not None and answer.outcome == REFUSED:
+            if answer.retry:
+                raise TryAgain(f"no session was started: {answer.why}",
+                               f"{self.command} tries again")
+            if not answer.theirs:
+                raise self.refuse(found, [Unmet(f"no session was started: {answer.why}",
+                                                answer.fix or "fix what cloud says")])
+
+    def _pause(self) -> None:
+        """Wait `POLL_S` with nothing held, the launcher's command count left at the
+        first wait, and look at the quiet gate after it."""
+        if self.count is not None and not self.count.left:
+            self.count.leave(cloud_send.WAITS_ON)
+        _sleep(POLL_S)
+        try:
+            quiet.look(self.stamp, env=self.env)
+        except quiet.Blocked as exc:
+            raise TryAgain(f"an update of the install is pending ({exc}); the session "
+                           "goes on", f"{self.command} --wait joins it again") from None
+
+    def answered(self, found: Found, state: states.State,
+                 standing: cloud_place.Standing) -> str:
+        """A report is at the tip of the build's branch."""
+        self.say(f"{self.name} {self.stage}: a report is at the tip of {found.branch}")
+        return ANSWERED
+
+    def run(self, *, wait: bool = False) -> str:
+        """Send the build, or join what is going; with `wait`, read the log and the
+        branch again every `POLL_S` until the build ends. The state it ends in."""
+        tried = said = False
+        while True:
             found, state = self.read()
+            if found.unmet:
+                raise self.refuse(found, found.unmet)
             standing = self.stand(state, found)
-        if standing.state in (RUNNING, ANSWERED) or (
-                standing.state == UNSENT and standing.sent is not None
-                and standing.sent.get("outcome") in (STARTED, UNCLEAR)):
+            if standing.state == UNSENT:
+                if tried:
+                    raise TryAgain("no session was started, and another process may be "
+                                   "sending the build", f"{self.command} tries again")
+                tried = True
+                self._try(found, standing)
+                continue
+            if standing.state == DONE:
+                self.say(f"{self.name} {self.stage}: its cloud build is taken in")
+                return DONE
+            if standing.state == ANSWERED:
+                self.claim(found, state, standing.session)
+                return self.answered(found, state, standing)
+            if standing.state == cloud_check.UNUSABLE:
+                raise self.end(found, f"its branch holds something else: "
+                                      f"{'; '.join(standing.read.why)}")
+            if standing.state == DEAD:
+                raise self.end(found, f"its cloud session gave no report in "
+                                      f"{float(found.table['wait_s']):g} s")
             self.claim(found, state, standing.session)
-            self.say(f"{self.name} {self.stage}: sent to a cloud session"
-                     + (f" ({standing.session})" if standing.session else "")
-                     + f", which pushes {found.branch}")
-        elif standing.state == DONE:
-            self.say(f"{self.name} {self.stage}: its cloud build is taken in")
-        elif standing.state == DEAD:
-            self.say(f"{self.name} {self.stage}: its cloud session gave no report in "
-                     f"{float(found.table['wait_s']):g} s")
-        return standing.state
+            if not said:
+                self.say(f"{self.name} {self.stage}: sent to a cloud session"
+                         + (f" ({standing.session})" if standing.session else "")
+                         + f", which pushes {found.branch}")
+                said = True
+            if not wait:
+                return RUNNING
+            self._pause()
 
 
-def send(target: str, stage: str, *, by: str, settings=None, env=None,
+def send(target: str, stage: str, *, by: str, wait: bool = False, settings=None, env=None,
          say: Callable[[str], None] | None = None) -> str:
     """Send the build of `stage` of the round `target` to a cloud session, as the module's
-    docstring says, and return the state it stands in. Raises `GateFailed` (exit 3),
-    `NotPlaced` (exit 3) and `TryAgain` (exit 75)."""
-    return Sender(target, stage, by=by, settings=settings, env=env, say=say).run()
+    docstring says, and with `wait` wait for it to end; return the state it ends in.
+    Raises `GateFailed` (exit 3), `NotPlaced` (exit 3), `BuildFailed` (exit 1) and
+    `TryAgain` (exit 75)."""
+    from . import queue_count
+
+    sender = Sender(target, stage, by=by, settings=settings, env=env, say=say)
+    if wait:
+        sender.count = queue_count.found(env, wait=True, say=say)
+    return sender.run(wait=wait)
 
 
 __all__ = [
@@ -646,6 +703,7 @@ __all__ = [
     "GateFailed",
     "LOCKS_DIR",
     "NotPlaced",
+    "POLL_S",
     "REPORT_FILE",
     "SENDING",
     "SENT",

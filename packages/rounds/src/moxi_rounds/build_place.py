@@ -365,29 +365,13 @@ SESSIONS_DIR = "cloud-builds"
 NO_PLACE = "no cloud place free"
 
 
-def _no_result(_state, _stage: str, _request: Mapping) -> dict | None:
-    """No send of a build is on record here: its place is held until its row is dropped."""
-    return None
-
-
-def _no_read(*_args, **_options):
-    """A build's branch is not read by the placing."""
-    from .cloud_check import ReadFailed
-
-    raise ReadFailed("a build's placing reads no branch")
-
-
 def count_kind():
     """The kind of the project's count of cloud build places (`cloud_place.SendKind`): a
-    file of its own (`SESSIONS_DIR`), never the checks'."""
-    from . import cloud_place
-    from . import settings as own
+    build's own send (`cloud_build.kind`), with a file of its own (`SESSIONS_DIR`), never
+    the checks'."""
+    from . import cloud_build
 
-    return cloud_place.SendKind(
-        word="build", requested=PLACED, sending="build.sending", sent="build.sent",
-        table="cloud_build", sessions_dir=SESSIONS_DIR,
-        command="moxi rounds place {name} {stage}", settings_of=own.cloud_build,
-        result_of=_no_result, read=_no_read)
+    return cloud_build.kind()
 
 
 def count(repo: str, env=None):

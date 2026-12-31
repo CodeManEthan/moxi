@@ -339,3 +339,154 @@ def test_with_start_empty_nothing_is_sent(rounds, neighbours, git_repo, tmp_path
 
     assert records(rounds[ROUND], cloud_build.SENDING) == []
     assert "is placed here" in capsys.readouterr().err
+
+
+# -- the wait ----------------------------------------------------------------------------------
+
+WAIT_ON = 'cloud_build = { start = "build", at_once = 2, wait_s = 300 }'
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A fake clock for the wait: each sleep moves it on and calls the hooks of `at`, by
+    the number of the sleep, from 1."""
+    import time as real_time
+
+    from moxi_rounds import quiet
+
+    began = real_time.time()
+    now = SimpleNamespace(s=0.0, sleeps=0, at={})
+
+    def sleep(seconds):
+        now.s += seconds
+        now.sleeps += 1
+        hook = now.at.get(now.sleeps)
+        if hook is not None:
+            hook()
+
+    monkeypatch.setattr(cloud_build, "_sleep", sleep)
+    monkeypatch.setattr(cloud_send, "_monotonic", lambda: now.s)
+    monkeypatch.setattr(cloud_send, "_now", lambda: began + now.s)
+    monkeypatch.setattr(quiet, "look", lambda *args, **options: None)
+    return now
+
+
+@pytest.fixture
+def waiting(sent, write_config):
+    configure(write_config, WAIT_ON)
+    return sent
+
+
+def push_other(sent) -> None:
+    """Push to the build's branch a commit that does not sit on its start commit."""
+    tree = Path(sent.worktree)
+    other = sent.git.git("commit-tree", "main^{tree}", "-m", "someone else's")
+    sent.git.git("push", "-q", "--force", str(sent.bare), f"{other}:refs/heads/{BRANCH}")
+    assert tree.is_dir()
+
+
+def test_wait_s_passed_with_no_report_ends_1_and_places_the_build_here(waiting, clock):
+    assert waiting.run("--wait") == 1
+
+    assert placings(waiting)[-1] == ("here", "its cloud session gave no report in 300 s")
+    assert BRANCH not in rows(waiting), "the place is freed"
+    assert remote_head(waiting) is not None, "the branch stays on the remote"
+    assert clock.sleeps == 300 // cloud_build.POLL_S + 1
+    assert len(waiting.fire.texts) == 1
+
+
+def test_a_branch_that_holds_anything_else_ends_1_read_anew_at_the_next_poll(
+        waiting, clock):
+    clock.at[2] = lambda: push_other(waiting)
+
+    assert waiting.run("--wait") == 1
+
+    assert clock.sleeps == 2
+    assert placings(waiting)[-1][0] == "here"
+    assert "does not sit on the start commit" in placings(waiting)[-1][1]
+    assert BRANCH not in rows(waiting)
+
+
+def test_an_end_placed_here_is_never_sent_again_when_marked_again(waiting, clock):
+    assert waiting.run("--wait") == 1
+    assert main(["mark", ROUND, STAGE, "--step", "build", "--queued", "--brief",
+                 str(waiting.round_dir / "brief-b1-build-1.md"), "--as", "lead-a"]) == 0
+
+    assert waiting.run("--wait") == 3
+
+    assert placings(waiting)[-1][0] == "here"
+    assert len(waiting.fire.texts) == 1
+
+
+def test_a_run_after_75_joins_its_session_with_its_own_claim_standing(
+        waiting, clock, monkeypatch):
+    from moxi_rounds import cloud_check
+
+    real = cloud_build.read_branch
+
+    def unreadable(*args, **options):
+        raise cloud_check.ReadFailed(["git", "ls-remote"], "no answer")
+
+    def cut():
+        monkeypatch.setattr(cloud_build, "read_branch", unreadable)
+
+    clock.at[1] = cut
+    assert waiting.run("--wait") == 75
+    monkeypatch.setattr(cloud_build, "read_branch", real)
+    assert placings(waiting)[-1][0] == "cloud", "75 is no end"
+
+    clock.at[2] = lambda: push_other(waiting)
+    assert waiting.run("--wait") == 1
+
+    assert len(waiting.fire.texts) == 1, "the second run fired nothing"
+    assert len(records(waiting.round_dir, cloud_build.SENDING)) == 1
+    assert len(records(waiting.round_dir, "build.claimed")) == 1
+
+
+def test_an_update_of_the_install_during_the_wait_ends_75_and_the_session_goes_on(
+        waiting, clock, monkeypatch):
+    from moxi_rounds import quiet
+
+    def blocked(*args, **options):
+        raise quiet.Blocked()
+
+    clock.at[1] = lambda: monkeypatch.setattr(quiet, "look", blocked)
+
+    assert waiting.run("--wait") == 75
+
+    assert placings(waiting)[-1][0] == "cloud"
+    assert isinstance(rows(waiting)[BRANCH], float)
+
+
+def test_a_queued_run_leaves_the_command_count_at_its_first_wait(
+        waiting, clock, monkeypatch):
+    from moxi_rounds import queue_count
+
+    left = []
+    count = SimpleNamespace(left=False)
+
+    def leave(waits_on):
+        left.append(waits_on)
+        count.left = True
+
+    count.leave = leave
+    monkeypatch.setattr(queue_count, "found", lambda *args, **options: count)
+
+    assert waiting.run("--wait") == 1
+
+    assert left == [cloud_send.WAITS_ON]
+
+
+def test_without_wait_a_running_session_is_said_and_nothing_waits(waiting, clock):
+    assert waiting.run() == 0
+    assert waiting.run() == 0
+
+    assert clock.sleeps == 0
+    assert len(waiting.fire.texts) == 1
+
+
+def test_the_build_s_kind_is_the_count_s_and_never_a_check_s():
+    built = build_place.count_kind()
+    assert (built.sending, built.sent, built.sessions_dir) == (
+        cloud_build.SENDING, cloud_build.SENT, build_place.SESSIONS_DIR)
+    assert built.result_of is cloud_build.result_of
