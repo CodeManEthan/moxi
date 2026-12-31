@@ -102,9 +102,10 @@ def test_adopted_rows_are_left_out_and_a_row_being_removed_until_its_last_step()
     store.write(lambda conn: store.set_removing(conn, "gone", by="test"))
     # Marked, its unit stays declared, so an install while its listeners run keeps it.
     assert set(units.declared()["daemons"]) == {"gone", "web"}
-    with units.leaving("gone"):
+    with units.leaving(store.get("gone")):
         assert set(units.declared()["daemons"]) == {"web"}
-    assert set(units.declared()["daemons"]) == {"gone", "web"}
+    # Its unit was being taken away: while the row is left, marked, it stays out.
+    assert set(units.declared()["daemons"]) == {"web"}
 
 
 def test_a_row_of_another_system_names_that_system():

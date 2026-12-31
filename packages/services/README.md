@@ -715,7 +715,9 @@ of its own, with 60 seconds for its import and its call. Last, under the core lo
 to the end, it takes the unit and the service away. `moxi services remove` and a remove on
 the page take these steps, for a service of another system and on a computer with no
 supervisor too. A second removal of a service while one runs is refused, so neither ever
-acts on a service of that name added after.
+acts on a service of that name added after, and a removal acts only on the service your
+command named: one added again under its name before the mark is refused, with nothing
+marked and no listener called.
 
 A listener stops the removal by raising: the exception's `reason` and `fix`, when it has
 them, else its text, are what the refusal says (exit 3). One that can't be loaded (a
@@ -731,7 +733,9 @@ runs. A mark an earlier run left stays too.
 A removal stopped at any step (a crash, services ended while a listener runs, which ends
 the listener's call too, a refusal after an earlier run's mark) leaves the service marked,
 and the list, the doctor and every act say `remove not finished`. `moxi services remove
-NAME` again calls every listener again and finishes. So a listener with nothing left to do
+NAME` again calls every listener again and finishes. Once a removal has begun taking the
+unit away, no install or upgrade writes it again or starts it while the service is left
+marked. So a listener with nothing left to do
 does nothing and returns: calling it twice is always safe. What a call ended before it
 finished left half done is the listener's to finish or undo at its next call.
 

@@ -345,6 +345,31 @@ def test_a_removal_never_acts_on_a_service_added_under_its_name_meanwhile(
     assert store.get("web") == replacement
 
 
+def test_a_removal_refuses_a_service_added_again_before_its_mark(fake, site, monkeypatch):
+    add(**adopted("web", kind="daemon", unit="web.service"))
+    fake.foreign["web.service"] = Unit("daemon", enabled=True)
+    lis = listener(site, monkeypatch)
+    real = acts._claim
+
+    def replaced(row):
+        # Resolved, and the claim not yet taken: the row goes and another of its name
+        # comes, as after a first removal that ended meanwhile.
+        store.write(lambda c: store.delete(c, "web"))
+        add(**adopted("web", kind="daemon", unit="other.service"))
+        return real(row)
+
+    monkeypatch.setattr(acts, "_claim", replaced)
+    out = acts.remove("web")
+    assert out.code == 3, out
+    assert out.lines[-1] == ("services/web was added again meanwhile, so this removal is "
+                             "refused and nothing is marked; `moxi services remove web` "
+                             "removes the one there now")
+    assert out.fix == "moxi services remove web"
+    now = store.get("web")
+    assert now is not None and now.unit == "other.service" and not now.removing
+    assert lis.ids == []
+
+
 # --- a stop between any two steps, then remove again --------------------------------------
 
 def _stop_in_listener(fake, monkeypatch, lis):
@@ -398,6 +423,29 @@ def test_a_stop_between_any_two_steps_then_remove_again(fake, site, monkeypatch,
     # The second run called every listener again.
     assert lis.ids == ["services/web", "services/web"]
     assert other.ids[-1] == "services/web"
+
+
+def test_an_install_after_a_stop_once_the_unit_went_writes_it_not_again(fake, site,
+                                                                         monkeypatch):
+    a_written_daemon(fake)
+    lis = listener(site, monkeypatch)
+    _stop_between_the_unit_and_the_row(fake, monkeypatch, lis)
+    with pytest.raises(Crash):
+        acts.remove("web")
+    assert store.get("web").removing and "web" not in fake.written
+    # What an install or an upgrade runs: plan services' units and apply the plan.
+    fake.calls.clear()
+    changes = fake.plan("services")
+    assert not [c for c in changes if c.name == "web"]
+    fake.apply(changes, say=lambda line: None)
+    assert "web" not in fake.written and not fake.acts()
+    assert "web" not in declared_units.declared().get("daemons", {})
+    out = acts.remove("web")
+    assert out.code == 0, out
+    assert store.get("web") is None and lis.ids == ["services/web", "services/web"]
+    # A row added again under its name is its own, and declared.
+    a_written_daemon(fake)
+    assert "web" in declared_units.declared()["daemons"]
 
 
 def test_a_stop_after_the_mark_then_remove_again(fake, site, monkeypatch):

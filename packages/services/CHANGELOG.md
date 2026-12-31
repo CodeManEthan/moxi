@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A removal refuses a service added again under its name before its mark, with nothing
+  marked and no listener called. A removal stopped after it began taking the unit away
+  leaves the service out of every later install and upgrade, so its unit is not written
+  again or started; `moxi services remove` again finishes.
 - A removal listener now runs in a child process of its own, with 60 seconds for its
   import and its call, and is ended with everything it started at the limit and when
   services ends; while something of a call still runs the service stays marked. A
