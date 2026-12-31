@@ -356,7 +356,12 @@ test("each failed address step takes section 5's words and commands", () => {
 const ended = (act, phase, parts = {}) => ({ act, job: "j", grant: "g", state: "ended", refusal: null, seen: {},
                                              since: {}, status: parseStatus(status(phase, [], parts).data) });
 
-test("Revoke's confirm names the sign-in, and how a sign-in or a key comes back", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-10T15:00:00Z");
+
+test("Revoke's confirm names the sign-in, and how a sign-in or a key comes back", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const [code, key] = signins([grant("a", { label: "laptop" }), grant("b", { kind: "key", label: null })]).live;
   assert.deepEqual(revokeConfirm(code, UTC), { question: "Revoke laptop?", lines: [STOPS_AT_NEXT_CALL, RETURN_SIGNIN] });
   const keyed = revokeConfirm(key, UTC);
