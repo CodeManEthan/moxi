@@ -524,7 +524,9 @@ def packages(call: Any) -> dict[str, Any]:
     (`start_packages`), each with its announcement's `short_summary` and `summary` and
     `ticked`, false for one project K's list leaves out (K matched ignoring case, and
     needing no project yet); every one ticked without `key`. `changeable` and `note` say
-    whether this request may change the list. 422 when projects' config can't be read."""
+    whether this request may change the list, and `left_out` is the whole list K's entry
+    holds, names the answer doesn't show among them. 422 when projects' config can't be
+    read."""
     key = call.query.get("key")
     try:
         left_out = () if not key else api.packages_left_out(key)
@@ -536,7 +538,8 @@ def packages(call: Any) -> dict[str, Any]:
         rows.append({"name": name, "short_summary": found.short_summary or "",
                      "summary": found.summary or "", "ticked": name not in left_out})
     marked = page_person()
-    return {"packages": rows, "changeable": marked, "note": None if marked else NO_MARK}
+    return {"packages": rows, "changeable": marked, "note": None if marked else NO_MARK,
+            "left_out": list(left_out)}
 
 
 def remove_check(call: Any) -> dict[str, Any]:

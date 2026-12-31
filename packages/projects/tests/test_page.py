@@ -1635,7 +1635,7 @@ def test_without_turns_there_is_no_list(monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: (
         False if name == "turns" else available(name)))
     assert read("/api/packages") == {"packages": [], "changeable": False,
-                                     "note": pagehandlers.NO_MARK}
+                                     "note": pagehandlers.NO_MARK, "left_out": []}
 
 
 def test_a_turns_that_wont_load_gives_no_list(monkeypatch):
@@ -1693,9 +1693,20 @@ def test_a_package_a_projects_list_leaves_out_is_not_ticked_in_any_case_of_the_k
     assert ticked("") == {"boxes": True, "recall": True}
 
 
+def test_the_list_gives_back_every_name_the_projects_entry_holds_shown_or_not(site, monkeypatch):
+    a_package(site, "boxes", summary="A record of your machines.")
+    a_start_plan(monkeypatch, entries=[("boxes", "listener")])
+    write_left_out_by_hand('[packages.left_out_by_project]\nRobotics = ["audio", "boxes", "launcher"]\n')
+    body = read("/api/packages", "key=robotics")
+    assert [row["name"] for row in body["packages"]] == ["boxes"]
+    assert body["left_out"] == ["audio", "boxes", "launcher"]
+    assert read("/api/packages", "key=other")["left_out"] == []
+    assert read("/api/packages")["left_out"] == []
+
+
 def test_the_list_says_whether_this_page_may_change_it():
     assert read("/api/packages", marked=True) == {"packages": [], "changeable": True,
-                                                  "note": None}
+                                                  "note": None, "left_out": []}
     unmarked = read("/api/packages")
     assert unmarked["changeable"] is False
     assert "isn't the operator's own terminal" in unmarked["note"]

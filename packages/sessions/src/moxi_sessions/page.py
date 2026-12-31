@@ -9,6 +9,7 @@
                          `unreadable` or `unsupported`, with the reason
 
     GET  /api/list       every harness's sessions, counted and cut into groups
+    GET  /api/archived   older sessions from the local index, when asked with archived=1
     GET  /api/more       the next rows of one group of that list
     GET  /api/session    one session of the list, opened
     GET  /api/folders    the folders the listed sessions ran in
@@ -309,6 +310,8 @@ FIND_MAX = 256
 WORK_DIR_MAX = 4096
 GROUP_MAX = 32
 PLACE_MAX = ID_MAX + 64
+#: The value of `archived` that requests older sessions.
+ARCHIVED_ASKED = "1"
 #: The one value of the query key `typed`.
 TYPED_ASKED = "1"
 
@@ -446,6 +449,7 @@ HEADER = lb.Out("table", items={
 #: read ended: `start`, `limit` or null), what a stored cloud copy lacks, in words
 #: (`lacks`, empty for any other session), and the records, oldest first.
 WINDOW = {
+    "archive_root": _PATH,
     "shape": _INT,
     "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "harness": _TEXT,
@@ -507,6 +511,7 @@ UNREADABLE_PART = lb.Out("table", items={"where": _PATH, "reason": _SAYS})
 #: `unsupported`), its `reason` (null for `listed` and `none`), its entries and the parts
 #: it could not read.
 SUBAGENTS = {
+    "archive_root": _PATH,
     "shape": _INT,
     "harness": _TEXT,
     "session": _TEXT,
@@ -537,7 +542,8 @@ SHELL = lb.Out("table", items={
 
 #: `/api/shells`: at most `SHELLS_MAX` entries, and whether every source and entry was
 #: read.
-SHELLS = {"entries": lb.Out("list", items=SHELL), "complete": _BOOL}
+SHELLS = {"archive_root": _PATH, "entries": lb.Out("list", items=SHELL),
+          "complete": _BOOL}
 
 #: `{at, who, text}`: the newest thing said in a session, or null.
 SAID = lb.Out("table", nullable=True,
@@ -569,6 +575,8 @@ _ROW = {
     "started": _MAYBE_FLOAT,
     "by_program": _MAYBE_BOOL,
     "name": _MAYBE_SAYS,
+    "title": _MAYBE_SAYS,
+    "app": _MAYBE,
     "model": _MAYBE,
     "activity": SAID,
     "prompt": MESSAGE,
@@ -579,6 +587,23 @@ _ROW = {
 #: One session of a list (see the module's "A row"); `typed` only with `typed=1`.
 LIST_ROW = lb.Out("table", items={**_ROW, "typed": TYPED})
 _ROWS = lb.Out("list", items=LIST_ROW)
+
+#: The indexed older sessions for one request. Folder progress belongs to the local index.
+ARCHIVED = {
+    "count": _INT,
+    "oldest": _MAYBE_FLOAT,
+    "rows": lb.Out("list", items=lb.Out("table", items={
+        **_ROW, "not_downloaded": _BOOL, "typed": TYPED,
+    })),
+    "before": _MAYBE,
+    "compressed": _INT,
+    "program": lb.Out("table", items={"count": _INT}),
+    "folders": lb.Out("list", items=lb.Out("table", items={
+        "root": _PATH, "harness": _TEXT, "state": _TEXT, "reason": _MAYBE_SAYS,
+        "read": _INT, "at": _MAYBE_FLOAT, "unreadable": _INT,
+    })),
+    "typed_late": _BOOL,
+}
 
 #: One group of a list. Every group has `key`, `count` and `before`; `recent`, a day,
 #: `found` and `typed` have `rows`; a day has `program`; `earlier` has `oldest`.
@@ -648,6 +673,7 @@ START_HOOK = lb.Out("table", items={
 
 #: `/api/session`: a row, and what an opened session shows under it.
 SESSION = {
+    "archive_root": _PATH,
     "shape": _INT,
     **_ROW,
     "prompts": _MAYBE_INT,
@@ -702,14 +728,17 @@ _HARNESS = lb.Field("enum", values=HARNESSES)
 _ID = lb.Field("string", max=ID_MAX)
 _MAYBE_ID = lb.Field("string", required=False, max=ID_MAX)
 
+_ARCHIVE_QUERY = lb.Field("enum", required=False, values=(ARCHIVED_ASKED,))
+
 WINDOW_QUERY = {
+    "archived": _ARCHIVE_QUERY,
     "harness": _HARNESS,
     "session": _ID,
     "agent": _MAYBE_ID,
     "turns": lb.Field("int", required=False, max=TURNS_MAX),
     "before": _MAYBE_ID,
 }
-SUBAGENTS_QUERY = {"harness": _HARNESS, "session": _ID}
+SUBAGENTS_QUERY = {"archived": _ARCHIVE_QUERY, "harness": _HARNESS, "session": _ID}
 
 #: A time in a query: epoch seconds, written as a number. A query has no float, so it is
 #: a string the handler reads.
@@ -724,6 +753,12 @@ _FILTERS = {
     "typed": lb.Field("enum", required=False, values=(TYPED_ASKED,)),
 }
 LIST_QUERY = {**_FILTERS, "folder": lb.Field("string", required=False, max=WORK_DIR_MAX)}
+ARCHIVED_QUERY = {
+    **LIST_QUERY,
+    "archived": lb.Field("enum", values=(ARCHIVED_ASKED,)),
+    "before": lb.Field("string", required=False, max=PLACE_MAX),
+    "kind": lb.Field("enum", required=False, values=(MAIN, PROGRAM)),
+}
 MORE_QUERY = {
     "group": lb.Field("string", max=GROUP_MAX),
     "kind": lb.Field("enum", required=False, values=(MAIN, PROGRAM)),
@@ -731,10 +766,9 @@ MORE_QUERY = {
     "now": _SECONDS,
     **LIST_QUERY,
 }
-SESSION_QUERY = {"harness": _HARNESS, "session": _ID}
+SESSION_QUERY = dict(SUBAGENTS_QUERY)
 WORK_DIRS_QUERY = dict(_FILTERS)
-SHELLS_QUERY = {"harness": _HARNESS, "session": _ID, "since": _SECONDS,
-                "until": _SECONDS}
+SHELLS_QUERY = {**SESSION_QUERY, "since": _SECONDS, "until": _SECONDS}
 
 
 def _target(name: str) -> str:
@@ -812,22 +846,24 @@ PAGE = lb.Page(
     assets="web",
     budget=BUDGET,
     routes=(
+        lb.Route("/api/archived", "read", _target("archived_listing"), query=ARCHIVED_QUERY,
+                 returns=ARCHIVED),
         lb.Route("/api/phone", "read", _target("phone"), returns={"shape": _INT},
                  gateway=True),
-        lb.Route("/api/window", "read", _target("window"), query=WINDOW_QUERY,
+        lb.Route("/api/window", "read", _target("window_route"), query=WINDOW_QUERY,
                  returns=WINDOW),
-        lb.Route("/api/subagents", "read", _target("subagents"), query=SUBAGENTS_QUERY,
+        lb.Route("/api/subagents", "read", _target("subagents_route"), query=SUBAGENTS_QUERY,
                  returns=SUBAGENTS),
         lb.Route("/api/list", "read", _target("listing"), query=LIST_QUERY,
                  returns=LIST),
         lb.Route("/api/more", "read", _target("more"), query=MORE_QUERY, returns=MORE),
-        lb.Route("/api/session", "read", _target("session"), query=SESSION_QUERY,
+        lb.Route("/api/session", "read", _target("session_route"), query=SESSION_QUERY,
                  returns=SESSION),
         lb.Route("/api/folders", "read", _target("work_dirs"), query=WORK_DIRS_QUERY,
                  returns=WORK_DIRS),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECT_FACTS),
         lb.Route("/api/names", "read", _target("names"), returns=NAMES),
-        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
+        lb.Route("/api/shells", "read", _target("shells_route"), query=SHELLS_QUERY,
                  returns=SHELLS),
         lb.Route("/api/uploads/formats", "read", _uploads_target("formats"),
                  returns=UPLOAD_FORMATS),

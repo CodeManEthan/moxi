@@ -300,6 +300,7 @@ def test_twenty_misses_burn_every_live_code(door, clock):
         assert d.oauth.codes.count() == 0
         assert len(kinds(d.rows, "code-burned")) == 1
         assert kinds(d.rows, "code-burned")[0]["misses"] == 20
+        assert kinds(d.rows, "code-burned")[0]["dropped"] == ["phone", "phone"]
         clock.advance(60)                        # past the minute's cap on posts
         _, _, _, pid = await opened(d, client)
         for code in typed:
@@ -406,13 +407,30 @@ def test_misses_burn_only_within_ten_minutes():
     box = codes.Codes(clock)
     box.mint()
     for _ in range(19):
-        assert box.miss() is False
+        assert box.miss() is None
     clock.advance(codes.BURN_WINDOW)
     box.mint()
-    assert box.miss() is False and box.count() == 1  # the old misses fell out
+    assert box.miss() is None and box.count() == 1  # the old misses fell out
     for _ in range(18):
-        assert box.miss() is False
-    assert box.miss() is True and box.count() == 0
+        assert box.miss() is None
+    assert box.miss() == [None] and box.count() == 0
+
+
+def test_a_burn_gives_the_labels_of_the_live_codes_it_dropped():
+    clock = Clock()
+    expired = codes.Codes(clock)
+    expired.mint("gone")
+    clock.advance(codes.LIFE)                    # no longer live, so not dropped
+    box = codes.Codes(clock)
+    box.mint("phone")
+    box.mint()
+    box.mint("laptop")
+    for _ in range(codes.BURN_AFTER - 1):
+        assert box.miss() is None
+    assert box.miss() == ["phone", None, "laptop"] and box.count() == 0
+    for _ in range(codes.BURN_AFTER - 1):
+        assert expired.miss() is None
+    assert expired.miss() == []                  # none was live: an empty list
 
 
 def test_a_label_is_cleaned_and_cut():

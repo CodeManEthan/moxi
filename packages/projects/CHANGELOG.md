@@ -23,6 +23,25 @@
   PATH or the recorded terminal's, and runs off a locked desktop keyring. A link module
   may offer `mark_public(project, github)`, which the act calls for a public repo when
   asked, to switch on the module's check there.
+- The doc line of `packages.left_out_by_project` and the README say that Moxi's launcher
+  reads the list at each launch, resume and relaunch in the project, and that an agent
+  started without the launcher is still told about every package.
+- Edit on the Projects page lists which packages the project's agents are told about,
+  rounds among them, ticked unless the project's list leaves it out, and says that it
+  counts from an agent's next start and that an agent started without Moxi's launcher is
+  still told about all of them. Save reads the list again and writes it with only the
+  ticks changed on the page changed in it, so the names the page doesn't show, and one
+  another page changed meanwhile, stay as they are; a list it can't read again it doesn't
+  write, and says so. `/api/packages` gives that whole list as `left_out`. A remove
+  that couldn't clear what a package kept under the project now shows each warning under
+  its line.
+- Home's Add project form has, under More settings, which packages the new project's
+  agents are told about at a start: one tick box per package that has a text there, with
+  the words ui's page shows for it, every one ticked at first. A package that asks its own
+  question on the form isn't repeated in the list. An add from a page opened at your own
+  terminal writes the boxes left unticked into `packages.left_out_by_project`, with
+  `rounds` when rounds' question is answered no; a list it can't write leaves the project
+  and says so.
 - Home's Add project form opens on `A new folder`: the parent, filled from
   `projects_dir` and changed for one project or saved with `Make this my default`, and
   one `Name` that is the folder's and the project's. It says when the parent will be made

@@ -16,7 +16,7 @@ import {
 } from "./items-model.ts";
 import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
-  counted, forHarnesses, harnessesLine, homeForm, joinAnd, kindWord, namesLine,
+  counted, forHarnesses, harnessesLine, homeForm, joinAnd, kindWord, museHookProblem, namesLine,
   parentOf, sectionWord, stateWord, wordRank,
 } from "./words.ts";
 
@@ -183,7 +183,16 @@ function fixOf(kind: Kind, word: string, rows: readonly ViewRow[], harnesses: re
   const row = rows[0];
   if (word === "holds partly") return { fix: [...new Set(rows.map((r) => r.reason))].join(". "), act: null };
   if (kind === "ignore") return { fix: row.reason, act: null };
-  if (word === "not placed") return { fix: `Install places it ${forHarnesses(harnesses)}`, act: "install" };
+  if (word === "not placed") {
+    const muse = rows.find((r) => museHookProblem(r));
+    if (muse) {
+      const missingRunner = museHookProblem(muse) === "runner";
+      const fix = missingRunner ? "Restore the hook runner in this Moxi installation, then run Install"
+        : "Install rebuilds the table";
+      return { fix: `${muse.reason}. ${fix}`, act: missingRunner ? null : "install" };
+    }
+    return { fix: `Install places it ${forHarnesses(harnesses)}`, act: "install" };
+  }
   if (word === "out of date") {
     if (kind !== "removal" && kind !== "leftover") return { fix: "Install places the new version", act: "install" };
     if (row.applies === null) return { fix: "loadout takes it out once every section can be placed", act: null };

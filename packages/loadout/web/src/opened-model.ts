@@ -11,7 +11,7 @@ import { cellsOf, disabledDetail, indexRows, isOff, refusedNames } from "./items
 import type { CellView, Tone } from "./items-model.ts";
 import { actScope, copiesBack, scopeFlags } from "./placed-model.ts";
 import type { CopyBack } from "./placed-model.ts";
-import { harnessesLine, harnessWord, homeForm, sectionWord, stateWord } from "./words.ts";
+import { harnessesLine, harnessWord, homeForm, museHookProblem, sectionWord, stateWord } from "./words.ts";
 
 /** What a Replace on a harness line opens: the confirm for that row. */
 export interface ReplaceOpen {
@@ -133,7 +133,8 @@ export function rowWords(row: ViewRow, home: string | null, { refused = false } 
   switch (row.state) {
     case "ok": return { word: "placed", where: standsAt(row, target), why: row.reason || null };
     case "partly": return { word: stateWord(row), where: standsAt(row, target), why: row.reason || null };
-    case "missing": return { word: "not placed", where: target, why: "Install places it here." };
+    case "missing": return { word: "not placed", where: target,
+                             why: museHookProblem(row) ? row.reason : "Install places it here." };
     case "modified":
       if (row.form === "entry") {
         return { word: "changed by hand", where: `an entry in ${target}`,

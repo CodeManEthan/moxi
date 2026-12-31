@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- The Connector page draws Today, Refused and Offers, closed and opened, with the earlier
+  days of the first two. Today counts the day's calls by sign-in and how many failed, and
+  gives each call what it did and how it ended; a send that was cut or hung up on reads
+  as one that may have gone out. Refused counts what the door turned away by kind, with
+  wrong codes by client, an earlier day's burns, calls from sign-ins that had ended and
+  return addresses refused. Offers lists the served tools by module and, with comms
+  installed, the names of the connector's own its sign-ins send under. The page is still
+  not shown in the UI shell.
+- The Refused read lists the day's burns that dropped codes. The Door names what was
+  dropped and offers a replacement command for one labelled code with a matching mint
+  record, keeping its identity. The call log digest reopens older day files when their
+  listed size or modification time changes.
+- The page server's `GET /api/door` gives `last_check`, the newest `moxi connector check`
+  of the address set, and the faults that come from it and from the call log: a call
+  without a sign-in that the check found let in (`unsigned`), a check that failed
+  (`check`), the edge Moxi can't see behind for Cloudflare and a typed address (`edge`),
+  and a burn of the sign-in codes today, with who typed the wrong codes and whether
+  anyone got in (`burned`). With the switch off it opens no day file.
+- The page server answers `GET /api/refused?day=`: what the door turned away that day,
+  each request once and none of `moxi connector check`'s: calls with no sign-in the file
+  knows, sign-ins that failed, registrations turned away and requests slowed; calls from
+  sign-ins that are over; the busiest minute; wrong codes by client; and the return
+  addresses registrations were refused for.
+- The page server answers `GET /api/calls?day=`: the day's tool calls under a sign-in,
+  newest first, each with its sign-in, tool and title, how long it took, how it ended
+  (`ok`, `refused`, `failed`, `cut` or `hung-up`) and, for a send, whether it went out
+  (`yes`, `no` or `maybe`); and the kept days before it that hold a call. A call with a
+  `tool-error` row is one failed call. It reads the call log through a digest that reads
+  each day file once, then only what was appended, and holds no file open.
+- The `code-burned` row of the call log lists the labels of the live codes the burn
+  dropped (`dropped`, null for a code without a label, an empty list when none was
+  live), and `moxi connector log` shows them.
 - Each failing or warning doctor row of the connector opens with a plain sentence and
   gives its remedy as words and, where one command runs as it stands, that command, which
   `Copy` takes alone; the detail keeps what the check saw, and no row's name, state or

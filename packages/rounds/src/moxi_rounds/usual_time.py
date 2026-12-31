@@ -50,6 +50,7 @@ from . import state as states
 
 #: The role that builds where the flow's `build` entry names none.
 BUILDER = "builder"
+# usage's usual ranges use the same three (`moxi_usage.usual`); the two are kept the same.
 #: How many of a project's newest build times its range is made from.
 NEWEST = 40
 #: How many build times a range needs before it is given.
