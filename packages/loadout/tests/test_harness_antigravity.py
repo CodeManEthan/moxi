@@ -91,14 +91,8 @@ def test_places_holding_only_loadouts_things_say_nothing(loadout):
     assert (harness.home("antigravity") / "skills" / "review").exists()
 
 
-def test_the_kinds_not_built_read_off(loadout):
-    use_antigravity()
-    kit.agent(loadout / "agents" / "helper.md", "helper")
-    kit.manifest(loadout, '[user]\nskills = ["review"]\nagents = ["helper"]\n')
-    rows = _rows(install.install())
-    assert rows["agent", "helper"].state == "off"
-    assert not (harness.home("antigravity") / "agents").exists()
-    for kind in ("agent", "hook", "permissions", "mcp"):
+def test_the_kinds_not_built_read_off():
+    for kind in ("hook", "permissions", "mcp"):
         assert takes.ROWS["antigravity"].kind(kind).form is None
 
 
@@ -190,3 +184,127 @@ def test_install_twice_writes_nothing(loadout):
     assert install.install().code == 0
     after = {p: p.read_bytes() for p in (paths.home() / ".gemini").rglob("*") if p.is_file()}
     assert after == before and ledger.read() == data
+
+
+# -- agent files ----------------------------------------------------------------------------
+
+def _agent(loadout, frontmatter="", table=""):
+    path = loadout / "agents" / "helper.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nname: helper\ndescription: An agent.\n{frontmatter}---\nYou help.\n",
+                    encoding="utf-8")
+    kit.manifest(loadout, f'[user]\nagents = ["helper"]\n{table}')
+    return harness.home("antigravity") / "agents" / "helper.md"
+
+
+def _made(target):
+    from moxi_loadout import convert
+
+    fields, body = convert.read(target)
+    return fields, body
+
+
+#: The names a run of agy 1.6.7 showed to fail an agent's start or to be dropped from it.
+_NEVER_WRITTEN = ("call_mcp_tool", "list_resources", "read_resource", "swarm",
+                  "update_steps", "ask_question")
+
+
+def test_an_agent_with_no_limit_gets_every_name_shown_to_work(loadout):
+    from moxi_loadout import antigravity_agents
+
+    use_antigravity()
+    target = _agent(loadout, "model: opus\ncolor: blue\n")
+    for outcome in (install.install(), install.status()):
+        row = _rows(outcome)["agent", "helper"]
+        assert row.state == "ok", row.reason
+        assert row.target == str(target)
+    fields, body = _made(target)
+    assert fields == {"name": "helper", "description": "An agent.",
+                      "tools": list(antigravity_agents.WRITTEN),
+                      "subagent": True, "mainAgent": False}
+    assert body.strip() == "You help."
+    assert len(antigravity_agents.WRITTEN) == 13
+    assert not set(_NEVER_WRITTEN) & set(antigravity_agents.WRITTEN)
+
+
+@pytest.mark.parametrize("tools, written, extra", [
+    ("[Read]", ["read_file"], ["Glob", "Grep"]),
+    ("[Read, Glob, Grep, Bash]", ["read_file", "run_command"], []),
+    ("[Edit, Write]", ["write_file", "edit_file"], []),
+    ("[WebSearch]", ["search_web"], ["WebFetch"]),
+    ("[Task]", ["invoke_subagent"], []),
+    ("[Agent, Read, mcp__s__t]", ["read_file", "invoke_subagent"], ["Glob", "Grep"]),
+    ("Read, Bash(git status:*)", ["read_file"], ["Glob", "Grep"]),
+])
+def test_an_agent_with_a_limit_gets_antigravitys_names_and_reads_partly(
+        loadout, tools, written, extra):
+    use_antigravity()
+    target = _agent(loadout, f"tools: {tools}\n")
+    row = _rows(install.install())["agent", "helper"]
+    assert row.state == "partly"
+    assert "manage_task and send_message" in row.reason
+    assert "type into a shell" in row.reason
+    for name in extra:
+        assert name in row.reason
+    fields, _ = _made(target)
+    assert fields["tools"] == written
+    assert not set(fields["tools"]) & set(_NEVER_WRITTEN)
+    assert _rows(install.status())["agent", "helper"].state == "partly"
+
+
+def test_a_partial_deny_takes_the_whole_tool_away(loadout):
+    from moxi_loadout import antigravity_agents
+
+    use_antigravity()
+    target = _agent(loadout, "disallowedTools: [Bash(git push:*), WebFetch]\n")
+    row = _rows(install.install())["agent", "helper"]
+    assert row.state == "partly"
+    fields, _ = _made(target)
+    assert fields["tools"] == [n for n in antigravity_agents.WRITTEN
+                               if n not in ("run_command", "search_web")]
+
+
+def test_an_agent_with_nothing_antigravity_can_give_reads_off(loadout):
+    use_antigravity()
+    target = _agent(loadout, "tools: [NotebookEdit, TodoWrite]\n")
+    row = _rows(install.install())["agent", "helper"]
+    assert row.state == "off" and "NotebookEdit" in row.reason
+    assert not target.exists()
+
+
+def test_an_agent_without_a_description_is_blocked(loadout):
+    use_antigravity()
+    path = loadout / "agents" / "helper.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\nname: helper\n---\nYou help.\n", encoding="utf-8")
+    kit.manifest(loadout, '[user]\nagents = ["helper"]\n')
+    row = _rows(install.install())["agent", "helper"]
+    assert row.state == "blocked" and "description" in row.reason
+    assert not (harness.home("antigravity") / "agents" / "helper.md").exists()
+
+
+@pytest.mark.parametrize("table, state", [
+    ('model = "flash"', "ok"), ('model = "inherit"', "ok"), ('model = "pro"', "ok"),
+    ('model = "opus"', "blocked"), ('model = "gemini-pro"', "blocked"),
+    ('tools = ["read_file"]', "blocked"),
+])
+def test_the_items_own_table_sets_the_model_alone(loadout, table, state):
+    use_antigravity()
+    target = _agent(loadout, "", f"[agent.helper.antigravity]\n{table}\n")
+    row = _rows(install.install())["agent", "helper"]
+    assert row.state == state, row.reason
+    if state == "ok":
+        assert _made(target)[0]["model"] == table.split('"')[1]
+    else:
+        assert not target.exists()
+
+
+def test_take_refuses_antigravitys_agents(loadout):
+    from moxi_loadout import strays
+
+    use_antigravity()
+    target = kit.agent(harness.home("antigravity") / "agents" / "review.md", "review")
+    kit.manifest(loadout, "[user]\n")
+    stray = next(s for s in install.status().strays if s.path == str(target))
+    assert stray.harness == "antigravity"
+    assert strays.not_taken(stray)
