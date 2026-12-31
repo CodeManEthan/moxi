@@ -612,6 +612,18 @@ line that isn't JSON-RPC 2.0 gets the JSON-RPC error and the connection closes.
 ->  {"jsonrpc": "2.0", "method": "ready", "params": {"source": "clear", "seq": 9}}
 ```
 
+An adapter's claim socket speaks the same wire and answers `claim` to a caller inside its
+session, `state` and `mail` to any local caller, `end` to any local caller of a headless
+session's adapter, and `leave` to a caller inside a joined session: that adapter answers
+`{"ok": true, "leaving": true}`, lets its name go, removes its files and ends. Any other
+adapter answers `leave` with `{"ok": false, "error": "not a joined session",
+"not_joined": true}`.
+
+A joined adapter gives its word at its handler's one-use address with one method, `word`
+(`code`, the word's letter as `adapters/word.py` names it, and `reason`). The answer is
+`{"taken": true}` for the first word before the handler's 15 seconds run out, and
+`{"taken": false}` for any other; only a `bound` that was taken makes the claim joined.
+
 Methods any client may call: `send` (`as`, the sending identity, `token`, its
 credential, and `content`, line zero and body; answers `message_id`), `remove` (`as`,
 `token`, `message_id`; answers `withdrawn` and `delivered`, each a list of names), and
@@ -1054,6 +1066,10 @@ carries `seat_mark`, `{"seat": <seat>, "reason": <why>}`; every other binding's 
 | `STATE/comms/codex/`, `STATE/comms/opencode/` | the Codex and OpenCode adapters | thread and session ids per identity |
 | `RUNTIME/comms/daemon.sock` | the daemon | the daemon socket |
 | `RUNTIME/comms/claim-<key>.sock` | each adapter | its session's claim socket (Moxi's short socket path when this one is too long) |
+| `RUNTIME/comms/comms-claim-<key>.json` | each adapter | its claim file: the claim it holds, its state, its roots and its socket, never a token; a joined session's (key `joined-<pid>-<start>`) also `joined`, `pending` and `joined_with` (0600) |
+| `RUNTIME/comms/respawn-<key>.lock` | a respawned or joined adapter | held for the adapter's whole life |
+| `RUNTIME/comms/joined-<key>.lock` | a join's or a leave's handler | held from before it looks for a claim until it has answered |
+| `RUNTIME/comms/word-<random>.sock` | a join's handler, the daemon | the one-use address a joined adapter gives its word at (Moxi's pipe on Windows) |
 | `RUNTIME/comms/comms-sessions/` | the wrappers | each session's directory: the listener's roster memory; Codex's and OpenCode's comms instructions; OpenCode's roster options |
 | `CONFIG/comms/config.toml` | you | comms' settings, `block` among them |
 
