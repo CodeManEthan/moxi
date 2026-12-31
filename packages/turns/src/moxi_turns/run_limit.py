@@ -6,9 +6,15 @@ The `turns.run-limit` guard checks calls for the open turn, and the guard runner
 one only after every guard admits it. The call that crosses `run_limit.warn_percent` of
 either bound runs with one added line, the warning (`run_limit.warning_text`, by default
 naming the hand-off file, else the report), once per turn. The guard refuses every call
-after either bound with `REFUSAL`. Seconds count from the turn's start, or from when a
+after either bound with `REFUSAL`. In a turn with a calls limit, calls another guard refused
+have a count of their own (`refuse`, told by the guard runner), once a call by its
+`tool_use_id`: at `refused_bound` of them, the calls limit and never under
+`REFUSED_FLOOR`, the guard refuses every later call with `REFUSED`. The call that reaches it
+keeps its own guard's reason. A refusal of the run limit itself, a call at the ask step and
+the listed report command don't count, and refused calls don't count toward the calls
+limit. Seconds count from the turn's start, or from when a
 steer last started them again in it (`ToolCall.limit_started_at`); the seconds' warning
-then comes once more. The call count is the turn's and never restarts. A reporting child's
+then comes once more. Both call counts are the turn's and never restart. A reporting child's
 listed `moxi turns report` shell command remains available so it can finish.
 The guard judges only a stamped session: in a session whose environment holds no
 `RUN_LIMIT_ENV` at all, `judge` and `admit` let every call through and count, mark and warn
@@ -45,6 +51,10 @@ STAND_IN = "run_limit"
 REPORT_COMMAND = "command:moxi turns report"
 #: A refusal after a limit is reached: calls already admitted and whole elapsed seconds.
 REFUSAL = "run limit reached ({calls} calls, {seconds} s): finish now"
+#: A refusal after the turn's refused calls reach their bound (`refused_bound`).
+REFUSED = "run limit reached ({refused} calls refused in this turn): finish now"
+#: The fewest refused calls a turn with a calls limit is allowed (`refused_bound`).
+REFUSED_FLOOR = 5
 BAD_STAMP = "this session's run limit does not read, so every call is refused"
 NO_TURN = "this session's turn start is not known, so its run limit cannot be checked"
 NO_GUARD = ("turns' run-limit guard didn't load, so this session's run limit can't be "
@@ -111,6 +121,8 @@ def stamped(env: Mapping[str, str]) -> bool:
 
 _lock = threading.Lock()
 _counts: OrderedDict[tuple[object, float], int] = OrderedDict()
+#: Each turn's refused calls: how many, and the `tool_use_id`s counted.
+_refused: OrderedDict[tuple[object, float], tuple[int, frozenset[str]]] = OrderedDict()
 #: Each turn's warning settings (None: no warning), and the start its seconds counted from
 #: when it was last warned (None: not yet).
 _warned: OrderedDict[tuple[object, float],
@@ -139,14 +151,35 @@ def _seconds(call, turn_start: float) -> tuple[int, float]:
     return max(0, int(now - start)), start
 
 
+def refused_bound(limit: Stamp) -> int:
+    """How many refused calls a turn of `limit` is allowed: its calls limit, never under
+    `REFUSED_FLOOR`; 0, no bound, with no calls limit."""
+    return max(limit.calls, REFUSED_FLOOR) if limit.calls else 0
+
+
 def calls_spent(session: object, turn_start: float, env: Mapping[str, str] | None) -> bool:
     """Whether the turn of `session` that started at `turn_start` has used every call its
-    stamped limit admits; False with no calls limit."""
+    stamped limit admits, or reached its bound of refused calls; False with no calls
+    limit."""
     limit = read_stamp((env or {}).get(RUN_LIMIT_ENV))
     if limit is None or not limit.calls:
         return False
+    key = (session, float(turn_start))
     with _lock:
-        return _counts.get((session, float(turn_start)), 0) >= limit.calls
+        return _counts.get(key, 0) >= limit.calls or \
+            _refused.get(key, (0,))[0] >= refused_bound(limit)
+
+
+def _reached(limit: Stamp, key: tuple[object, float], elapsed: int) -> str | None:
+    """Under the lock: the refusal for a turn `key` of `limit` past a bound at `elapsed`
+    seconds, or None."""
+    calls = _counts.get(key, 0)
+    if (limit.calls and calls >= limit.calls) or (limit.seconds and elapsed >= limit.seconds):
+        return REFUSAL.format(calls=calls, seconds=elapsed)
+    refused = _refused.get(key, (0,))[0]
+    if limit.calls and refused >= refused_bound(limit):
+        return REFUSED.format(refused=refused)
+    return None
 
 
 def _report_call(call) -> bool:
@@ -166,9 +199,10 @@ def _has_stamp(call) -> bool:
 
 
 def judge(call):
-    """Refuse a call after the stamped turn's seconds or admitted-call limit, without
-    counting it; let every call of a session with no stamp through (`_has_stamp`). `admit`
-    counts it after every guard admits the call."""
+    """Refuse a call after the stamped turn's seconds, admitted-call limit or bound of
+    refused calls, without counting it; let every call of a session with no stamp through
+    (`_has_stamp`). `admit` counts it after every guard admits the call, `refuse` after
+    another guard refused it."""
     from .guards import Deny
 
     if not _has_stamp(call) or _report_call(call):
@@ -183,13 +217,34 @@ def judge(call):
         return Deny(NO_TURN)
     elapsed, _ = _seconds(call, key[1])
     with _lock:
-        calls = _counts.get(key, 0)
-        reached = (limit.calls and calls >= limit.calls) or \
-            (limit.seconds and elapsed >= limit.seconds)
-    if reached:
+        reached = _reached(limit, key, elapsed)
+    if reached is not None:
         _mark(call)
-        return Deny(REFUSAL.format(calls=calls, seconds=elapsed))
+        return Deny(reached)
     return None
+
+
+def refuse(call) -> None:
+    """Count `call`, which another guard refused after `judge` let it through, among its
+    turn's refused calls: only in a turn with a calls limit, once a `tool_use_id`, and none
+    past the bound. The listed report command, and a call of a session with no stamp, a
+    stamp that doesn't read or an unknown turn, count nothing."""
+    if not _has_stamp(call) or _report_call(call):
+        return
+    limit = read_stamp((call.env or {}).get(RUN_LIMIT_ENV))
+    key = _turn_key(call)
+    if limit is None or not limit.calls or key is None:
+        return
+    use_id = call.tool_use_id if isinstance(call.tool_use_id, str) and call.tool_use_id \
+        else None
+    with _lock:
+        refused, ids = _refused.get(key, (0, frozenset()))
+        if refused >= refused_bound(limit) or use_id in ids:
+            return
+        _refused[key] = (refused + 1, ids | {use_id} if use_id is not None else ids)
+        _refused.move_to_end(key)
+        while len(_refused) > _KEPT:
+            _refused.popitem(last=False)
 
 
 def admit(call):
@@ -217,11 +272,8 @@ def admit(call):
     warn = False
     with _lock:
         calls = _counts.get(key, 0)
-        if (limit.calls and calls >= limit.calls) or \
-                (limit.seconds and elapsed >= limit.seconds):
-            reached = True
-        else:
-            reached = False
+        reached = _reached(limit, key, elapsed)
+        if reached is None:
             _counts[key] = calls + 1
             _counts.move_to_end(key)
             while len(_counts) > _KEPT:
@@ -235,9 +287,9 @@ def admit(call):
             _warned.move_to_end(key)
             while len(_warned) > _KEPT:
                 _warned.popitem(last=False)
-    if reached:
+    if reached is not None:
         _mark(call)
-        return Deny(REFUSAL.format(calls=calls, seconds=elapsed))
+        return Deny(reached)
     if warn and conf is not None:
         return Allow(warning(limit, conf[1]))
     return None
@@ -384,10 +436,12 @@ def _reset() -> None:
     """Clear the endpoint-process counts (tests)."""
     with _lock:
         _counts.clear()
+        _refused.clear()
         _warned.clear()
 
 
 __all__ = ["RUN_LIMIT_ENV", "GUARD_ID", "STAND_IN", "REPORT_COMMAND", "REFUSAL",
+           "REFUSED", "REFUSED_FLOOR", "refuse", "refused_bound",
            "BAD_STAMP", "NO_TURN", "NO_GUARD", "Stamp", "run_limit_stamp", "read_stamp",
            "stamped", "stand_in_admits", "stand_in_judge", "judge", "admit", "calls_spent",
            "WARN_PERCENT_KEY", "WARNING_TEXT_KEY", "WARN_PERCENT_DEFAULT", "WARNING_HANDOFF",

@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { HELLO_MS, ROOT_ARGV, ROOT_COMMAND as ROOT, world } from './world'
 import type { World } from './world'
-import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
+import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitCounter, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1223,3 +1223,51 @@ describe('the run-limit stand-in', () => {
     expect(asks(w).map(b => b.guards)).toEqual([['turns.tool-list']])
   })
 })
+
+describe("the run limit's count of refused calls", () => {
+  const limitEntry = entry('turns.run-limit', { calls: ['*'], on_error: 'deny', deadline_ms: 1000 })
+  const noWrite = entry('t.no-write', { calls: ['Write'], judge: false, deny: 'no writes' })
+  const stamp = { MOXI_TURNS_RUN_LIMIT: '{"s":0,"calls":3}' }
+  const counted = (w: World) => asks(w).filter(b => b.refused !== undefined)
+
+  test('the run-limit entry counts only in a stamped session, and only where it covers the call', () => {
+    const table = parseTable([noWrite, limitEntry]) ?? []
+    expect(runLimitCounter(true, table, 'Write', null, {})?.id).toBe('turns.run-limit')
+    expect(runLimitCounter(false, table, 'Write', null, {})).toBeNull()
+    expect(runLimitCounter(true, parseTable([noWrite]) ?? [], 'Write', null, {})).toBeNull()
+  })
+
+  test("a call a data-only entry refuses is told to the endpoint, and the endpoint's words to finish replace its reason", async ($: E, on) => {
+    const w = world(on, { env: stamp })
+    await attached($, w, [noWrite, limitEntry])
+    expect(await $.tool.call({ tool: 'Write', tool_use_id: 'w1', file_path: '/a' })).toEqual({ deny: 'no writes' })
+    expect(counted(w)).toEqual([{ call: { tool: 'Write', tool_use_id: 'w1', input: { file_path: '/a' }, agentId: null, cwd: '/work' }, guards: ['turns.run-limit'], refused: 'no writes' }])
+    w.answers['/ask/guard'] = { ok: true, deny: 'run limit reached (5 calls refused in this turn): finish now', lines: [], broken: [] }
+    expect(await $.tool.call({ tool: 'Write', tool_use_id: 'w2', file_path: '/a' })).toEqual({ deny: 'run limit reached (5 calls refused in this turn): finish now' })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a failed trip keeps the reason', async ($: E, on) => {
+    const w = world(on, { env: stamp })
+    await attached($, w, [noWrite, limitEntry])
+    w.answers['/ask/guard'] = 'fail'
+    expect(await $.tool.call({ tool: 'Write', tool_use_id: 'w1', file_path: '/a' })).toEqual({ deny: 'no writes' })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('an unstamped session tells no refused call', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [noWrite, limitEntry])
+    expect(await $.tool.call({ tool: 'Write', tool_use_id: 'w1', file_path: '/a' })).toEqual({ deny: 'no writes' })
+    expect(counted(w)).toEqual([])
+  })
+
+  test("the run-limit stand-in's own refusal is not told as a refused call", async ($: E, on) => {
+    const w = world(on, { env: stamp })
+    await start($)
+    await w.hello({ guards: [noWrite], guards_ok: true, stand_in: ['run_limit'] })
+    expect(await $.tool.call({ tool: 'Write', tool_use_id: 'w1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(counted(w)).toEqual([])
+  })
+})
+

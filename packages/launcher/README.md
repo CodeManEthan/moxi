@@ -1581,8 +1581,10 @@ A child preset may set `run_limit_s`, the most seconds one turn may run, and
 no limit of that kind. The launcher stamps either nonzero limit for turns' run-limit
 guard; after the bound, the guard refuses further calls and tells the child to finish.
 Only calls admitted by every guard count toward `run_limit_calls`; refused calls do not.
-With `run_limit_s` set to 0, these limits therefore do not bound a child that keeps making
-refused calls. Each new turn starts both counts again. A reporting child may still run
+With `run_limit_calls` set, refused calls have a limit of their own: as many as
+`run_limit_calls`, and never fewer than 5. A child that keeps making refused calls is told
+to finish at that bound, also with `run_limit_s` set to 0. Each new turn starts the counts
+again. A reporting child may still run
 its listed `moxi turns report` command after the bound. turns warns once a turn before
 the bound (its `run_limit.warn_percent`), naming the launch's hand-off file when it has
 one, else the report.

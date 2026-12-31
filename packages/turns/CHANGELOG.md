@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Refused calls have a limit of their own.** In a turn with a run limit's calls limit,
+  the calls another guard refused are counted, once a call, and at as many as the calls
+  limit, never under 5, every later call is refused with `run limit reached (<n> calls
+  refused in this turn): finish now`, so a child that keeps making refused calls is told
+  to finish; its listed `moxi turns report` command still runs, and the session is marked
+  as at the other bounds. The call that reaches the bound keeps its own guard's reason.
+  Refused calls still don't count toward the calls limit; the run limit's own refusals,
+  the ask step and the report command count no refusal, and with no calls limit nothing
+  is counted. A run limit's refusal now comes before another guard's for the same call.
+  Claude Code's runner and Pi's extension tell the endpoint of a call they refuse by
+  their own copy of the table (`/ask/guard` with `refused`). `run_limit.refuse`,
+  `refused_bound`, `REFUSED` and `REFUSED_FLOOR` are new.
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
   its mail or held prompt, and follows the event stream when status reads fall behind.
 - **The OpenCode host runs OpenCode 2.** It reads `opencode --version` before each

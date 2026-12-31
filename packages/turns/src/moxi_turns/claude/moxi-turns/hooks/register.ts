@@ -121,7 +121,9 @@
 //   /ask/guard   {call: {tool, tool_use_id, input, agentId, cwd?, prompts?}, guards: [id]}
 //                -> {deny?, lines, broken}   a call judge entries cover (the guards, below);
 //                at a permission ask {call: {tool, input, agentId, cwd, permission_mode,
-//                transcript_path, prompts?}, guards: [id], step: 'ask'} -> {deny?}
+//                transcript_path, prompts?}, guards: [id], step: 'ask'} -> {deny?}; a call
+//                this runner refused itself, in a run-limited session: guards: ['turns.run-limit'],
+//                refused: <its reason> -> {deny?}  (the run limit's count, below)
 //   /ask/after-tool {call: {tool, tool_use_id, agentId, is_error, tool_input?,
 //                tool_response?, tool_io_dropped?}, rows: [id]}
 //                -> {context: string | null}   after a call ran (after-tool, below)
@@ -351,6 +353,15 @@
 // table has come, while the table holds no `turns.run-limit` entry, and while the line's
 // `stand_in` names `run_limit`: the run limit fails closed. Such a refusal after a table
 // came is posted to /run-limit/refused once a session, outside the report queue.
+// The run limit's count: in a session stamped with a run limit whose table holds a
+// `turns.run-limit` judge entry covering the call, a call this runner refuses by its own
+// copy of the table (a data-only entry, an entry broken with `on_error` deny, the
+// tool-list stand-in or a fact's stand-in; never the run-limit stand-in) is one more
+// POST /ask/guard naming that entry alone, with `refused` its reason, bounded as its own
+// trip: the endpoint counts it among the turn's refused calls and answers `deny`, the run
+// limit's words to finish once their bound is reached, else the reason. The call is
+// refused with that `deny`, and with its own reason when the trip fails or misses its
+// bound. The catch makes no such trip.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
 // by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
 // names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
@@ -2908,7 +2919,7 @@ async function callCwd($: Dollar): Promise<string | undefined> {
 
 /** One /ask/guard trip, bounded by `boundMs` on the plugin's own timer. The call's `cwd` is
  *  read first, inside the bound; it is left out when the read fails. */
-async function guardTrip($: Dollar, body: { call: Json; guards: string[]; step?: 'ask' }, boundMs: number): Promise<Trip> {
+async function guardTrip($: Dollar, body: { call: Json; guards: string[]; step?: 'ask'; refused?: string }, boundMs: number): Promise<Trip> {
   if (hello === undefined || ended) return { why: "turns' endpoint is not running" }
   const sock = hello.sock
   const given = typeof body.call.cwd === 'string' && body.call.cwd !== ''
@@ -2925,12 +2936,13 @@ async function guardTrip($: Dollar, body: { call: Json; guards: string[]; step?:
 
 const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : [])
 
-/** What the guards say before the tool runs: a refusal, or the lines for after it. */
-async function judge($: Dollar, w: Watch, e: Json, d: Decision): Promise<{ deny: string } | { lines: string[] }> {
-  if (d.deny !== null) return { deny: d.deny.deny !== '' ? d.deny.deny : `guard ${d.deny.id} refused this call` }
+/** What the guards say before the tool runs: a refusal, or the lines for after it. A
+ *  refusal this runner made by its own copy of the table, with no trip, is `here`. */
+async function judge($: Dollar, w: Watch, e: Json, d: Decision): Promise<{ deny: string; here?: true } | { lines: string[] }> {
+  if (d.deny !== null) return { deny: d.deny.deny !== '' ? d.deny.deny : `guard ${d.deny.id} refused this call`, here: true }
   const badWhy = (g: Guard): string => g.bad ?? 'its match does not compile here'
   const denied = d.broken.find(g => g.onError === 'deny')
-  if (denied !== undefined) return { deny: breakDeny(denied.id, badWhy(denied)) }
+  if (denied !== undefined) return { deny: breakDeny(denied.id, badWhy(denied)), here: true }
   const late = breakLines($, d.broken, badWhy)
   if (d.ask.length === 0) return { lines: late }
   const boundMs = Math.max(...d.ask.map(g => g.deadlineMs)) + MARGIN_MS
@@ -2950,6 +2962,34 @@ async function judge($: Dollar, w: Watch, e: Json, d: Decision): Promise<{ deny:
   const deny = trip.answer.deny
   if (typeof deny === 'string' && deny !== '') return { deny }
   return { lines: [...texts(trip.answer.lines), ...texts(trip.answer.broken), ...late] }
+}
+
+/** The run-limit entry that counts a call this runner refused by its own copy of the
+ *  table: in a session stamped with a run limit, the table's judge entry
+ *  `turns.run-limit` when it covers the call, else null. */
+export function runLimitCounter(stamped: boolean, table: readonly Guard[], tool: unknown, agentId: unknown, input: Json): Guard | null {
+  if (!stamped || typeof tool !== 'string') return null
+  return decide(table, tool, agentId, input).ask.find(g => g.id === RUN_LIMIT_ID) ?? null
+}
+
+/** A call this runner refused with `reason` by its own copy of the table, in a session
+ *  stamped with a run limit whose table holds `turns.run-limit`: one /ask/guard trip
+ *  naming that entry alone, with `refused`, so the endpoint counts it among the turn's
+ *  refused calls. The refusal to give: the answer's `deny` (the run limit's words to
+ *  finish at its bound), else `reason`, also when the trip fails. */
+async function refusedHere($: Dollar, w: Watch, e: Json, reason: string): Promise<string> {
+  const input = inputOf(e)
+  const limit = tableGood() ? runLimitCounter(runLimitStamped, guards, e.tool, e.agentId, input) : null
+  if (limit === null) return reason
+  const call: Json = { tool: e.tool, tool_use_id: e.tool_use_id, input, agentId: isMain(e.agentId) ? null : e.agentId }
+  const t0 = performance.now()
+  const trip = await guardTrip($, { call, guards: [limit.id], refused: reason }, limit.deadlineMs + MARGIN_MS)
+  const ms = performance.now() - t0
+  w.away += ms
+  sample($, 'guard', ms)
+  if ('why' in trip) return reason
+  const deny = trip.answer.deny
+  return typeof deny === 'string' && deny !== '' ? deny : reason
 }
 
 /** What the ask-step guards say of a permission ask: the deny message, or null to leave
@@ -3467,8 +3507,11 @@ export const register: Register = on => {
       const early = own ? null : await afterHello($, () => earlyDenyNow(e.tool, e.agentId, inputOf(e as Json)))
       if (early !== null) {
         log($, `refused ${e.tool}: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
-        if (early === NO_RUN_LIMIT_DENY && tableSeen) void tellRunLimitRefused($)
-        return { deny: early }
+        if (early === NO_RUN_LIMIT_DENY) {
+          if (tableSeen) void tellRunLimitRefused($)
+          return { deny: early }
+        }
+        return { deny: await refusedHere($, hook, e as Json, early) }
       }
       const synth = own ? null : forkToolGuard(e.agentId)
       let d = own ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
@@ -3478,7 +3521,7 @@ export const register: Register = on => {
       let lines: string[] = []
       if (d !== null && (d.covering.length > 0 || d.broken.length > 0)) {
         const verdict = await judge($, hook, e as Json, d)
-        if ('deny' in verdict) return { deny: verdict.deny }
+        if ('deny' in verdict) return { deny: verdict.here === true ? await refusedHere($, hook, e as Json, verdict.deny) : verdict.deny }
         lines = verdict.lines
       }
       const r = behind(hook, performance.now(), await next(e))

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `run_limit_calls` now bounds refused calls too: a child refused as many times as its
+  calls limit in one turn, and never fewer than 5, is told to finish, also with
+  `run_limit_s` 0. The README's "Run limits" and the setting's help say so.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
