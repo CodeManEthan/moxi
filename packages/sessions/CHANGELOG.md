@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- When an older session's file is marked as not downloaded and cannot be read, the
+  Sessions page and `moxi sessions read` say how to make it available offline.
+- Serve older sessions from configured archive folders on opted-in Sessions page
+  requests, with filtering, prompt matches and paging from the local index. Open
+  their threads, subagents and recorded shells with a bounded wait on separate
+  readers.
+- Upload Claude's web data export as a zip or `conversations.json`. Each conversation
+  appears under Chat in Sessions. The importer reports messages outside the newest
+  branch. Interface 23 adds the chat harness, app-qualified chat ids and `ChatSession`
+  for import formats.
+
 - A session OpenCode 2 copied from OpenCode 1's store reads with its answers and tool
   calls: a 2.x message with no parts is read from the content it holds itself. A forward
   read of the whole database gives a message both stores hold once, from OpenCode 1's,
@@ -127,6 +138,11 @@
   problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
   opened row shows the row's own message from the start, before the session's read answers
   and when it fails. The empty list is the kit's empty state.
+## 0.2.14 (2026-12-29)
+
+- Tests only: the test of a pull's environment leaves the core's own test-fence name
+  (`MOXI_REAL_PLACES`) out of the `MOXI_` names it compares, so it passes in a run against
+  the installed wheel. Nothing shipped changes.
 
 ## 0.2.13 (2026-12-24)
 

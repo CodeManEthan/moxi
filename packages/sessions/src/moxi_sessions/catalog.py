@@ -162,6 +162,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -178,7 +179,7 @@ from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+from .shape import (ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
                     PI, UNKNOWN, Malformed, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
@@ -324,6 +325,13 @@ class Gathered:
     listed: tuple[str, ...] = ()
     unreadable: int | None = None
     at: float = 0.0
+    compressed_ids: frozenset[str] = frozenset()
+
+    def live_ids(self) -> set[tuple[str, str]]:
+        """The visible entries and compressed Codex rollouts that shadow older copies."""
+        return {(entry.harness, entry.session) for entry in self.entries} | {
+            (CODEX, session_id) for session_id in self.compressed_ids
+        }
 
 
 @dataclass(frozen=True)
@@ -353,6 +361,8 @@ class Head:
     size: int | None = None
     sidecar_stat: tuple[int, int, int, int] | None = None
     settled: bool = True
+    title: str | None = None
+    app: str | None = None
 
 
 @dataclass(frozen=True)
@@ -406,6 +416,8 @@ class Details:
     activity: Said | None = None
     prompt: Said | None = None
     prompts: int | None = None
+    title: str | None = None
+    app: str | None = None
 
 
 # --- reading one session ---------------------------------------------------------------------
@@ -514,7 +526,7 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
-            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT, CHAT):
                 header = file_header(source, fh, end)
                 name, spawn, settled = None, None, True
                 if source.harness == COPILOT and isinstance(header.title, str):
@@ -527,7 +539,9 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 by_program=(header.by_program if header.by_program is not UNKNOWN
                             else by_program(header.entrypoint)),
                 name=name, spawn=spawn, dev=st.st_dev, ino=st.st_ino, size=end,
-                sidecar_stat=listed.sidecar_stat, settled=settled)
+                sidecar_stat=listed.sidecar_stat, settled=settled,
+                title=_str(header.title) if source.harness == CHAT else None,
+                app=header.extra.get("app") if source.harness == CHAT else None)
 
 
 @dataclass(frozen=True)
@@ -1457,6 +1471,7 @@ class Catalog:
         self._lock = threading.Lock()
         self._flights: dict[str, _Flight] = {}
         self._gathered: Gathered | None = None
+        self._refreshing = False
         self._heads: dict[str, Head] = {}
         self._tails: OrderedDict[tuple[str, str], tuple[tuple, Tail]] = OrderedDict()
         self._prompts: OrderedDict[str, Kept] = OrderedDict()
@@ -1506,6 +1521,31 @@ class Catalog:
 
     # -- the entries ----------------------------------------------------------------------
 
+    def kept_gather(self) -> Gathered | None:
+        """The last completed listing, even while a new one is being read."""
+        with self._lock:
+            return self._gathered
+
+    def refresh_gather(self, *, max_age_s: float) -> Gathered | None:
+        """Return the last listing and start a live refresh if it is missing or old."""
+        with self._lock:
+            last = self._gathered
+            if (last is None or self._clock() - last.at >= max_age_s) and (
+                    "gather" not in self._flights and not self._refreshing):
+                self._refreshing = True
+                threading.Thread(target=self._refresh_gather, name="moxi-sessions-list",
+                                 daemon=True).start()
+            return last
+
+    def _refresh_gather(self) -> None:
+        try:
+            self.gather()
+        except Exception:
+            logging.getLogger(__name__).exception("couldn't refresh the live session list")
+        finally:
+            with self._lock:
+                self._refreshing = False
+
     def gather(self) -> Gathered:
         """Every main session of the harness roots, in the list's order. One gather runs at
         a time and its result is reused for the catalog's reuse time."""
@@ -1522,6 +1562,7 @@ class Catalog:
         unread: list[Unread] = []
         listed: list[str] = []
         unreadable = None
+        compressed_ids: set[str] = set()
         live: set[str] = set()           # the files whose heads a catalog keeps
         unsure: list[str | None] = []    # roots not listed whole: their heads stay
         for harness in HARNESSES:
@@ -1564,16 +1605,18 @@ class Catalog:
                 elif harness == OPENCODE:
                     root_entries = _opencode_entries(listing)
                 elif harness == CODEX:
-                    compressed = sum(1 for e in listing if e.compressed)
-                    unreadable = compressed if unreadable is None else unreadable + compressed
+                    compressed = [e.source.session_id for e in listing if e.compressed]
+                    compressed_ids.update(session_id for session_id in compressed if session_id)
+                    unreadable = (unreadable or 0) + len(compressed)
                     root_entries, unopened = self._codex_entries(listing)
                     parts += unopened
                 elif harness == ANTIGRAVITY:
                     root_entries = _antigravity_entries(listing)
                 elif harness in (MUSE, GROK, PI):
                     root_entries = _grok_entries(listing)
-                elif harness == COPILOT:
-                    root_entries = [_entry(listed, None) for listed in listing
+                elif harness in (CHAT, COPILOT):
+                    root_entries = [_entry(listed, None, held_in=listing.held_in)
+                                    for listed in listing
                                     if listed.kind == "main"]
                 else:
                     raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1596,7 +1639,7 @@ class Catalog:
                                 if e.kind != "subagent" and not e.compressed)
         entries.sort(key=lambda e: e.order)
         result = Gathered(tuple(entries), tuple(unread), tuple(listed), unreadable,
-                          self._clock())
+                          self._clock(), frozenset(compressed_ids))
         with self._lock:
             self._gathered = result
             if None not in unsure:
@@ -1932,7 +1975,7 @@ class Catalog:
                        by_program=head.by_program,
                        name=((tail.name or head.name) if entry.harness == CLAUDE
                              else head.name if entry.harness == COPILOT else None),
-                       model=tail.model, activity=tail.activity,
+                       model=tail.model, activity=tail.activity, title=head.title, app=head.app,
                        prompt=None if kept is None else kept.prompt,
                        prompts=None if kept is None else kept.prompts)
 

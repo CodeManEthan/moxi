@@ -68,10 +68,10 @@ give them. Only a new key inside a `DAEMONS`, `TIMERS` or
 
 ## What it needs
 
-- Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
-  daemons, the Windows folders and consoles), and the repository's CI runs its tests on
-  both. Those runs gate each release, and will gate each landing too, but nobody runs
-  Moxi there yet: treat macOS and Windows as untested.
+- Linux, macOS or Windows. The repository's CI runs the core's tests on all three. For
+  this release, installing Moxi, adding comms with its daemon, and uninstalling comms were
+  also tried on each. Not checked on macOS or Windows yet: that a daemon comes back after
+  you log out and in. The comms and turns READMEs say what else works on each system.
 - Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), which `moxi install` uses
   to add modules.
 - One third-party package, psutil. The core also carries copies of two released
@@ -657,6 +657,14 @@ which it requires, and runs their setup. It ends with a list of what is on, what
 and what else you can add, such as memory's optional extras, with the commands for it.
 `moxi modules --choices` shows that list again.
 
+To update Moxi and the modules you added, run `uv tool upgrade moxi`. Don't run `uv tool
+install moxi` a second time: it takes out every module you added. After an update, `moxi
+doctor` names each module whose setup has to run again, with the command.
+
+On Windows, first close every session that Moxi started and every Claude Code session that
+runs with Moxi's plugin. With comms installed, use the three commands under Install in [comms' README](https://github.com/CodeManEthan/moxi/tree/main/packages/comms):
+a newer comms can't replace the one whose daemon is running.
+
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as
 `uv tool install moxi-comms`, brings no `moxi` and lands where `moxi` can't see it; `moxi`
@@ -754,4 +762,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.16/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.17/packages/moxi/LICENSE).

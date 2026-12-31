@@ -8,8 +8,8 @@ The backlog is the sources that changed since the last walk of their harness, fo
 listing each harness root through sessions (one stat per file, no file read) and
 comparing each source's reuse keys with those the index stored. A source the next walk
 will look at and leave out (a subagent while `index.include_subagents` is off, an imported
-thread) may be counted until that walk has run. The backlog counts the live roots only:
-an archive folder is counted by asking sessions to test it, which a read never waits for.
+thread) may be counted until that walk has run. The backlog counts the live roots and
+chat's upload root. Archive folders have their own status.
 
 `roots` is each folder of each harness as the last run found it (`moxi_memory.roots`),
 read from the index, with each one's `in_config` said against sessions' config as it is
@@ -300,10 +300,13 @@ def against_config(records):
     for harness, recs in records.items():
         try:
             known_roots = api.roots(harness)
+            named = {str(hr.path) for hr in known_roots}
+            if harness == "chat":
+                # Before an upload, roots() omits the configured upload folder.
+                named.add(str(api.root(harness)))
         except Exception:  # noqa: BLE001 - config that can't be read: as recorded
             out[harness] = list(recs)
             continue
-        named = {str(hr.path) for hr in known_roots}
         for rec in recs:
             rec.in_config = rec.path in named
         known = {r.path for r in recs}
@@ -369,6 +372,9 @@ def backlog(conn, env: Mapping[str, str] | None = None) -> dict[str, int | None]
     subagents = bool(config["index.include_subagents"])
     out: dict[str, int | None] = {}
     for harness in config["harnesses"]:
+        if harness == "chat" and not ingest.reader_is_right(harness):
+            out[harness] = 0
+            continue
         last = _number(index.meta_get(conn, f"last_walk.{harness}"))
         try:
             listing = api.sources(harness, modified_since=last, heads=False)

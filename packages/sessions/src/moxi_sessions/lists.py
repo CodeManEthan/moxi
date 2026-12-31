@@ -126,20 +126,22 @@ import ntpath
 import os
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from moxi import times
 
+from . import archived
 from . import catalog as catalog_module
 from .catalog import Catalog, Details, Entry, Gathered, Said
 from .errors import Unreadable
 from .find import LISTED, NONE, subagents
 from .read import window
 from .resume import resume
-from .shape import CLAUDE, HARNESSES, OPENCODE, Message
-from .source import LIVE
+from .shape import CHAT, CLAUDE, HARNESSES, OPENCODE, Message
+from .source import ARCHIVE, LIVE
 
 #: How many rows a list carries for `recent`, for a day, and for `found` and `typed`.
 RECENT_ROWS = 30
@@ -297,15 +299,22 @@ def _found(cat: Catalog, entry: Entry, work_dir: str | None, needle: str) -> boo
     segment of its folder or the name typed for it in the harness (a row's `name`)
     contains it, without regard to case. The name is asked for last, and only of a
     Claude Code session, the one harness whose sessions have one."""
-    if entry.session.lower().startswith(needle):
+    if _matches_name(entry.session, work_dir, None, needle):
+        return True
+    if entry.harness != CLAUDE:
+        return False
+    name = cat.facts(entry).name
+    return name is not None and needle in name.lower()
+
+
+def _matches_name(session: str, work_dir: str | None, name: str | None,
+                  needle: str) -> bool:
+    if session.lower().startswith(needle):
         return True
     if work_dir and _windows_drive(work_dir):
         work_dir = work_dir.replace("\\", "/")
     if work_dir and needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower():
         return True
-    if entry.harness != CLAUDE:
-        return False
-    name = cat.facts(entry).name
     return name is not None and needle in name.lower()
 
 
@@ -463,10 +472,11 @@ def _said(said: Said | None, *, prompt: bool) -> dict[str, Any] | None:
     return {"at": said.at, "who": said.who, "text": said.text}
 
 
-def _typed(typed: Mapping[tuple[str, str], Any], entry: Entry) -> dict[str, Any] | None:
+def _typed(typed: Mapping[tuple[str, str], Any], harness: str,
+           session: str) -> dict[str, Any] | None:
     """A row's `typed`: `{at, text}`, the time and line of the session's newest matching
     prompt, read by position; None when no prompt of it matched."""
-    line = typed.get((entry.harness, entry.session))
+    line = typed.get((harness, session))
     return None if line is None else {"at": line[0], "text": line[1]}
 
 
@@ -486,8 +496,10 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
         "recent": (details.by_program is not True and entry.changed_ns is not None
                    and entry.changed_ns >= cutoff),
     }
+    if entry.harness == CHAT:
+        row.update(title=details.title, app=details.app)
     if typed is not None:
-        row["typed"] = _typed(typed, entry)
+        row["typed"] = _typed(typed, entry.harness, entry.session)
     return row
 
 
@@ -510,6 +522,76 @@ def _day_group(cat: Catalog, key: str, entries: Sequence[Entry], cutoff: int, *,
 
 
 # --- the list -----------------------------------------------------------------------------------
+
+def _archive_order(row: archived.Session) -> tuple[int, str, str]:
+    return (-round(row.file.at * 1_000_000_000), row.key.harness, row.file.session_id)
+
+
+def _archive_row(row: archived.Session, work_dir: str | None,
+                 typed: Mapping[tuple[str, str], Any] | None) -> dict[str, Any]:
+    file = row.file
+    harness = row.key.harness
+    out = {
+        "harness": harness, "session": file.session_id,
+        "path": str(Path(row.key.root) / file.path), "held_in": ARCHIVE,
+        "is_cloud": False, "link": None, "gaps": [], "changed": file.at,
+        "size": file.size, "subagents": file.subagents, "folder": work_dir,
+        "started": file.started, "by_program": (None if file.by_program is None
+                                               else bool(file.by_program)),
+        "name": file.name,
+        "model": file.model, "activity": None, "prompt": None, "recent": False,
+        "not_downloaded": bool(file.not_downloaded),
+    }
+    if typed is not None:
+        out["typed"] = _typed(typed, harness, file.session_id)
+    return out
+
+
+def archived_rows(keys: Sequence[archived.ArchiveKey], *,
+                  live: Set[tuple[str, str]] = frozenset(), before: str | None = None,
+                  kind: str = MAIN, harness: str | None = None, since: float | None = None,
+                  until: float | None = None, work_dir: str | None = None,
+                  find: str | None = None, project: str | None = None,
+                  projects: Mapping[str, str | None] | None = None,
+                  typed: Mapping[tuple[str, str], Any] | None = None
+                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...]]:
+    """Filter and page the stored facts without consulting the archive folders."""
+    f = _filters(harness, since, until, work_dir, find, project, projects, typed)
+    if kind not in (MAIN, PROGRAM):
+        raise ValueError(f"kind is {MAIN} or {PROGRAM}, not {kind!r}")
+    place = None if before is None else parse_position(before)
+    typed_matches = f.typed or {}
+    project_keys = projects or {}
+
+    def matches(harness: str, session: str, at: float, work_dir: str | None,
+                exists: int | None, name: str | None) -> bool:
+        if f.harness is not None and harness != f.harness:
+            return False
+        if f.since is not None and at < f.since or f.until is not None and at >= f.until:
+            return False
+        raw_where = _work_dir(work_dir)
+        where = raw_where if exists else None
+        if f.work_dir is not None and where != f.work_dir:
+            return False
+        if f.project is not None and (where is None or project_keys.get(where) != f.project):
+            return False
+        return (f.find is None or (harness, session) in typed_matches
+                or _matches_name(session, raw_where, name, f.find))
+
+    page = archived.read_page(keys, live=live, matches=matches,
+                              program=kind == PROGRAM, after=place, limit=MORE_ROWS)
+    next_before = None
+    if page.has_more:
+        negative_ns, harness, session = _archive_order(page.rows[-1])
+        next_before = f"{-negative_ns}:{harness}:{session}"
+    rows = [_archive_row(row, _work_dir(row.file.work_dir) if row.file.work_dir_exists else None,
+                         f.typed) for row in page.rows]
+    return {
+        "count": page.count, "oldest": page.oldest, "rows": rows,
+        "before": next_before, "compressed": page.compressed,
+        "program": {"count": page.program},
+    }, page.archives
+
 
 def _catalog(cat: Catalog | None) -> Catalog:
     return catalog_module.shared() if cat is None else cat
@@ -1089,8 +1171,15 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
                   if e.harness == harness and e.session == session), None)
     if entry is None:
         return None
+    return opened_row(cat, entry, cutoff)
+
+
+def opened_row(cat: Catalog, entry: Entry, cutoff: int) -> dict[str, Any]:
+    """The opened row from an entry whose source has already been found."""
     details = cat.details(entry)
     row = _row(cat, entry, cutoff, details)
+    if entry.held_in == ARCHIVE:
+        row["recent"] = False
     row["prompts"] = details.prompts
     row["start_hooks"] = cat.start_hooks(entry)
     row["reply"] = _reply(entry)

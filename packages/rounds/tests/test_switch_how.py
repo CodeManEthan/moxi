@@ -268,7 +268,7 @@ def test_show_json_carries_the_same_facts():
 
 #: The fields `show --json` gives each switch besides `how_replaced`.
 FIELDS = {"id", "key", "what", "how", "needs", "stage", "by", "at", "report", "install",
-          "answer", "answered_by", "turned", "state", "step", "mark", "due",
+          "answer", "answered_by", "turned", "state", "step", "pick", "mark", "due",
           "once_done", "answer_with", "owed_by", "owes", "answered", "step_how"}
 
 

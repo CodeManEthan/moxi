@@ -17,8 +17,6 @@
   as on 1.x. The `session` answer on 2.x carries `cache_source`, from `opencode debug
   paths`, and `agent_model`, from the host's own server; `moxi_turns.opencode` names
   `database_of` and `agent_model_2`, the readers of both.
-- The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
-  its mail or held prompt, and follows the event stream when status reads fall behind.
 - **The OpenCode host runs OpenCode 2.** It reads `opencode --version` before each
   server start and speaks 1.x or 2.x by the major version; any other major, and a
   version it can't read, is refused before a server starts, with the way on. On 2.x it
@@ -31,6 +29,32 @@
   follows `/new` and a fork made in it.
   A server that exits before it listens is reported with its last lines, the password
   masked. The doctor's binary row reads `ok` for 1.x and 2.x.
+
+## 0.2.14 (2026-12-30)
+
+- The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
+  its mail or held prompt, and follows the event stream when status reads fall behind.
+- **The OpenCode host runs OpenCode 2.** It reads `opencode --version` before each
+  server start and speaks 1.x or 2.x by the major version; any other major, and a
+  version it can't read, is refused before a server starts, with the way on. On 2.x it
+  checks the server's `/openapi.json` once, refuses one that lacks what a session needs
+  and turns off a feature whose route is missing. Each delivery keeps one id, marked as
+  turns', for its whole life and is queued behind the person's own prompt; the host reads
+  OpenCode's inbox at a load, at each execution's end, after a lost server and when it
+  gives a delivery up, so a delivery it reported lost never runs later and it runs none
+  twice. After a turn that was cut off or lost, comms may still send the message again, as
+  a new delivery. With no window a refused permission carries a message, so the model goes on; a window
+  follows `/new` and a fork made in it. Clear and compact are not offered on 2.x yet.
+  A server that exits before it listens is reported with its last lines, the password
+  masked. The doctor's binary row reads `ok` for 1.x and 2.x.
+- The OpenCode server no longer stays behind when its host ends, on Linux, macOS or
+  Windows, however the host ends: the server and what it started are ended right after it.
+  Before, only Linux ended the server when its host was killed. A server that can't be tied to its host is not started.
+- A first OpenCode launch waits while OpenCode installs its plugins' packages, up to 15
+  minutes, and says so in its terminal after 5 s. Before, the launch gave up after 10 s
+  and the next one began the install again.
+- The terminal host hears a turn you type in Grok right after `/clear`. Before, it could
+  miss that turn's start and end.
 - turns' Codex host runs on Windows, with Codex 0.172.0 or later. `codex_host_refusal(env)`
   says why it can't start on a system, or None: on Linux and macOS always None; on Windows
   a reason when Windows has no Unix sockets, when the app-server's socket path would pass

@@ -1,9 +1,9 @@
 """The handlers of sessions' page (`moxi_sessions.page` declares the routes).
 
-Each is a plain function, which loopback's base runs off the event loop on its threads,
-so every file and database read here runs off the loop. All are reads: they call
-`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
-`shells` writes, keeping an ended Claude Code shell's tail on its first read.
+Loopback runs the synchronous reads on its own threads. The archive-aware routes
+await the live read there, then use the archive pool on a miss. Live shell reads may
+keep an ended Claude Code shell's tail. Older sessions use the transcript and tails
+already kept.
 
 **The list.** `listing`, `more`, `session`, `work_dirs`, `projects` and `names` read
 through the process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
@@ -75,29 +75,37 @@ answer fails its declared shape on what a harness wrote.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import sqlite3
 import threading
 import time
+from collections.abc import Callable, Sequence, Set
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from moxi import modules
+from moxi import aio, modules
 from moxi.config import ConfigError
+from moxi.store import StoreError
 
-from . import (catalog, cloud, find as finding, lists, settings, shells as shell_records,
-               typedfind)
+from . import archived, archivepool, archives, archivewalk, catalog, cloud
+from . import find as finding
+from . import lists, settings
+from . import shells as shell_records
+from . import typedfind
 from .catalog import ACTIVITY_BYTES, cut
+from .claude import SAFE_ID_RE
 from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
-from .page import TYPED_ASKED
+from .page import ARCHIVED_ASKED, TYPED_ASKED
 from .read import window as read_window
 from .shape import CLAUDE, CODEX, COPILOT, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
-from .source import Source
-from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
+from .source import ARCHIVE, HarnessRoot, Source
+from .view import (INT as _INT, STRING as _STRING, cut_message, harness_label, header_row,
                    put as _put, view_row)
 from .writer import writer
 
@@ -121,6 +129,14 @@ _OFFSET = re.compile(r"\A[0-9]{1,18}\Z")
 _SECONDS = re.compile(r"\A[0-9]{1,12}(?:\.[0-9]{1,9})?\Z")
 
 
+_ARCHIVE_LIST_S = 0.3
+_ARCHIVE_STORE_UNREADABLE = "Moxi couldn't read its list of older sessions. Try again in a moment."
+
+
+class _SessionMissing(lb.Refused):
+    """The live lookup did not find the requested session."""
+
+
 # -- finding the source ---------------------------------------------------------------------
 
 def _found(harness: str, session: str) -> Found:
@@ -136,9 +152,95 @@ def _source(harness: str, session: str) -> Source:
     hits = found.hits
     if not hits:
         said = "; ".join(f"{probe.root}: {probe.outcome}" for probe in found.probes)
-        raise lb.Refused(f"no {harness} session {session} was found ({said})")
-    hit = next((h for h in hits if not h.compressed), hits[0])
-    return hit.source
+        raise _SessionMissing(f"no {harness} session {session} was found ({said})")
+    return _first_source(hits)
+
+
+def _first_source(hits: tuple[finding.Hit, ...]) -> Source:
+    return next((hit for hit in hits if not hit.compressed), hits[0]).source
+
+
+def _archive_keys() -> tuple[archived.ArchiveKey, ...]:
+    try:
+        return archived.configured_archives()
+    except ConfigError as exc:
+        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+
+
+def _archive_read(call: Any, handler: Callable, missing: str,
+                  keys: tuple[archived.ArchiveKey, ...], at_root: Callable[[str], None]
+                  ) -> dict[str, Any]:
+    harness, session = call.query["harness"], call.query["session"]
+    try:
+        populated, known = archived.read_locations(keys, session)
+    except (sqlite3.Error, StoreError) as exc:
+        _log_once(exc, _ARCHIVE_STORE_UNREADABLE)
+        populated, known = set(), set()
+    try:
+        answers = archives.archive_answers((key.root for key in keys),
+                                           wait_s=archives.configured_wait_s())
+    except ConfigError as exc:
+        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+    offline = []
+    for key in keys:
+        at_root(key.root)
+        answer = answers[key.root]
+        if not answer.ok or (answer.empty and key.root in populated):
+            offline.append(key.root)
+            continue
+        found = finding.find(harness, session, root=HarnessRoot(Path(key.root), ARCHIVE))
+        if found.hits:
+            return {**handler(call, source=_first_source(found.hits)), "archive_root": key.root}
+        if found.unknown:
+            offline.append(key.root)
+    for root in offline:
+        if root in known:
+            raise lb.Refused(f"{root} isn't answering. The session is kept there; "
+                             "try again when it is back.")
+    if offline:
+        missing += ". " + " ".join(f"{root} isn't answering, so Moxi couldn't look there."
+                                   for root in offline)
+    raise lb.Refused(missing)
+
+
+async def _open(call: Any, handler: Callable) -> dict[str, Any]:
+    if call.query.get("archived") != ARCHIVED_ASKED:
+        return await aio.offload(handler, call)
+    deadline = time.monotonic() + archivepool.shared.wait_s
+    for value in (call.query["session"], call.query.get("agent")):
+        if value is not None and (".." in value or not SAFE_ID_RE.fullmatch(value)):
+            raise lb.Refused(f"{value!r} is not a session or subagent id")
+
+    def live() -> dict[str, Any]:
+        try:
+            return handler(call)
+        except _SessionMissing as exc:
+            # The list omits some existing transcripts, including compressed rollouts.
+            if handler is session and _found(call.query["harness"], call.query["session"]).hits:
+                raise lb.Refused(exc.text) from None
+            raise
+
+    try:
+        async with asyncio.timeout(max(0, deadline - time.monotonic())):
+            try:
+                return await aio.offload(live)
+            except _SessionMissing as exc:
+                missing = exc.text
+            keys = tuple(key for key in await aio.offload(_archive_keys)
+                         if key.harness == call.query["harness"])
+    except TimeoutError:
+        raise lb.Refused("The session lookup is slow to answer. Try again in a moment.") from None
+    if not keys:
+        raise lb.Refused(missing)
+    cache_key = (handler, keys, tuple(sorted(call.query.items())))
+    try:
+        return await archivepool.shared.read(
+            cache_key, keys[0].root, lambda at: _archive_read(call, handler, missing, keys, at),
+            deadline=deadline,
+        )
+    except archivepool.Slow as exc:
+        raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
+
 
 
 # The harnesses whose subagent opens under its parent's session, by its agent id.
@@ -200,7 +302,11 @@ def phone(call: Any) -> dict[str, Any]:
     return {"shape": SHAPE}
 
 
-def window(call: Any) -> dict[str, Any]:
+async def window_route(call: Any) -> dict[str, Any]:
+    return await _open(call, window)
+
+
+def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
     `turns` turns (5 unless asked), or the turns before `before`."""
     query = call.query
@@ -212,9 +318,13 @@ def window(call: Any) -> dict[str, Any]:
         raise lb.Refused(f"a {harness} subagent is a session of its own: open it by its "
                          "own id, with no agent")
     before = _before(harness, query.get("before"))
-    source = _source(harness, session)
+    record_only = source is not None
+    source = source or _source(harness, session)
     target = _subagent(source, agent) if agent is not None else source
+    path = target.source.path if agent is not None else source.path
     try:
+        if record_only:
+            archivewalk.check_file_data(path)
         read = read_window(target, turns=turns, before=before)
         header = read.header
     except Unreadable as exc:
@@ -223,12 +333,9 @@ def window(call: Any) -> dict[str, Any]:
         raise lb.Refused(str(exc)) from None
     rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
-    path = target.source.path if agent is not None else source.path
-    from moxi.harnesses import display_name
-
     return {
         "shape": SHAPE,
-        "harness_names": {name: display_name(name) for name in HARNESSES},
+        "harness_names": {name: harness_label(name) for name in HARNESSES},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -239,7 +346,7 @@ def window(call: Any) -> dict[str, Any]:
         "has_earlier": read.has_earlier,
         "before": None if read.before is None else str(read.before),
         "ended": read.ended,
-        "lacks": cloud.lacks_of(session) if harness == CLAUDE else [],
+        "lacks": cloud.lacks_of(session) if harness == CLAUDE and not record_only else [],
         "records": rows,
     }
 
@@ -273,17 +380,22 @@ def _entry(harness: str, session: str, entry: Any) -> dict[str, Any]:
     return row
 
 
-def subagents(call: Any) -> dict[str, Any]:
+async def subagents_route(call: Any) -> dict[str, Any]:
+    return await _open(call, subagents)
+
+
+def subagents(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     """`GET /api/subagents?harness=&session=`: the session's subagents, with the
     listing's state and reason, and each one's times (`Catalog.subagent_times`), read
     through the process's one catalog, which keeps them."""
     harness, session = call.query["harness"], call.query["session"]
-    source = _source(harness, session)
+    cat = catalog.shared() if source is None else catalog.Catalog()
+    source = source or _source(harness, session)
     try:
         listing = _listing(source)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    times = catalog.shared().subagent_times(listing)
+    times = cat.subagent_times(listing)
     return {
         "shape": SHAPE,
         "harness": harness,
@@ -297,11 +409,17 @@ def subagents(call: Any) -> dict[str, Any]:
     }
 
 
-def shells(call: Any) -> dict[str, Any]:
+async def shells_route(call: Any) -> dict[str, Any]:
+    return await _open(call, shells)
+
+
+def shells(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     """`GET /api/shells?harness=&session=[&since=][&until=]`: the background shells in
     one session and its subagents or spawned threads, newest noted first."""
     query = call.query
-    source = _source(query["harness"], query["session"])
+    record_only = source is not None
+    cat = shell_records.ShellCatalog() if record_only else shell_records.shared()
+    source = source or _source(query["harness"], query["session"])
     since = _seconds(query, "since")
     until = _seconds(query, "until")
     if until is None:
@@ -309,7 +427,7 @@ def shells(call: Any) -> dict[str, Any]:
     if since is not None and since > until:
         raise lb.Refused("since is after until")
     floor = 0.0 if since is None else since
-    read = shell_records.shared().read_session(source)
+    read = cat.read_session(source, record_only=record_only)
 
     def in_span(entry: dict[str, Any]) -> bool:
         return any(isinstance(at, (int, float)) and floor <= at <= until
@@ -360,7 +478,7 @@ def _filters(query: Any, *, work_dir: bool = True) -> dict[str, Any]:
     return out
 
 
-def _ask_typed(query: Any, started: float, *, ask_empty: bool) -> typedfind.Found | None:
+def _ask_typed(query: Any, started: float, *, ask_empty: bool, wait_s: float | None = None) -> typedfind.Found | None:
     """The prompt matches a request with `typed=1` gets (`typedfind`), None for one
     without it. The text asked is `find` without the blanks at its ends, in the case it
     was typed; without `find`, the empty text when `ask_empty`, else nothing is asked. A
@@ -373,7 +491,10 @@ def _ask_typed(query: Any, started: float, *, ask_empty: bool) -> typedfind.Foun
     text = "" if find is None else find.strip()
     if find is not None and len(text) < lists.FIND_MIN:
         return typedfind.NOTHING
-    return typedfind.shared().find(text, started=started)
+    asker = typedfind.shared()
+    if wait_s is not None:
+        started -= max(0.0, asker.wait_s - wait_s)
+    return asker.find(text, started=started)
 
 
 def _for_paths() -> Any:
@@ -443,16 +564,99 @@ def listing(call: Any) -> dict[str, Any]:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    from moxi.harnesses import display_name
-
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
     out = {"shape": SHAPE,
-           "harness_names": {name: display_name(name) for name in HARNESSES},
+           "harness_names": {name: harness_label(name) for name in HARNESSES},
            **answer, "home": _home(), "groups": groups}
     if prompts is not None:
         out["finds_typed"], out["typed_late"] = prompts.finds_typed, prompts.is_late
     return out
+
+
+def _archive_list_inputs(query: Any, started: float) -> tuple:
+    keys = _archive_keys()
+    filters = _filters(query)
+    filters.update(before=query.get("before"), kind=query.get("kind", lists.MAIN))
+    prompts = _ask_typed(query, started, ask_empty=False, wait_s=_ARCHIVE_LIST_S / 2)
+    if prompts is not None:
+        filters["typed"] = prompts.matches or {}
+    late = {} if prompts is None else {"typed_late": prompts.is_late}
+    try:
+        archivewalk.start_due(keys)
+        last = catalog.shared().refresh_gather(max_age_s=60.0) if keys else None
+        live = set() if last is None else last.live_ids()
+        dirs = ()
+        if filters.get("project") is not None:
+            snapshot = archived.read_snapshot(keys, live=live)
+            dirs = tuple(sorted({where for row in snapshot.rows if row.file.work_dir_exists
+                                 and (where := lists._work_dir(row.file.work_dir))}))
+    except (sqlite3.Error, StoreError) as exc:
+        _log_once(exc, _ARCHIVE_STORE_UNREADABLE)
+        raise lb.Refused(_ARCHIVE_STORE_UNREADABLE) from None
+    return keys, live, dirs, filters, late
+
+
+def _archive_rows(keys: Sequence[archived.ArchiveKey], live: Set[tuple[str, str]],
+                  filters: dict[str, Any]
+                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...]]:
+    try:
+        return lists.archived_rows(keys, live=live, **filters)
+    except (sqlite3.Error, StoreError) as exc:
+        _log_once(exc, _ARCHIVE_STORE_UNREADABLE)
+        raise lb.Refused(_ARCHIVE_STORE_UNREADABLE) from None
+    except ValueError as exc:
+        raise lb.Refused(str(exc)) from None
+
+
+def _archive_progress(states: Sequence[archived.ArchiveState]) -> list[dict[str, Any]]:
+    now = time.time()
+    return [{"root": row.key.root, "harness": row.key.harness, "state": state,
+             "reason": reason, "read": row.read_count, "at": row.finished_at,
+             "unreadable": row.unreadable_count}
+            for row in states for state, reason in (row.status(now),)]
+
+
+async def archived_listing(call: Any) -> dict[str, Any]:
+    """The older sessions from the local index, with each configured folder's progress."""
+    if call.query.get("archived") != ARCHIVED_ASKED:
+        raise lb.Refused("Ask for older sessions with archived=1.")
+    started = time.monotonic()
+    keys, live, dirs, filters, late = await aio.offload(_archive_list_inputs, call.query, started)
+    project = filters.get("project")
+    if project is not None:
+        # Projects can inspect old working folders and linked worktree metadata.
+        lookup = filters.pop("for_paths")
+        try:
+            filters["projects"] = await archivepool.shared.read(
+                ("filter projects", dirs), keys[0].root,
+                lambda _: lookup(dirs), deadline=started + archivepool.shared.wait_s,
+            ) if dirs else {}
+        except archivepool.Slow as exc:
+            raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
+    answer, states = await aio.offload(_archive_rows, keys, live, filters)
+    rows = answer["rows"]
+    for row in rows:
+        row["project"] = project
+    if project is None and any(row["folder"] for row in rows):
+        dirs = tuple(sorted({row["folder"] for row in rows if row["folder"]}))
+
+        def place(_: Callable[[str], None]) -> dict[str, str | None]:
+            places = [{"folder": path} for path in dirs]
+            _place(places)
+            return {row["folder"]: row["project"] for row in places}
+
+        try:
+            matched = await archivepool.shared.read(
+                ("decorate projects", dirs), keys[0].root, place,
+                deadline=started + _ARCHIVE_LIST_S,
+            )
+        except archivepool.Slow:
+            pass
+        else:
+            for row in rows:
+                row["project"] = matched.get(row["folder"])
+    return {**answer, "folders": _archive_progress(states), **late}
 
 
 def more(call: Any) -> dict[str, Any]:
@@ -483,18 +687,40 @@ def more(call: Any) -> dict[str, Any]:
     return {"shape": SHAPE, **group, **late}
 
 
-def session(call: Any) -> dict[str, Any]:
+async def session_route(call: Any) -> dict[str, Any]:
+    return await _open(call, session)
+
+
+def _opened_archive(source: Source) -> dict[str, Any]:
+    try:
+        stat = Path(source.path).stat()
+        archivewalk.check_file_data(source.path, stat)
+    except Unreadable as exc:
+        raise lb.Refused(exc.reason) from None
+    except OSError as exc:
+        raise lb.Refused(f"{source.path}: {exc.strerror or exc}") from None
+    if source.path.endswith(".zst"):
+        raise lb.Refused("The rollout is compressed, and sessions reads no zstd.")
+    listed = finding.Listed(source, "main", size=stat.st_size, mtime_ns=stat.st_mtime_ns,
+                            dev=stat.st_dev, ino=stat.st_ino)
+    entry = catalog.Entry(source.harness, source.session_id or "", source.path,
+                          stat.st_mtime_ns, stat.st_size, None, listed, held_in=ARCHIVE)
+    return lists.opened_row(catalog.Catalog(), entry, 0)
+
+
+def session(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     """`GET /api/session?harness=&session=`: one main session's row, its last reply, its
     newest subagents and the command that picks it up again."""
     harness, name = call.query["harness"], call.query["session"]
     recent_s, now = _recent_s(), time.time()
     try:
-        opened = lists.open_session(harness=harness, session=name, recent_s=recent_s,
-                                    now=now)
+        opened = (_opened_archive(source) if source is not None else
+                  lists.open_session(harness=harness, session=name, recent_s=recent_s,
+                                     now=now))
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
     if opened is None:
-        raise lb.Refused(f"the list holds no {harness} session {name}: a subagent, or a "
+        raise _SessionMissing(f"the list holds no {harness} session {name}: a subagent, or a "
                          "thread another thread started, is not in the list")
     out = {"shape": SHAPE, **_row(opened), "reply": cut_message(opened["reply"]),
            "today": lists.shown_day(now), "home": _home()}

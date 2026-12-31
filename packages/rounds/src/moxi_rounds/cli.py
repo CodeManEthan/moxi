@@ -1,7 +1,7 @@
 """`moxi rounds`: the rounds command.
 
     moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--lead NAME]
-                     [--broken use|data|landings --proof PTR] [--as NAME]
+                     [--asked PTR | --broken use|data|landings --proof PTR] [--as NAME]
     moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH...
                         --text TEXT [--see PTR] [--after ROUND:B<n>] [--as NAME]
     moxi rounds fix list PROJECT [--json]
@@ -167,8 +167,10 @@ the waiting fixes of one package, or of two a fix shares, oldest first, within
 build's landing makes its fixes fixed; `fix back` sends one it left out back to wait
 before the finish, a dropped round sends all back, and `fix off` takes a waiting one off.
 Where the project's `small_fixes` is `grouped`, a round in a flow with no design step is
-opened and commissioned only by a group, or opened with `--broken use|data|landings
---proof PTR` for something broken now; a commission goes by the project the build is in.
+opened and commissioned only by a group, or opened with `--asked PTR` for what the person
+asked to have now (an agent's own find goes on the list, however small) or `--broken
+use|data|landings --proof PTR` for something broken now; a commission goes by the
+project the build is in.
 The notice timer's pass makes the due groups; while `notices.timer` is off, `list` ends
 with a line for each project that has one due.
 `later add` puts work off until what it waits for has come: an item with its words, one
@@ -557,6 +559,14 @@ def _declare_open(verbs) -> None:
                              "moxi rounds fix add. Given with --proof")
     parser.add_argument("--proof", metavar="PTR",
                         help="with --broken, a pointer to what shows it broken")
+    parser.add_argument("--asked", metavar="PTR",
+                        help="for a flow with no design step (--flow fix) where the "
+                             "project keeps small fixes on its list (small_fixes = "
+                             "\"grouped\"): a pointer, of a shape --record takes, to "
+                             "where the person asked to have this now; recorded, shown "
+                             "and told to the project's lead. It is for what the person "
+                             "asked to have now: an agent's own find goes on the list, "
+                             "however small, moxi rounds fix add. Not with --broken")
     _writes(parser)
 
 
@@ -567,7 +577,7 @@ def _open(args, out) -> int:
                                 by=_actor(args), flow=args.flow, record=args.record,
                                 inherits=_listed(args.inherits), lead=args.lead,
                                 checklist=_marked(args.checklist), broken=args.broken,
-                                proof=args.proof)
+                                proof=args.proof, asked=args.asked)
     steps = ", ".join(step["step"] for step in opened.steps) or "no steps"
     print(f"opened {opened.name}   flow {opened.flow} ({steps})", file=out)
     print(f"folder: {opened.round_dir}", file=out)
@@ -590,16 +600,19 @@ def _open(args, out) -> int:
 
 
 def _broken_lines(opened) -> list[str]:
-    """What an opening with `--broken` prints: what is broken, and whether the
-    project's lead was told."""
+    """What an opening with `--broken` or `--asked` prints: what is broken or where
+    the person asked for it, and whether the project's lead was told."""
     from . import small_fixes
 
-    found = small_fixes.broken_of(_opened_state(opened))
-    if found is None:
+    state = _opened_state(opened)
+    found = small_fixes.broken_of(state)
+    line = (small_fixes.broken_line(found) if found is not None
+            else small_fixes.asked_line(small_fixes.asked_of(state)))
+    if line is None:
         return []
     told = ("the project's lead was told" if opened.untold is None
             else f"nobody was told: {opened.untold}")
-    return [small_fixes.broken_line(found), told]
+    return [line, told]
 
 
 def _opened_state(opened):
@@ -1132,10 +1145,12 @@ def _declare_switch(verbs) -> None:
             "default, a unit installed, a table row filled in or a command run on a "
             "machine. It is a config key, --key MODULE:KEY, or, with no key, a line "
             "saying what it is, --what TEXT; --how says the step that turns it on and "
-            "--needs who can do it. With N<n> it says a switch again: attaches a stage "
-            "with --stage, or restates --how or --needs. Anyone may record one, at any "
-            "time while the round is open; the round's close waits for every open "
-            "switch. The operator answers one with the ruling N<n>=on or N<n>=off.")
+            "--needs who can do it; --pick is the lead's recommendation, on or off, which "
+            "a new switch an agent can turn on needs while no answer stands for it. "
+            "With N<n> it says a switch again: attaches a stage "
+            "with --stage, or restates --how, --needs or --pick. Anyone may record one, "
+            "at any time while the round is open; the round's close waits for every "
+            "open switch. The operator answers one with the ruling N<n>=on or N<n>=off.")
     parser = verbs.add_parser("switch", help=said, description=said)
     parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
     parser.add_argument("id", metavar="N<n>", nargs="?",
@@ -1159,6 +1174,9 @@ def _declare_switch(verbs) -> None:
                         help="the stage of the round's plan it lands with (default: "
                              "none, so it is due once every stage of the plan is "
                              "finished)")
+    parser.add_argument("--pick", metavar="on|off", choices=("on", "off"),
+                        help="the lead's recommendation for the operator's answer; it "
+                             "turns nothing on and changes no answer that stands")
     _writes(parser)
 
 
@@ -1184,6 +1202,8 @@ def _switch_lines(written) -> list[str]:
     if switches.answer_of(one, reading) is None:
         lines.append(f"  the operator's answer, on or off: "
                      f"{switches.rule_line(name, one.id)}")
+        if one.pick is not None or one.pick_pending:
+            lines.append(f"  {switches.pick_said(one)}")
     if not written.due:
         return lines
     owed = switches.obligation(one, due=True, reading=reading)
@@ -1204,9 +1224,10 @@ def _switch(args, out) -> int:
             raise BadArgument("a switch's key, or what it is, is given when it is "
                               "recorded and not again",
                               f"{args.prog} switch {args.target} {args.id} "
-                              "(--stage B<n> | --how TEXT | --needs lead|operator)")
+                              "(--stage B<n> | --how TEXT | --needs lead|operator | "
+                              "--pick on|off)")
         written = switches.restate(args.target, args.id, by=_actor(args), how=args.how,
-                                   needs=args.needs, stage=args.stage)
+                                   needs=args.needs, stage=args.stage, pick=args.pick)
         said = "said again"
     else:
         if args.how is None or args.needs is None:
@@ -1214,10 +1235,10 @@ def _switch(args, out) -> int:
                               "who can do it",
                               f"{args.prog} switch {args.target} (--key MODULE:KEY | "
                               "--what TEXT) --how TEXT --needs lead|operator "
-                              "[--stage B<n>]")
+                              "[--stage B<n>] [--pick on|off]")
         written = switches.record(args.target, how=args.how, needs=args.needs,
                                   by=_actor(args), key=args.key, what=args.what,
-                                  stage=args.stage)
+                                  stage=args.stage, pick=args.pick, require_pick=True)
         said = "recorded"
     print(f"{said}: {written.switch.id}", file=out)
     for line in _switch_lines(written):
@@ -2664,6 +2685,8 @@ def _verdict(args, out) -> int:
               f"{one.head[:12]}, {one.pass_} pass by {one.by}, model {one.model}",
               file=out)
         print(f"merge-base with the target: {base}", file=out)
+        if done.set_said is not None:
+            print(f"set: {done.set_said}", file=out)
     else:
         print(f"recorded for {done.name}: {one.verdict} for v{one.design} of its "
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
@@ -3872,6 +3895,15 @@ def _ci_checked(ran, args, out) -> int:
     return codes.OK if ran.passed else codes.ERROR
 
 
+def _result_file(recorded) -> str:
+    """The file a cloud check's outcome `recorded` was read from, as the read line names
+    it: a part's file with its part's branch for a pair (`cloud_split.result_place`)."""
+    from . import cloud_split
+
+    file, branch, part = cloud_split.result_place(recorded)
+    return file if part is None else f"{file} of part {part} on {branch}"
+
+
 def _cloud_checked(ran, args, out) -> int:
     from . import cloud_check
 
@@ -3906,7 +3938,7 @@ def _cloud_checked(ran, args, out) -> int:
     elif ran.state == cloud_check.UNFINISHED:
         how = "recorded before" if ran.already else "recorded"
         cause = cloud_check.cut_cause(ran.ran)
-        print(f"read: {cloud_check.RESULT_FILE} at "
+        print(f"read: {_result_file(ran.ran)} at "
               f"{str(ran.ran.get('result_commit'))[:12]}, exit "
               f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end"
               if cause == cloud_check.UNFINISHED else
@@ -3923,7 +3955,8 @@ def _cloud_checked(ran, args, out) -> int:
     else:
         recorded = ran.ran
         how = "recorded before" if ran.already else "recorded"
-        print(f"read: {cloud_check.RESULT_FILE} at {str(recorded.get('result_commit'))[:12]}, "
+        print(f"read: {_result_file(recorded)} at "
+              f"{str(recorded.get('result_commit'))[:12]}, "
               f"exit {recorded.get('result_exit')}; {how} as exit "
               f"{recorded.get('exit_code')}", file=out)
         for one in recorded.get("environment_failures") or ():
@@ -4781,13 +4814,26 @@ def _declare_place(verbs) -> None:
             "week_stop is above 0, the week usage reads of cloud_build.account. What "
             "reads the brief is not known until its brief is given. Nothing is written "
             "to the round; where the week is read, usage's own store of readings is "
-            "opened as at any read of it, and no account's reading is refreshed. This "
-            "is a preview: no build is placed by it, or by the cloud_build settings.")
+            "opened as at any read of it, and no account's reading is refreshed. A "
+            "queued build is placed by its mark, before it. With --here or --cloud, "
+            "record a new placing of a build whose step is not marked for the queue and "
+            "that no claim holds: --here places it here and marks it to build here, "
+            "--cloud takes that mark off and places it as its mark would, taking a cloud "
+            "place where one is free and the week allows it.")
     parser = verbs.add_parser("place", help=said, description=said)
     parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
     parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    moved = parser.add_mutually_exclusive_group()
+    moved.add_argument("--here", action="store_true",
+                       help="place the build here and mark it to build here")
+    moved.add_argument("--cloud", action="store_true",
+                       help="take the mark to build here off and place the build again, "
+                            "in a cloud session where it fits and a place is free")
+    parser.add_argument("--record", metavar="PTR",
+                        help="with --here or --cloud: the pointer to why it is placed so")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="print the answer as data, not as lines")
+    _writes(parser)
 
 
 def _place(args, out) -> int:
@@ -4795,6 +4841,26 @@ def _place(args, out) -> int:
 
     from . import build_place
 
+    if args.here or args.cloud:
+        flag = "--here" if args.here else "--cloud"
+        if not args.record:
+            raise BadArgument(f"{flag} needs --record PTR",
+                              f"moxi rounds place {args.target} {args.stage} {flag} "
+                              "--record PTR")
+        moved = build_place.move(args.target, args.stage, here=args.here,
+                                 record=args.record, by=_actor(args))
+        if args.as_json:
+            print(json.dumps({**moved, "recorded": True}, indent=2), file=out)
+        else:
+            where = ("in a cloud session" if moved["place"] == build_place.CLOUD
+                     else "here, on this computer")
+            print(f"{moved['round']} {moved['stage']}: placed {where}", file=out)
+            print(f"why: {moved['why']}", file=out)
+        return codes.OK
+    if args.record:
+        raise BadArgument("--record goes with --here or --cloud",
+                          f"moxi rounds place {args.target} {args.stage} --here "
+                          "--record PTR, or leave --record out")
     found = build_place.of_stage(args.target, args.stage)
     if args.as_json:
         print(json.dumps(found.as_dict(), indent=2), file=out)
@@ -4814,7 +4880,8 @@ def _declare_show(verbs) -> None:
             "each open build's level and what the merge "
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
-            "ended, its numbers. Nothing is recorded. A project's rounds are listed "
+            "ended, its numbers; to a person, with no launch stamp, each open build's "
+            "usual usage too. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -4827,6 +4894,11 @@ def _show(args, out) -> int:
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    if not args.as_json and found.state is not None:
+        from . import build_usage
+
+        out.writelines(f"{line}\n" for line in build_usage.show_lines(
+            found.name, found.state.history))
     return codes.OK
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -536,6 +537,19 @@ def test_a_stale_device_still_reads_its_name_until_its_session_ends(tmp_path: Pa
 
 MARK = REFUSED_HEADER.decode()
 REFUSED = (b"Moxi-Refused", b"session")
+
+
+def test_the_client_reads_the_mark_by_the_routers_name() -> None:
+    # The name is the router's own; the client spells it out, so the two are tied here.
+    web = Path(__file__).resolve().parents[1] / "web"
+    source = (web / "src" / "push.ts").read_text(encoding="utf-8")
+    spelled = re.findall(r'export const REFUSED_HEADER = "([^"]+)";', source)
+    assert spelled == [REFUSED[0].decode()]
+    assert spelled[0].lower().encode() == REFUSED_HEADER
+    assert re.search(r'=== "(\w+)"', source[source.index("export function refusalMarked"):]).group(1) \
+        == REFUSED[1].decode()
+    built = (Path(__file__).resolve().parents[1] / "src" / "moxi_ui" / "web" / "client.js").read_text(encoding="utf-8")
+    assert f'"{spelled[0]}"' in built
 
 
 def test_the_checks_refusal_of_a_session_carries_the_mark(tmp_path: Path) -> None:

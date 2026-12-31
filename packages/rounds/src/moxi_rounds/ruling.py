@@ -512,9 +512,13 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     gates = [*form.gates]
     if (not corrects or build_kind is not None) and not standing:
         # A correction changes what is read and reopens nothing, so an ended round
-        # takes it; any other ruling of the round's own is new work, and so is a kind
-        # given to its work.
-        gates.insert(0, ending.takes_new_work(name, "a new ruling"))
+        # takes it; so does the answer for an open switch of its landed work. Any
+        # other ruling of the round's own is new work, and so is a kind given to its
+        # work.
+        answers_a_switch = None if build_kind is not None else switches.item(item)
+        gates.insert(0, ending.takes_new_work(name, "a new ruling")
+                     if answers_a_switch is None
+                     else switches.takes_settling(name, answers_a_switch, "a new ruling"))
     if build_kind is not None:
         gates += _kind_gates(build_kind, form, name=name, settings=settings,
                              again=again)
@@ -600,7 +604,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         if _QUESTION.fullmatch(form.rules or ""):
             asked_as = questions.find(held, form.rules)
             asked_by[0] = None if asked_as is None else asked_as.by
-        if corrects and not standing:
+        if (corrects or switches.item(form.rules) is not None) and not standing:
             # Recorded all the same: it changes what is read, and reopens nothing.
             ended[0] = corrections.ended(view.state)
         if build_kind is not None:

@@ -169,6 +169,7 @@ READINGS = {
     "check.requested": ("commit", "merge_base"),
     "check.sending": ("commit", "merge_base"),
     "check.sent": ("commit", "merge_base"),
+    "check.split-requested": ("commit", "merge_base"),
     "check.unfinished": ("commit", "merge_base"),
     "verdict.recorded": ("head", "merge_base"),
     "ci.read": ("commit", "merge_base"),

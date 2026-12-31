@@ -48,7 +48,7 @@ test("a route names a session by harness and id, and a Claude subagent under it"
 });
 
 test("the added harnesses are named in the page's harness table", () => {
-  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi", "copilot"]);
+  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi", "copilot", "chat"]);
   assert.equal(HARNESS_LABELS.muse, "Muse Code");
   assert.equal(HARNESS_LABELS.grok, "Grok Build");
   assert.equal(HARNESS_LABELS.antigravity, "Antigravity");
