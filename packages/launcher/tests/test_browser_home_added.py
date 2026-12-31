@@ -412,7 +412,7 @@ def test_an_event_whose_detail_cant_be_read_is_passed_over(page, shell):
     assert broken == []
 
 
-def test_a_project_added_in_homes_own_window_is_on_the_line_with_its_leads_seat(page, shell):
+def test_a_project_added_in_homes_own_window_is_on_the_line_with_its_leads_seat(page, shell, ui_press):
     kit.fresh_place(shell)
     # The page's add compares its environment with a recorded terminal's: the shell's own.
     terminal.write(dict(shell.env), path=paths.terminal_record(shell.env))
@@ -440,7 +440,7 @@ def test_a_project_added_in_homes_own_window_is_on_the_line_with_its_leads_seat(
     expect(question).to_be_visible()
     expect(question).to_be_checked()
     assert posted == []
-    add.click()
+    ui_press(add)
     expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
     # The lead's settings were saved in its seat, so the box applies that seat.
     expect_project(piece, "fern")

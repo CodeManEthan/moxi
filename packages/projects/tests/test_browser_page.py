@@ -325,7 +325,7 @@ def test_a_shell_with_no_git_refuses_a_create_with_the_lasting_fix(
 # --- the list ---------------------------------------------------------------------------------
 
 def test_a_contribution_that_wont_load_is_named_and_an_add_goes_ahead_with_its_warning(
-        ui_shells, ui_contexts, tmp_path_factory):
+        ui_shells, ui_contexts, tmp_path_factory, ui_press):
     site = fake_site(tmp_path_factory.mktemp("broken"), "fake_broken", "broken", BROKEN)
     shell = ui_shells(site=[str(site)])
     record_terminal(shell)
@@ -340,7 +340,7 @@ def test_a_contribution_that_wont_load_is_named_and_an_add_goes_ahead_with_its_w
     where = root(shell, "skipping")
     Path(where).mkdir(parents=True)
     fill_root(aside, where)
-    aside.get_by_role("button", name="Add project").click()
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "done")
     expect(said).to_contain_text("Added skipping at ~/work/skipping.")
