@@ -87,22 +87,41 @@ def test_rounds_alone_runs_its_seven_legs_four_on_windows():
 
 def test_a_split_package_s_parts_are_named_and_numbered_from_1_to_n_per_engine():
     assert PICK.picked_for(["launcher"])["browser (*)"] == [
-        "browser (launcher, firefox, 1 of 3)",
-        "browser (launcher, firefox, 2 of 3)",
-        "browser (launcher, firefox, 3 of 3)",
-        "browser (launcher, chromium, 1 of 3)",
-        "browser (launcher, chromium, 2 of 3)",
-        "browser (launcher, chromium, 3 of 3)",
+        *(f"browser (launcher, {engine}, {k} of 4)" for engine in ("firefox", "chromium")
+          for k in range(1, 5)),
         "browser (every part)",
     ]
     assert [(row["engine"], row["part"], row["traces"])
             for row in PICK.rows(["launcher"])["browser"]] == [
-        ("firefox", "1/3", "ui-traces-launcher-firefox-1-of-3"),
-        ("firefox", "2/3", "ui-traces-launcher-firefox-2-of-3"),
-        ("firefox", "3/3", "ui-traces-launcher-firefox-3-of-3"),
-        ("chromium", "1/3", "ui-traces-launcher-chromium-1-of-3"),
-        ("chromium", "2/3", "ui-traces-launcher-chromium-2-of-3"),
-        ("chromium", "3/3", "ui-traces-launcher-chromium-3-of-3")]
+        ("firefox", "1/4", "ui-traces-launcher-firefox-1-of-4"),
+        ("firefox", "2/4", "ui-traces-launcher-firefox-2-of-4"),
+        ("firefox", "3/4", "ui-traces-launcher-firefox-3-of-4"),
+        ("firefox", "4/4", "ui-traces-launcher-firefox-4-of-4"),
+        ("chromium", "1/4", "ui-traces-launcher-chromium-1-of-4"),
+        ("chromium", "2/4", "ui-traces-launcher-chromium-2-of-4"),
+        ("chromium", "3/4", "ui-traces-launcher-chromium-3-of-4"),
+        ("chromium", "4/4", "ui-traces-launcher-chromium-4-of-4")]
+
+
+def test_launcher_s_four_parts_change_only_its_own_jobs_and_drop_no_test(monkeypatch):
+    every = list(PICK.BROWSER)
+    four = PICK.picked_for(every)["browser (*)"]
+    monkeypatch.setitem(PICK.BROWSER_PARTS, ("launcher", None), 3)
+    three = PICK.picked_for(every)["browser (*)"]
+    ours = re.compile(r"browser \(launcher, .+\)")
+    assert [name for name in four if not ours.fullmatch(name)] == \
+        [name for name in three if not ours.fullmatch(name)]
+    assert sorted(name for name in four if ours.fullmatch(name)) == sorted(
+        f"browser (launcher, {engine}, {k} of 4)" for engine in PICK.BROWSER_ENGINES
+        for k in range(1, 5))
+    assert len(four) == len(three) + 2
+    monkeypatch.undo()
+    # Each engine's parts are 1/4 to 4/4, once each, and MOXI_TEST_PART's n parts of one
+    # collection hold each of its tests once, so no launcher browser test falls out.
+    for engine in PICK.BROWSER_ENGINES:
+        parts = [row["part"] for row in PICK.rows(["launcher"])["browser"]
+                 if row["engine"] == engine]
+        assert parts == ["1/4", "2/4", "3/4", "4/4"]
 
 
 def test_a_package_in_one_part_keeps_its_job_name_and_traces_name_and_sets_no_part():
@@ -120,8 +139,8 @@ def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_mo
         assert package in PICK.BROWSER and engine in (None, *PICK.BROWSER_ENGINES)
         assert isinstance(parts, int) and parts >= 2, (package, engine)
     # Launcher shares a count across both engines. Sessions and UI split Firefox only.
-    assert PICK.browser_parts("launcher", "chromium") == 3
-    assert PICK.browser_parts("launcher", "firefox") == 3
+    assert PICK.browser_parts("launcher", "chromium") == 4
+    assert PICK.browser_parts("launcher", "firefox") == 4
     assert PICK.browser_parts("sessions", "chromium") == 1
     assert PICK.browser_parts("sessions", "firefox") == 2
     assert PICK.browser_parts("ui", "chromium") == 1
@@ -158,9 +177,8 @@ def test_the_browser_rows_come_longest_first_with_each_package_and_engine_s_part
         assert [part for one, two, part in found if (one, two) == (package, engine)] == \
             ([f"{k}/{n}" for k in range(1, n + 1)] if n > 1 else [""])
     # The longest measured first: launcher's parts, then ui's single Chromium job.
-    assert found[:7] == [("launcher", "firefox", "1/3"), ("launcher", "firefox", "2/3"),
-                         ("launcher", "firefox", "3/3"), ("launcher", "chromium", "1/3"),
-                         ("launcher", "chromium", "2/3"), ("launcher", "chromium", "3/3"),
+    assert found[:9] == [*(("launcher", engine, f"{k}/4") for engine in ("firefox", "chromium")
+                           for k in range(1, 5)),
                          ("ui", "chromium", "")]
     assert found[-2:] == [("connector", "firefox", ""), ("connector", "chromium", "")]
 

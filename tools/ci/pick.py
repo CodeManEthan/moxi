@@ -109,9 +109,10 @@ BROWSER_ENGINES = ("chromium", "firefox")
 #: A part keeps every nth of the tests `-m browser` selects (moxi-dev's
 #: `MOXI_TEST_PART`). A package not named here runs in one job, named
 #: `browser (<package>, <engine>)`; a part's job is `browser (<package>, <engine>, k of
-#: n)`.
+#: n)`. launcher's parts of three ran up to 27 of the 30 minutes a job may take on the
+#: hosted runners, so it runs in four.
 BROWSER_PARTS: dict[tuple[str, str | None], int] = {
-    ("launcher", None): 3,
+    ("launcher", None): 4,
     ("sessions", "firefox"): 2,
     ("ui", "firefox"): 2,
 }
