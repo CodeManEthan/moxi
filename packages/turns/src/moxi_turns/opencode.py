@@ -122,9 +122,14 @@ masked.
 **The report.** On OpenCode 1, after each server start the host asks OpenCode, under the
 server's environment and in its directory, where its database is (`opencode db path`)
 and its merged config (`opencode debug config`), each within `READ_TIMEOUT_S`. On
-OpenCode 2 it asks neither, and names its store (`cache_store`, "opencode-2"). `cache_source`
-is the path and `agent_model` the default agent's model (`default_agent_model`); the
-`session` answer carries each that was read, and a read that failed leaves its key out.
+OpenCode 2 it asks neither, since `db path` is gone and `debug config` starts a
+background service that stays: the database is the `db` line of `opencode debug paths`,
+and the default agent and its model come from the server's own `GET /api/agent` and
+`GET /api/config` (`opencode_wire.agent_model_2`). There it also names its store
+(`cache_store`, "opencode-2"). `cache_source` is the path and `agent_model` the default
+agent's model (`default_agent_model` on 1); the `session` answer carries each that was
+read, and a read that failed leaves its key out, logged in one line: it never stops a
+start.
 
 **The prompt box.** OpenCode has no route that reads a window's prompt, so `live()`
 reports the box unread (`box` None) and `draft` True while a window is open: turns
@@ -917,9 +922,11 @@ class OpenCodeHarness(Harness):
                 raise
             self._wait_guards()
         if self.wire.major == 1:
-            # OpenCode 2's `db path` is gone and its `debug config` starts a background
-            # service that stays: on 2.x the host asks neither.
             self._read_report(binary)
+        else:
+            # OpenCode 2's `db path` is gone and its `debug config` starts a background
+            # service that stays: it is asked `debug paths`, and its own server.
+            self._read_report_2(binary)
 
     def _check_server(self) -> None:
         """Read an OpenCode 2 server's `/openapi.json` once: refuse it when it lacks what
@@ -1002,6 +1009,33 @@ class OpenCodeHarness(Harness):
             self.agent_model = named
         if source is None or named is None:
             log.info("the OpenCode report read %s", ", ".join(
+                f"no {what}" for what, got in (("cache source", source),
+                                                ("agent model", named)) if got is None))
+
+    def _read_report_2(self, binary: str) -> None:
+        """OpenCode 2's report: the database from the `db` line of `opencode debug paths`,
+        run under the server's environment, and the default agent's model from the
+        server's own agents and config. A read that fails leaves its fact None, with one
+        line in the log, and never stops the start."""
+        from .opencode_wire import agent_model_2, database_of
+
+        code, out = self._reader(binary, list(self.wire.paths_args),
+                                 env=self.server_env(), cwd=self.cwd)
+        source = database_of(out) if code == 0 else None
+        named = None
+        try:
+            status, agents = self.http.json("GET", self.wire.agents)
+            if status == 200:
+                found, documents = self.http.json("GET", self.wire.config)
+                if found == 200:
+                    named = agent_model_2(self.wire.data(agents), documents)
+        except (Unreachable, NoAnswer) as exc:
+            log.info("the OpenCode server's agents could not be read: %s", exc)
+        with self._lock:
+            self.cache_source = source
+            self.agent_model = named
+        if source is None or named is None:
+            log.info("the OpenCode %s report read %s", self.version, ", ".join(
                 f"no {what}" for what, got in (("cache source", source),
                                                 ("agent model", named)) if got is None))
 

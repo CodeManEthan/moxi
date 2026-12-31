@@ -437,9 +437,70 @@ class Wire2(Wire1):
     def mint_id() -> str:
         return mint_marked_id()
 
+    #: The command that prints where OpenCode keeps its files: it starts no background
+    #: service. Its `db` line names the database.
+    paths_args = ("debug", "paths")
+    #: The server's agents and config documents, which name the default agent's model.
+    agents = "/api/agent"
+    config = "/api/config"
+
     is_ours = staticmethod(is_marked)
     fact = staticmethod(fact_of)
     outcome = staticmethod(outcome_2)
+
+
+def database_of(text) -> str | None:
+    """The database path in what `opencode debug paths` prints: the rest of its `db`
+    line, or None when it has no such line."""
+    if not isinstance(text, str):
+        return None
+    for line in text.splitlines():
+        name, _, rest = line.strip().partition(" ")
+        if name == "db" and rest.strip():
+            return rest.strip()
+    return None
+
+
+def default_agent_2(documents) -> str | None:
+    """The agent OpenCode 2 runs a prompt that names none on, from its config documents
+    (`GET /api/config`, or what `opencode --standalone debug config` prints): the
+    `default_agent` of the last document that sets one, else `build`. None when the
+    documents don't read as a list, or a `default_agent` isn't a name."""
+    if not isinstance(documents, list):
+        return None
+    name = "build"
+    for entry in documents:
+        info = entry.get("info") if isinstance(entry, dict) else None
+        if isinstance(info, dict) and "default_agent" in info:
+            name = info["default_agent"]
+    return name if isinstance(name, str) and name else None
+
+
+def agent_model_2(agents, documents) -> dict | None:
+    """`{"agent": name, "model": "provider/model" or None}` for OpenCode 2's default
+    agent (`default_agent_2`), from its agents (`Agent.Info`, as `GET /api/agent` and
+    `opencode --standalone debug agents` list them) and its config documents. The agent
+    must be listed, run as a primary agent (`primary` or `all`) and not be hidden; its
+    model is the one it names, None when it names none. None when it can't be named."""
+    name = default_agent_2(documents)
+    if name is None or not isinstance(agents, list):
+        return None
+    found = [a for a in agents if isinstance(a, dict) and a.get("id") == name]
+    if len(found) != 1:
+        return None
+    agent = found[0]
+    if agent.get("mode") not in ("primary", "all") or agent.get("hidden") is True:
+        return None
+    model = agent.get("model")
+    if model is None:
+        return {"agent": name, "model": None}
+    if not isinstance(model, dict):
+        return None
+    provider, model_id = model.get("providerID"), model.get("id")
+    if not isinstance(provider, str) or not provider or not isinstance(model_id, str) \
+            or not model_id:
+        return None
+    return {"agent": name, "model": f"{provider}/{model_id}"}
 
 
 #: What a start, a session, a delivery and a turn need of an OpenCode 2 server, each
@@ -566,10 +627,13 @@ __all__ = [
     "WIRES",
     "Wire1",
     "Wire2",
+    "agent_model_2",
     "ask_fact",
     "blank_params",
     "check_openapi",
     "context_of",
+    "database_of",
+    "default_agent_2",
     "fact_of",
     "idle_from_status",
     "is_marked",

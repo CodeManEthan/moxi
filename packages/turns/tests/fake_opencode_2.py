@@ -17,7 +17,8 @@ with a `steer` notice; the fork's own record names its source under `fork`, not
 `GET /api/session/:id/message` lists its messages (`user`, `synthetic`, `assistant`,
 `shell` and one `idle` message at each execution's end, carrying its `outcome`), oldest
 first or with `order=desc` newest first, `limit` at a time, the next page by `cursor`;
-`GET /api/shell`, `GET /api/plugin` and `GET /api/info` answer.
+`GET /api/shell`, `GET /api/plugin`, `GET /api/agent` (`agents`), `GET /api/config`
+(`configs`) and `GET /api/info` answer.
 `ask` and `form` open a permission ask (`permission.asked`) and a form (`form.created`)
 in a session; `GET /api/session/:id/permission` and `/form` list the open ones, a reply
 (`POST .../permission/:requestID/reply`) and a delete (`DELETE .../form/:formID`, its
@@ -103,6 +104,20 @@ def mint(prefix: str) -> str:
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def agent(name: str, mode: str, *, model=None, hidden: bool = False) -> dict:
+    """One agent as `GET /api/agent` lists it (`Agent.Info`)."""
+    made = {"id": name, "name": name, "mode": mode, "hidden": hidden, "permissions": [],
+            "request": {"settings": {}, "headers": {}, "body": {}}}
+    if model is not None:
+        made["model"] = dict(model)
+    return made
+
+
+def config_document(info: dict, path: str = f"{WORK_DIR}/opencode.json") -> dict:
+    """One config document as `GET /api/config` lists it."""
+    return {"type": "document", "path": path, "info": dict(info)}
 
 
 def description() -> dict:
@@ -241,6 +256,11 @@ class FakeOpenCode2:
                                             "moxi-turns-guards.js"},
                          "features": {"server": True},
                          "state": {"status": "active"}}]
+        #: The server's agents (`GET /api/agent`), each `Agent.Info`; `agent` makes one.
+        self.agents = [agent("build", "primary", model=MODEL), agent("plan", "primary"),
+                       agent("general", "subagent")]
+        #: The config documents (`GET /api/config`), each `{type, path, info}`.
+        self.configs: list = []
         self.shells: dict = {}             # id -> Shell.Info
         self.settled: list = []            # (reason, ask id, answer) of each ask answered
         self.openapi_answer = None         # (status, raw) in place of the description;
@@ -751,6 +771,11 @@ class FakeOpenCode2:
             return self.reply(h, 200, {"version": VERSION, "pid": os.getpid(),
                                        "urls": [self.url], "paths": {"tmp": "/tmp"}})
         location = {"directory": WORK_DIR}
+        if segs == ["api", "agent"]:
+            return self.reply(h, 200, {"location": location,
+                                       "data": copy.deepcopy(self.agents)})
+        if segs == ["api", "config"]:
+            return self.reply(h, 200, copy.deepcopy(self.configs))
         if segs == ["api", "plugin"]:
             return self.reply(h, 200, {"location": location,
                                        "data": copy.deepcopy(self.plugins)})

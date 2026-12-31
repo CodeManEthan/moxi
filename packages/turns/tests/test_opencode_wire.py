@@ -241,3 +241,46 @@ def test_a_later_page_of_messages_carries_its_cursor_alone_quoted():
     assert Wire2.messages("ses_1") == "/api/session/ses_1/message?order=desc&limit=100"
     assert Wire2.messages("ses_1", cursor="a+b/c=") == (
         "/api/session/ses_1/message?limit=100&cursor=a%2Bb%2Fc%3D")
+
+
+# -- OpenCode 2's report -------------------------------------------------------------------
+
+def test_the_database_is_the_db_line_of_debug_paths():
+    from moxi_turns.opencode_wire import database_of
+
+    assert database_of("home  /h\ndb    /h/data/opencode.db\nlog /h/log\n") == \
+        "/h/data/opencode.db"
+    assert database_of("db C:\\Users\\a b\\opencode.db\r\n") == "C:\\Users\\a b\\opencode.db"
+    assert database_of("home /h\n") is None
+    assert database_of("db\n") is None
+    assert database_of(None) is None
+
+
+def test_the_default_agent_is_build_unless_the_last_document_naming_one_says_else():
+    from moxi_turns.opencode_wire import default_agent_2
+
+    doc = {"type": "document", "path": "/p", "info": {}}
+    assert default_agent_2([]) == "build"
+    assert default_agent_2([doc]) == "build"
+    named = [{**doc, "info": {"default_agent": "a"}}, {"type": "directory", "path": "/d"},
+             {**doc, "info": {"default_agent": "b"}}, doc]
+    assert default_agent_2(named) == "b"
+    assert default_agent_2([{**doc, "info": {"default_agent": 3}}]) is None
+    assert default_agent_2({"agent": {}}) is None
+
+
+def test_the_default_agents_model_reads_from_the_agents_list():
+    from moxi_turns.opencode_wire import agent_model_2
+
+    build = {"id": "build", "mode": "primary", "hidden": False,
+             "model": {"id": "m", "providerID": "p"}}
+    assert agent_model_2([build], []) == {"agent": "build", "model": "p/m"}
+    assert agent_model_2([{**build, "model": None}], []) == {"agent": "build", "model": None}
+    assert agent_model_2([{k: v for k, v in build.items() if k != "model"}], []) == {
+        "agent": "build", "model": None}
+    assert agent_model_2([{**build, "mode": "all"}], [])["agent"] == "build"
+    for bad in ([{**build, "mode": "subagent"}], [{**build, "hidden": True}], [],
+                [build, build], [{**build, "model": {"id": "m"}}],
+                [{**build, "model": "p/m"}], None):
+        assert agent_model_2(bad, []) is None
+    assert agent_model_2([build], None) is None

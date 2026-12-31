@@ -40,6 +40,9 @@ class InProc2:
                                   store=self.world.store, missing=self.world.missing,
                                   auto=self.world.auto).start()
         self.fake.openapi_answer = self.world.openapi_answer
+        if self.world.agents is not None:
+            self.fake.agents = self.world.agents
+        self.fake.configs = list(self.world.configs)
         self.fake.broken |= set(self.world.broken)
         self.world.servers.append(self)
         return self
@@ -73,6 +76,9 @@ class World2:
         self.auto = True
         self.openapi_answer = None
         self.broken: set = set()
+        #: Each start's agents and config documents; None keeps the fake's own agents.
+        self.agents: list | None = None
+        self.configs: list = []
         self.argvs: list = []
         self.envs: list = []
 
@@ -333,6 +339,7 @@ def host2(turns_env, tmp_path):
         made.append(h)
         return s, h, world
 
+    make.world = world
     yield make
     for h in made:
         end_endpoint(h.endpoint)
@@ -376,6 +383,116 @@ def test_the_server_runs_with_the_password_its_own_and_an_inherited_one_dropped(
         assert h.tool_points()["after"] is False
     finally:
         end_endpoint(h.endpoint)
+
+
+# -- the report: the database and the default agent's model ------------------------------
+
+class Reader2:
+    """A stand-in for `run_opencode`: answers `debug paths` with `paths`, every other
+    command with a failure, and keeps every call."""
+
+    def __init__(self, paths=(0, "")):
+        self.paths = paths
+        self.calls = []
+
+    def __call__(self, binary, args, *, env, cwd):
+        self.calls.append((list(args), env, cwd))
+        if list(args) == ["debug", "paths"]:
+            return self.paths() if callable(self.paths) else self.paths
+        return 1, ""
+
+
+PATHS = "home    /h\ndata    /h/.local/share/opencode\ndb      /h/.local/share/opencode/opencode.db\n"
+
+
+def test_on_2_the_report_reads_debug_paths_and_the_servers_own_agents(host2):
+    reader = Reader2((0, PATHS))
+    s, h, world = host2(reader=reader)
+    assert [c[0] for c in reader.calls] == [["debug", "paths"]]
+    _, env, cwd = reader.calls[0]
+    assert env["OPENCODE_SERVER_PASSWORD"] == h.password and cwd == h.cwd
+    answer = s.refresh()
+    assert answer["cache_source"] == "/h/.local/share/opencode/opencode.db"
+    assert answer["agent_model"] == {"agent": "build", "model": "opencode/big-pickle"}
+    assert answer["cache_store"] == "opencode-2"
+    asked = [path for method, path, _ in world.fake.requests if method == "GET"]
+    assert "/api/agent" in asked and "/api/config" in asked
+
+
+def test_on_2_the_report_is_read_again_after_each_server_start(host2):
+    paths = iter(["/data/one.db", "/data/two.db"])
+    reader = Reader2(lambda: (0, f"db {next(paths)}\n"))
+    s, h, world = host2(reader=reader)
+    assert s.refresh()["cache_source"] == "/data/one.db"
+    world.servers[-1].kill()
+    assert until(lambda: h.cache_source == "/data/two.db" and h._ready)
+    assert s.refresh()["cache_source"] == "/data/two.db"
+    assert [c[0] for c in reader.calls] == [["debug", "paths"]] * 2
+
+
+def test_on_2_the_last_config_document_that_names_one_names_the_default_agent(host2):
+    host2.world.agents = [fake_opencode_2.agent("build", "primary"),
+                          fake_opencode_2.agent("plan", "primary"),
+                          fake_opencode_2.agent("review", "all",
+                                                model={"id": "m2", "providerID": "prov"})]
+    host2.world.configs = [fake_opencode_2.config_document({"default_agent": "plan"},
+                                                           path="/h/global.json"),
+                           fake_opencode_2.config_document({"default_agent": "review"})]
+    s, h, world = host2(reader=Reader2((0, "db /d.db\n")))
+    assert s.refresh()["agent_model"] == {"agent": "review", "model": "prov/m2"}
+
+
+@pytest.mark.parametrize(("agents", "configs"), [
+    ([fake_opencode_2.agent("build", "subagent")], []),
+    ([fake_opencode_2.agent("build", "primary", hidden=True)], []),
+    ([fake_opencode_2.agent("plan", "primary")], []),
+    ([fake_opencode_2.agent("build", "primary")],
+     [fake_opencode_2.config_document({"default_agent": "gone"})]),
+])
+def test_on_2_an_agent_that_cant_be_named_leaves_the_agent_model_out(
+        host2, agents, configs):
+    host2.world.agents = agents
+    host2.world.configs = configs
+    s, h, world = host2(reader=Reader2((0, "db /d.db\n")))
+    answer = s.refresh()
+    assert "agent_model" not in answer and answer["cache_source"] == "/d.db"
+
+
+def test_on_2_an_agent_with_no_model_of_its_own_names_none(host2):
+    host2.world.agents = [fake_opencode_2.agent("build", "primary")]
+    s, h, world = host2(reader=Reader2((0, "db /d.db\n")))
+    assert s.refresh()["agent_model"] == {"agent": "build", "model": None}
+
+
+@pytest.mark.parametrize("paths", [(1, ""), (0, "home /h\ndata /h/d\n"),
+                                   (opencode.TIMED_OUT, "")])
+def test_on_2_a_database_that_cant_be_read_is_none_in_one_log_line_and_the_start_goes_on(
+        host2, caplog, paths):
+    with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
+        s, h, world = host2(reader=Reader2(paths))
+    answer = s.refresh()
+    assert "cache_source" not in answer and answer["cache_store"] == "opencode-2"
+    assert answer["agent_model"] == {"agent": "build", "model": "opencode/big-pickle"}
+    said = [r.getMessage() for r in caplog.records if "report read" in r.getMessage()]
+    assert said == ["the OpenCode 2.7.0 report read no cache source"]
+    d = s.deliver("mail", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+
+
+def test_on_2_agents_that_cant_be_read_leave_the_agent_model_out(host2):
+    host2.world.broken = {"GET /api/agent"}
+    s, h, world = host2(reader=Reader2((0, "db /d.db\n")))
+    answer = s.refresh()
+    assert "agent_model" not in answer and answer["cache_source"] == "/d.db"
+
+
+def test_on_2_the_report_runs_no_command_that_starts_the_background_service(host2):
+    reader = Reader2((0, "db /d.db\n"))
+    s, h, world = host2(reader=reader)
+    world.servers[-1].kill()
+    assert until(lambda: len(reader.calls) == 2 and h._ready)
+    for args, _, _ in reader.calls:
+        assert args == ["debug", "paths"]
 
 
 def test_mail_sent_during_the_persons_turn_goes_in_after_it_as_its_own_turn(host2):
