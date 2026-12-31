@@ -571,7 +571,7 @@ def test_the_tool_says_when_to_call_it_and_when_to_mark():
     from moxi_rounds import connector
 
     said = connector.FINISHED_DESCRIPTION
-    assert "only when the user asks" in said and "never unasked" in said
+    assert "only when the user asks" in said and "otherwise leave it alone" in said
     assert "Read the items out" in said
     assert "only after you read it out and the user has gone on" in said
     assert connector.FINISHED_INPUT["properties"]["seen"]["maxItems"] == 10
