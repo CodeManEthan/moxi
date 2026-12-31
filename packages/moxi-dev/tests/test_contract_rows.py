@@ -311,6 +311,10 @@ def test_a_module_the_catalogue_does_not_list_as_its_own_is_not_read(repo, liste
     assert other.findings("11") == []
 
 
+#: A guide that keeps the contract, as an announcement's source spells it.
+GUIDE = repr("Send a row: moxi alpha send ROW\nEverything else: moxi help alpha\n")
+
+
 # --- the short line -----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("short", "found"), [
@@ -337,7 +341,7 @@ def test_the_short_line_is_a_few_words_with_no_full_stop(repo, short, found):
 ])
 def test_a_start_line_is_optional_and_fits_on_one_line(repo, line, message):
     if line is not None:
-        repo.src("module.py", announcement(START_LINE=repr(line)))
+        repo.src("module.py", announcement(START_LINE=repr(line), GUIDE=GUIDE))
     assert repo.findings("7") == (
         [] if message is None else [f"src/moxi_alpha/module.py:0: the announcement {message}"])
 
@@ -354,7 +358,7 @@ def test_a_start_line_is_optional_and_fits_on_one_line(repo, line, message):
     ('alpha = "moxi_alpha.listeners"', '(("start", "moxi_alpha.listener:answer"),)', True),
 ])
 def test_the_row_start_line_requires_a_registered_start_row(repo, entry, rows, has_start):
-    repo.src("module.py", announcement(START_LINE="'row'"))
+    repo.src("module.py", announcement(START_LINE="'row'", GUIDE=GUIDE))
     repo.src("listeners.py", f"raise RuntimeError('read this without importing')\n"
              f"LISTENERS = {rows}\n")
     if entry:
@@ -363,3 +367,55 @@ def test_the_row_start_line_requires_a_registered_start_row(repo, entry, rows, h
     assert repo.findings("7") == ([] if has_start else [
         "src/moxi_alpha/module.py:0: the announcement sets START_LINE to 'row' but the "
         "package has no start row in its moxi.turns.listeners entry"])
+
+
+# --- the guide ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("guide", "message"), [
+    ("".join(f"step {n}\n" for n in range(1, 13)), None),
+    ("".join(f"step {n}\n" for n in range(1, 14)), "has a GUIDE of 13 lines, past 12"),
+    ("é" * 1200, None),
+    ("é" * 1201, "has a GUIDE of 1201 characters, past 1200"),
+    (("x" * 99 + "\n") * 12, None),
+    ("", "has GUIDE = ''; it must be text with something in it"),
+    (" \n ", "has GUIDE = ' \\n '; it must be text with something in it"),
+])
+def test_a_guide_is_at_most_twelve_lines_and_1200_characters(repo, guide, message):
+    repo.src("module.py", announcement(GUIDE=repr(guide)))
+    assert repo.findings("7") == (
+        [] if message is None else [f"src/moxi_alpha/module.py:0: the announcement {message}"])
+
+
+def test_a_guide_past_both_limits_has_both_findings(repo):
+    repo.src("module.py", announcement(GUIDE=repr(("x" * 200 + "\n") * 13)))
+    assert repo.findings("7") == [
+        "src/moxi_alpha/module.py:0: the announcement has a GUIDE of 13 lines, past 12",
+        "src/moxi_alpha/module.py:0: the announcement has a GUIDE of 2613 characters, past "
+        "1200"]
+
+
+def test_a_guide_that_isn_t_text_fails(repo):
+    repo.src("module.py", announcement(GUIDE="['Send a row.']"))
+    assert repo.findings("7") == [
+        "src/moxi_alpha/module.py:0: the announcement has GUIDE = ['Send a row.']; it must "
+        "be text with something in it"]
+
+
+NO_GUIDE = ("src/moxi_alpha/module.py:0: the announcement has a START_LINE but no GUIDE; a "
+            "package with a start line writes the guide moxi guide prints for it")
+
+
+@pytest.mark.parametrize("line", ["'When you send rows to a relay.'", "'row'"])
+def test_a_start_line_with_no_guide_fails(repo, line):
+    repo.src("module.py", announcement(START_LINE=line))
+    repo.src("listeners.py", 'LISTENERS = [(("start",), "moxi_alpha.listener:answer")]\n')
+    repo.write("pyproject.toml", pyproject(tool='[project.entry-points."moxi.turns.listeners"]'
+                                                '\nalpha = "moxi_alpha.listeners"\n'))
+    assert repo.findings("7") == [NO_GUIDE]
+    repo.src("module.py", announcement(START_LINE=line, GUIDE=GUIDE))
+    assert repo.findings("7") == []
+
+
+def test_a_guide_with_no_start_line_passes(repo):
+    repo.src("module.py", announcement(GUIDE=GUIDE))
+    assert repo.findings("7") == []
