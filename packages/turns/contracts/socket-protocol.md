@@ -879,7 +879,10 @@ when the session offers `reply-stream` and this watch gets it, false when it doe
 the watch goes on as one without `stream`. With `stream` true it carries `reply`, the
 open main-loop turn's text streamed so far, `{turn_id, session_id, text}`, when there is
 any, and then `reply.text` and `reply.tool` notifications come on this connection: so
-nothing of the text falls between `reply` and the first `reply.text`. An endpoint that
+nothing streamed falls between `reply` and the first `reply.text`. The harness streams
+only while a watch asks for it: the stream starts when the first such watch does, and
+the text a turn wrote before then comes in neither `reply` nor a `reply.text`, only in
+its `turn.ended`. A first such watch that comes mid-turn gets no `reply`. An endpoint that
 doesn't know `stream` ignores it and answers no `stream`, which reads as false. A watch
 that asks for no stream gets neither notification. The final text is the `turn.ended`
 and the delivery's `ended` as without the stream, and the turn ends once.
@@ -1288,10 +1291,11 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 - `reply.text` and `reply.tool` come only to a watch that asked for the stream, between
   the `turn.started` and the `turn.ended` of the main-loop turn they name. `reply.text`
   carries more of the turn's visible answer as the model writes it, following the text
-  before it, which joined is what the turn wrote, its text between tool calls included;
-  `reply.tool` names a tool call the turn started, by the tool's name. Neither carries
-  thinking, a tool's input or output, or a subagent's text. A watch that falls behind is
-  dropped as any watch is; it holds up neither the session nor another watch.
+  before it, which joined is what the turn wrote since the stream started (`watch`), its
+  text between tool calls included; `reply.tool` names a tool call the turn started, by
+  the tool's name. Neither carries thinking, a tool's input or output, or a subagent's
+  text. A watch that falls behind is dropped as any watch is; it holds up neither the
+  session nor another watch.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.

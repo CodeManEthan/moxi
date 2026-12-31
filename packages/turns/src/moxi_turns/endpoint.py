@@ -533,6 +533,9 @@ class Endpoint:
         #: The open main-loop turn's stream: what was streamed of its answer so far, and
         #: the reply events held while the turn waits for its tie (`reply_text`).
         self._stream: _Stream | None = None
+        #: The streams of turns that ended while they waited for their tie, by turn id:
+        #: their held events go out when the tie is decided (`_decide`).
+        self._ended_streams: dict[str, _Stream] = {}
         #: The last `Ready` raised, with the time it was raised.
         self._ready: Ready | None = None
         #: Turns whose events wait for the tie, oldest first.
@@ -1916,7 +1919,7 @@ class Endpoint:
         with self._lock:
             if self._gone is not None:
                 return
-            self._stream = None                 # its stream ends with it
+            stream, self._stream = self._stream, None   # its stream ends with it
             turn = self.ledger.ended(outcome)
             if turn is None:
                 # Its start went to another load of the harness's plugin, or the endpoint
@@ -1935,6 +1938,8 @@ class Endpoint:
             turn.resets_at = resets_at
             turn.reply_text = resolved_reply
             turn.reply_text_askers = turn_askers
+            if turn.held and stream is not None and stream.turn_id == turn.turn_id:
+                self._ended_streams[stream.turn_id] = stream   # out at the tie
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
                 log.warning("turn %s ended while the ledger held turn %s open; the open "
                             "one ends", turn_id, turn.turn_id)
@@ -2821,8 +2826,9 @@ class Endpoint:
 
         With `stream`, on a session that offers `reply-stream`, `conn` also gets the
         reply stream, and the answer carries the open turn's text streamed so far, so
-        nothing of it falls between the two. The first streaming watch turns the
-        harness's stream on (`stream_changed`)."""
+        nothing streamed falls between the two. The first streaming watch turns the
+        harness's stream on (`stream_changed`): the harness streams only from then, so
+        what the turn wrote before it is in neither."""
         with self._lock:
             if self._gone is not None or conn.closed:
                 return None
@@ -2881,8 +2887,10 @@ class Endpoint:
 
     def _stream_out(self, stream: _Stream, event) -> None:
         """Under the lock: `event` to every streaming watch, after what was held for the
-        turn's tie; held itself while the tie is still owed."""
-        stream.held.append(event)
+        turn's tie; held itself while the tie is still owed. With no `event`, what was
+        held alone."""
+        if event is not None:
+            stream.held.append(event)
         if stream.waiting:
             return
         events, stream.held = stream.held, []
@@ -2944,6 +2952,7 @@ class Endpoint:
             if conn in self._streamers:
                 self._streamers.remove(conn)
                 if not self._streamers:
+                    self._stream = None     # the runner posts no more of it
                     self._call_stream_wanted()
             holder = self._holder
             if holder is not None and holder.conn is conn:
@@ -4062,9 +4071,21 @@ class Endpoint:
         self._emit(self._turn_started(turn))
         for steered in turn.steered:         # taken while the turn was held
             self._emit(self._turn_steered(turn, steered))
+        self._release_stream(turn)
         if turn.ended_held:
             self._turn_closed(turn)
         self._cond.notify_all()
+
+    def _release_stream(self, turn: Turn) -> None:
+        """Under the lock: the reply events held while `turn` waited for its tie go out
+        to the streaming watches, after its `TurnStarted` and before its `TurnEnded`."""
+        stream = self._ended_streams.pop(turn.turn_id, None) if turn.turn_id else None
+        if stream is None and self._stream is not None and self._stream.turn_id == turn.turn_id:
+            stream = self._stream
+        if stream is None:
+            return
+        stream.waiting = False
+        self._stream_out(stream, None)
 
     def _turn_closed(self, turn: Turn) -> None:
         if turn.held:

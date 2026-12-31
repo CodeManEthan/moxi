@@ -1090,7 +1090,9 @@ class Session:
 
         With `stream`, on a session that offers `reply-stream`, the watch also gets
         `ReplyText` as the main loop's answer is written and `ReplyTool` as a tool
-        starts, and `.reply` holds the open turn's text so far. On a session without it
+        starts, and `.reply` holds the open turn's text streamed so far. The harness streams
+        only while a watch asks for it, so a first such watch that comes mid-turn misses
+        what the turn wrote before it, and `.reply` is None. On a session without it
         (an older endpoint or runner) the watch goes on as without `stream`, and
         `.streams` is False and says so."""
         try:
@@ -1405,7 +1407,9 @@ class Watch:
     makes when the connection ends without it. `close()` stops watching.
 
     `streams` says whether the watch gets the reply stream (`ReplyText`, `ReplyTool`);
-    `reply` is the open turn's text as streamed before the subscription, or None."""
+    `reply` is the open turn's text as streamed before the subscription, or None. The
+    stream starts when the first watch asks for it: text written before that is in
+    neither `reply` nor an event, only in the turn's end."""
 
     def __init__(self, client: ipc.Client, facts: Facts, *, streams: bool = False,
                  reply: ReplyText | None = None):

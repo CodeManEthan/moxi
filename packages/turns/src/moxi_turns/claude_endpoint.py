@@ -877,6 +877,12 @@ class ClaudeHarness(Harness):
             runner_can = body.get("can")
             if isinstance(runner_can, list):
                 self.can = type(self).can | (self.runner_can & set(runner_can))
+            # Each load of the runner starts with its stream off: one loaded again is
+            # told afresh whether a watch wants it.
+            with self._stream_lock:
+                self._stream_told = False
+            threading.Thread(target=self.stream_changed, daemon=True,
+                             name="moxi-turns-stream-told").start()
             # A runner loaded again in a running session sends the path its last ready
             # named; one never loaded again, or an older one, sends none.
             record_path = _opt_str(body, "transcript_path")
