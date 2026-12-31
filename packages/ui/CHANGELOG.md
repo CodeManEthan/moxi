@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi ui gateway enable` and `disable`, run by the operator at their own terminal, add and
+  remove the `ui/gateway` tunnel entry in their own process: tunnel's lines, then one
+  question; `disable` no longer asks a second time. Any other run still goes through `moxi
+  tunnel add` or `moxi tunnel remove`, and the command exits with its code; `disable` with no
+  terminal now runs the child too, where it printed the command and exited 0.
 - The phone's offline page shows when Moxi last answered as a row between rules, the
   key on the left and the day and time on the right, and leaves the row out when it
   isn't known. The retry line sits close under `Try again`, and a last line says that

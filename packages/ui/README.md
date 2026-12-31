@@ -912,8 +912,17 @@ pages, with the same `theme-color` metas.
 | `devices` | lists the paired devices |
 | `revoke <id>` | deletes a device; its sessions end within 2 s, and its passkey's next sign-in is answered `removed` |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
-| `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
-| `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
+| `enable` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and adds the `ui/gateway` tunnel entry when there is none. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
+| `disable` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
+
+`enable` and `disable` take the person test of `moxi.terminal.person()` once. At the
+operator's own terminal they add or remove the entry in their own process, through tunnel's
+`add` and `remove`: tunnel's lines show, then one question (`Go ahead?` for the add,
+`Remove the tunnel entry too?` for the removal), and a failure is said as `moxi tunnel` says
+it, with its exit code. A no to the removal keeps the entry. Any other run goes through
+`moxi tunnel add ui/gateway` or `moxi tunnel remove ui/gateway` as a child command, with no
+question of `disable`'s own when there is no terminal, and the command exits with the child's
+code: what tunnel does for a run that isn't the operator's is tunnel's.
 
 Each verb works on files: none calls the shell, so none needs a browser session.
 
