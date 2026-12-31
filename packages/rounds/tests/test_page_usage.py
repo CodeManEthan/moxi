@@ -103,8 +103,13 @@ class Usage:
 KNOWN = Ranges(Range(1.0, 5.0, builds=40), landed=93)
 
 
+#: When the open builds of these tests were commissioned, as usage keeps an opening's time.
+COMMISSIONED = 100.0
+
+
 def wanted(repos=("repo-a",), builds=()):
-    return page_usage.Wanted(repos=frozenset(repos), builds=frozenset(builds))
+    return page_usage.Wanted(repos=frozenset(repos), builds=frozenset(
+        (*one, COMMISSIONED) for one in builds))
 
 
 # -- the words -------------------------------------------------------------------------
@@ -189,10 +194,16 @@ def test_an_open_build_reads_the_range_saved_for_it_not_todays():
 @pytest.mark.parametrize("records", [
     [],
     [Record(Opening(build_usage.group(ROUND, "B2"), 100.0))],
-    # The newest opening closed: the open build's own commission saved nothing.
-    [Record(Opening(build_usage.group(ROUND, "B2"), 100.0, closed_at=110.0),
+    # Only a dropped build's opening, closed: the open build's own commission saved
+    # nothing.
+    [Record(Opening(build_usage.group(ROUND, "B2"), 50.0, closed_at=60.0),
             Guess(Range(1.0, 5.0, 30), 30))],
-], ids=["no-opening", "opening-with-no-guess", "only-a-dropped-opening"])
+    # A dropped build's opening that failed to close, its guess saved; the build
+    # commissioned again saved none.
+    [Record(Opening(build_usage.group(ROUND, "B2"), 50.0),
+            Guess(Range(1.0, 5.0, 30), 30))],
+], ids=["no-opening", "opening-with-no-guess", "only-a-dropped-opening",
+        "a-dropped-opening-left-open"])
 def test_an_open_build_with_no_saved_guess_says_so(records):
     usage = Usage(ranges={"repo-a": KNOWN}, records={"repo-a": records})
 
@@ -246,14 +257,55 @@ def test_no_size_reaches_the_words():
     assert "5.0" not in found["text"] + found["title"]
 
 
+COLUMNS = [{"id": "design"}, {"id": "commission"}, {"id": "build"}]
+
+
+def commission_cells(at):
+    return [None, {"state": "done", "done_at": at}, None]
+
+
 def test_what_is_wanted_is_the_board_lines_repos_and_its_open_builds():
-    rounds = [{"lines": [{"stage": "B1", "repo": "repo-a"}, {"stage": None, "repo": None},
-                         {"stage": "B2", "repo": "repo-b"}, {"stage": "B3", "repo": ""}]}]
+    rounds = [{"name": ROUND, "lines": [
+        {"stage": "B1", "repo": "repo-a", "cells": commission_cells("2026-11-04T10:00:00Z")},
+        {"stage": None, "repo": None, "cells": commission_cells(None)},
+        {"stage": "B2", "repo": "repo-b", "cells": commission_cells(None)},
+        {"stage": "B3", "repo": "", "cells": [None, None, None]}]}]
 
-    found = page_usage.wanted_of(rounds, [(ROUND, "B1", "repo-a"), (ROUND, "B9", "")])
+    found = page_usage.wanted_of(rounds, [(ROUND, "B1", "repo-a"), (ROUND, "B2", "repo-b"),
+                                          (ROUND, "B9", "")], COLUMNS)
 
-    assert found == page_usage.Wanted(repos=frozenset({"repo-a", "repo-b"}),
-                                      builds=frozenset({(ROUND, "B1", "repo-a")}))
+    # Each open build with the time its line's commission cell carries, else none.
+    assert found == page_usage.Wanted(
+        repos=frozenset({"repo-a", "repo-b"}),
+        builds=frozenset({(ROUND, "B1", "repo-a",
+                           build_usage.epoch("2026-11-04T10:00:00Z")),
+                          (ROUND, "B2", "repo-b", None)}))
+
+
+def test_a_stage_dropped_with_its_opening_left_open_reads_no_guess_on_the_page_as_in_show():
+    usage = build_usage.usage_api()
+    first, again = "2026-11-04T10:00:00Z", "2026-11-04T12:00:00Z"
+    history = [
+        {"type": "build.commissioned", "n": 1, "at": first, "actor": "a-lead",
+         "stage": "B1", "repo": "proj-a"},
+        {"type": "build.dropped", "n": 2, "at": "2026-11-04T11:00:00Z", "actor": "a-lead",
+         "stage": "B1"},
+        {"type": "build.commissioned", "n": 3, "at": again, "actor": "a-lead",
+         "stage": "B1", "repo": "proj-a"}]
+    # The first commission saved its guess; its drop never closed it, and the second
+    # commission saved none.
+    usage.guess_group(build_usage.group(ROUND, "B1"), "proj-a",
+                      opened_at=build_usage.epoch(first), parts=build_usage.BUILDING)
+    rounds = [{"name": ROUND, "lines": [{"stage": "B1", "repo": "proj-a",
+                                         "cells": commission_cells(again)}]}]
+
+    found = page_usage.gathered(
+        page_usage.wanted_of(rounds, [(ROUND, "B1", "proj-a")], COLUMNS), usage=usage)
+
+    assert build_usage.show_lines(ROUND, history, env={}) == [
+        "usual usage B1: no guess was saved"]
+    assert found.builds == {build_usage.group(ROUND, "B1"): {
+        "text": "no guess was saved", "title": ""}}
 
 
 # -- the asker -------------------------------------------------------------------------
@@ -390,6 +442,41 @@ def test_the_board_carries_each_repos_usual_usage_in_its_shape(kit, monkeypatch)
     assert value["build_usage"]
     assert {one["text"] for one in value["build_usage"].values()} <= {
         "no guess was saved", "usual usage not known yet"}
+
+
+def test_each_open_build_on_the_board_reads_the_guess_of_its_own_commission(kit,
+                                                                          monkeypatch):
+    clock = Clock()
+    records: dict[str, list] = {}
+    monkeypatch.setattr(ph.BOARD.usage_asker, "clock", clock)
+    monkeypatch.setattr(ph.BOARD.usage_asker, "usage",
+                        lambda: Usage(ranges={"kestrel": KNOWN}, records=records))
+    first = board_value(kit)
+    assert ph.BOARD.usage_asker.wait(30)
+    place = [one["id"] for one in first["columns"]].index("commission")
+    for one in first["rounds"]:
+        for line in one["lines"]:
+            if not line.get("building"):
+                continue
+            label = build_usage.group(one["name"], line["stage"])
+            at = build_usage.epoch(line["cells"][place]["done_at"])
+            records.setdefault(line["repo"], []).extend([
+                # Its own commission's guess, and a newer opening of the same group,
+                # still open, that is not its commission's.
+                Record(Opening(label, at), Guess(Range(2.0, 8.0, builds=30), landed=30)),
+                Record(Opening(label, at + 60.0), Guess(Range(1.0, 5.0, 30), 30))])
+    assert records
+    # The answer is old: the next gather asks usage again.
+    clock.now += page_usage.REFRESH_S
+    board_value(kit)
+    assert ph.BOARD.usage_asker.wait(30)
+
+    value = board_value(kit)
+
+    assert value["build_usage"]
+    assert {one["text"] for one in value["build_usage"].values()} == {
+        "usually 0.2 to 0.8 of the 100 points of Acct A's week, if it all ran there; "
+        "cloud checks not counted"}
 
 
 def test_the_feed_and_the_name_read_carry_no_usage(kit, monkeypatch):

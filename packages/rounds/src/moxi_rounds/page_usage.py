@@ -6,7 +6,7 @@ read API and no connector answer, and the board's other ways out (`pagehandlers.
 the name route) leave it out.
 
 **What is asked** (`Wanted`): the repos of the stages on the board's open rounds, and
-each open build, by its round, stage and repo. **What is given** (`gathered`), each as
+each open build, by its round, stage, repo and commission time. **What is given** (`gathered`), each as
 words (`text`) and their longer form (`title`), never usage's internal size:
 
 - `usual_usage`, by repo: the repo's usual usage range as it stands today, in points of
@@ -14,8 +14,9 @@ words (`text`) and their longer form (`title`), never usage's internal size:
   (`build_usage.rests_on`);
 - `build_usage`, by the build's group (`build_usage.group`): the range saved as the open
   build's guess at its commission (`build_usage.usual_words`), or `NO_GUESS` where usage
-  holds none: the newest opening of its group on record under its repo, while that is
-  still open.
+  holds none: the opening of its group made at its commission's time, the time its
+  line's commission cell carries, found as `moxi rounds show` finds it
+  (`build_usage.record_at`).
 
 One gather of the answer makes 1 call to usage for the accounts' weekly rates and 2 for
 each repo asked, its ranges and its openings (`usual_ranges`, `repo_records`), each a
@@ -35,10 +36,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from . import build_usage
+from . import build_usage, steps
 from .errors import UnfencedTest
 
 #: How old an answer may be before `take` asks usage again, in seconds.
@@ -50,10 +51,11 @@ _log = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Wanted:
     """What the board asks of usage: the `repos` of the stages on it, and its open
-    `builds`, each `(round, stage, repo)`."""
+    `builds`, each `(round, stage, repo, opened_at)`, `opened_at` its commission's time
+    in seconds since the epoch, or None where its line gives none."""
 
     repos: frozenset[str] = frozenset()
-    builds: frozenset[tuple[str, str, str]] = frozenset()
+    builds: frozenset[tuple[str, str, str, float | None]] = frozenset()
 
     def within(self, other: Wanted) -> bool:
         """Whether everything this asks for is asked for by `other` too."""
@@ -71,32 +73,36 @@ class Answer:
 
     def board(self, wanted: Wanted) -> dict:
         """The board's two keys from this answer, cut to what `wanted` asks for."""
-        groups = {build_usage.group(name, stage) for name, stage, _repo in wanted.builds}
+        groups = {build_usage.group(name, stage)
+                  for name, stage, _repo, _at in wanted.builds}
         return {"usual_usage": {repo: dict(one) for repo, one in self.repos.items()
                                 if repo in wanted.repos},
                 "build_usage": {key: dict(one) for key, one in self.builds.items()
                                 if key in groups}}
 
 
-def wanted_of(rounds: Iterable[dict], builds: Iterable[tuple[str, str, str]]) -> Wanted:
+def wanted_of(rounds: Iterable[dict], builds: Iterable[tuple[str, str, str]],
+              columns: Sequence[Mapping]) -> Wanted:
     """What the board asks of usage: the repo of each line of the board's `rounds`
-    with a stage, and its open `builds`."""
+    with a stage, and its open `builds`, each `(round, stage, repo)`, with the time of
+    its commission its line's commission cell carries (`columns` being the board's)."""
+    rounds = list(rounds)
     repos = {line.get("repo") for one in rounds for line in one.get("lines", ())
              if line.get("stage")}
-    found = frozenset(one for one in builds if all(isinstance(part, str) and part
-                                                   for part in one))
+    place = next((at for at, column in enumerate(columns)
+                  if column.get("id") == steps.COMMISSION), None)
+    commissioned: dict[tuple[str, str], float | None] = {}
+    for one in rounds:
+        for line in one.get("lines", ()):
+            cells = line.get("cells") or ()
+            cell = cells[place] if place is not None and place < len(cells) else None
+            if line.get("stage") and isinstance(cell, Mapping):
+                commissioned[(one.get("name"), line["stage"])] = build_usage.epoch(
+                    cell.get("done_at"))
+    found = frozenset((*one, commissioned.get((one[0], one[1]))) for one in builds
+                      if all(isinstance(part, str) and part for part in one))
     return Wanted(repos=frozenset(repo for repo in repos if isinstance(repo, str) and repo),
                   builds=found)
-
-
-def _opening(records, group: str):
-    """The newest opening of `group` among `records`, while it is still open; else
-    None."""
-    found = [one for one in records if one.opening.group == group]
-    if not found:
-        return None
-    newest = max(found, key=lambda one: one.opening.opened_at)
-    return newest if newest.opening.closed_at is None else None
 
 
 def _words(text: str, title: str) -> dict:
@@ -108,9 +114,9 @@ def gathered(wanted: Wanted, *, usage) -> Answer:
     A repo whose read fails is left out. Raises where the accounts' rates can't be
     read."""
     rates = usage.week_rates()
-    by_repo: dict[str, list[tuple[str, str]]] = {}
-    for name, stage, repo in wanted.builds:
-        by_repo.setdefault(repo, []).append((name, stage))
+    by_repo: dict[str, list[tuple[str, str, float | None]]] = {}
+    for name, stage, repo, opened_at in wanted.builds:
+        by_repo.setdefault(repo, []).append((name, stage, opened_at))
     repos: dict[str, dict] = {}
     builds: dict[str, dict] = {}
     for repo in sorted(wanted.repos | set(by_repo)):
@@ -122,9 +128,10 @@ def gathered(wanted: Wanted, *, usage) -> Answer:
                     build_usage.range_words(ranges.whole, ranges, rates, usage=usage,
                                             landed=ranges.landed),
                     build_usage.rests_on(ranges.whole, ranges.landed))
-            for name, stage in sorted(by_repo.get(repo, ())):
+            for name, stage, opened_at in sorted(by_repo.get(repo, ()),
+                                                 key=lambda one: one[:2]):
                 key = build_usage.group(name, stage)
-                record = _opening(records, key)
+                record = build_usage.record_at(records, key, opened_at)
                 guess = None if record is None else record.guess
                 builds[key] = _words(
                     build_usage.usual_words(record, ranges, rates, usage=usage),

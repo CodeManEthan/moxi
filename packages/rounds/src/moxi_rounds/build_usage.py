@@ -244,8 +244,18 @@ def close_dropped(name: str, span: Span, *, usage) -> bool:
 
 def _record(usage, name: str, span: Span):
     """usage's record of `span`'s opening, None where it has none."""
-    return next((one for one in usage.group_records(group(name, span.stage))
-                 if one.opening.opened_at == span.opened_at), None)
+    label = group(name, span.stage)
+    return record_at(usage.group_records(label), label, span.opened_at)
+
+
+def record_at(records: Iterable, label: str, opened_at: float | None):
+    """The record among usage's `records` of the opening of the group `label` made at
+    `opened_at`, its build's commission time as `spans` reads it; None where none is, or
+    with no time."""
+    if opened_at is None:
+        return None
+    return next((one for one in records if one.opening.group == label
+                 and one.opening.opened_at == opened_at), None)
 
 
 def launcher_api():
@@ -742,6 +752,7 @@ __all__ = [
     "launcher_api",
     "pass_mark",
     "range_words",
+    "record_at",
     "rests_on",
     "show_lines",
     "spans",

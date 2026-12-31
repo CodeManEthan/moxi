@@ -1080,7 +1080,7 @@ class Board:
             usual=_usual(given, by_round), usual_parts=_usual_parts(given),
             **self.usage_asker.take(page_usage.wanted_of(rounds, (
                 (name, stage, one.build.repo) for name, by_stage in by_round.items()
-                for stage, one in by_stage.items()))))
+                for stage, one in by_stage.items()), columns)))
         self.rows = rows
         self.closed = closed
         self.cited.keep_only({key for one in rows.values() for kind, key, _value

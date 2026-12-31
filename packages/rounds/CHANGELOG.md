@@ -10,7 +10,10 @@
   started shows its repo's usual building time too. With usage installed only, in the
   page's route alone (`usual_usage`, `build_usage`), never in usage's own size, and asked
   beside the gather so a usage that is missing, busy or failing leaves the page as it was.
-  `moxi rounds show` reads a range whose ends are both under 0.1 as `usually under 0.1`.
+  `moxi rounds show` reads a range whose ends are both under 0.1 as `usually under 0.1`,
+  one whose ends read alike as one figure (`usually 0.3`), and the range of a repo whose
+  landed builds have none counted whole as `usual usage not known yet: builds made outside
+  the queue are not counted`.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with
