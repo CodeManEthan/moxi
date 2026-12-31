@@ -44,6 +44,7 @@ later carried to another log.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -53,6 +54,8 @@ from . import options as choices
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
 from .gitreads import Git
+
+_logger = logging.getLogger("rounds.asking")
 
 
 @dataclass(frozen=True)
@@ -83,7 +86,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
         record: str | None = None, build: str | None = None,
         blocks: str | None = None, options: Sequence[str] = (),
         see: Sequence[str] = (), tags: str | Sequence[str] | None = None, settings=None,
-        wait_s: float = write.WAIT_S, at: str | None = None) -> Asked:
+        wait_s: float = write.WAIT_S, at: str | None = None,
+        to: Sequence[str] | None = None, once: bool = False) -> Asked:
     """Record one question on `target`, a round `<project>/<slug>` or a project's key,
     and return it as recorded.
 
@@ -105,6 +109,13 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for the lock; `at`: the event's time.
+    - `to`: the names the message from `origin` was sent to; given, a `question.put`
+      from `origin` naming them is written with the question, in the same act. One that
+      can't be written leaves the question recorded.
+    - `once`: when the log already holds this sentence asked from `origin`, record no
+      second question and return that one, writing its put from `origin` only when it
+      has none: read under the log's lock, so a record run again, or run twice at once,
+      records one question and one put.
 
     Raises `BadName` or `BadArgument` for a value that can't be used, `UnknownProject` or
     `NoFolder` for a project with no rounds folder, `NoRound` for a round that was never
@@ -201,7 +212,34 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
     def references_are_pointers(view):
         return questions.references_unmet(given, (), f"{again} --see PTR")
 
+    found: dict[str, dict] = {}
+    where_log = write.ROUND if slug is not None else write.PROJECT
+
+    def make_put_entry(question_id: str) -> write.Entry:
+        def unwritten(_entry, exc):
+            _logger.warning("%s %s: who it was put to is not recorded: %s", name,
+                            question_id, getattr(exc, "reason", exc))
+        return write.Entry("question.put", {"id": question_id, "record": origin,
+                                            "to": [str(one) for one in to]},
+                           log=where_log, on_error=unwritten)
+
+    def already(view) -> list[write.Entry] | None:
+        events = view.events if slug is not None else view.project_events
+        for event in events:
+            if (event.get("type") == "question.asked" and event.get("from") == origin
+                    and event.get("text") == text and "record" not in event):
+                found["event"] = event
+                put = any(one.get("type") == "question.put"
+                          and one.get("id") == event.get("id")
+                          and one.get("record") == origin for one in events)
+                return [] if to is None or put else [make_put_entry(str(event["id"]))]
+        return None
+
     def asked(view, result):
+        if once and origin is not None:
+            again = already(view)
+            if again is not None:
+                return again
         mine = view.state if slug is not None else view.project_state
         came = in_build(view) if build is not None else None
         fields = {"id": questions.next_id("Q" if slug is not None else "P", mine),
@@ -219,8 +257,10 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
             fields["see"] = list(pointers.added(given))
         if carried:
             fields["tags"] = list(carried)
-        return write.Entry("question.asked", fields,
-                           log=write.ROUND if slug is not None else write.PROJECT)
+        entry = write.Entry("question.asked", fields, log=where_log)
+        if to is None or origin is None or record is not None or build is not None:
+            return entry
+        return [entry, make_put_entry(fields["id"])]
 
     try:
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
@@ -231,7 +271,7 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
         raise NoRound(name) from None
-    event = written.events[0]
+    event = found.get("event") or written.events[0]
     return Asked(id=event["id"], name=name, text=event["text"], blocks=held,
                  origin=event["from"], event=event, failed=written.failed,
                  options=tuple(event.get("options", {}).items()),

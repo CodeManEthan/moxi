@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Chat hold notices follow a question's full move history. Puts, completed calls and
+  set-asides hand notices to one sender thread, and each drain limits when it can start
+  an attempt, including retries.
+- A question put through comms now keeps whom it was put to, and a chat app identity of
+  the Moxi connector holds the ones put to it. Three settings, each off as shipped, let
+  those holds go back on the operator's list, still open: `notices.chat_quiet_minutes`
+  after the app has been quiet that long (with `notices.timer` on), `asking.held_max`
+  past that many held, and `asking.set_aside`, a new `set-aside` kind of the connector's
+  `answer` that takes the operator's exact words. Each agent that put one is told once,
+  as held mail that asks nothing and never expires. Needs comms' interface 16 for the
+  first two.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
