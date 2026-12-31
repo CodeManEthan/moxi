@@ -19,6 +19,7 @@ EVERY_NEW_NAME = {
     "ANNOUNCES": "1",
     "SHORT_SUMMARY": "'rows and a relay'",
     "START_LINE": "'Use the relay to send rows.'",
+    "GUIDE": "'Send a row: moxi alpha send ROW\\nEverything else: moxi help alpha'",
     "SHOWN_ON": "{'repo': 'its snapshot shows'}",
     "DAEMONS": """{"relay": {"command": "moxi-alpha-relay", "args": ["--quiet"],
                    "doc": "the relay", "stop": "process", "upgrade": "keep",
@@ -69,12 +70,12 @@ def test_an_empty_announcement_loads_with_every_default(site):
 
 
 def test_known_holds_every_name_once_in_order():
-    assert list(modules.KNOWN)[:13] == [
-        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "SHORT_SUMMARY", "START_LINE", "OPTIONAL",
-        "GATED", "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
+    assert list(modules.KNOWN)[:14] == [
+        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "SHORT_SUMMARY", "START_LINE",
+        "GUIDE", "OPTIONAL", "GATED", "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
     known = list(modules.KNOWN)
     assert known[known.index("PAGE") + 1] == "SHOWN_ON"
-    assert len(modules.KNOWN) == 33
+    assert len(modules.KNOWN) == 34
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -95,6 +96,7 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
     assert found.reserved_names == () and found.questions_yes == ()
     assert found.short_summary == ""
     assert found.start_line == ""
+    assert found.guide == ""
 
 
 def test_a_name_this_moxi_does_not_know_is_ignored(site):
@@ -165,6 +167,25 @@ def test_start_line_is_read_unchanged_without_loading_the_api(site, line):
     assert found.state == PRESENT, found.reason
     assert found.announces == 1
     assert found.start_line == line
+
+
+@pytest.mark.parametrize("guide", [
+    "Send a row: moxi alpha send ROW\nEverything else: moxi help alpha\n",
+    "  one line, kept as it is  ",
+    "\n".join(f"line {n}" for n in range(1, 31)),
+    "x" * 5000,
+])
+def test_guide_is_read_unchanged_without_loading_the_api(site, guide):
+    """The core holds a guide to no length: the 12 lines and 1,200 characters are the
+    contract check's alone, so a longer guide in a package of one's own still loads."""
+    site.module("alpha", API="'moxi_alpha.api'", CLI="'moxi_alpha.cli:main'",
+                GUIDE=repr(guide))
+    site.write("moxi_alpha/api.py", "raise RuntimeError('imported the API')\n")
+    site.write("moxi_alpha/cli.py", "raise RuntimeError('imported the command')\n")
+    found = modules.announced("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.guide == guide
+    assert modules.KNOWN["GUIDE"] == ""
 
 
 def test_shown_on_may_name_a_module_nobody_knows(site):
@@ -596,6 +617,12 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"SHORT_SUMMARY": "None"}, "has SHORT_SUMMARY = None; it must be one non-empty line"),
     ({"START_LINE": "'rows\\nand a relay'"}, "has START_LINE"),
     ({"START_LINE": "'rows\\r'"}, "has START_LINE"),
+    ({"GUIDE": "''"}, "has GUIDE = ''; it must be text with something in it"),
+    ({"GUIDE": "' \\n\\t '"}, "has GUIDE = ' \\n\\t '; it must be text with something in it"),
+    ({"GUIDE": "3"}, "has GUIDE = 3; it must be text with something in it"),
+    ({"GUIDE": "None"}, "has GUIDE = None; it must be text with something in it"),
+    ({"GUIDE": "['Send a row.']"}, "has GUIDE = ['Send a row.']; it must be text"),
+    ({"GUIDE": "b'Send a row.'"}, "has GUIDE = b'Send a row.'; it must be text"),
     ({"SHOWN_ON": "['repo']"},
      "has SHOWN_ON = ['repo']; it must be a table of module names to one non-empty line "
      "each"),
