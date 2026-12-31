@@ -566,8 +566,10 @@ def test_again_is_never_a_launch_of_the_queues(log):
     assert row["again"] == "r-hand"
 
 
-def test_listed_is_no_launch_setting_and_a_value_not_true_or_false_is_an_error(log):
-    write_presets('[project.mine]\ncwd = "/work/mine"\nlisted = "yes"\n'
+def test_listed_is_no_launch_setting_and_a_value_not_true_or_false_is_an_error(
+        log, tmp_path):
+    mine = (tmp_path / "mine").as_posix()
+    write_presets(f'[project.mine]\ncwd = "{mine}"\nlisted = "yes"\n'
                   '[rotation.mine]\nharness = "codex"\npreset = "project.mine"\n'
                   '[defaults]\nlisted = true\n')
     problems = presets.check()
@@ -576,8 +578,8 @@ def test_listed_is_no_launch_setting_and_a_value_not_true_or_false_is_an_error(l
         ("project.mine", presets.LISTED, presets.ERROR)]
     # A value that is not true or false reads as unset: the lane leaves the setup out.
     assert listed_of()["project.mine"] is False
-    write_presets('[project.mine]\ncwd = "/work/mine"\nlisted = true\n')
-    resolved = presets.resolve(api.LaunchRequest(project_preset="mine", cwd="/work"),
+    write_presets(f'[project.mine]\ncwd = "{mine}"\nlisted = true\n')
+    resolved = presets.resolve(api.LaunchRequest(project_preset="mine", cwd=str(tmp_path)),
                                available=lambda name: False)
     assert presets.LISTED not in resolved.values
     assert presets.LISTED not in resolved.sources
@@ -641,33 +643,35 @@ def test_a_running_queue_agent_keeps_its_line_while_all_agents_leaves_its_name_o
     assert [row["request_id"] for row in said["sessions"]] == ["r1"]
 
 
-def test_the_page_sets_and_clears_listed_and_another_edit_keeps_it(log):
-    write_presets(QUEUE_FILE)
+def test_the_page_sets_and_clears_listed_and_another_edit_keeps_it(log, tmp_path):
+    queue = (tmp_path / "queue").as_posix()
+    write_presets(QUEUE_FILE.replace("/work/queue", queue))
     status, saved = post("/api/preset", {
         "kind": "project", "name": "codex-queue", "values": {"listed": "true"},
-        "was": {"cwd": "/work/queue"}})
+        "was": {"cwd": queue}})
     assert status == 200 and saved["refused"] is None, saved
     assert saved["preset"]["listed"] is True
     assert presets.read().get("project", "codex-queue").values[presets.LISTED] is True
     assert listed_of()["project.codex-queue"] is True
     status, saved = post("/api/preset", {
         "kind": "project", "name": "codex-queue", "values": {"model": "gpt-5"},
-        "was": {"cwd": "/work/queue", "listed": "true"}})
+        "was": {"cwd": queue, "listed": "true"}})
     assert status == 200 and saved["refused"] is None, saved
     assert presets.read().get("project", "codex-queue").values[presets.LISTED] is True
     status, saved = post("/api/preset", {
         "kind": "project", "name": "codex-queue", "cleared": ["listed"],
-        "was": {"cwd": "/work/queue", "listed": "true", "model": "gpt-5"}})
+        "was": {"cwd": queue, "listed": "true", "model": "gpt-5"}})
     assert status == 200 and saved["refused"] is None, saved
     assert saved["preset"]["listed"] is False
     assert presets.LISTED not in presets.read().get("project", "codex-queue").values
 
 
-def test_the_page_is_refused_a_listed_that_is_not_true_or_false(log):
-    write_presets(QUEUE_FILE)
+def test_the_page_is_refused_a_listed_that_is_not_true_or_false(log, tmp_path):
+    queue = (tmp_path / "queue").as_posix()
+    write_presets(QUEUE_FILE.replace("/work/queue", queue))
     status, saved = post("/api/preset", {
         "kind": "project", "name": "codex-queue", "values": {"listed": "yes"},
-        "was": {"cwd": "/work/queue"}})
+        "was": {"cwd": queue}})
     assert status == 200 and saved["refused"] is not None, saved
     assert [p["key"] for p in saved["problems"] if p["level"] == presets.ERROR] == ["listed"]
     assert presets.LISTED not in presets.read().get("project", "codex-queue").values
