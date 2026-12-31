@@ -2,8 +2,8 @@
 // their order, the one thing open and its address, and how each of its reads stands.
 //
 // The address is the route after `/m/connector/`: `""` the page with nothing open, or one
-// of `door`, `shut`, `today`, `today/<day>`, `signed-in`, `add`, `refused`,
-// `refused/<day>` and `offers`. One thing is open at a time. An address the page can't
+// of `door`, `shut`, `today`, `today/<day>`, `signed-in`, `signed-in/<id>` (Revoke's
+// confirm of the sign-in `id`), `add`, `refused`, `refused/<day>` and `offers`. One thing is open at a time. An address the page can't
 // read, or one naming a thing the page doesn't draw now, opens the page as it is.
 
 import type { ApiResult } from "/m/ui/client.js";
@@ -22,12 +22,14 @@ export const GROUPS = Object.freeze([
 export type GroupKey = (typeof GROUPS)[number]["key"];
 
 /** What an address opens. */
-export type OpenKind = "door" | "shut" | "today" | "signed-in" | "add" | "refused" | "offers";
+export type OpenKind = "door" | "shut" | "today" | "signed-in" | "revoke" | "add" | "refused" | "offers";
 
-/** One thing open, with its day for `today` and `refused`; null is nothing open. */
+/** One thing open, with its day for `today` and `refused`, and for `revoke` the sign-in's
+ * id; null is nothing open. */
 export interface Open {
   kind: OpenKind;
   day: string | null;
+  grant?: string;
 }
 
 const PLAIN = new Set<OpenKind>(["door", "shut", "today", "signed-in", "add", "refused", "offers"]);
@@ -44,6 +46,9 @@ export function parseRoute(route: string): Open | null {
   const kind = parts[0] as OpenKind;
   if (!PLAIN.has(kind)) return null;
   if (parts.length === 1) return { kind, day: null };
+  if (parts.length === 2 && kind === "signed-in" && parts[1] !== "") {
+    return { kind: "revoke", day: null, grant: parts[1] };
+  }
   if (parts.length === 2 && DAYS.has(kind) && isDay(parts[1])) return { kind, day: parts[1] };
   return null;
 }
@@ -51,34 +56,39 @@ export function parseRoute(route: string): Open | null {
 /** The route of what is open. */
 export function routeOf(open: Open | null): string {
   if (open === null) return "";
+  if (open.kind === "revoke") return `signed-in/${open.grant ?? ""}`;
   return open.day === null ? open.kind : `${open.kind}/${open.day}`;
 }
 
 /** The group a thing open stands in. */
 export function groupOf(kind: OpenKind): GroupKey {
   if (kind === "shut") return "door";
-  if (kind === "add") return "signed-in";
+  if (kind === "add" || kind === "revoke") return "signed-in";
   return kind;
 }
 
 /** What the page can open now: the kinds it draws, the days it keeps for `today` and
- * `refused`. A thing not drawn, or a day not kept, opens nothing. */
+ * `refused`, the live sign-ins Revoke can name. A thing not drawn, a day not kept or an id
+ * that isn't a live one opens nothing. */
 export interface Openable {
   kinds: ReadonlySet<OpenKind>;
   days?: readonly string[];
+  grants?: readonly string[];
 }
 
 export function resolve(open: Open | null, can: Openable): Open | null {
   if (open === null || !can.kinds.has(open.kind)) return null;
+  if (open.kind === "revoke" && !(can.grants ?? []).includes(open.grant ?? "")) return null;
   if (open.day !== null && !(can.days ?? []).includes(open.day)) return null;
   return open;
 }
 
 /** A press on what opens `kind`: it opens, closing whatever else was open, or closes when
  * it was the thing open. */
-export function toggled(open: Open | null, kind: OpenKind, day: string | null = null): Open | null {
-  if (open !== null && open.kind === kind && open.day === day) return null;
-  return { kind, day };
+export function toggled(open: Open | null, kind: OpenKind, day: string | null = null,
+                        grant: string | null = null): Open | null {
+  if (open !== null && open.kind === kind && open.day === day && (open.grant ?? null) === grant) return null;
+  return grant === null ? { kind, day } : { kind, day, grant };
 }
 
 // -- the reads ----------------------------------------------------------------------------

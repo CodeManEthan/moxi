@@ -40,7 +40,12 @@ test("Latest shows each piece's newest three times and counts the rest", () => {
     "41 refused today: secret-gate 14:00, 14:15, 14:30 and 37 more; commit-rules 15:47");
 });
 
-test("a full day has separate lower bounds, and names the day the list filled", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-18T12:00:00Z");
+
+test("a full day has separate lower bounds, and names the day the list filled", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const counts = [
     count(GATE, { refused: 3, refused_at: [T("16:40"), T("14:30"), T("13:10")] }),
     count(LINT, { broke: 2, broke_at: [T("16:40"), T("14:30")] }),

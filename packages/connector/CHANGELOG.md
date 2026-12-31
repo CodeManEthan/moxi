@@ -8,6 +8,15 @@
   providers together; one that takes longer gives a `warn` row `<module> status` that
   says its rows weren't read, its name is in the answer's new `unread` list, and its call
   isn't started again while it runs. Asks that come while a read runs share its answer.
+- The Connector page is shown in the UI shell, among the setup pages after Services. It
+  can close the door and never opens it: `Shut off` in the Door's row opens one confirm
+  listing what will run, then reports each step as it ends, a failed step with the
+  command that works in that state; `Revoke` on a live sign-in's row, and `Check again` on
+  the opened Door's Checked line, each with its outcome. Each press is one job; a refusal
+  shows the verb that does the same at the terminal, and a press whose end can't be read
+  says it may have been done. `shut` and `signed-in/<id>` open the confirms; no address
+  presses anything. No act is drawn on the phone. The opened Door and Refused link the
+  security notes, which gain a section on the page.
 - The Connector page draws Today, Refused and Offers, closed and opened, with the earlier
   days of the first two. Today counts the day's calls by sign-in and how many failed, and
   gives each call what it did and how it ended; a send that was cut or hung up on reads
