@@ -83,8 +83,13 @@ test("where: the store, the git or none, and the note or none", () => {
 
 test("a remove's status: removed, or refused with its sentences", () => {
   const removed = { job: "K", project: "alpha", created: "2026-01-02T03:04:05Z", state: "removed",
-                    key: "alpha", reason: null, fix: null, sentences: [], exit_code: null };
+                    key: "alpha", reason: null, fix: null, sentences: [], exit_code: null, warnings: [] };
   assert.deepEqual(parseRemoveStatus(removed), removed);
+  const warned = { ...removed, warnings: ["rounds still tracks alpha; fix: moxi config set rounds ..."] };
+  assert.deepEqual(parseRemoveStatus(warned), warned);
+  const { warnings: _none, ...older } = removed;
+  assert.deepEqual(parseRemoveStatus(older), removed);
+  assert.equal(parseRemoveStatus({ ...removed, warnings: [3] }), null);
   const refused = { ...removed, state: "refused", reason: "it has agents", fix: "remove them",
                     sentences: ["it has agents"], exit_code: 1 };
   assert.deepEqual(parseRemoveStatus(refused), refused);

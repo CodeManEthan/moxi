@@ -10,7 +10,8 @@
    it refuses the uninstall, naming each one. In a uv tool environment, step 6's
    `uv tool install` re-run is built and checked here too: uv on PATH, a uv new enough
    for the flags it takes, and a receipt it can write back. A no stops the uninstall
-   with nothing changed, and its line names the fix.
+   with nothing changed, and its line names the fix. On Windows so does another program
+   of Moxi's that is still open (`moxi.install.refuse_if_open`).
 2. Its `TEARDOWN`, in a fresh process (`python -m moxi._settle --teardown`), before
    anything is removed, so it still finds the module's units in place. A `TEARDOWN`
    that raises `moxi.modules.Refused` stops the uninstall with its reason (exit 3); any
@@ -30,7 +31,11 @@
    requirement; in a plain one, `uv pip uninstall` (or `pip uninstall`), each with the
    running `moxi`'s executables moved aside on Windows, as install does. The re-run
    ignores a checkout's uv sources for Moxi's distributions as install's does
-   (`moxi._sources`).
+   (`moxi._sources`), and holds each module that stays to its version or a newer one as
+   install's does (`moxi._floors`). uv takes an installed version without asking the
+   index for it, so one the index no longer has doesn't stop the uninstall; where uv
+   would start the environment anew with another Python, it is run again with this one
+   (`moxi.install.run_resolving`).
    Every module it pulled in stays installed, and none goes without its teardown; this
    is worked out at step 1. In a uv tool environment, what uv keeps is what the receipt
    asks for once the re-run leaves the module out, each requirement with its extras,
@@ -71,7 +76,7 @@ import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from . import names
+from . import _floors, names
 from .cli import normalize
 from .exit import REFUSED
 from .install import InstallError
@@ -193,6 +198,8 @@ class Uninstaller:
         pulled = self._pulled_in(module, dist)
         with tempfile.TemporaryDirectory(prefix="moxi-uninstall-") as scratch:
             plan = self._package_plan(module, pulled, Path(scratch))
+            install.refuse_if_open(env, f"{module} was not uninstalled, and nothing was "
+                                        f"changed")
 
             # step 2 --------------------------------------------------------------
             code = self._teardown(target)
@@ -304,7 +311,8 @@ class Uninstaller:
             keep.append(req or install.Req(names.distribution(name)))
         try:
             argv, extra_env, _ = install.tool_command(
-                env.receipt, env.prefix, keep, uv, scratch, without=module)
+                env.receipt, env.prefix, keep, uv, scratch, without=module,
+                have=_floors.versions())
         except InstallError as exc:
             raise InstallError(f"{stopped}: {exc}. Once uv's record of the moxi tool can be "
                                f"written back, run moxi uninstall {module} again.") from None
@@ -426,9 +434,15 @@ class Uninstaller:
         from ._settle import say
 
         env = self.env
+        install._preload_later_steps()
         with install._moxi_moved_aside(env):
-            code = (install.run(*plan) if plan is not None
-                    else install.run(uninstall_command(dist)))
+            if plan is None:
+                code = install.run(uninstall_command(dist))
+            else:
+                argv, extra_env = plan
+                code, _ = install.run_resolving(argv, env, extra_env)
+        if code == 0 and plan is not None:
+            _floors.settle_receipt(env.prefix / "uv-receipt.toml")
         if code != 0:
             say(f"moxi uninstall: removing {dist} failed (exit {code})", err=True)
             self.failed.append("package")

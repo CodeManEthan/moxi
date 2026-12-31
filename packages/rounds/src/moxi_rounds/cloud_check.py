@@ -2,7 +2,8 @@
 check and reads its result; someone else runs it.
 
 **Who does what.** rounds pushes nothing, starts nothing and calls no other module for
-such a check. `moxi rounds check` records a request (`check.requested`); whoever runs
+such a check. `moxi rounds check` records a request (`check.requested`, or where the
+sender runs the check in two parts `check.split-requested`); whoever runs
 the project's cloud-check lanes reads the open requests (`open_requests`, `moxi rounds
 show ROUND --json`, the read API's `check_requests`), pushes one commit to the
 request's branch whose parent is the tip and whose tree is the tip's, starts a cloud
@@ -38,7 +39,8 @@ path, the round's lock held only to read and to append:
    recorded.
 3. **Read.** Else it reads the newest request at `T` and `B`, with the round's lock
    released: the branch's head on `cloud_check.remote` (`git ls-remote`, then `git
-   fetch` of that branch alone into the worktree's `FETCH_HEAD`), and the result there
+   fetch` of that branch alone when the worktree lacks the head ls-remote named, with no
+   `FETCH_HEAD` written), and the result at that commit
    (`read_result`). No branch yet, or the branch at a commit with the tip's tree and no
    result file: pending. A result counts only when its commit has one parent, that
    parent's tree is the tip's tree, the commit changes `CLOUD-CHECK.json` and nothing
@@ -86,6 +88,14 @@ path, the round's lock held only to read and to append:
    new one is asked. A newest request that ended in a `check.unfinished` is said, as by
    any check, and nothing is asked.
 
+**A request run in two parts** (`is_split`) is read in step 3 by both its parts' branches,
+not its own (`cloud_split.read_pair`), and judged as a pair (`cloud_split.judge`). While
+it is pending nothing is recorded. Once it is decided, under the lock again and with the
+request still the newest at the tip and no outcome on record for its `branch`, one
+`check.ran` (green or red) or one `check.unfinished` is appended, with the ordinary
+fields, `branch` the request's own, `result_commit` a part's result that is there and
+`parts` naming both (`cloud_split.outcome_parts`). No part's result is recorded by itself.
+
 **The gate** is the one rule of the project's whole check (`checking.why_not`): the
 newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`
 meets the check step, finish and join under either `check_by`, and a later red here ends
@@ -106,7 +116,7 @@ import dataclasses
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,6 +131,12 @@ from .gitreads import Git, GitError
 
 #: The record of a request for a check in the cloud.
 REQUESTED = "check.requested"
+#: The record of a request for a check in the cloud run in two parts, a session each
+#: (`settings.cloud_split`). Whoever asks whether a request stands reads it as one
+#: (`requests`); only the sender and the read of a result know its parts.
+SPLIT_REQUESTED = "check.split-requested"
+#: The types of record that are a request for a check in the cloud.
+REQUEST_TYPES = (REQUESTED, SPLIT_REQUESTED)
 #: The record of a check that a place started and that gave no result there: a cloud
 #: session's, or in a project that names its check places a machine's too.
 UNFINISHED_EVENT = "check.unfinished"
@@ -168,6 +184,7 @@ TIME = "time"
 MAY_BE_CHANCE = (DEAD, KILLED, LOST)
 #: The clock and the sleep `check` waits with; a test that fakes them patches these.
 _monotonic = time.monotonic
+_now = time.time
 _sleep = time.sleep
 
 
@@ -185,13 +202,20 @@ def branch_of(template: str, *, name: str, stage: str, tip: str, n: int = 1) -> 
 
 
 def requests(state: states.State, stage: str) -> list[dict]:
-    """Every `check.requested` of the stage's current build, oldest first."""
+    """Every request of the stage's current build, oldest first: each `check.requested`
+    and each `check.split-requested` (`REQUEST_TYPES`). Every question about requests is
+    asked of this list, so a split request is joined, replaced and numbered as any other."""
     build = builds.current(state, stage)
     if build is None:
         return []
     return [event for event in state.history
-            if event["n"] > build.n and event["type"] == REQUESTED
+            if event["n"] > build.n and event["type"] in REQUEST_TYPES
             and event.get("stage") == stage]
+
+
+def is_split(request: Mapping) -> bool:
+    """Whether `request` is a `check.split-requested`, run in two parts."""
+    return request.get("type") == SPLIT_REQUESTED
 
 
 def results(state: states.State, stage: str) -> list[dict]:
@@ -281,7 +305,9 @@ def open_request(state: states.State, stage: str) -> dict | None:
 def open_requests(state: states.State, name: str) -> list[dict]:
     """Each open request of the round `name`, by stage in the order commissioned: `{"round",
     "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`, `n` being the
-    request's line in the round's log and `worktree` the build's, as a path here."""
+    request's line in the round's log and `worktree` the build's, as a path here. A
+    request run in two parts (`is_split`) also names its `parts`, whose branches its
+    sessions push to: nothing is pushed to its `branch`."""
     if state.status != states.OPEN:
         return []
     found = []
@@ -297,7 +323,8 @@ def open_requests(state: states.State, name: str) -> list[dict]:
                       "branch": request.get("branch"), "n": request["n"],
                       "at": request.get("at"),
                       "worktree": (places.expand_home(worktree)
-                                   if isinstance(worktree, str) else None)})
+                                   if isinstance(worktree, str) else None),
+                      **({"parts": request.get("parts")} if is_split(request) else {})})
     return found
 
 
@@ -432,12 +459,43 @@ def storable(value):
 def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
                 within_s: float | None = None) -> Read:
     """Read the result of the request at `tip` and `base` from `branch` on `remote`,
-    fetched into the repo at `cwd` (a build's worktree, whose `FETCH_HEAD` it is).
+    fetched into the repo at `cwd` (a build's worktree) as `read_branch` says.
     Raises `ReadFailed` when git can't read the remote.
 
     With `within_s`, the read of the remote and of what it fetched shares that many
     seconds: each of its git calls gets what is left of them, never more than
     `FETCH_TIMEOUT_S`, and one that has none left, or runs out, raises `ReadFailed`."""
+    read = read_branch(cwd, remote=remote, branch=branch, tip=tip, file=RESULT_FILE,
+                       within_s=within_s)
+    if read.data is None:
+        return read
+    why, data = list(read.why), read.data
+    if data.get("tip") != tip:
+        why.append(f"{RESULT_FILE} names the tip {str(data.get('tip'))[:12]}, not "
+                   f"{tip[:12]}")
+    if data.get("base") != base:
+        why.append(f"{RESULT_FILE} names the base {str(data.get('base'))[:12]}, not "
+                   f"{base[:12]}")
+    return Read(UNUSABLE if why else RESULT, read.head, tuple(why), data)
+
+
+def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
+                within_s: float | None = None, seeds: Collection[str] | None = None) -> Read:
+    """What `branch` on `remote` holds of a session's result in `file`, read by the one
+    commit id `git ls-remote` names for it, fetched into the repo at `cwd` when the repo
+    lacks it. The fetch writes no `FETCH_HEAD` and names no ref to write, so two reads in
+    one repo don't see each other's fetch; a branch that moved since still brings that
+    commit, as its new head's ancestor, and the next read sees the newer head. Pending
+    with no branch or with
+    the tip's tree and no `file`; else unusable, said with why, unless the head's one
+    parent holds the tip's tree, the head changes `file` alone, its message holds `[skip
+    ci]` and `file` is a JSON object, which is then the read's `data` (its state
+    `RESULT` with nothing found against it, its fields not read). With `seeds`, the
+    commits pushed to `branch` for the session, the head's parent must be one of them
+    too: a commit with the tip's tree and another history is not what was sent. Raises
+    `ReadFailed`
+    when git can't read the remote, or the commit isn't in the repo after the fetch;
+    `within_s` as `read_result` says."""
     ends_s = None if within_s is None else _monotonic() + within_s
 
     def git_(argv: list[str], *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
@@ -449,23 +507,35 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
         return _git(argv, cwd, ok=ok, timeout_s=min(float(FETCH_TIMEOUT_S), left_s))
 
     ref = f"refs/heads/{branch}"
-    code, _out = git_(["git", "ls-remote", "--exit-code", remote, ref], ok=(0, 2))
+    code, out = git_(["git", "ls-remote", "--exit-code", remote, ref], ok=(0, 2))
     if code == 2:
         return Read(PENDING, why=(f"{branch} is not on {remote} yet: the check's code has "
                                   "not been pushed",))
-    git_(["git", "fetch", "--no-tags", "--quiet", remote, ref])
-    head = git_(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"])[1].strip()
+    heads = [line.split()[0] for line in out.splitlines() if line.split()[1:] == [ref]]
+    if len(heads) != 1 or not gitreads.is_id(heads[0]):
+        raise ReadFailed(["git", "ls-remote", remote, ref],
+                         f"named {len(heads)} heads of {ref}, not one commit")
+    head = heads[0]
+
+    def held() -> bool:
+        return git_(["git", "cat-file", "-e", f"{head}^{{commit}}"], ok=(0, 1, 128))[0] == 0
+
+    if not held():
+        git_(["git", "fetch", "--no-tags", "--quiet", "--no-write-fetch-head", remote, ref])
+        if not held():
+            raise ReadFailed(["git", "fetch", remote, ref],
+                             f"left {head[:12]}, the head {remote} named, not in the repo")
     git = Git(cwd)
     try:
         tip_tree = git.tree(tip)
-        holds = git_(["git", "cat-file", "-e", f"{head}:{RESULT_FILE}"],
+        holds = git_(["git", "cat-file", "-e", f"{head}:{file}"],
                      ok=(0, 1, 128))[0] == 0
         if not holds:
             if git.tree(head) == tip_tree:
                 return Read(PENDING, head, (f"{branch} holds the check's code at "
                                             f"{head[:12]} and no result yet",))
             return Read(UNUSABLE, head, (f"{branch} is at {head[:12]}, which holds neither "
-                                         f"the tip's tree nor {RESULT_FILE}",))
+                                         f"the tip's tree nor {file}",))
         why = []
         parents = git.parents(head)
         if len(parents) != 1:
@@ -473,15 +543,20 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
         elif git.tree(parents[0]) != tip_tree:
             why.append(f"the result commit's parent {parents[0][:12]} does not hold the "
                        f"tip's tree, so the session checked other code")
+        elif seeds is not None and parents[0] not in seeds:
+            why.append(f"the result commit's parent {parents[0][:12]} is not the commit "
+                       f"sent to {branch}"
+                       + (f" ({', '.join(sorted(one[:12] for one in seeds))})"
+                          if seeds else ", where nothing sent is on record"))
         else:
             changed = sorted(git.changed_paths(parents[0], head))
-            if changed != [RESULT_FILE]:
+            if changed != [file]:
                 why.append(f"the result commit changes {', '.join(changed) or 'nothing'}, "
-                           f"not {RESULT_FILE} alone")
+                           f"not {file} alone")
         message = git_(["git", "log", "-1", "--format=%B", head])[1]
         if SKIP_CI not in message:
             why.append(f"the result commit's message has no {SKIP_CI}")
-        text = git_(["git", "show", f"{head}:{RESULT_FILE}"])[1]
+        text = git_(["git", "show", f"{head}:{file}"])[1]
     except GitError as exc:
         raise ReadFailed(list(exc.argv), exc.reason) from None
     try:
@@ -489,14 +564,8 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
-        why.append(f"{RESULT_FILE} is not a JSON object")
+        why.append(f"{file} is not a JSON object")
         return Read(UNUSABLE, head, tuple(why))
-    if data.get("tip") != tip:
-        why.append(f"{RESULT_FILE} names the tip {str(data.get('tip'))[:12]}, not "
-                   f"{tip[:12]}")
-    if data.get("base") != base:
-        why.append(f"{RESULT_FILE} names the base {str(data.get('base'))[:12]}, not "
-                   f"{base[:12]}")
     return Read(UNUSABLE if why else RESULT, head, tuple(why), data)
 
 
@@ -655,11 +724,12 @@ def why_here(packages: Sequence[str], table: Mapping) -> str | None:
 
 
 def _refuse_kept(look, *, settings, say: Callable[[str], None] | None,
-                 limits: bool = True) -> None:
+                 limits: bool = True) -> list[str] | None:
     """Run the pick of the build read in `look` and raise `KeptHere` when it keeps the
-    build on this machine; say why nothing was read of it when a pick failed, or when a
-    key needs one and the project declares none. With `limits` false the project's
-    `packages_max` and `not_packages` keep no build here."""
+    build on this machine, else return the packages it printed (None where it printed
+    none); say why nothing was read of it when a pick failed, or when a key needs one and
+    the project declares none. With `limits` false the project's `packages_max` and
+    `not_packages` keep no build here."""
     table = own.cloud_check(settings, look.build.repo)
     if not limits:
         table = {**table, "packages_max": 0, "not_packages": []}
@@ -668,15 +738,16 @@ def _refuse_kept(look, *, settings, say: Callable[[str], None] | None,
         here = why_here(packages, table)
         if here is not None:
             raise KeptHere(here)
-        return
+        return packages
     if say is None:
-        return
+        return None
     if why is not None:
         say(f"the pick could not be read ({why}), so this build is checked in the cloud "
             "whatever it touches")
     elif table["packages_max"] or table["not_packages"]:
         say("the project's check declares no pick, so cloud_check's packages_max and "
             "not_packages keep no build here")
+    return None
 
 
 @dataclass
@@ -775,7 +846,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
           picked: set[tuple[str, str]], if_due: bool,
           pinned: tuple[str, str] | None = None,
           cut: Callable[[states.State, Mapping, Read], tuple[str, str] | None] | None = None,
-          pick: Mapping | None = None) -> CloudChecked:
+          pick: Mapping | None = None, gone: Callable | None = None) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
     `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
@@ -783,11 +854,13 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     there, and refuses a build that is no longer there or has none. `cut` says of a read
     with no result, by the round's state and the request, with which cause and why the
     request ended with none; it is then recorded so, by the read it was judged by. `pick`
-    is what a cut's record says of the check's pick (`checking._pick_fields`). Changes not
+    is what a cut's record says of the check's pick (`checking._pick_fields`). `gone` says
+    of a part of a pair with no result why it can bring none (`cloud_split.read_pair`;
+    by the round's log alone without it). Changes not
     committed in the worktree refuse neither the read nor the record beside a newest
     request that was sent, or may have been, and has no recorded end
     (`cloud_send.sent_unended`); they refuse a request asked for here."""
-    from . import cloud_send
+    from . import cloud_send, cloud_split
 
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
@@ -839,6 +912,10 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             return None
         table = own.cloud_check(settings, look.build.repo)
         try:
+            if is_split(found.request):
+                return cloud_split.read_pair(look.worktree, view.state, found.request,
+                                             remote=str(table["remote"]), now_s=_now(),
+                                             gone=gone or cloud_split.refused)
             return read_result(look.worktree, remote=str(table["remote"]),
                                branch=str(found.request["branch"]), tip=look.tip,
                                base=look.merge_base)
@@ -871,6 +948,9 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         if read is None:
             return None
         branch = found.request.get("branch")
+        if isinstance(read, cloud_split.Pair):
+            return _pair_entry(view.state, stage, found, read, fields=fields, look=look,
+                               pick=pick)
         if read.state != RESULT:
             ended = None if cut is None else cut(view.state, found.request, read)
             if ended is None:
@@ -921,6 +1001,15 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     request = {**found.request, "repo": look.build.repo}
     branch = str(found.request["branch"])
     read: Read | None = written.result
+    if isinstance(read, cloud_split.Pair):
+        if found.recorded is not None:
+            return _from_ran(base, branch, request, found.recorded, already=True)
+        ran = next((one for one in written.events
+                    if one["type"] in (checking.RAN, UNFINISHED_EVENT)), None)
+        if ran is None:
+            return CloudChecked(**base, branch=branch, state=PENDING, request=request,
+                                why=read.why)
+        return _from_ran(base, branch, request, ran)
     if found.recorded is not None:
         return _from_ran(base, branch, request, found.recorded, already=True, read=read)
     if read is None:
@@ -933,6 +1022,42 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         return CloudChecked(**base, branch=branch, state=read.state, request=request,
                             read=read, why=read.why)
     return _from_ran(base, branch, request, ran, read=read)
+
+
+def _pair_entry(state: states.State, stage: str, found: _Found, pair, *, fields: dict,
+                look, pick: Mapping | None) -> write.Entry | None:
+    """The one outcome of the split request `found.request` that `pair` decides
+    (`cloud_split.judge`), to append under the round's lock: none while it is pending,
+    where the request is no longer the newest at the tip, or where its outcome is on
+    record already (`found.recorded` then names it). `check.ran` for a green or red pair,
+    `check.unfinished` else, each with the ordinary fields and `parts`."""
+    from . import cloud_split
+
+    request = found.request
+    newest = asked_at(state, stage, tip=look.tip, base=look.merge_base)
+    if pair.state == PENDING or newest is None or newest["n"] != request["n"]:
+        return None
+    found.recorded = result_of(state, stage, request)
+    if found.recorded is not None:
+        return None
+    parts = cloud_split.outcome_parts(pair, request)
+    branch = request.get("branch")
+    data = pair.data or {}
+    if pair.state == UNFINISHED:
+        return write.Entry(UNFINISHED_EVENT, {
+            **fields, "place": checking.BY_CLOUD, "cause": pair.cause, "branch": branch,
+            "result_commit": pair.result_commit, "result_exit": data.get("exit"),
+            "why": "; ".join(pair.why), "parts": parts, **(pick or {})})
+    return write.Entry(checking.RAN, {
+        **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
+        "place": checking.BY_CLOUD,
+        "exit_code": 0 if pair.state == GREEN else 1, "branch": branch,
+        "result_commit": pair.result_commit, "result_exit": data.get("exit"),
+        "packages": data.get("packages") if isinstance(data.get("packages"), dict) else {},
+        "failed_ids": _listed(data.get("failed_ids")),
+        "flaky": _listed(data.get("flaky")),
+        "environment_failures": _listed(data.get("environment_failures")),
+        "parts": parts, **checking.first_at(look)})
 
 
 def _from_ran(base: dict, branch: str, request: Mapping, ran: Mapping, *,
@@ -970,12 +1095,13 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None, listed: bool = False) ->
                           "--local too, to run the check outside the cloud")
 
 
-__all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+__all__ = ["REQUESTED", "REQUEST_TYPES", "SPLIT_REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "COMMAND", "DEAD", "KILLED", "LOST", "MAY_BE_CHANCE", "MEMORY", "TIME",
-           "cuts", "cut_cause", "cut_place", "branch_of", "requests", "results", "asked_at",
+           "cuts", "cut_cause", "cut_place", "branch_of", "is_split", "requests", "results",
+           "asked_at",
            "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
-           "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
+           "ReadFailed", "read_branch", "read_result", "not_green", "is_unfinished", "why_unfinished",
            "not_run_there", "KeptHere", "why_here", "CloudChecked",
            "check", "refuse_elsewhere", "storable"]
