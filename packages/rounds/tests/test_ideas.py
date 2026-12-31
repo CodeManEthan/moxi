@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import (acts, asking, errors, events, freezing, heard, ideas, index,
-                         leads, log, opening, pointers, ruling, state, write)
+import page_kit
+from moxi_rounds import (acts, asking, board, errors, events, freezing, heard, ideas,
+                         index, leads, listing, log, next_step, opening, pointers,
+                         ruling, showing, state, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -494,3 +496,111 @@ def test_after_the_go_the_round_takes_every_write(rounds, session):
     asking.ask(NAME, "Does it need a page of its own?", by="an-agent",
                origin=POINTER)
     assert [one.id for one in folded(rounds).questions] == ["Q1"]
+
+
+# -- the readers ------------------------------------------------------------------------------
+
+def test_list_ideas_shows_an_idea_and_the_open_and_ended_lists_do_not(rounds, session,
+                                                                     capsys):
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said", SAID,
+                   "--next", "a page?") == 0
+    opening.open_round("proj-a/plain", description="a round", by="an-agent")
+    capsys.readouterr()
+
+    assert run_cli("list", "--ideas") == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{NAME}   idea, person's   the talk plugin   said (typed): \"{SAID}\"   "
+        "next: a page?"]
+    assert run_cli("list") == 0
+    out = capsys.readouterr().out
+    assert NAME not in out and "proj-a/plain" in out
+    assert run_cli("list", "--closed") == 0
+    assert NAME not in capsys.readouterr().out
+
+    found = listing.rounds(ideas=True)
+    (one,) = found.rounds
+    data = one.data()
+    assert data["status"] == state.IDEA and data["description"] == "the talk plugin"
+    assert data["idea"]["said"] == SAID and data["idea"]["whose"] == "person"
+    assert found.data()["ideas"] is True
+    assert [one.name for one in listing.rounds().rounds] == ["proj-a/plain"]
+    assert listing.rounds(ended=True).rounds == ()
+
+
+def test_list_ideas_says_when_there_is_none_and_takes_no_closed(rounds, capsys):
+    assert run_cli("list", "--ideas") == 0
+    assert capsys.readouterr().out == "no idea is written down\n"
+    assert run_cli("list", "--ideas", "--closed") == 2
+
+
+def test_an_idea_that_had_its_go_is_an_open_round(rounds, session, capsys):
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes") == 0
+    assert [one.name for one in listing.rounds().rounds] == [NAME]
+    assert listing.rounds(ideas=True).rounds == ()
+
+
+def test_show_prints_the_entry_and_no_step(rounds, session, capsys):
+    open_idea(so_far="a package of its own", next="does it need a page?")
+    ideas.note(NAME, words_=ideas.Words("and a page", POINTER, typed=True),
+               by="an-agent", next_="which page")
+    capsys.readouterr()
+    assert run_cli("show", NAME) == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0] == f"round {NAME}   idea"
+    assert "idea: person's, not started" in lines
+    assert any(line.startswith(f"said: and a page   (record {POINTER}, typed, by an-agent")
+               for line in lines)
+    assert "next to settle: which page" in lines
+    assert "earlier notes: 1" in lines
+    assert f"when the person says go: moxi rounds go {NAME} --said TEXT" in lines
+    assert not any(line.startswith(("step ", "close waits")) for line in lines)
+
+    data = showing.data(showing.show(NAME))
+    assert data["step"] is None and data["close"] is None
+    assert [one["said"] for one in data["idea"]["notes"]] == [SAID, "and a page"]
+
+
+def test_the_history_prints_the_go_as_go_recorded(rounds, session, capsys):
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes") == 0
+    capsys.readouterr()
+    assert run_cli("show", NAME) == 0
+    out = capsys.readouterr().out
+    assert "go recorded" in out
+    assert "round.started" not in out and "round started" not in out
+    assert board.act_words({"type": "round.started"}) == "go recorded"
+    assert showing.data(showing.show(NAME))["idea"] is None
+
+
+def test_next_says_an_idea_has_nobody_on_it_and_names_the_go(rounds, session, capsys):
+    open_idea(next="does it need a page?")
+    capsys.readouterr()
+    assert run_cli("next", NAME) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"round {NAME}   an idea, nobody works on it. Next to settle: does it need a "
+        f"page? When the person says build it: moxi rounds go {NAME}")
+    assert next_step.next_line(NAME)["line"] == (
+        f"next: an idea, nobody works on it. Next to settle: does it need a page? When "
+        f"the person says build it: moxi rounds go {NAME}")
+
+
+def test_the_board_makes_no_card_of_an_idea_and_the_page_no_closed_round(
+        tmp_path, monkeypatch, capsys):
+    shown = pytest.importorskip("test_page")
+    ph = shown.ph
+    monkeypatch.setattr(ph, "BOARD", ph.Board())
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 60.0)
+    monkeypatch.setattr(ph, "_logged", set())
+    monkeypatch.setattr(ph, "_current", None)
+    page_kit.seed(tmp_path / "notes")
+    opening.open_round("kestrel/an-idea", description="one line", by="an-agent",
+                       idea="person", entries=noted())
+    capsys.readouterr()
+
+    value = shown.board_value(None)
+    assert "kestrel/an-idea" not in [one["name"] for one in value["closed"]]
+    assert "kestrel/an-idea" not in [one["name"] for one in value["rounds"]]
+    assert [one["name"] for one in value["closed"]] == [page_kit.SHUT]

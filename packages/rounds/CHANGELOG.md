@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
+  open and not started, with the person's words, which are required; `list --ideas`
+  lists the ideas, which are in neither the open nor the ended listing; `show` prints an
+  idea's entry and `next` names its go. `moxi rounds go` records the person's go as a
+  ruling and `round.started`, takes the gates the idea left out (`--checklist`,
+  `--broken` with `--proof`), puts nobody on it and says so; a second go writes nothing.
+  `drop --said` drops an idea with the person's words. Every other write on an idea is
+  refused, naming the go. The words never need a pointer: one is found or minted. The
+  index's rows are made again (`index.DERIVED`). After the update, restart a server
+  that keeps running, such as the connector or the ui shell, and update rounds on every
+  other machine: until then they show an idea as an open round at its design step.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
