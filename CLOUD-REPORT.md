@@ -1,262 +1,128 @@
-# B1 build: 4 small fixes of usage and sessions
+## Fix pass (fxu4-b1-f1)
 
-Base 851d409d89e80ad4654453c5e8d890c29f4e9995, branch claude/cloud-build-fxu4-b1. Built in a
-cloud session, not on the lead's computer: see "The cloud session" below.
+Start 9bcac9ec70 (the first builder's tip, the same files as d8723ab93a). No merge of
+main: the brief's note says this fix takes none, and the cloud prompt forbids it.
+Commits: baf5d931d (the fix and its test), 0c499e5cb (the new test's name, after the
+names check). Built in a cloud session, not on the lead's computer: see "The cloud
+session" below.
 
-One slice: the 4 fixes of small-fixes.md, taken in its order, one commit a fix.
+### L20 (major): fixed, in the test; no product code changes
 
-| Fix | Result | Commit |
-| --- | --- | --- |
-| usage-first-pass-bench-near-its-limit-on-windows | left out: nothing in the code shows a cause | none |
-| sessions-doctor-checks-only-the-default-accounts-sign-in | made | d2ea3ef53 |
-| usage-and-sessions-pages-read-windows-folders-by-slash-alone | made | afad12abc, bcfc7ed61 |
-| sessions-workflow-agent-upload-test-red-on-windows | left out: the cause is the test's path, not uploads.py | none |
+**The cause.** The account tests' terminal record is written by `record_with` in
+packages/sessions/tests/test_cloud_doctor.py. It held `PATH`, `HOME`,
+`CLAUDE_CONFIG_DIR`, `PATHEXT`, `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH`, and no other
+name of the test's places. On Windows the fence places the core's config by
+`WIN_PD_OVERRIDE_APPDATA` (`moxi_dev.testing.WINDOWS_HOMES`); the core reads the roaming
+folder from that variable, else from the shell, never from `APPDATA` or the home
+(`moxi.paths`, module doc). On its way to the accounts setting that variable is lost
+twice:
 
-## Slice B1
+- `doctor.timer_env` keeps only `WINDOWS_SYSTEM_ENV`, the user's saved variables and
+  `units.unit_env` (`MOXI_HOME` for a tagged home); the fence's
+  `WIN_PD_OVERRIDE_APPDATA` is none of these;
+- `cloudpull.account_envs` takes the record's names over these, and the test's record
+  lacked it too.
 
-### usage-first-pass-bench-near-its-limit-on-windows: left out
+So `_account_changes` read the core config from the real roaming folder the shell gives,
+found no Claude Code row, and gave one environment under no id; the row checked the
+record's account alone and said ok while `spare` or `usual` was signed out. The lead's
+guess was half of it: `timer_env` does drop the variable, but the record is the road
+the names that place a person's folders come by, and the test's record didn't carry it.
 
-What the first pass after the upgrade does beyond a rebuild (`index.pass_`): it runs
-`store.migrate` from version 1 over a store that holds the whole corpus (the schema
-steps add the tables, columns, indexes and views version 1 lacks, over about 280,000
-request rows), and since the step leaves version 1 it then runs as a rebuild and writes
-the marks. The ratio is a rebuild plus a migration over a full store, divided by a
-rebuild: it sits close under 1.2 because of what it measures, not because of one
-change.
+The same holds off Windows, unseen: probed here under the fence on Linux,
+`timer_env()` gave `TMPDIR` alone, and `Layout("moxi").config_file(timer_env())` was the
+account's real `~/.config/moxi/moxi/config.toml`; only the record's `HOME`, whose
+default `~/.config` is where the fence's `XDG_CONFIG_HOME` points, put the tests'
+setting back. On Windows the home doesn't place the config, so nothing did.
 
-Between 7ec2729be9 and 415d8ce31c, no file `index.pass_` runs through for the pass
-changed: `index.py` and `store.py` are the same at both, and the usage files that did
-change (allowlist, claude_limits, doctor, limits, readings, reports, stop, the page)
-are not on the pass's path. sessions' readers changed only by the older-sessions store
-(a new store and walk, which this corpus does not configure) and the page.
+**Which of the two.** Only the test's places were lost; a real pull finds the setting.
+The three cases:
 
-Figures, here (4 cores, Linux, `pytest -m slow -s packages/usage/tests/test_bench.py -k
-first_pass`, one run at a time, each in its own checkout with its own venv):
+- A plain install: no variable places the config; the scheduled task's pull and the row
+  both ask the shell for the roaming folder and read the same file.
+- A home named by `MOXI_HOME`: `unit_env` writes it into the unit, `timer_env` carries
+  it, and the record holds it; `account_envs` keeps every `MOXI_*` name of its base for
+  the accounts lookup (`places`).
+- Saved variables of the user: a `WIN_PD_OVERRIDE_APPDATA` (or `MOXI_HOME`) saved in
+  `HKCU\Environment` reaches the scheduled task and `timer_env` (`_saved_env`); one set
+  only in a terminal reaches the record, which holds both overrides (`terminal`'s core
+  set), and `account_envs` takes the record's names.
 
-| Commit | Runs (ratio upgrade / rebuild) | Mean |
-| --- | --- | --- |
-| 7ec2729be9 (last pass on mini-2) | 1.14, 1.10, 1.12, 1.08 | 1.11 |
-| 415d8ce31c (the red) | 1.08, 1.05, 1.14, 1.18 | 1.11 |
-| 851d409d8 (base) | 1.08, 1.17, 1.03, 1.07, 1.14 | 1.10 |
+The pull's own road (`account_envs` in the pull's process) reads the same names, so it
+has no such fault.
 
-The first base run and the first two rounds overlapped with a short pytest run of
-sessions' doctor tests and an `npm ci` (see "The cloud session"); the later rounds ran
-alone. Both sides read the same: no shift between the two commits, and the spread of
-one commit (1.03 to 1.18) is wider than the step the red showed. With the lead's
-readings (Windows 1.190, Linux 1.150 and 1.125, each quiet) this says the test sits
-close under its 1.2 on every machine by what it measures. Nothing in test_bench.py
-measures unfairly: both passes run with the configured workers over the same files,
-the rebuild first, so the page cache favours neither. The only mends within the named
-file would measure less than the test names (the migration apart) or raise the bound,
-and the brief forbids the second. Left out, to go back with these figures:
+**The fix.** `record_with` now records each name of the test's places that a real
+terminal's record holds, as the test has it: `HOMEDRIVE`, `HOMEPATH`, `PATHEXT`,
+`USERPROFILE`, `WIN_PD_OVERRIDE_APPDATA`, `WIN_PD_OVERRIDE_LOCAL_APPDATA` and the four XDG
+homes (the tuple `PLACES`, sorted, one per line).
 
-    moxi rounds fix back moxi usage-first-pass-bench-near-its-limit-on-windows --reason "no cause in code: index.py and store.py unchanged 7ec2729be9..415d8ce31c; ratio 1.11 mean at both (4 runs each, Linux); the test measures a migration over a full store plus a rebuild"
+**The test.** New: `test_the_accounts_are_read_where_the_terminal_places_the_core_config`.
+The terminal names a config place of its own (`XDG_CONFIG_HOME`, on Windows
+`WIN_PD_OVERRIDE_APPDATA`), which a timed pull's unit doesn't carry; the accounts are set
+there, `spare` is signed out, and the row must warn naming `spare`. Without the fix it
+fails on Linux (`assert 'ok' == 'warn'`: the row says ok, the finding's fault), here;
+with it, it passes. The four account tests the finding names are the ones that fail on
+Windows without the fix; they are unchanged.
 
-### sessions-doctor-checks-only-the-default-accounts-sign-in: made, d2ea3ef53
+**What the row says when the accounts setting can't be read.** Today: `_account_changes`
+logs a warning to the log and gives one environment under no id, so the cloud row checks
+the default account (the record's `CLAUDE_CONFIG_DIR`) alone and says ok when that one is
+signed in. The core's own doctor row `moxi accounts` warns in that case ("Moxi could not
+load the configured accounts", doctor/_run.py). Not mended: the row would need
+`account_envs` to tell an unreadable setting from one with no row, a change to its
+return that `pull_env` and the pull share, more than a few lines. A setting found in
+another place than the person's cannot be told from none at all.
 
-`doctor.cloud_row` now takes `cloudpull.account_envs` (the environments a pull asks,
-the default account's first) in place of `pull_env`. With one Claude Code row or none
-the row is as it was. With several, `_accounts_signed_in` runs `claude auth status
---json` under each account's environment and gives a fault for each one not signed in
-with claude.ai, its line naming the account's id and config folder (`under the default
-account usual, with the config folder ...: ...`). Its fix, `ACCOUNTS_SIGN_IN_FIX`,
-says to sign in in each folder the detail names and that a signed-out default account
-stops pulls for all accounts, since a pull asks the next account only when one answers
-that it has no such session. The problem sentence says which: the default account
-(pulls stop for all accounts) or another (a pull can't copy its sessions). A `claude`
-that can't be run is named once. The ok detail names each account's folder. README and
-CHANGELOG say the same. The pull itself is left as built, as the fix's text says.
+**Runs here** (Linux, 4 cores, Chromium; sessions only):
 
-Tests: `packages/sessions/tests/test_cloud_doctor.py`, 4 new (both signed in; default
-signed out; the other signed out; both signed in another way); its fake `claude` now
-answers from the `auth.json` in its `CLAUDE_CONFIG_DIR` where there is one. The 4 fail
-without the change in doctor.py (run: 4 failed, 30 passed) and pass with it (34
-passed; with test_cloud_accounts.py, 51 passed). names check on sessions: clean; ruff
-on both files: clean.
-
-Commit form: the message's subject and body were written with no blank line between
-them, so git reads the whole first paragraph as the subject. It was pushed before this
-was seen, and a pushed commit is never amended here; the lead may reword it at the
-landing.
-
-### usage-and-sessions-pages-read-windows-folders-by-slash-alone: made, afad12abc and bcfc7ed61
-
-Following cache's `words.ts`: usage's `filter-model.ts` gains `windowsPath` and
-`slashed` (exported, for `sessions-model.ts`), and `tilde` writes a Windows folder (a
-drive or a UNC share) with `/` for each separator and with `~` under its home, matched
-without case. A POSIX path takes the old code path unchanged, so nothing on the page
-changes for a Linux or macOS folder. usage's `lastSegment` (`sessions-model.ts`) and
-sessions' `lastSegment` and `folderWords` (`list.ts`) read a Windows folder the same
-way; sessions' `folderWords` takes cache's body, which gives the same as before for
-every POSIX path.
-
-The other uses, looked at: in usage `tilde` is called by overview-model, projects-model,
-sections-model and sessions-tab-model, and `lastSegment` by session-tab-model and
-sessions-tab-model: all display, all mended by the change at the source. In sessions
-`lastSegment` is called by thread.ts and transcript.ts, and `folderWords` by
-transcript.ts: mended the same way. Found and left: sessions' `address.ts` takes a
-`folder=` value from the address only when it starts with `/`, so an address naming a
-Windows folder drops that filter. It is not a file the fix names and it changes what an
-address reads, not how a folder is written; left for its own fix.
-
-Tests: `packages/usage/web/test/filter-model.test.mjs` (a test of `tilde` on `C:\`,
-`C:/`, UNC, another drive, mixed Windows and POSIX homes, and a POSIX path with a
-backslash), `packages/usage/web/test/sessions-model.test.mjs` (`lastSegment` on
-Windows folders) and `packages/sessions/web/test/list.test.mjs` (`lastSegment`,
-`rowName` on a `C:\` folder, and `folderWords` on Windows folders). Without the source
-change 2 fail in each package; with it usage 488 passed and sessions 426 passed.
-`npm run build` rebuilt both pages (only usage's and sessions' built files changed);
-`npm run check`: 14 packages, types and built files match. Chromium: usage's browser
-suite 234 passed (600 s, -n 2); sessions' in two parts by file, 297 passed and 2
-skipped (469 s), then 182 passed and 22 skipped (365 s), the skips by the tests' own
-marks (a module the test's Moxi lacks, or the Linux-only lanes' conditions); whether
-the same tests skip at the base was not run. names check on both packages: clean; `moxi-dev
-stamp`: pass.
-
-`moxi-dev check --static` then refused the example home `C:\Users\alice` in the new
-comment of `tilde` (machine text, MX6); bcfc7ed61 names the example user instead and
-builds the page again (its stamp alone changes), and `moxi-dev check --only machine`
-passes. A second commit for one fix, since a pushed commit is not amended here.
-
-No render test is added: usage's (test_browser_sessions.py, test_browser_overview.py,
-test_browser_projects.py and others) and sessions' (test_browser_typed.py,
-test_browser_pin.py, test_browser_thread_activity.py) already show these pages with
-data, and the change shows only on a Windows folder.
-
-## Before hand-in
-
-- sessions' whole suite (not browser, not slow): 3336 passed, 13 skipped (63 s, -n 2), at
-  afad12abc.
-- usage's whole suite: 3424 passed, 5 skipped (66 s, -n 2), at afad12abc. bcfc7ed61
-  changes a comment and a stamp only; the usage model tests ran again: 488 passed.
-- `moxi-dev check --static` at afad12abc: every step passes but machine (above); after
-  bcfc7ed61 `--only machine` passes. `moxi-dev check --only lint`: every package's
-  import rules and deptry, sync pass, lint pass.
-- Tests whose files changed, for the lead's runs on Windows and macOS:
-  packages/sessions/tests/test_cloud_doctor.py, packages/usage/web/test/filter-model.test.mjs,
-  packages/usage/web/test/sessions-model.test.mjs, packages/sessions/web/test/list.test.mjs.
-- No setting, switch or deploy step.
-
-## Decisions
-
-- The doctor's fix text with several accounts is a new constant beside `SIGN_IN_FIX`
-  rather than a change of it; one account keeps today's words. Light; forecloses
-  nothing.
-- A signed-out default is said to stop pulls "for all accounts", as the fix's text asks.
-  A session whose list entry already names another account is still asked under that
-  account alone, so the words are exact for every session not yet found. Light.
-- sessions' `address.ts` reads a `folder=` only when it starts with `/`; left as it is
-  (above). Light; a later fix can take it.
-
-### sessions-workflow-agent-upload-test-red-on-windows: left out
-
-Followed from the staging folder to the store. `_store_one` copies each file into
-`<uploads>/.staging/.<16 hex>.part` (`_copy_in`; a short name in a short folder, not
-the problem), makes each folder down to the target private (`_private_parents`, which
-on Windows calls `CreateDirectoryW` through `moxi._win.private_dir`), then
-`files.replace` (`os.replace`, `MoveFileExW`) puts the staged file at the target. No
-other temporary name is made. A workflow agent's target is
-`claude/sessions/<session>/subagents/workflows/<wf>/agent-<id>.jsonl` (`_target`), one
-`workflows/<wf>` deeper than an ordinary subagent's.
-
-Where the store is in this test on Windows: `uploads_dir()` is
-`Layout("sessions").data_dir() / "uploads"`, the data dir is `$MOXI_SESSIONS_HOME/data/
-sessions`, and the test fence puts `MOXI_SESSIONS_HOME` on Windows (and only there) at
-`tmp_path/home/AppData/Local/moxi/sessions`, inside the test's profile
-(`moxi_dev.testing._module_home`). On Linux it is in the short directory (seen here:
-`/var/tmp/mx-z8gswj/i/q/sessions/data/sessions/uploads/...`), and on macOS paths have no
-such limit: hence green on both. From the root the lead gave,
-`C:\Users\NAME\moxi-work\r8a438291\tmp\pytest-of-NAME\pytest-0\popen-gw0\test_a_workflow_agent_is_store0\`
-(103 characters with a 4-letter NAME), the paths are, with n the letters of NAME:
-
-| Path | Characters |
+| Run | Result |
 | --- | --- |
-| the export's workflow file (source of the copy) | 206 + 2(n-4) |
-| the staged file, `...\uploads\.staging\.<16 hex>.part` | 190 + 2(n-4) |
-| an ordinary subagent's folder, `...\<session>\subagents` | 221 + 2(n-4) |
-| an ordinary subagent's file (`agent-abc123.jsonl`, the test that passes) | 240 + 2(n-4) |
-| the workflow folder to make, `...\subagents\workflows\wf_run1` | 239 + 2(n-4) |
-| the workflow file, `...\wf_run1\agent-wfa1.jsonl` | 256 + 2(n-4) |
+| test_cloud_doctor.py at the start, 9bcac9ec70 | 34 passed |
+| test_cloud_doctor.py with the new test, without the fix | 1 failed (the new test), 34 passed |
+| test_cloud_doctor.py with the fix, five times at -n 2 | 35 passed each time |
+| sessions' whole plain suite at -n 2, at baf5d931d | 3337 passed, 13 skipped, 67 s |
+| sessions' browser tests (-m browser) at -n 2, Chromium, at baf5d931d | 479 passed, 24 skipped, 814 s |
+| test_cloud_doctor.py and test_contract.py at -n 2, at 0c499e5cb | 36 passed |
+| `moxi-dev check --static` at baf5d931d | exit 1: names (the new test's name: MX3, fixed in 0c499e5cb) and machine (two lines of the first builder's CLOUD-REPORT.md, replaced by this one); all else pass |
+| `moxi-dev check --only names`, `--only machine`, `--only ruff` on packages/sessions at 0c499e5cb | pass |
+| `moxi-dev check --only lint` (every package) | pass, 44 s |
 
-With long paths off, as Windows ships, a file path holds at most 259 characters and a
-folder to be made at most 247. For any NAME of 6 to 8 letters the workflow folder (243
-to 247) is still made, and the workflow file (260 to 264) is past the limit, so
-`MoveFileExW` fails with error 3, "The system cannot find the path specified": the
-words of the red, and `WHY_NOT_STORED` ("couldn't be copied in or put in place") is
-the prefix `_not_stored` gives an OSError there. The ordinary subagent's file (240 to
-248) stays under it, which is why the test before passes. With NAME of 9 or more the
-folder too would be refused, with error 206 and other words. So the "far under 260"
-measure fits the folder or the export, not the target file.
+The tip's second commit renames one test only: the suites were not run again for it.
+Windows was not run (none here): owed, below.
 
-What this rules out: a fault of uploads.py with a workflow agent's record. The same
-session in a real profile, `C:\Users\NAME\AppData\Local\moxi\sessions\data\sessions\
-uploads\claude\sessions\<session>\subagents\workflows\wf_run1\agent-wfa1.jsonl`, is
-161 characters for a 4-letter NAME, and a workflow name and agent id would need about 100 more
-characters long to reach the limit. The cause is the test fence's Windows module home
-under a long pytest root. Mending uploads.py would not store such a session there
-readably: an extended-length (`\\?\`) name for the replace would put the file in place,
-but sessions' readers, and the test's own `is_file()`, open it by its plain name and
-would not find it. As the lead's note says, the test is left as it is.
-
-The remedy, for its own fix: the test (or test_uploads.py's `places` fixture) moves
-`MOXI_SESSIONS_HOME` into the fence's short directory, as the cloud tests' `short_base_dir`
-fixture in sessions' conftest already does for the same reason; or the fence's Windows
-module home is made shorter. To see the arithmetic on mini-2, the lead's run of the file
-with the full path printed, as owed below. Left out, to go back:
-
-    moxi rounds fix back moxi sessions-workflow-agent-upload-test-red-on-windows --reason "the store path of the workflow agent passes Windows' 260 characters under the fence's profile home in the test's pytest root (256 + 2(len(NAME)-4) characters); not a fault of uploads.py; the test wants its sessions home in the short directory"
-
+CHANGELOG: not changed; what the person sees doesn't change. No switch.
 
 ## The cloud session
 
-- The notes copy: /home/user/moxi-notes, beside the checkout; 789M, 38,111 files. Its
-  clone's time can't be told from here. Read: notes/designs/fixes-usage-4/cloud-prompt-b1.md,
-  brief-b1-build-1.md, base-b1-1.md, small-fixes.md, lead-notes.md, round-note.md,
-  note-b1.md and slices-b1.txt. Not read: queue-fxu4-b1-rjudge.md and queue-fxu4-b1-vb1.md
-  (a checker's briefs). Nothing it sent me to was missing; the comms messages the fixes
-  cite (`comms:...`), the timed show's history and the logs of the lead's computer are
-  not here, and the lead's note gave what they hold.
+- The notes copy: beside the moxi checkout, at moxi-notes; 809M, 38,702 files. Its
+  clone's time can't be told from here. Read: notes/designs/fixes-usage-4/
+  cloud-prompt-fxu4-b1-f1-fix.md, cloud-brief-fxu4-b1-f1-fix.md, lead-finding-b1-win.md
+  and the head of b1-build.md (its table and section names). Not there: the Windows log
+  the finding names (on the lead's computer); I went on from the finding's text, which
+  names the failing tests and the symptom.
 - Not done here that a builder on the lead's computer does: the rounds commands (claim,
-  next, check, merge-target, finish, switch); runs on mini-2 (Windows) and mac-1 (macOS);
-  the commit skill's step (moxi repo rules and its Commit-Check trailer); the skills the
-  brief names (CONTRIBUTING.md read in their place: commit form taken from git log, names
-  from its naming rules); Firefox and WebKit runs; a render set and a look at what a
-  render test draws; the timed show's records.
-- Installed or worked around: uv's native-tls in /etc/uv/uv.toml, a checker user, uv in
-  /usr/local/bin, the CA bundle, safe.directory (2 min together); tini by apt (1 min, in
-  the background); `uv sync` (about 1 min); `npm ci` for the page build (about 1 min);
-  Playwright asks for chromium-1248 and the machine has 1243: linked
-  /opt/pw-browsers/chromium-1243 and its headless shell under
-  /home/checker/.cache/ms-playwright as 1248 (2 min); two worktrees at 7ec2729be9 and
-  415d8ce31c, each with its own venv, for the bench's two sides (removed after).
-- One pytest at a time was broken once early on: a 2 s run of test_cloud_doctor.py (and
-  its check without the fix, and test_cloud_accounts.py) ran while the bench's first
-  rounds ran; `npm ci` ran then too. The bench figures say which rounds overlapped.
-- The first commit's message has no blank line after its subject, so its subject is
-  the whole first paragraph; it was pushed before this was seen.
-- Times (UTC, 2026-12-31): first command 00:45:53; last push 01:42 (this report's). Test and check
-  runs took about 50 minutes of the wall time, mostly in the background while I read
-  code: the bench (12 runs, about 16 min), Chromium (usage 10 min, sessions 14 min), the
-  whole suites (2 min), the static and lint checks (5 min).
-- My token count, taken 01:42 UTC from this session's transcript
-  (/root/.claude/projects/-home-user/<session>.jsonl, once per message id): input 223,
-  cache read 16,335,152, cache creation 170,822, output 52,096, over 118 requests.
-
+  next, check, merge-target, finish, switch); runs on mini-2, mac-1, mini-1 and mac1-vm
+  (vm-suite.sh, vm-static.sh, mini2-turn.sh); the commit step's `moxi repo rules` and
+  Commit-Check trailer; the commit skill (I followed CONTRIBUTING.md's naming and the
+  repo's commit style: short subject, plain body, `[skip ci]` last).
+- Installed or worked around: uv's native TLS (/etc/uv/uv.toml), a `checker` user, uv,
+  the CA bundle, tini (under 1 min together); Chromium linked to the revision Playwright
+  asks for, 1248, from the preinstalled 1243 (1 min). The first names run took a path
+  filter that matched nothing and passed; the whole static check found the name.
+- Times (UTC, 2026-12-31): first command 04:15:02; first push 04:21; the last push is
+  this report's commit, 04:49. Test and check runs: about 25 of the 40 minutes.
+- Tokens, taken 04:40:49 UTC from this session's transcript (51 requests): input
+  96, cache read 4,417,315, cache creation 80,584, output 20,030.
 
 ## Hand-in
 
 state: done
-left: the Windows proof of the doctor and page fixes, and of the upload test's arithmetic: on mini-2, `uv run --locked python -m pytest packages/sessions/tests/test_cloud_doctor.py packages/sessions/tests/test_uploads.py` and `npm test` in packages/usage/web and packages/sessions/web
-left: the macOS run of the same: on mac-1, `uv run --locked python -m pytest packages/sessions/tests/test_cloud_doctor.py packages/sessions/tests/test_uploads.py` and `npm test` in packages/usage/web and packages/sessions/web
-owed: Firefox and WebKit runs of both pages' browser suites: `uv run --locked python -m pytest -m browser packages/usage/tests` and `... packages/sessions/tests` with each browser
-owed: the render set for usage and sessions, and a look at what their render tests draw
-owed: `moxi rounds fix back` for the two fixes left out, with the commands above
-owed: the timed run of test_bench.py on mini-2, should the lead want a Windows figure at the tip: `uv run --locked moxi-dev timed packages/usage`
+left: none
+owed: on Windows (mini-2), the changed file green: `~/tmp/queue-keeper/mini2-turn.sh moxi remote run mini-2 -- uv run --locked python -m pytest packages/sessions/tests/test_cloud_doctor.py -n 2`
+owed: on macOS (mac-1), the same file: `moxi remote run mac-1 -- uv run --locked python -m pytest packages/sessions/tests/test_cloud_doctor.py -n 2`
+owed: sessions' browser tests in Firefox and WebKit: `vm-suite.sh sessions -m browser` on the lead's lanes, as the lead runs them
+owed: `moxi rounds check moxi/fixes-usage-4 B1 --wait` at the tip, queued by the lead
 
-Two fixes made: the doctor's cloud row (d2ea3ef53) and the pages' Windows folders
-(afad12abc, with bcfc7ed61 for its comment). Two left out with their causes written
-down: the bench, which no code change moved, and the upload test, whose path passes
-Windows' limit by the test fence's profile home rather than by uploads.py. Nothing of
-mine runs and nothing is left uncommitted but this report, which is its own last
-commit. The build is the builder's to finish: the lead queues the check and the finish.
-
+The fix is in the test fixture alone: the code reads the accounts setting where a real
+terminal places it on every system. The re-check reads the diff against 9bcac9ec70
+(d8723ab93a on the lead's computer).
