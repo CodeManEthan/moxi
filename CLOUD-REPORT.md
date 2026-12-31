@@ -1,248 +1,259 @@
-## Fix pass (pbc-b3-f1)
+## Fix pass (pbc-b3-f2)
 
-Fix pass of the seven open findings of `verify-b3-pbc-b3-vb1.md`, L1 to L7, on branch
-`claude/cloud-build-pbc-b3-build-2-pbc-b3-f1` from a8d05bd279 (the second builder's tip;
-the files of the brief's 9db4e401d3). One code commit, 1660fe579
-(`rounds: a picture run's stop is decided by the run that owns it`), the core
-(`packages/moxi`) and rounds together, since L1 and L2 are one cause and the rest of
-the slice reads the same run.
+Fix pass of the three open findings of `lead-finding-b3-l8.md` (L2, L4, L8), on branch
+`claude/cloud-build-pbc-b3-build-2-pbc-b3-f1-pbc-b3-f2` from 3fcd418ee0 (the files of
+the brief's 32db3dfb4f). Two code commits, one per point, since they are apart:
+a72a8f25b (`moxi: a stopped run ends what it started by identity on every way out`,
+L2 and L8, the core alone) and d95fb4a47 (`rounds: a picture job's end spends the tip
+that job was queued for`, L4, rounds and the launcher). L1, L3, L5, L6 and L7 are left
+as they were.
 
 **The merge.** None: the brief says no merge of main, and none was made or fetched.
 
-**L1 and L2, one owner.** The core's `proc.run` takes one new optional argument,
-`stop`, a `proc.Stop`. Another thread asks (`Stop.ask`); the run alone acts on it. While
-it waits it reads the ask at most `_STOP_POLL_S` (0.05 s) apart, each time while its
-first process is not yet reaped, and decides once, under the stop's lock
-(`Stop._decide`): a first process that has ended by then has *finished*, and the run
-goes on exactly as without a stop, the ask ignored; one still running is *stopped*,
-ended by the same calls a timeout uses (`_end_run` with `end_leftovers`, else
-`_end_timed_out`), and `proc.Stopped` is raised. So the only signals sent go from the
-run's own thread, to its own unreaped child's group and to `psutil` processes named by
-pid and start time (`moxi._watch.end`): never a bare number that may name another
-process by then, and none once `run` has returned. With `end_leftovers` the first stop
-reaches every member of the group and every process carrying the tag at once, so a
-tagged child that left the group gets it with the first signal, not after the grace.
-`Stop.left()` says what of the run still lives: on Linux and macOS every group member
-and tagged process found now *and* every process the run has seen as either that has
-not been seen to end (pid and start time), so a look that no longer reads a tag is no
-proof; on Windows the run's job, which the `Stop` keeps open until `Stop.close()`, by its
-running count, a count that can't be read counting as not empty. Without `stop` nothing
-changes for any caller (the old `communicate` path and job close are untouched).
-`packages/moxi/CHANGELOG.md` says it under Unreleased.
+### L2 and L8: one rule, in `proc.run`
 
-In rounds, `checking.run_held` with `give_way` makes a `proc.Stop`; the watch thread
-(`_GiveWay`) only asks it and sends no signal (`_stop_run` is gone). After the run:
-stopped → `_let_it_end(stop)` waits until `stop.left()` is empty, the place held, naming
-what still runs after `GIVE_WAY_END_S`, then `GaveWay`; finished → its result stands and
-the ticket is dropped; raised (any exception, a stop under way included) → the same wait
-before the exception goes on. So the place goes back only once nothing of the run is
-known to live: also at the end of the grace, when the run raises while it stops, and
-while the job's count can't be read. `check_line.run_left` is removed: its fresh scan
-was what L1 found unsafe. Without `give_way` `run_held` runs exactly the old lines (a
-test makes `proc.Stop` raise there and the check still runs).
+**The rule.** A run given a `stop` ends what it started by identity alone, on every way
+out: its first process through its `Popen` while it is not reaped, every other process
+by pid and start time, on Windows its job. No `os.killpg` or `os.kill` on a kept number
+is reachable for such a run. And whatever a way out reads has its value before the first
+step that can fail after the child started, so the first error is the one the caller
+gets.
 
-**L3.** `check_line.gives_way_to(lock, record, limits, k=)` now works from the
-admission path: the first live, fresh ticket by `order`, of the build's level or more
-urgent, that is no lander's, no picture run's and *not of the step `render`* (an older
-rounds' picture ticket), is decided by `_admit` twice with its own fields and the
-line's `limits`: with the places as held now, and with the picture run's place `k`
-free and its `use_mib` back in the free memory. It gives way only when the first keeps
-the ticket waiting and the second gives it a place. `GIVES_WAY_FOR` (the hand-made
-reason list) is gone. The `own` case (two places, a sole picture holder, a check that
-declares no memory) gives way; a ticket of an older rounds that writes no reason is now
-given way to when the run truly keeps it out, since admission, not its `waiting_on`,
-decides.
+**By its shape.** Every POSIX group signal and group read of `proc.run`'s plain
+path now goes through one object, `proc._Group`, made right after `Popen` and before the
+`try`, with the run's member reading (`_run_members`, also built there; its `psutil`
+import moved into the reading, so making it can't fail). Without a `stop` it is
+`_Group(proc)` and names the group by its number exactly as before (`_signal_group`,
+`os.kill`, `_group_ends`): the old path is byte for byte the same calls. With a `stop`
+it is `_Group(proc, members)`: `signal` sends to the first process by
+`Popen.send_signal` (nothing once reaped) and to every other process the reading finds
+by `psutil` (pid and start time, `moxi._watch._send`); `leader` is the `Popen` alone;
+`ends` waits on the reading. `_end_timed_out`, `_end_group`, `_end_left`, `_kill_now`,
+`_await_cap` and `_end_run`'s fallback take it. With `end_leftovers=False` the reading is
+the group alone (no tag), so what is ended is what a timeout ends, the group; only how
+each process is named changed (`end_leftovers=True` keeps group and tag).
 
-**L4.** The end of a render job the driver queued is recorded against the key its own
-act queued at (`driving.queued_key`, the driver's newest `drive.did` that queued the
-step since it was freed, none where a person marked it since), not the tip read at the
-end. That is the job's own tip, since an open job holds the driver off (`held_by`), so
-no second act of the step is written while it runs. A person's mark keeps the old
-reading. Done in rounds alone: the launcher's end rows carry no tip, and a launcher
-change was not needed for it (see decisions).
+**Every way out of a run given a `stop`, and the call that ends it there** (POSIX;
+Windows after):
 
-**L5.** `step_launch._render_row` gives the driver's queued row only while its newest
-act at the tip queued it (as before), the newest hand-in at that tip still reads
-`state: done` (`driving.done_at_tip`, made public) and `driving.starts_pictures` is on
-for the build's repo; both queue paths go through it. The driver's command is bound to
-its tip: `moxi rounds render ROUND B<n> --tip <tip>`, a new option of the verb that
-refuses with nothing run or recorded while the build's tip reads otherwise, at the gate
-and again once the place is taken. A person's mark and a person's own
-`moxi rounds render` stay the plain command.
+| Way out | `end_leftovers=True` | `end_leftovers=False` |
+|---|---|---|
+| stopped | `_end_run` → `_watch.end(members)` | `_end_timed_out` → `_end_group` → `group.leader` (with `leader_grace_s`), `group.signal`, `group.ends`, `group.signal(SIGKILL)` |
+| timed out | the same | the same |
+| finished, nothing left | `_end_run` (one look) | nothing sent |
+| finished with leftovers | `_end_run` → `_watch.end(members)` | with `end_tree`: `_end_left` → `group.signal(SIGKILL)`; without, nothing (as before) |
+| interrupt or error after the start, before or in the wait (`on_start`, `_await_cap`'s deadline, the stop's read) | `_end_run` | `_kill_now` → `group.signal(SIGKILL)`, `_drain` |
+| the cap's started byte never comes | `_kill_now(proc, None, group)` | the same |
+| a second error while it ends | `_end_run`'s fallback: `_watch._send(members(), SIGKILL)`, `group.signal(SIGKILL)` | `_end_timed_out`'s fallback: `group.signal(SIGKILL)`; then the run's `_kill_now` → `group.signal(SIGKILL)` while unreaped |
 
-**L6.** `next` (`driving.pictures_said`) adds the words where rounds has them: a refused
-mark's reasons, now kept in its `drive.did` as `why`, and the launcher's `reason` for a
-render job that ended `failed` or `removed`, read from its job row at the end
-(`_job_reason`) and kept in `drive.ended` as `reason`. Both are new optional fields of
-the two event types. Where git here can't read the build's branch and its worktree is
-recorded as made on another machine, `next` lists the render group anyway
-(`_pictures_groups`) with the machine and the command first (`_render_then`). A
-launcher *pull* refusal is not shown: it lives in the launcher's store, which rounds has
-no interface to read (see decisions).
+`grace_s` and `leader_grace_s` change only the waits between these calls, not who is
+named. Windows: every way out ends by the job (`job.terminate`, `_await_job_empty`) and
+the process handle (`proc.kill`, `_drain`); where the job can't be made or joined the
+job is None and the suspended child is killed by its handle, and since `members` and
+`group` now have their values before the `try`, the `OSError` is what is raised (L8),
+not an `UnboundLocalError`. Nothing changed in that Windows path but where `members` is
+set.
 
-**L7.** `render_step.render` reads the build's level and rank (`checking.build_stands`)
-again before each fresh ticket, from the round's log as it stands then; the first
-ticket still reads the view the act was given.
+**Main's own, one line:** a run without `stop` still signals the bare group number after
+its first process may be reaped (`_end_group`'s later signals, `_end_timed_out`'s and
+`_kill_now`'s fallbacks), trusting the kernel not to give a pid that names a live group;
+that is main's and unchanged here.
 
-**New tests**, each red without its change (run with the source stashed: every one
-failed or errored at the base but `test_a_persons_queued_render_runs_the_plain_command`,
-a guard for the unchanged path):
+**New tests** (`packages/moxi/tests/test_proc_stop.py`), each red without its change
+(run with `proc.py` stashed: 7 failed, the guards passed): a stand-in for `os.killpg`
+records every call that signals and the test fails on one; no sleep or clock guess,
+each under 10 s.
 
-- `packages/moxi/tests/test_proc_stop.py` (8): `test_a_stop_ends_a_command_that_ignores_the_first_signal`
-  (stopped), `test_a_command_that_ends_by_itself_as_the_stop_is_decided_has_finished`
-  (the run held where it decides by an event, the command ending then by itself: its
-  exit code 7 is the result, nothing stopped), `test_a_tagged_child_that_left_the_group_gets_the_first_stop_at_once`,
-  `test_a_child_that_lives_on_is_named_until_it_is_seen_to_end` (also once its tag can't
-  be read), `test_a_job_whose_count_cannot_be_read_or_still_runs_is_not_empty`,
-  `test_a_run_never_asked_ends_as_without_a_stop`, `test_stop_takes_no_terminal_or_leave_tree`,
-  `test_without_a_stop_nothing_changes`. The first two and the last three run on every
-  system; the two child tests are POSIX-only (sessions and groups) and the job test uses
-  a stand-in job.
-- `test_pictures_give_way.py`: the whom-it-gives-way-to section rewritten on the
-  admission path (`test_it_gives_way_to_the_first_check_of_its_level_when_every_place_is_held`,
-  `test_it_gives_way_to_a_check_that_declares_no_memory_behind_it_alone`,
-  `test_a_check_that_would_start_beside_it_is_given_nothing`,
-  `test_a_check_its_place_would_not_start_is_given_nothing`,
-  `test_an_older_rounds_picture_ticket_is_no_check`, and the level, twice, two-at-once,
-  lander/dead/stale and older-picture-run tests moved onto it);
-  `test_a_command_and_a_child_that_ignore_the_first_stop_are_ended_before_the_place_goes`
-  (a real leader and a child that left its group, both ignoring SIGINT),
-  `test_a_run_that_ends_in_the_instant_the_check_comes_keeps_its_end` (held by an event
-  at the decision, no sleep), `test_the_watch_sends_no_signal_and_gives_nothing_when_the_run_was_not_stopped`,
-  `test_a_run_that_raises_while_it_stops_keeps_its_place_until_nothing_lives` (an
-  unreadable job count among the readings), `test_a_new_ticket_after_giving_way_carries_the_level_recorded_now[raised|lowered]`;
-  `test_with_no_picture_run_a_check_takes_its_place_as_before` now also proves no stop
-  is made.
-- `test_pictures_start.py`: `test_a_job_queued_for_one_tip_that_ends_after_the_branch_moved_spends_that_tip_alone[failed|removed]`,
-  `test_a_hand_in_left_after_the_done_one_gives_the_queue_no_command`,
-  `test_with_the_switch_turned_off_after_the_mark_the_queue_gets_no_command`,
-  `test_the_queued_command_shoots_nothing_once_the_branch_has_moved`,
-  `test_a_persons_queued_render_runs_the_plain_command`,
-  `test_a_failed_jobs_reason_shows_in_next`,
-  `test_a_worktree_on_another_machine_whose_branch_cant_be_read_here_names_it`; the
-  refused-mark test now asks for the refusal's words, and the first test for the
-  bound command.
-- `test_proc_run_end.py::test_proc_public_names_are_these`: the pinned `proc.__all__`
-  gains `Stop` and `Stopped`.
+- `test_a_stop_without_end_leftovers_ends_a_child_that_lives_on_by_identity[plain|leader-grace|end-tree]`
+  (POSIX): a leader that ends at the first SIGINT, a child of its group that ignores it;
+  `Stopped`, the child ended, no bare group signal.
+- `test_an_error_while_a_stopped_run_ends_still_ends_it_by_identity[leftovers|group]`
+  (POSIX): `_watch.end` or `_said_within` raises while the stopped run ends; that error
+  is raised, the child is ended, no bare group signal.
+- `test_a_run_that_finishes_with_leftovers_ends_them_by_identity` (POSIX): `end_tree`
+  with a `stop`, never asked: the leftover child ended by identity.
+- `test_an_error_between_the_start_and_the_wait_reaches_the_caller_unchanged[plain|leftovers|stop|stop-leftovers]`
+  (all three systems; the `os.killpg` stand-in only where there is one): an error from
+  `on_start` is the very exception the caller gets, and the child is gone. On Linux the
+  `stop` case was red at the base (bare group); the other cases are guards. L8's own
+  Windows case is `test_on_windows_a_run_whose_job_fails_kills_the_suspended_child`,
+  unchanged, owed on Windows.
 
-**With no picture run in the line**, a check's admission, order, words and locks stay
-byte for byte as before: no line of `decide`, `_admit`, `order`, the waiting words or
-the slot/holder code changed; `run_held` without `give_way` runs its old body
-(`test_with_no_picture_run_a_check_takes_its_place_as_before` makes any `proc.Stop`
-raise and passes), and the line's own test files pass unchanged in the whole suite.
+The POSIX-only tests are POSIX because `os.killpg` and process groups are; on Windows
+the stop's way out is the job, which the existing Windows tests and the owed run cover.
 
-**Runs, all on this cloud sandbox (Linux, 4 cores, -n 2, one pytest run at a time).**
+### L4: the end is recorded against the job's own tip
 
-- `test_proc_stop.py` five times: 8 passed each (8.6 s each run; the longest test is
-  the child-at-once one, its 5 s grace). `test_pictures_give_way.py` five times: 31
-  passed each (about 4.2 s).
-- Whole rounds suite (not browser), detached: 13159 passed, 68 failed, 7 skipped in
-  1610 s. All 68 are `test_rule.py`, red at the base as the two builders before found.
-- Whole core suite (`packages/moxi`, not browser), detached: 8153 passed, 13 failed, 205
-  skipped in 274 s. One was mine (`test_proc_public_names_are_these`, the pinned
-  names), mended and then passing (`test_proc_run_end.py`: 38 passed). The other 12,
-  `test_install_person.py` (10) and `test_terminal_walk.py::test_live_a_run_whose_starter_ended_is_not_a_persons[shared|own]`,
-  are red at the base too: the two files detached with the source stashed, 12 failed,
-  471 passed, the same 12 (in the foreground they skip, a person at a terminal being
-  needed).
-- `moxi-dev check --only names packages/moxi packages/rounds`: exit 0.
-  `moxi-dev check --only lint packages/moxi packages/rounds`: sync, lint, import
-  contracts and deptry pass, exit 0. ruff on every touched file: pass.
-- Browser tests and the static check: below, under the hand-in's first lines.
+**The rule.** A job's end is recorded against the tip that job itself was queued for,
+read from something of that job, never from the newest event of the step; where its own
+tip can't be told, its end spends no tip and the row says so; a person's mark stays as
+it is.
 
-**Decisions.**
+**What changed.** The tip of a driver's render was already on the job: the pull keys a
+command job by `(round, stage, step, brief_sha256, tip)` and keeps that key on the job
+(`queue.PULLED`). The launcher's end rows (`round_drive.rows`, the rows `drive_due` is
+given) now carry it as `tip` (`_queued_tip`, None for every other job), for each row of
+the job, an earlier run's `continuing` row included. In rounds, `driving._ended_key` for
+a render: with the row's `tip` and a `drive.did` of the driver that queued exactly
+`(stage, render, tip)` since the step was freed, the end's key is that; with no `tip`
+where the driver's act is the step's last queuing (an older launcher), the key is None
+and `drive.ended` gets the new optional `why` ("the tip the job was queued for is not
+told, so its end spends none"); a person's mark, or a tip the driver never queued, keeps
+the key read at the end (`key_of`), as before. `driving.queued_key` (the newest-act
+reading) is gone, with its `__all__` entry. The driver's own `drive.did` still spends
+the tip it queued at, so a job whose tip is untold leaves no tip to be queued twice.
 
-1. **L4 in rounds, not by the launcher**: the end is recorded against the driver's
-   own queued key, which is the job's tip because an open job holds the driver off.
-   The launcher's end rows (`round_drive.rows`) carry no tip, though the pulled job
-   keeps its step key with the tip; passing it would make the end exact without that
-   reasoning, but it is another package and an interface change. Weight: medium. A
-   person's mark keeps the tip read at the end, as before.
-2. **L6's pull refusal is not shown**: the launcher writes it to its own store as a
-   queue event with the words, and no interface gives rounds those events, so "where
-   rounds has the words" leaves it out. Weight: minor. Closing it needs a launcher read.
-3. **The failed job's reason is read at the end** (`_job_reason`, one read of the
-   queue for a render job that ended `failed` or `removed`), kept in `drive.ended`, so
-   `next` needs no queue read for it. Weight: minor.
-4. **An older rounds' check ticket that writes no reason is now given way to** when the
-   admission shows the picture run keeps it out: the brief has admission, not a written
-   reason, decide. Weight: minor; it only ever lets an older check in sooner.
-5. **The stop polls**: `run` reads the ask every 0.05 s by `communicate` with a short
-   timeout, only for a run given a `stop`; no pidfd or event wait, so it is the same on
-   all three systems. Weight: minor.
-6. **New optional event fields** `drive.did.why` and `drive.ended.reason`; an older
-   rounds reading the log is not refused by them (fields are checked only on append).
-   Weight: minor.
-7. **No skill here**: the commit and module-shaping skills were not in this place; from
-   CONTRIBUTING.md and the modules' own ways, the new names are `proc.Stop`,
-   `proc.Stopped` (in `__all__` after `ProcId`, the pinned test updated),
-   `driving.done_at_tip`, `driving.queued_key` (sorted into `__all__`), the verb's
-   `--tip`; no module or package added or moved.
+**New tests**, each red without the rounds change (run with `packages/rounds/src`
+stashed: 6 failed; the person's-mark one is a guard and passed):
 
-**Citations moved**: none.
+- `test_pictures_start.py::test_a_job_queued_for_one_tip_whose_end_is_recorded_after_a_newer_mark_spends_its_own[done|failed|removed]`:
+  the finding's order (queued at tip one, ended, branch moved, driver marks tip two, and
+  only then the first end recorded): tip one is spent, tip two isn't (`queued_line`
+  still `{"driver": True}`), the queue still gets tip two's command and the driver does
+  not queue it again.
+- `test_two_jobs_ends_recorded_in_either_order_each_spend_their_own_tip[one|two]`.
+- `test_a_render_end_whose_tip_is_not_told_spends_no_tip_and_says_so`.
+- `test_a_persons_render_end_takes_the_tip_read_at_the_end` (guard).
+- The old `test_a_job_queued_for_one_tip_that_ends_after_the_branch_moved_spends_that_tip_alone`
+  is replaced by the first; the two failed-job tests now give their row's `tip`, as the
+  launcher does.
+- `packages/launcher/tests/test_round_drive.py::test_each_end_row_carries_the_tip_its_job_was_queued_for[command|brief|by-hand]`.
 
-**No page file changed**, so no picture set is owed by this pass.
+**With no picture run in the line** nothing of the check line changed: no file of the
+line, `checking` or `render_step` is in this pass's diff, and
+`test_with_no_picture_run_a_check_takes_its_place_as_before` passes.
 
-**Runs, continued.**
+**Changelogs.** `packages/moxi/CHANGELOG.md`: the Unreleased `stop` line rewritten
+(every way out by identity; the first error raised). `packages/rounds/CHANGELOG.md`: the
+Unreleased driver's-render line rewritten (the end's tip from the job's own row, none
+where untold). `packages/launcher/CHANGELOG.md`: one new Unreleased line (the rows'
+`tip`).
 
-- Rounds browser tests, Chromium (1243 linked as the 1248 Playwright asks for),
-  `-m browser`, detached: 228 passed in 610 s. The core has no browser tests
-  (`packages/moxi -m browser`: none collected, exit 5).
-- `moxi-dev check --static` at the code tip 1660fe579: exit 0 (tags, refs, names, ruff,
-  release, pronouns, machine, times, reads, starts all pass) with this report moved
-  aside; with this uncommitted report in the tree, `tags` fails on the report's own
-  title (the pass's name), as it did for the builder before; the report is not code.
+**Citations moved**: none. **No page file changed**, so no picture set is owed.
 
-## The cloud session
+### Runs, all on this cloud sandbox (Linux, 4 cores, -n 2)
 
-- **The notes copy** was at `/home/user/moxi-notes`, beside the moxi checkout: 781 MB,
-  37815 files outside `.git` (37848 with it). Its clone was there before the first
-  command; its time can't be told from here. Read, in
-  `notes/designs/pictures-beside-checks/`: `cloud-prompt-pbc-b3-f1-fix.md`,
-  `cloud-brief-pbc-b3-f1-fix.md`, `verify-b3-pbc-b3-vb1.md` (whole), `b3-build.md`
-  (whole). Not read, though the lead note names them: `design.md` sections 4 and 5
-  (the verification report's restatement of them and both build reports were read
-  instead), and `CONTRIBUTING.md` in the moxi checkout (the brief asks it read before
-  code; the conventions were taken from the touched modules themselves, and the names
-  and lint checks pass). No file the brief or the design named was missing from the copy.
-  The helper scripts under the lead's tmp folder and the comms messages the brief cites
-  are not here, and none was needed.
+- `test_proc_stop.py` five times after the change: 18 passed each (8.7 s each).
+- `test_proc_stop.py`, `test_proc_run_end.py`, `test_proc.py` together: 279 passed, 22
+  skipped. The ten rounds files the driver and the line read (`test_check_driver`,
+  `test_contract`, `test_drive_failed`, `test_driving`, `test_events`, `test_next`,
+  `test_pictures_give_way`, `test_pictures_start`, `test_render_step`,
+  `test_step_launch`): 653 passed. `test_round_drive.py`: 44 passed.
+- Whole core suite (`packages/moxi`, not browser), detached: 8163 passed, 13 failed, 205
+  skipped in 290 s. 12 are `test_install_person.py` (10) and
+  `test_terminal_walk.py::test_live_a_run_whose_starter_ended_is_not_a_persons[shared|own]`,
+  red at the base 3fcd418ee0 too (the two files detached with the base's `src`: the
+  same 12 failed, 471 passed). The 13th,
+  `test_proc.py::test_a_run_ends_what_its_child_left_running_only_when_asked[True]`, is a
+  run without `stop` (its path unchanged) whose cleanup raced (`ProcessLookupError` in
+  its `finally`, the grandchild already gone) while a second pytest run of mine ran
+  beside the suite; alone it passed five times of five.
+- Whole rounds suite (not browser), detached: 13164 passed, 68 failed, 7 skipped in
+  1640 s. All 68 are `test_rule.py`, red at the base as well (run with the base's
+  `src`: 68 failed, 102 passed).
+- Whole launcher suite (not browser), detached: 15126 passed, 14 skipped in 640 s.
+- Browser tests, Chromium (the installed 1243 linked as the 1248 Playwright asks for),
+  `-m browser -n 2`: rounds 228 passed in 616 s; launcher 598 in five parts, one after
+  the other (117, 116, 121, 121, 123: all passed, 336 s to 474 s each). The core has no
+  browser tests. A first try of four launcher parts ran nothing (test ids with spaces
+  split by the shell) and was run again; one part had passed in it.
+- `moxi-dev check --only names packages/moxi` and `--only names packages/rounds
+  packages/launcher`: exit 0. `moxi-dev check --only lint packages/moxi packages/rounds
+  packages/launcher`: sync, lint, import contracts, deptry pass, exit 0. ruff check on
+  every touched file: pass.
+- `moxi-dev check --static` at d95fb4a47: with the first builder's CLOUD-REPORT.md in
+  the tree, tags and machine fail on that report alone (15 lines, all in it); with it
+  moved aside, exit 0 (tags, refs, names, ruff, release, pronouns, machine, times,
+  reads, starts pass).
+- `tests/test_contract.py`: rounds' in the ten files above, the core's and the
+  launcher's in their whole suites; all pass.
+
+### Decisions
+
+1. **L4 through the launcher's end rows** (a new `tip` in `round_drive.rows`), not a
+   new rounds event: the job's tip is the job's own (its pull key), and the row is
+   where rounds is told of the job's end. An older launcher gives no `tip`; then a
+   driver's render end spends no tip and says so, which the brief allows; the driver's
+   own `drive.did` still spends the tip it queued at. No interface number changed: the
+   field is optional on both sides. Weight: medium.
+2. **Which end is the driver's**: with a `tip`, by a driver's `drive.did` that queued
+   exactly that key; with none, by the step's last queuing act (driver or person), the
+   one place the newest event is still read, and only to tell a person's mark from the
+   driver's, never for the tip. Weight: minor.
+3. **The group reading stays by group**: a run given a `stop` finds its group's members
+   by `getpgid` at each reading and signals each by pid and start time. Were the group
+   to empty and its number become a new process's group between two readings within
+   one grace, that process would read as a member; the kernel keeps the number while a
+   member lives, and the reading ends once it finds none. Weight: minor; named here,
+   not changed.
+4. **Zombies**: for a run given a `stop`, a group whose only members are zombies reads
+   as ended (the reading leaves zombies out), where the number path counts them as
+   alive. Nothing of them runs. Weight: minor.
+5. **No skill here**: CONTRIBUTING.md was read (after the code was written; the
+   changes were checked against it then): `_Group`, `_queued_tip`, `_ended_key`'s
+   helpers and `_UNTOLD` are private, so no `__all__` or pinned set grows;
+   `driving.queued_key` left `__all__`; one changelog line per package, the existing
+   Unreleased lines rewritten in the core and rounds, a new one at the top in the
+   launcher.
+6. **Commits**: two code commits, one per point (L2 and L8 in the core; L4 in rounds
+   and the launcher), as the prompt allows for points that are apart.
+
+### The cloud session
+
+- **The notes copy** was at `/home/user/moxi-notes`, beside the moxi checkout: 783 MB,
+  37914 files outside `.git` (37947 with it). Its folder was made 6 s before the first
+  command; how long the clone took can't be told from here. Read, in
+  `notes/designs/pictures-beside-checks/`: `cloud-prompt-pbc-b3-f2-fix.md` and
+  `cloud-brief-pbc-b3-f2-fix.md` (whole), `lead-finding-b3-l8.md` (whole; it has no
+  probes beyond its text), `recheck-b3-pbc-b3-f1.md` (whole), `b3-build.md` (its
+  headings and the section "Fix pass (pbc-b3-f1)" to its end; the first two builders'
+  sections were not read), `design.md` sections 4 and 5. `CONTRIBUTING.md` in the
+  checkout. No file the brief or the design named was missing from the copy; the
+  helper scripts under the lead's tmp folder and the comms messages are not in it, and
+  none was needed.
 - **What this session could not do** that a builder on the lead's computer does:
   - the rounds commands (claim, next, check, merge-target, finish, switch): no round
-    store; no switch was added (nothing new is off by default), so none to record;
-  - Windows (mini-2) and macOS (mac-1, mac1-vm) runs: owed, below;
+    store; no switch was added, so none to record;
+  - the Windows (mini-2) and macOS (mac-1, mac1-vm, mini-1) runs: owed, below;
   - the commit step's `moxi repo rules` and its Commit-Check trailer: the commits end
-    with `[skip ci]` instead;
-  - the commit and module-shaping skills: from the modules' own ways (decision 7);
+    with `[skip ci]`;
+  - the commit and module-shaping skills: from CONTRIBUTING.md (decision 5);
   - Firefox and WebKit runs, a render set, a look at a render test's picture.
-- **Installed or worked around**: `native-tls` for uv, the `checker` user, uv and the
-  CA bundle copied, tini from apt (about 2 minutes together); Chromium 1243 linked as
-  1248 (1 minute). Every run past a few minutes went detached with its log under
-  `/home/checker` and was waited on; none is left running. Tests that need a person at
-  a terminal skip in the foreground here, so the core's red files were compared at the
-  base detached too (about 3 minutes).
-- **Times (UTC)**: first command 21:31:46; last push just after 22:56. Test and check
-  runs took about 70 minutes of the wall time (the rounds suite 27, rounds browser 10,
-  the core suite 5, the static check twice 6, lint 3, the base comparisons 7, the
-  targeted and repeated runs the rest).
+- **Installed or worked around**: `native-tls` for uv, the `checker` user, uv and the CA
+  bundle copied, tini from apt (about 2 minutes); the package sync (about 2 minutes,
+  beside reading); Chromium 1243 linked as 1248 (1 minute). Long runs went detached with
+  their logs in the test user's home and were waited on; none is left running. A test
+  I first wrote for leftovers hung for its whole 120 s bound twice (the child kept the
+  leader's pipe) before it was mended (about 5 minutes). Twice a short pytest run of
+  mine overlapped a detached suite, against the one-run-at-a-time rule (the core
+  suite's one red that is not at the base came then). The first launcher browser
+  parts selected nothing (ids with spaces), and three parts were run again (about 1
+  minute lost).
+- **Times (UTC)**: first command 23:33:43 (2026-12-30); first push 23:49:21, the L4
+  push 23:57:44, last push just after 01:36 (2026-12-31). Test and check runs took
+  about 105 minutes of the wall time (rounds suite 27, launcher browser 34, launcher
+  suite 11, rounds browser 10, core suite 5, static twice 6, lint and names 4, base
+  comparisons 3, targeted and repeated runs the rest).
 - **Token count**, from `/root/.claude/projects/-home-user/<session>.jsonl`, each
-  assistant message counted once by its id, taken at 22:55:28 UTC: input_tokens 217,
-  cache_read_input_tokens 23217842, cache_creation_input_tokens 267403, output_tokens
-  90063, requests 115.
+  assistant message counted once by its id, taken at 01:34:17 UTC: input_tokens 288,
+  cache_read_input_tokens 27972386, cache_creation_input_tokens 222823, output_tokens
+  76863, requests 154.
 
 ## Hand-in
 
 state: done
 left: none
-owed: Windows run on mini-2, in the checkout: uv run --locked python -m pytest packages/moxi/tests/test_proc_stop.py packages/moxi/tests/test_proc_run_end.py -n 2, then uv run --locked python -m pytest packages/rounds/tests/test_pictures_give_way.py packages/rounds/tests/test_pictures_start.py packages/rounds/tests/test_render_step.py packages/rounds/tests/test_check_slots.py packages/rounds/tests/test_driving.py packages/rounds/tests/test_step_launch.py packages/rounds/tests/test_next.py -n 2 (the stop's Windows path: the job terminated by the run, Stop.left reading the job's count, the job kept open until Stop.close; never run here)
-owed: macOS run on mac-1, the same two commands (the child-at-once and lives-on tests of test_proc_stop.py, and the stubborn leader-and-child give-way test)
-owed: the timed tests five times on Windows and on macOS: uv run --locked python -m pytest packages/moxi/tests/test_proc_stop.py -n 2, and uv run --locked python -m pytest packages/rounds/tests/test_pictures_give_way.py -n 2, each five times
-owed: Firefox and WebKit runs of the rounds browser tests: uv run --locked python -m pytest packages/rounds -m browser -n 2 --ui-browser firefox, and the same with --ui-browser webkit
-owed: the scoped cloud check of the tip, which the lead queues (core and rounds touched, so the core's dependents run in the batch CI)
-owed: test_rule.py's 68 failures in rounds, and test_install_person.py (10) and test_terminal_walk.py (2) in the core run detached, all red at the base a8d05bd279 as well, are not this pass's; they need a look of their own
+owed: Windows run on mini-2, in the checkout: uv run --locked python -m pytest packages/moxi/tests/test_proc_run_end.py packages/moxi/tests/test_proc_stop.py packages/moxi/tests/test_proc.py -n 2 (L8: test_on_windows_a_run_whose_job_fails_kills_the_suspended_child[job] and [assign], unchanged, must be green; and test_an_error_between_the_start_and_the_wait_reaches_the_caller_unchanged on Windows)
+owed: Windows run on mini-2: uv run --locked python -m pytest packages/rounds/tests/test_pictures_start.py packages/rounds/tests/test_pictures_give_way.py packages/rounds/tests/test_driving.py packages/launcher/tests/test_round_drive.py -n 2, the rounds files and the launcher file in two runs, one package each
+owed: macOS run on mac-1, the same commands (the POSIX-only identity tests of test_proc_stop.py there: test_a_stop_without_end_leftovers_ends_a_child_that_lives_on_by_identity, test_an_error_while_a_stopped_run_ends_still_ends_it_by_identity, test_a_run_that_finishes_with_leftovers_ends_them_by_identity)
+owed: the timed tests five times on Windows and on macOS: uv run --locked python -m pytest packages/moxi/tests/test_proc_stop.py -n 2, five times each
+owed: Firefox and WebKit runs of the rounds and launcher browser tests: uv run --locked python -m pytest packages/rounds -m browser -n 2 --ui-browser firefox, the same with --ui-browser webkit, and both for packages/launcher in parts of at most 140 tests
+owed: the scoped cloud check of the tip, which the lead queues (core, rounds and launcher touched, so the core's dependents run in the batch CI)
+owed: test_rule.py's 68 failures in rounds, and test_install_person.py (10) and test_terminal_walk.py (2) in the core run detached, all red at the base 3fcd418ee0 as well, are not this pass's; they need a look of their own
 
-All seven findings are fixed in 1660fe579, each with tests red without it; the core's
-`proc.run` gains `stop` with its own test file. Plain suites of both touched packages
-are green on Linux but for failures red at the base too; the rounds browser tests pass
-in Chromium; names, lint and the static check pass at the code tip. No page file
+L2, L4 and L8 are fixed in a72a8f25b (L2, L8) and d95fb4a47 (L4), each with tests red
+without its change; L1, L3, L5, L6 and L7 are as they were. The plain suites of the three
+touched packages are green on Linux but for failures red at the base too (and one
+cleanup race of an unchanged test under load); the rounds and launcher browser tests
+pass in Chromium; names, lint and the static check pass at the code tip. No page file
 changed, so no picture set is owed.
