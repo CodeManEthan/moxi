@@ -143,9 +143,12 @@ def _when(stamp: Any) -> str:
 
 def cmd_devices(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
     from .desk import device_row
-    from .devices import Devices
+    from .devices import Devices, Unread
 
-    found = [device_row(d) for d in Devices.of(_layout().state_dir()).all()]
+    try:
+        found = [device_row(d) for d in Devices.of(_layout().state_dir()).all()]
+    except Unread as exc:
+        raise Refused(f"{exc}; try again in a moment") from None
     if not found:
         say("no paired devices")
         return 0
@@ -161,10 +164,14 @@ def cmd_devices(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
 
 def cmd_revoke(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
     from .audit import Audit
-    from .devices import Devices
+    from .devices import Devices, Unread
 
     state_dir = _layout().state_dir()
-    if not Devices.of(state_dir).revoke(args.id):
+    try:
+        done = Devices.of(state_dir).revoke(args.id)
+    except Unread as exc:
+        raise Refused(f"{exc}; nothing was revoked, try again in a moment") from None
+    if not done:
         raise Refused(f"no paired device {args.id}; `moxi ui gateway devices` lists them")
     audit = Audit(state_dir)
     try:

@@ -101,6 +101,15 @@ test("no answer, a 503 and any other status each say their lines, the reason hea
   for (const status of [400, 404, 409, 500, 502]) {
     assert.deepEqual(text(statusLines(status, "h")), [`heavy: The computer answered ${status}.`]);
   }
+  assert.deepEqual(text(statusLines(503, "brightwater.tail1234.ts.net", "unread")),
+                   ["heavy: Moxi on brightwater can't read its list of phones right now.",
+                    "plain: Try again in a moment."]);
+  assert.deepEqual(statusLines(503, "h", "other"), statusLines(503, "h"));
+  assert.deepEqual(statusLines(500, "h", "unread"), statusLines(500, "h"));
+  for (const step of ["begin", "finish"]) {
+    assert.deepEqual(pairRefusal(step, 503, "h", "unread"),
+                     { lines: statusLines(503, "h", "unread"), ends: false });
+  }
   for (const step of ["begin", "finish"]) {
     for (const status of [0, 200, 404, 500, 503]) {
       assert.deepEqual(pairRefusal(step, status, "h"), { lines: statusLines(status, "h"), ends: false });
