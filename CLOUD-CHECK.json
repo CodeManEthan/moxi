@@ -1,0 +1,17 @@
+{
+  "tip": "376af234e09e096d6091971d3f03088cd560bf1d",
+  "base": "4a890b94038185f9c32460e0669a2fd64abdf744",
+  "command": "uv run --locked moxi-dev check --base 4a890b94038185f9c32460e0669a2fd64abdf744",
+  "exit": 0,
+  "packages": {
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 28
+  },
+  "duration_s": 743,
+  "notes": "All static steps and the projects suite (1163 passed, 28 skipped) and its reader suites passed. git 2.43.0 (git-core PPA blocked by proxy); no failures arose from it."
+}
