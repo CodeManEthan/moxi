@@ -1,152 +1,103 @@
-# Fix pass (voi-b4-f1)
+# Fix pass (voi-b4-f2)
 
-Branch `claude/cloud-build-voi-b4-f1`, from `c0ad90cb07` (the first builder's tip; the
-brief's `1880c0cc18` names the same files). Fix commits `a6cf22acf` (the fix and its tests)
-and `0a95b416d` (the changelog line). The new tip is the commit of this report, on top.
+Branch `claude/cloud-build-voi-b4-f1-voi-b4-f2`, from `232645fb88` (the first fix pass's
+tip; the brief's `af830a3be4` names the same files). Fix commit `0b10b03a1`, a change to the
+words only. The new tip is the commit of this report, on top.
 
 **Merge:** none. The lead's note says this fix takes no merge, and the cloud prompt forbids
-fetching main. Nothing from main reached the findings' code.
+fetching main.
 
-**Citations moved:** none. No file of the round's notes holds a line cite into code this
-fix moved. The one change of place is `postUsage` in `register.ts` (L28), which no note cites.
+**Citations moved:** none. No code moved: the one source change is `Watch`'s docstring.
 
 ## The findings
 
-- **L25 (major): fixed.** `Endpoint._decide` now releases the reply events held for the
-  tie (`_release_stream`), after the `TurnStarted` and steers it raises, and before a
-  `TurnEnded` raised with it. `turn_ended` used to clear the stream before the held turn's
-  end could go out. It now keeps the stream of a turn that ended while waiting for its tie
-  (`_ended_streams`, by turn id) until `_decide` sends it. A late watch during the hold
-  gets `reply` None, joins the streamers, and gets every held event at the tie: that is
-  what there is. Tests (`test_claude_endpoint.py`):
-  `test_a_delivered_turn_whose_tie_comes_after_its_last_step_streams_it_all` (it has a late
-  watch during the hold) and `test_a_delivered_turn_whose_tie_comes_with_its_end_streams_it_all`.
-  Both fail without the fix.
-- **L26 (minor): fixed.** When a `session` report comes in, `ClaudeHarness` sets
-  `_stream_told = False` under `_stream_lock`. Then it calls `stream_changed()` on a thread
-  of its own, as the endpoint already does, so a runner loaded again is told `stream on`
-  while a watch wants it. Test:
-  `test_a_runner_loaded_again_is_told_the_stream_is_on_and_the_watch_goes_on`. It fails
-  without the fix.
-- **L27 (minor): fixed in the words.** I took the simpler true path, the words, and did not
-  fill the start from the `reply-text` read. The protocol's `watch` section and its
-  notification rule, `Watch` and `Session.watch` docstrings, `Endpoint.watch`'s docstring,
-  the README and the CHANGELOG now say the stream starts when the first watch asks for it.
-  The text a turn wrote before that comes only with its end, and a first watch mid-turn
-  gets no `reply`. To keep the words true, the endpoint also drops its text so far when the
-  last streaming watch leaves, because the runner posts nothing more after that.
-  Without this, a later watch's `reply` would have a gap in it. Tests: I rewrote
-  `test_a_late_watch_gets_the_text_so_far_and_then_the_rest`. Its fake runner now posts
-  only while a watch streams: a first watch streams, then the late one gets `reply` and
-  the rest. The new `test_a_first_watch_mid_turn_gets_the_stream_from_then_and_no_reply`
-  holds the drop and fails without it.
-- **L28 (minor): fixed.** `postUsage` is back after `syntheticReset` with its own JSDoc, as
-  it was at the base, before the cancel section. `git diff f621d79` no longer touches it.
-  This is a comment-only fix, so it has no test.
-- **L60 (minor): fixed in the tests. The runner has no fault of its own, so its code is
-  unchanged.**
-  - `the running turn is aborted, and cancel.done says so`: the test's `turn.abort` hook
-    now answers `{ value: undefined }`, the way `world.ts` answers `ui.log`. That makes it
-    the answer to a call on `$`, as the engine's hint asks.
-  - `an abort Claude Code refuses reads refused with its words`: a hook that throws is
-    skipped, so a refusal can't be played that way. The test now sets no hook. Nothing
-    under the runner's own `turn.abort` hook answers, so Claude Code rejects
-    `$.turn.abort` itself, the way it rejects an abort it refuses. The test expects
-    `state: 'refused'` with a reason that contains `no implementation for turn.abort`.
-  - **Does a real refusal's words reach `cancel.done`?** Yes, unchanged. `cancelTurn`
-    reports `String(err)` of whatever rejection `$.turn.abort` gives. The lead's macOS and
-    Windows runs at the base show it: Claude Code's own rejection text,
-    `HooksError: no implementation for turn.abort`, came through to `cancel.done`'s
-    `reason` word for word. The rewritten test pins the same thing. On the Python side the
-    endpoint logs the reason and `Session.cancel()` reads `refused`. The words go no
-    further, as with ACP's `cancel`, and that was already so.
-  - **Not run here:** both tests run only under `claude plugin test`, and no harness may be
-    started here, so that run is owed. esbuild 0.28.2 parses `register.ts` and
-    `runner.test.ts`. I could not run a type check here.
-- **L29 (note): no action**, as the note says.
+I read each new sentence against the code. `TurnEnded` in `results.py` has no text field.
+The Claude Code runner's `turn.complete` report hands Claude Code's own `e.answer` on as
+`answer`. `stepTap` in `register.ts` posts text it gathered for `STEP_EVERY_MS` (100 ms),
+with no separator, and `turn.step`'s `finally` makes the last post.
 
-## Runs (this cloud machine, Linux, 4 cores, `-n 2`)
+- **L61 (minor): fixed in the words.** Each place now says that a turn's end carries no
+  text and that what a turn wrote before the first streaming watch isn't given. Each also
+  says that a delivery's `Ended.answer` (`answer` on `ended`) holds only the text after the
+  turn's last tool call, while the stream carries the whole turn's text, and that text
+  before and after a tool call joins with no space, so a reader puts the break at the
+  `ReplyTool` (`reply.tool`). The places:
+  - `packages/turns/README.md`, the reply-stream paragraph. "comes only with its end" and
+    "with the same final text" are gone.
+  - `packages/turns/CHANGELOG.md`, this build's Unreleased entry. "the turn's one end with
+    its final text" is gone.
+  - `Watch`'s docstring in `src/moxi_turns/client.py`. "only in the turn's end" is gone.
+  - `contracts/socket-protocol.md`, the `watch` section. "only in its `turn.ended`" and
+    "The final text is the `turn.ended`" are gone. The `answer` line under "Outcomes and
+    sources" now adds "the text after the turn's last tool call if it made one".
 
-- New and changed tests, without the fix (fix files stashed): 4 failed (the L25 pair, L26
-  and the L27 drop), 12 passed. With the fix: 16 passed.
-- `packages/turns/tests`, whole: **8275 passed, 45 skipped, 2 failed** in 891 s. The two
-  reds are both in `test_opencode_host_2.py`:
-  - `test_after_new_mail_goes_to_the_new_session_and_the_old_inbox_is_swept_first` (a
-    `TimeoutError` waiting for a delivery to start)
-  - `test_a_fork_made_in_the_window_is_followed_and_takes_mail`
+  I checked README line 13 ("a delivery ... its end carries the turn's final text") and
+  left it: a delivery's `ended` does carry `answer`. A search of the package's docs, source
+  and tests for "only with its end", "only in the turn's end", "same final text", "one end
+  with its final text" and "only in its turn.ended" finds nothing else.
+- **L62 (minor): fixed in the words.** The README, the changelog's cancel entry, `Watch`'s
+  docstring and the protocol's `watch` section each say that the last tenth of a second of
+  a cancelled turn's text can be missing from the stream. The protocol also says why:
+  Claude Code aborts the runner's last post along with the turn.
 
-  Both passed when run alone twice, and the whole file passed at `-n 2` (123 passed).
-  They are timing reds under the full suite's load on this slower machine, in the OpenCode
-  host and not in any path this fix changed (the held-stream release does nothing without a
-  `_Stream`, which only `reply_text` and `reply_tool` make). I did not run them at the base,
-  because they did not stay red.
-- `packages/turns/tests -m browser`, Chromium (the preinstalled 1243, linked as the 1248
-  Playwright asks for): **86 passed** in 192 s.
-- The stream, cancel and new tests over `test_claude_endpoint.py`, `test_client.py` and
-  `test_contract.py`, five times at `-n 2`: 20 passed each time (7.4 s, 7.0, 7.0, 7.0, 7.0).
-- `tests/test_contract.py`: 126 passed.
-- `moxi-dev check --only names packages/turns` and `ruff check packages/turns` before
-  commit: pass.
-- `moxi-dev check --only lint`: pass (sync pass, lint pass, exit 0).
-- `moxi-dev check --static`: every part passed except `machine`, which failed on the first
-  builder's `CLOUD-REPORT.md`, line 218: a scratch home path. This report replaces that
-  file. Nothing in the fix commits failed it.
+No new field, no change of behaviour, and no test changed: no test holds the old words.
+These are words-only findings, so they need no new test. The tests that read the contract
+or the README ran green: `test_contract.py`, `test_acp_at_names.py` and
+`test_codex_user.py`, 315 passed and 3 skipped.
 
-No setting was added and nothing is off by default, so there is no switch. Deploy step:
-none.
+**Decision taken without the skill:** I read CONTRIBUTING.md in place of the commit and
+module-shaping skills. The commit message uses the repo's style: a `turns:` subject and a
+plain body, with no round, ruling or finding tag.
+
+## Runs (this cloud machine, Linux, 4 cores, `-n 2`, as the `checker` user)
+
+- `packages/turns/tests` whole, plain: 8276 passed, 45 skipped, **1 failed** in 915.9 s.
+  The red was `test_opencode_host_2.py::test_a_fork_made_in_the_window_is_followed_and_takes_mail`:
+  `Refused(reason='stale-turn')` where `Started` was expected, under load. It passed alone
+  3 times out of 3 and as a whole file (123 passed, 51.8 s). The code it runs is the same at
+  the base, since this fix changes only words. The first fix pass saw the same file's timing
+  reds in its whole run.
+- `packages/turns/tests -m browser` (Chromium 1243, linked as the revision 1248 that
+  Playwright asks for): 86 passed in 196.5 s.
+- `moxi-dev check --only names|refs|ruff|pronouns|machine packages/turns`: each passed.
+- `moxi-dev check --only lint packages/turns`: sync pass, lint pass, exit 0.
+- `moxi-dev check --static`: refs, names, ruff, release, pronouns, machine, times, reads
+  and starts pass. **Tags fail**, only on 11 lines of the first builder's `CLOUD-REPORT.md`,
+  which this report replaces. This report also names finding ids, as every cloud report
+  does. It found no package to pick (no main here).
 
 ## The cloud session
 
-**The notes copy.** It is at `moxi-notes` beside the moxi checkout: 836M and 39,729 files
-(`.git` left out). It was cloned before this session started, so I can't tell how long
-that took. I read these files from `notes/designs/voice-package/`:
-`cloud-prompt-voi-b4-f1-fix.md`, `cloud-brief-voi-b4-f1-fix.md`, `lead-finding-b4-l60.md`,
-`verify-b4-voi-b4-vb1.md` and `b4-build.md`. No file I was sent to was missing.
-
-**What this session could not do that a builder on the lead's computer does:**
-- The rounds commands (claim, next, check, merge-target, finish, switch): there is no round
-  store here, and no switch was needed.
-- The test machines (mini-2, mac-1, mini-1, mac1-vm) and `vm-suite.sh`/`vm-static.sh`: I ran
-  everything here instead.
-- `claude plugin test` and `validate`: no harness may be started here.
-- The commit step: `moxi repo rules` isn't here. The commits follow the repo's style and
-  end with `[skip ci]`, with no Commit-Check trailer.
-- The commit and module-shaping skills: I followed CONTRIBUTING.md and the existing code.
-  The fix adds no public name. The new tests are named as sentences, like their
-  neighbours.
-
-**Installed or worked around**, with the time each cost:
-- `/etc/uv/uv.toml` `native-tls`, the user `checker`, uv and the CA bundle copied,
-  `safe.directory`, tini from apt: under 1 minute.
-- `uv sync --locked --all-packages` as `checker`: about 3 minutes, alongside reading.
-- Playwright's chromium 1248, linked to the preinstalled 1243: under a minute.
-- `npm pack` of `@anthropic-ai/claude-code-linux-x64@2.1.358`, read with `grep -a` and
-  never run, to look for how a test answers `turn.abort`: about 4 minutes, and it found
-  nothing usable. The lead finding's quotes of the engine carried the L60 fix.
-- esbuild 0.28.2 in the scratch folder, to parse the TypeScript: under a minute.
-
-**Times (UTC).** First command at 14:37:31. First push at 14:47:53. Last push: this report,
-just after 15:17. Test and check runs took about 31 of the 40 minutes: the whole suite
-15 min, browser 3.3 min, `--static` 4.5 min, `--only lint` 1.1 min, and the targeted runs,
-repeats and names check about 4 min. Some of that ran while I was reading.
-
-**Tokens**, summed once per message id from this session's transcript
-(`/root/.claude/projects/-home-user/<session>.jsonl`), taken at 15:16:15Z:
-input_tokens 113, cache_read_input_tokens 6,331,736, cache_creation_input_tokens 110,365,
-output_tokens 29,078, requests 59.
+- **The notes copy:** `/home/user/moxi-notes`, 838 MB, 39,817 files. I can't tell how long
+  its clone took. Files I read: `notes/designs/voice-package/cloud-prompt-voi-b4-f2-fix.md`,
+  `cloud-brief-voi-b4-f2-fix.md` and `lead-finding-b4-l61.md`. I also read `live-b4.md`
+  (its headings, and from "What differs from the promised words" to the end) and
+  `b4-build.md` (its headings, the voi-b4-f1 fix pass's head and its hand-in). No file I
+  was sent to was missing. The comms messages the brief cites aren't here, and I went on
+  from the brief's text.
+- **Not possible here:** the rounds commands (claim, next, check, merge-target, finish,
+  switch); mini-2, mac-1, mini-1 and mac1-vm runs (`vm-suite.sh`, `vm-static.sh`,
+  `mini2-turn.sh`); `moxi repo rules` and its Commit-Check trailer; the skills; Firefox and
+  WebKit.
+- **Installed or worked around:** uv's `native-tls`, the `checker` user, uv and the CA
+  bundle copied out, and tini, about 1 min, run in the background. Chromium linked for
+  Playwright, about 1 min. My first `--static` call was refused because it can't take
+  `--base`; the rerun without it cost about 5 min.
+- **Times (UTC):** first command 17:14:47; first push (the fix) 17:32:44. The last push is
+  this report's, about 17:50. Test and check runs took about 30 of the roughly 35 minutes.
+- **Tokens** (this session's transcript, summed once per message id, at 17:47:26 UTC):
+  input 91, cache read 3,792,875, cache creation 68,925, output 14,239, requests 48.
 
 ## Hand-in
 
 state: done
 left: none
 owed:
-owed: `claude plugin test packages/turns/src/moxi_turns/claude/moxi-turns` (runner.test.ts, the "cancel" group above all) on a machine with Claude Code 2.1.296 or newer, with `uv run --locked python -m pytest packages/turns/tests/test_claude_plugins.py -m slow`
-owed: Windows, on mini-2: `uv run --locked python -m pytest packages/turns/tests -n 2` (in capped parts), and `-m browser`
-owed: macOS, on mac-1: `uv run --locked python -m pytest packages/turns/tests -n 2` (in capped parts), and `-m browser`
+owed: Windows, on mini-2: `uv run --locked python -m pytest packages/turns/tests/test_contract.py packages/turns/tests/test_acp_at_names.py packages/turns/tests/test_codex_user.py -n 2`
+owed: macOS, on mac-1: `uv run --locked python -m pytest packages/turns/tests/test_contract.py packages/turns/tests/test_acp_at_names.py packages/turns/tests/test_codex_user.py -n 2`
 owed: `uv run --locked python -m pytest packages/turns/tests -m browser --browser firefox` and `--browser webkit`
-owed: the live try against a real Claude Code session, as a job of its own, now with a streamed delivered turn and a cancel while a permission ask is open
 owed: `moxi rounds check moxi/voice-package B4 --wait` at the tip, by the lead or the queue
 
-The fix is all in `packages/turns`. Nothing is uncommitted. The two timing reds of
-`test_opencode_host_2.py` in the whole run are worth watching on the lead's machines. They
-passed alone and as a whole file here.
+The fix is words alone, all in `packages/turns`. Nothing is uncommitted. Nothing of mine
+still runs. The red in `test_opencode_host_2.py` is a timing one, seen only in the loaded
+whole run, and is worth watching on the lead's machines.
