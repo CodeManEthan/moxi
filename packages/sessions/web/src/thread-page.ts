@@ -1563,8 +1563,10 @@ export class SessionThread extends SessionView {
     }
     const plain = headView(target, this.#head, { times });
     // An older session is resumed by no harness from where it is kept: no `Resume`, no
-    // command and no message box, whatever launcher says.
-    const older = this.takenOlder;
+    // command and no message box, whatever launcher says. Only a session known to be an
+    // older one is drawn so: a refusal of the ask with the key is no such knowledge, since a
+    // session just started, whose transcript isn't written yet, is refused that way too.
+    const older = this.isOlder;
     const box = !older && this.#resumable !== null && this.#resumable.route === this.#loadedFor && this.#resumable.yes
       ? { text: RESUME, route: boxResumeRoute(target.session) } : null;
     const answer = feed.value;

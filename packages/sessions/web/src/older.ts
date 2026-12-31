@@ -209,6 +209,12 @@ export class OlderReader {
     this.#closed = true;
   }
 
+  /** How many answers to its asks it has taken: a newer one has the opened rows it shows
+   * changed read again. */
+  get taken(): number {
+    return this.#taken;
+  }
+
   /** Whether a read past the first answer is waiting or running. */
   get reading(): boolean {
     return this.#pending > 0;
@@ -223,6 +229,13 @@ export class OlderReader {
    * that query. A 404 answers every query. */
   answers(query: Query): boolean {
     return this.#asking === null && (this.absent || this.#answered === queryText(query));
+  }
+
+  /** Whether an ask for `query` has had its answer, a newer ask for the same query running
+   * or not: the list's empty states wait for a query's first answer alone, so a later read
+   * that runs long changes nothing on the page. A 404 answers every query. */
+  hasAnswered(query: Query): boolean {
+    return this.absent || this.#answered === queryText(query);
   }
 
   /** Asks the group for `query`: the query of the list answer just taken, or one the
