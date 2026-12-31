@@ -24,10 +24,10 @@ import fixture_kit
 import pytest
 from moxi import modules
 from moxi_ui.testing import LANDING_PATH
-from moxi_ui.testing.browser import press, settled
+from moxi_ui.testing.browser import press, settled, tab
 from playwright.sync_api import expect
 from test_browser_home import render_shell as render_shell
-from test_browser_pins import _ROUNDS, _others, _site
+from test_browser_pins import _ROUNDS, _expect_focused, _others, _site
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
@@ -266,7 +266,7 @@ def test_home_keeps_the_piece_in_its_spot_through_layout_changes(render_shell, u
         expect(probe).to_have_attribute("data-connections", "1", timeout=5_000)
         assert probe.evaluate("node => node === window.spotProbe")
         expect(field).to_have_value("Keep this draft")
-        expect(field).to_be_focused()
+        _expect_focused(field)
         if check_scroll:
             assert page.evaluate(f"() => ({scroller})().scrollTop") == 90, page.viewport_size
 
@@ -404,12 +404,12 @@ def test_the_strip_is_one_tab_stop_and_its_arrows_wrap(ui_page):
     expect(right.nth(1)).not_to_be_focused()
     right.nth(0).focus()
     ui_page.keyboard.press("ArrowDown")
-    expect(right.nth(1)).to_be_focused()
+    _expect_focused(right.nth(1))
     ui_page.keyboard.press("ArrowDown")
     ui_page.keyboard.press("ArrowDown")
-    expect(right.nth(0)).to_be_focused()
+    _expect_focused(right.nth(0))
     ui_page.keyboard.press("ArrowUp")
-    expect(right.nth(2)).to_be_focused()
+    _expect_focused(right.nth(2))
     ui_page.keyboard.press("Enter")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
     assert _shows(ui_page)["needs"] is True
@@ -506,7 +506,7 @@ def test_opening_the_right_side_is_a_call_and_a_covered_side_does_not_count(ui_p
     _seed(ui_page, 0)
     assert ui_page.evaluate(_OPEN, "needs") is True
     # The focus is inside the content, which scrolls.
-    expect(ui_page.locator('#moxi-side-right [role="tab"][data-filter="needs"]')).to_be_focused()
+    _expect_focused(ui_page.locator('#moxi-side-right [role="tab"][data-filter="needs"]'))
     assert _shows(ui_page)["needs"] is True
     assert ui_page.evaluate(_OPEN, "live") is True
     shows = _shows(ui_page)
@@ -770,7 +770,7 @@ def test_the_desk_layout_is_as_wide_as_its_room_between_the_sides(desk_shell, ui
     act.focus()
     _seed(page, 0)
     expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
-    expect(act).to_be_focused()
+    _expect_focused(act)
     _expect_column(page, named=_DESK)
     press(_needs(page))
     expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
@@ -1072,7 +1072,7 @@ def test_thirty_items_of_one_kind_in_a_minute_fold_to_one_line_that_unfolds(feed
     page.set_viewport_size({"width": 1440, "height": 500})
     assert page.evaluate(_OPEN, "all") is True
     tab = page.locator('#moxi-side-right [role="tab"][data-filter="all"]')
-    expect(tab).to_be_focused()
+    _expect_focused(tab)
     scroller = page.locator("#moxi-side-right .moxi-open")
     page.keyboard.press("PageDown")
     page.wait_for_function("() => document.querySelector('#moxi-side-right .moxi-open').scrollTop > 0")
@@ -1137,11 +1137,11 @@ def test_a_feed_that_comes_after_home_opened_leaves_the_focus_where_it_was(feed_
     act.focus()
     page.evaluate(_SEND, 30)
     expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
-    expect(act).to_be_focused()
+    _expect_focused(act)
     page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {row: "row-one",
       report: {parts: [{text: "Mail"}], needs: 20}}}))""")
     _same_number(page, 3)
-    expect(act).to_be_focused()
+    _expect_focused(act)
 
 
 # --- the panel keys ------------------------------------------------------------------------
@@ -1193,7 +1193,7 @@ def test_the_brackets_open_and_close_each_side_and_the_backslash_both(ui_page):
     expect(_pinned(ui_page)).to_have_attribute("title", "Pinned panel  [")
     expect(_needs(ui_page)).to_have_attribute("title", "Needs you panel  ]")
     _calm(ui_page)
-    expect(ui_page.locator("body")).to_be_focused()
+    _expect_focused(ui_page.locator("body"))
     ui_page.keyboard.press("[")
     _expect_poses(ui_page, "strip", "strip")
     ui_page.keyboard.press("]")
@@ -1354,8 +1354,8 @@ def test_panel_keys_work_with_focus_on_an_implicit_scroll_stop(ui_page):
     scroll = ui_page.locator("[data-scroll-stop]")
     expect(scroll).not_to_have_attribute("tabindex", re.compile(".*"))
     ui_page.get_by_role("button", name="Before the scroll area").focus()
-    ui_page.keyboard.press("Tab")
-    expect(scroll).to_be_focused(timeout=3000)
+    tab(ui_page)
+    _expect_focused(scroll, timeout_ms=3000)
     ui_page.keyboard.press("[")
     _expect_poses(ui_page, "strip", "strip")
 
@@ -1379,7 +1379,7 @@ def test_a_held_key_acts_once_and_none_acts_in_a_modal_dialog(ui_page):
           dialog.showModal();
         }""")
     dialog = ui_page.locator("moxi-ui-home").locator("dialog[data-over]")
-    expect(dialog.locator("button")).to_be_focused()
+    _expect_focused(dialog.locator("button"))
     for key in ("[", "]", "\\"):
         ui_page.keyboard.press(key)
     _expect_poses(ui_page, "strip", "strip")
@@ -1656,7 +1656,7 @@ def test_p_on_a_row_of_pinned_unpins_it_and_the_focus_goes_on(keys_page, keys_sh
     keys_page.keyboard.press("p")
     expect(first).to_have_count(0)
     assert _pins(keys_shell) == ["round:r2"]
-    expect(left.get_by_role("button", name=re.compile(r"^Unpin Round 2"))).to_be_focused()
+    _expect_focused(left.get_by_role("button", name=re.compile(r"^Unpin Round 2")))
 
 
 def test_with_panel_keys_off_p_pins_nothing(keys_page, keys_shell):

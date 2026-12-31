@@ -321,6 +321,35 @@ def _toasts(page):
     return page.locator("moxi-ui-toasts .toast")
 
 
+_JS_HOLDS_THE_FOCUS = """(el) => {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  return at === el;
+}"""
+
+
+def _expect_focused(locator, *, timeout_ms: int = WAIT_MS) -> None:
+    """Waits until the page holds its focus on `locator`, followed through each shadow root,
+    and fails after `timeout_ms`. Playwright's `to_be_focused` also asks that the page's
+    window be the system's active one (`document.hasFocus()`): WebKit on a loaded macOS
+    runner can take that from one worker's page for a while, the focus staying where the
+    page put it, and where the page puts the focus is what these tests hold."""
+    page = locator.page
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        left_ms = max(1, int((deadline - time.monotonic()) * 1000))
+        if locator.evaluate(_JS_HOLDS_THE_FOCUS, timeout=left_ms):
+            return
+        if time.monotonic() >= deadline:
+            held = page.evaluate("""() => {
+              let at = document.activeElement;
+              while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+              return at === null ? "nothing" : at.outerHTML.slice(0, 200);
+            }""")
+            raise AssertionError(f"{locator} never held the focus in {timeout_ms} ms; it is on {held}")
+        page.wait_for_timeout(50)
+
+
 def _presses(page) -> int:
     return page.evaluate("window.moxiRowPresses ?? 0")
 
@@ -433,7 +462,7 @@ def test_pin_and_unpin_with_the_mouse(shell, desk):
     press(pin)
     unpin = _button(desk, "Unpin Round 1")
     expect(unpin).to_be_visible()
-    expect(unpin).to_be_focused()
+    _expect_focused(unpin)
     assert _size(desk, "r1") == size, "the two states take the same room"
     assert _kept(shell) == ["round:r1"]
     toast = _toasts(desk).filter(has_text="Pinned Round 1.")
@@ -446,7 +475,7 @@ def test_pin_and_unpin_with_the_mouse(shell, desk):
     shown = _toasts(desk).count()
     press(_button(desk, "Unpin Round 1"))
     expect(_button(desk, "Pin Round 1")).to_be_attached()
-    expect(_button(desk, "Pin Round 1")).to_be_focused()
+    _expect_focused(_button(desk, "Pin Round 1"))
     desk.wait_for_timeout(300)
     assert _toasts(desk).count() <= shown, "unpinning shows no toast"
     assert _kept(shell) == []
@@ -458,15 +487,15 @@ def test_pin_and_unpin_with_the_keyboard_alone(shell, desk):
     desk.locator('li[data-key="r1"]').focus()
     tab(desk)
     pin = _button(desk, "Pin Round 1")
-    expect(pin).to_be_focused()
+    _expect_focused(pin)
     assert _opacity(desk, "r1") == "1", "Pin shows while it has keyboard focus"
     desk.keyboard.press("Enter")
     unpin = _button(desk, "Unpin Round 1")
-    expect(unpin).to_be_focused()
+    _expect_focused(unpin)
     expect(_toasts(desk).filter(has_text="Pinned Round 1.")).to_have_count(1)
     assert _kept(shell) == ["round:r1"]
     desk.keyboard.press(" ")
-    expect(_button(desk, "Pin Round 1")).to_be_focused()
+    _expect_focused(_button(desk, "Pin Round 1"))
     assert _kept(shell) == []
     assert _presses(desk) == 0, "neither key reached the row"
 
@@ -491,12 +520,12 @@ def test_while_its_request_is_out_it_is_aria_disabled_keeps_the_focus_and_takes_
     pin = _button(desk, "Pin Round 2")
     press(pin)
     expect(pin).to_have_attribute("aria-disabled", "true")
-    expect(pin).to_be_focused()
+    _expect_focused(pin)
     desk.keyboard.press("Enter")
     desk.wait_for_timeout(300)
     assert len(held) == 1, "a second press sends nothing"
     held[0].continue_()
-    expect(_button(desk, "Unpin Round 2")).to_be_focused()
+    _expect_focused(_button(desk, "Unpin Round 2"))
     expect(_button(desk, "Unpin Round 2")).not_to_have_attribute("aria-disabled", "true")
     desk.unroute("**/m/ui/api/pin")
     assert _kept(shell) == ["round:r2"]
@@ -509,7 +538,7 @@ def test_a_refusal_shows_its_words_in_a_toast(shell, desk):
         status=422, content_type="application/json", body='{"refused": "%s"}' % refused))
     press(_button(desk, "Pin Round 1"))
     expect(_toasts(desk).filter(has_text=refused)).to_have_count(1)
-    expect(_button(desk, "Pin Round 1")).to_be_focused()
+    _expect_focused(_button(desk, "Pin Round 1"))
     assert _kept(shell) == []
 
 
@@ -585,7 +614,7 @@ def test_pin_shows_on_hover_on_focus_and_where_the_row_asks_and_pinned_always(sh
     assert _opacity(desk, "r1") == "0"
     desk.locator('li[data-key="r3"]').focus()
     tab(desk)
-    expect(_button(desk, "Pin Round 3")).to_be_focused()
+    _expect_focused(_button(desk, "Pin Round 3"))
     assert _opacity(desk, "r3") == "1", "it shows while it has keyboard focus"
     shell.session().post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": "r1",
                                            "label": "Round 1"})
@@ -888,7 +917,7 @@ def test_pin_from_the_finder_with_the_keyboard_alone(shell, desk):
     desk.keyboard.press("Enter")
     expect(_finder(desk)).to_be_visible()
     field = _field(desk)
-    expect(field).to_be_focused()
+    _expect_focused(field)
     expect(field).to_have_attribute("aria-expanded", "true")
     listbox = desk.get_by_role("listbox", name="Things to pin")
     expect(field).to_have_attribute("aria-controls", listbox.get_attribute("id") or "")
@@ -915,7 +944,7 @@ def test_pin_from_the_finder_with_the_keyboard_alone(shell, desk):
     expect(picked).to_have_attribute("aria-selected", "true")
     desk.keyboard.press("Enter")
     expect(_finder(desk)).to_have_count(0)
-    expect(_pin_button(desk)).to_be_focused()
+    _expect_focused(_pin_button(desk))
     expect(_toasts(desk).filter(has_text="Pinned Note 4.")).to_have_count(1)
     assert _kept(shell) == ["note:n4"]
     _expect_order(desk, ["n4"])
@@ -930,7 +959,7 @@ def test_pin_from_the_finder_with_the_keyboard_alone(shell, desk):
     expect(_finder(desk)).to_be_visible()
     desk.keyboard.press("Escape")
     expect(_finder(desk)).to_have_count(0)
-    expect(_pin_button(desk)).to_be_focused()
+    _expect_focused(_pin_button(desk))
     assert _kept(shell) == ["note:n4"]
 
 
@@ -968,7 +997,7 @@ def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell,
     remove.focus()
     desk.keyboard.press("Alt+ArrowUp")
     _expect_order(desk, ["r1", "r3", "r2", "n1"])
-    expect(remove).to_be_focused()
+    _expect_focused(remove)
     expect(desk.locator(".moxi-pinned-live")).to_have_text("Round 3, 2 of 4")
     assert _kept(shell) == ["round:r1", "round:r3", "round:r2", "note:n1"]
     _row(desk, "r1").focus()
@@ -1022,10 +1051,10 @@ def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell,
     # Unpin: the focus goes to the next row's Remove, and at the end to the one before.
     press(_row(desk, "r3").get_by_role("button", name="Unpin Round 3"))
     _expect_order(desk, ["n1", "r2", "r1"])
-    expect(_row(desk, "r2").get_by_role("button", name="Unpin Round 2")).to_be_focused()
+    _expect_focused(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
     press(_row(desk, "r1").get_by_role("button", name="Unpin Round 1"))
     _expect_order(desk, ["n1", "r2"])
-    expect(_row(desk, "r2").get_by_role("button", name="Unpin Round 2")).to_be_focused()
+    _expect_focused(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
     desk.reload()
     settled(desk, wait_ms=_FIRST_PAGE_MS)
     _expect_order(desk, ["n1", "r2"])
@@ -1034,7 +1063,7 @@ def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell,
     expect(_row(desk, "n1")).to_have_count(0)
     press(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
     expect(_section(desk).get_by_text(_NOTHING, exact=True)).to_be_visible()
-    expect(_pin_button(desk)).to_be_focused()
+    _expect_focused(_pin_button(desk))
 
 
 def test_key_move_past_the_first_twelve_keeps_the_same_control_focused(shell, desk):
@@ -1046,7 +1075,7 @@ def test_key_move_past_the_first_twelve_keeps_the_same_control_focused(shell, de
     desk.keyboard.press("Alt+ArrowDown")
     expect(_section(desk).get_by_role("status")).to_have_text("Round 12, 13 of 13")
     assert _order(desk)[-2:] == ["r13", "r12"]
-    expect(remove).to_be_focused()
+    _expect_focused(remove)
     expect(_section(desk).get_by_role("button", name="Show 12")).to_be_visible()
 
 
@@ -1085,7 +1114,7 @@ def test_canceling_a_drag_outside_the_list_leaves_the_next_remove_click_alone(sh
     assert _order(desk) == ["r1", "r2"]
     press(first.get_by_role("button", name="Unpin Round 1"))
     expect(first).to_have_count(0)
-    expect(_row(desk, "r2").get_by_role("button", name="Unpin Round 2")).to_be_focused()
+    _expect_focused(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
 
 
 def test_a_fold_is_kept_in_this_browser(shell, desk):
@@ -1167,11 +1196,11 @@ def test_the_strip_shows_each_pins_mark_count_and_name_and_a_press_lands_on_it(s
     assert strip.locator('button[tabindex="0"]').count() == 1
     press(three)
     expect(desk.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
-    expect(_row(desk, "r3")).to_be_focused()
+    _expect_focused(_row(desk, "r3"))
     _close_left(desk)
     press(head)
     expect(desk.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
-    expect(_section(desk).get_by_role("heading", name=re.compile("^Pinned"))).to_be_focused()
+    _expect_focused(_section(desk).get_by_role("heading", name=re.compile("^Pinned")))
 
 
 @pytest.mark.parametrize("updated", ["r1", "r2"])
@@ -1182,7 +1211,7 @@ def test_a_pin_report_keeps_strip_focus_and_a_removed_pin_hands_it_to_its_neighb
     strip = _strip(desk)
     strip.get_by_role("button", name="Pinned", exact=True).press("ArrowDown")
     first = strip.get_by_role("button", name=re.compile("^Pinned round Round 1"))
-    expect(first).to_be_focused()
+    _expect_focused(first)
     held = first.element_handle()
     desk.locator(f'moxi-fixture-rounds[key="{updated}"]').evaluate("""(row) => {
         row.dispatchEvent(new CustomEvent('moxi-pin-state', {bubbles: true, composed: true,
@@ -1190,13 +1219,13 @@ def test_a_pin_report_keeps_strip_focus_and_a_removed_pin_hands_it_to_its_neighb
     }""")
     changed = strip.get_by_role("button", name=f"Pinned round Round {updated[1:]} updated")
     expect(changed.locator(".moxi-strip-count")).to_have_text("3")
-    expect(first).to_be_focused()
+    _expect_focused(first)
     assert held.evaluate("(button) => document.activeElement === button")
     expect(first).to_have_attribute("tabindex", "0")
     status, _ = shell.session().post("/m/ui/api/pin", {"act": "remove", "kind": "round", "key": "r1"})
     assert status == 200
     expect(first).to_have_count(0)
-    expect(strip.get_by_role("button", name=re.compile("^Pinned round Round 2"))).to_be_focused()
+    _expect_focused(strip.get_by_role("button", name=re.compile("^Pinned round Round 2")))
 
 
 def test_pins_that_do_not_fit_the_strip_end_in_one_item_and_a_waiting_pin_past_12_counts(shell, desk):
@@ -1229,14 +1258,14 @@ def test_pins_that_do_not_fit_the_strip_end_in_one_item_and_a_waiting_pin_past_1
     taller = desk.evaluate("document.querySelector('.moxi-body').clientHeight")
     assert len(_strip_names(desk)) == (taller - 20 + 6) // 38
     press(_strip(desk).locator('button[data-item="ui:pins-more"]'))
-    expect(_section(desk).get_by_role("heading", name=re.compile("^Pinned"))).to_be_focused()
+    _expect_focused(_section(desk).get_by_role("heading", name=re.compile("^Pinned")))
     # A press on a pin past the twelfth shows every row and lands on it.
     _close_left(desk)
     desk.set_viewport_size({"width": 1280, "height": 1400})
     item = _strip(desk).get_by_role("button", name="Pinned round Round 14", exact=True)
     press(item)
     expect(_row(desk, "r14")).to_be_visible()
-    expect(_row(desk, "r14")).to_be_focused()
+    _expect_focused(_row(desk, "r14"))
     expect(desk.get_by_role("button", name="Show 12", exact=True)).to_be_visible()
 
 
@@ -1285,7 +1314,7 @@ def test_escape_in_the_finder_over_the_page_closes_the_finder_alone(shell, desk)
     desk.keyboard.press("Escape")
     expect(_finder(desk)).to_have_count(0)
     expect(side).to_have_attribute("data-pose", "over")
-    expect(_pin_button(desk)).to_be_focused()
+    _expect_focused(_pin_button(desk))
     desk.keyboard.press("Escape")
     expect(side).to_have_attribute("data-pose", "strip")
 
@@ -1343,7 +1372,7 @@ def test_the_control_and_the_section_agree_and_a_refused_move_leaves_the_row(she
     home.keyboard.press("Alt+ArrowUp")
     expect(_toasts(home).filter(has_text=refused)).to_have_count(1)
     _expect_order(home, ["r2", "r3"])
-    expect(_row(home, "r3")).to_be_focused()
+    _expect_focused(_row(home, "r3"))
     home.unroute("**/m/ui/api/pin")
 
 
@@ -1401,7 +1430,7 @@ def test_a_second_unpin_pressed_while_the_first_is_out_removes_both(shell, desk)
     assert len(held) == 1, "the second unpin waits for the first answer"
     _release_pins(desk, held, 2)
     _expect_order(desk, [])
-    expect(_pin_button(desk)).to_be_focused()
+    _expect_focused(_pin_button(desk))
     assert _kept(shell) == []
 
 
@@ -1417,7 +1446,7 @@ def test_a_second_unpin_with_p_pressed_while_the_first_is_out_removes_both(shell
     assert len(held) == 1, "the second unpin waits for the first answer"
     _release_pins(desk, held, 2)
     _expect_order(desk, [])
-    expect(_pin_button(desk)).to_be_focused()
+    _expect_focused(_pin_button(desk))
     assert _kept(shell) == []
 
 
@@ -1509,10 +1538,10 @@ def test_an_unpin_answer_does_not_pull_the_focus_back_from_where_it_moved(shell,
     _await_held(desk, held, 1)
     heading = _section(desk).get_by_role("heading", name=re.compile("^Pinned"))
     heading.focus()
-    expect(heading).to_be_focused()
+    _expect_focused(heading)
     _release_pins(desk, held, 1)
     _expect_order(desk, ["r2"])
-    expect(heading).to_be_focused()
+    _expect_focused(heading)
 
 
 def test_on_the_phone_home_has_no_sides_at_any_width_and_the_gateway_changes_no_pin(shell, desk, phone_gw,
