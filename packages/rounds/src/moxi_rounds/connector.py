@@ -327,6 +327,8 @@ def _offers(interface: int) -> bool:
     """Whether the installed host offers `interface`."""
     try:
         return bool(modules.load(MODULE, interface=interface).ok)
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 - a host that can't say offers it not
         return False
 
