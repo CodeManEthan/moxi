@@ -87,12 +87,15 @@ def looked(path: Path, head: str, *pages: str, verdict: str = "publishable") -> 
                                           for one in pages]}, by="critic")
 
 
-def judged(path: Path, head: str) -> None:
-    """A publishable render report's verdict at `head`."""
-    log.append(path, "verdict.recorded",
-               {"kind": report_block.STEP, "step": "render", "verdict": "publishable",
-                "pass": report_block.FULL, "stage": "B1", "head": head, "by": "judge",
-                "findings": []}, by="judge")
+def judged(path: Path, head: str, *, mark: str | None = "0123456789abcdef") -> None:
+    """A publishable render report's verdict at `head`, naming the set of `mark` its
+    judge read; with `mark` None, a report that names no set."""
+    fields = {"kind": report_block.STEP, "step": "render", "verdict": "publishable",
+              "pass": report_block.FULL, "stage": "B1", "head": head, "by": "judge",
+              "findings": []}
+    if mark is not None:
+        fields["set"] = mark
+    log.append(path, "verdict.recorded", fields, by="judge")
 
 
 def test_a_page_file_changed_with_no_command_owes_a_look(opened, repo):
@@ -222,7 +225,7 @@ def test_a_look_off_the_line_owes_another(opened, repo):
     assert f"the last look at {gone[:12]} is not on B1's line" in found.why
 
 
-def test_a_render_verdict_later_on_the_line_counts_for_the_paths(opened, repo):
+def test_a_render_verdict_with_a_set_later_on_the_line_counts_for_the_paths(opened, repo):
     declare(opened)
     work = commission(repo)
     judged_at = work.commit("page.html", "<p>a page</p>")
@@ -233,6 +236,36 @@ def test_a_render_verdict_later_on_the_line_counts_for_the_paths(opened, repo):
 
     assert not found.owed
     assert found.since == judged_at
+
+
+def test_a_render_verdict_with_no_set_leaves_the_look_owed_from_the_base(opened, repo):
+    declare(opened)
+    work = commission(repo)
+    page = work.commit("page.html", "<p>a page</p>")
+    judged(opened, page, mark=None)
+    tip = work.commit("notes.txt", "no page here")
+
+    found = owed(opened, repo, tip)
+
+    assert found.owed
+    assert found.since == builds.current(folded(opened), "B1").base
+    assert (found.commits, found.paths) == ((page,), ("page.html",))
+
+
+def test_a_render_report_with_no_set_after_one_with_a_set_leaves_the_start_there(
+        opened, repo):
+    declare(opened)
+    work = commission(repo)
+    read = work.commit("page.html", "<p>a page</p>")
+    judged(opened, read)
+    stray = work.commit("other.html", "<p>another</p>")
+    judged(opened, stray, mark=None)
+    tip = work.commit("notes.txt", "no page here")
+
+    found = owed(opened, repo, tip)
+
+    assert found.owed
+    assert (found.since, found.commits, found.paths) == (read, (stray,), ("other.html",))
 
 
 def test_a_render_verdict_before_the_last_look_does_not_move_it(opened, repo):

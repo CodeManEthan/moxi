@@ -17,10 +17,15 @@ for every file the recorded `render.paths` match.
 each commit read by the paths it changes itself, as the render step reads one
 (`render_step.own_change`), or, on a stage that names pages (`render_pages`), by every
 commit since `S`. `S` is the later on the first-parent line of the last look and the
-last render verdict (`render_step.last_verdict`), so what a judge has read is not looked
-at again. The last look is the head of the build's newest report that lists a
-`[[look]]` (on a stage that names pages, one under each name), else the build's base. Where the last look is not on the line to `H` (the
-branch was rewritten), the commits can't be read and a look is owed.
+last render verdict that read a set (`last_reading`), so what a judge has read is not
+looked at again: a page counts as seen only where somebody saw it. A render report counts
+there only where it names the set its judge read (`set`); one that names none read no
+pictures as far as rounds can tell, so it is passed over and the newest one before it
+that names a set counts; a run read with no judge (`render_step.is_read_set`, while no
+render finding is open) counts as the render step counts it. The last look is the head
+of the build's newest report that lists a `[[look]]` (on a stage that names pages, one
+under each name), else the build's base. Where the last look is not on the line to `H`
+(the branch was rewritten), the commits can't be read and a look is owed.
 
 **What answers it.** A build report that lists a `[[look]]` for each page opened; on a
 stage that names pages, one under each name, word for word (`missing`). `verdict`
@@ -99,6 +104,26 @@ def last_look(state: states.State, build: builds.Build) -> states.Verdict | None
     return listed[-1] if listed else None
 
 
+def last_reading(state: states.State, build: builds.Build) -> tuple[int, str] | None:
+    """The last render verdict of `build` that read a set, as `(its line, the commit it
+    read)`: the newer of the newest render report's verdict that names its set's mark
+    and the newest run read with no judge (`render_step.is_read_set`) while no render
+    finding was open. None with neither. Unlike `render_step.last_verdict`, a render
+    report that names no set is passed over here."""
+    found = []
+    named = [one for one in findings.verdicts_of(state, build)
+             if findings.step_of(one) == render_step.RENDER and one.set_mark is not None
+             and one.n is not None and one.head]
+    if named:
+        found.append((named[-1].n, str(named[-1].head)))
+    for event in reversed(render_step.runs(state, build)):
+        if (render_step.is_read_set(event)
+                and not render_step.open_findings(state, build, before=event["n"])):
+            found.append((event["n"], str(event["tip"])))
+            break
+    return max(found, default=None)
+
+
 def _on_line(git: Git, since: str, head: str) -> bool:
     """Whether git holds both commits and `since` is `head` or an ancestor of it."""
     return (set(git.present([since, head])) == {since, head}
@@ -130,7 +155,7 @@ def owed(state: states.State, build: builds.Build, git: Git, *,
         return Owed(owed=True, pages=pages, since=since, **shown,
                     why=f"the last look at {since[:12]} is not on {build.stage}'s line "  # noqa: MX7 -- since is a commit
                         f"to {head[:12]}, so the commits since it can't be read")
-    judged = render_step.last_verdict(state, build)
+    judged = last_reading(state, build)
     if (judged is not None and judged[1] != since and _on_line(git, since, judged[1])
             and _on_line(git, judged[1], head)):
         since = judged[1]
@@ -204,5 +229,5 @@ def said(owed_: Owed, *, left: Iterable[str] = ()) -> str:
     return text
 
 
-__all__ = ["NAMED_FILES", "Owed", "last_look", "missing", "out_of_scope", "owed",
-           "pictures_here", "said"]
+__all__ = ["NAMED_FILES", "Owed", "last_look", "last_reading", "missing", "out_of_scope",
+           "owed", "pictures_here", "said"]
