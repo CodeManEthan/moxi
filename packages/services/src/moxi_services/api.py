@@ -20,6 +20,32 @@ the caller treats it as too old and says to update it.
   line breaks and control characters written as escapes: `command`, the command as a
   shell would read it (`?` when an adopted unit's definition can't be read), and `cwd`,
   the folder it runs in, or None when it names none.
+* `REMOVALS`: the extension group `moxi.services.removals`, for a package that must act
+  before one of the user's services goes. It declares one entry, named after itself,
+  whose target is a module with `on_remove(service_id)`:
+
+      [project.entry-points."moxi.services.removals"]
+      mypackage = "moxi_mypackage.services_removal"
+
+  Every removal of one of the user's services calls it with the service's id,
+  `services/<name>`: `moxi services remove`, a remove on the services page and the
+  removals an uninstall of services makes, of every form (written, adopted, of another
+  system, on a computer with no supervisor). It is called:
+
+  - after the service is marked as being removed, so `service()` gives None for it
+    already and no service of that name can be added, and before its unit and its row go;
+  - with no lock held, neither the core lock nor one of services' own, so the listener
+    may take its own locks and the core lock;
+  - in the entries' name order, every one of them, even after one failed.
+
+  A listener that has nothing to do does nothing and returns, so calling it twice is
+  safe: a removal that was stopped half way is finished by running it again, and that
+  calls every listener again. To stop the removal a listener raises; the exception's
+  `reason` and `fix` attributes, when it has them, else its text, are what the refusal
+  says (exit 3). An entry that can't be loaded, or whose target has no `on_remove`, stops
+  it too. A stopped removal takes off the mark it set and puts the service's unit back,
+  so the service is left as it was; a mark an earlier run left stays, and the service
+  still reads as "remove not finished" until a removal finishes.
 * `ServicesError`, `Unreadable`, `TooNew`, `Busy`: what `service()` raises, each with
   `reason` and `fix`.
 """
@@ -33,6 +59,10 @@ from moxi import units
 from . import approvals, rows, store
 from .errors import Busy, ServicesError, TooNew, Unreadable
 from .rows import MODULE, UserRow
+
+
+#: The extension group a package declares its removal listener in.
+REMOVALS = "moxi.services.removals"
 
 
 class Runs(NamedTuple):
@@ -100,6 +130,7 @@ def _runs(row: UserRow) -> Runs:
 __all__ = [
     # keep-sorted start
     "Busy",
+    "REMOVALS",
     "Runs",
     "Service",
     "ServicesError",

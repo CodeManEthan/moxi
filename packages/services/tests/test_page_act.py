@@ -19,6 +19,7 @@ from moxi_services import acts, approvals, jobs, page, pagehandlers, store
 
 from fake_units import Unit
 from page_kit import LB, send, served
+from removal_kit import listener
 
 JOB = "0123456789abcdef0123456789ABCDEF"
 OTHER_JOB = "f" * 32
@@ -333,6 +334,24 @@ def test_a_remove_of_an_approved_row_tells_the_operator_only_without_the_mark(
     assert ended(accepted(act("remove", "nightly")))["state"] == "done"
     told = [m for m in store.read_messages() if "services/nightly" in m.rows]
     assert bool(told) is not marked
+
+
+def test_a_remove_from_the_page_calls_the_listeners(fake, site):
+    a_timer()
+    lis = listener(site)
+
+    def refuse(service_id):
+        raise lis.Stop("its address stays on", "moxi tunnel remove services/nightly")
+
+    lis.hook = refuse
+    found = ended(accepted(act("remove", "nightly")))
+    assert found["state"] == "refused" and found["code"] == 3, found
+    assert store.get("nightly") is not None and not store.get("nightly").removing
+    lis.hook = None
+    again = ended(accepted(act("remove", "nightly", job=OTHER_JOB)))
+    assert again["state"] == "done", again
+    assert lis.calls == ["services/nightly", "services/nightly"]
+    assert store.get("nightly") is None
 
 
 def test_approve_ends_the_request_shown_and_turns_nothing_on(fake):
