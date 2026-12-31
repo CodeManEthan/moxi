@@ -740,6 +740,95 @@ def test_modules_page_and_servers_borders(ui_only_shell, ui_contexts, theme, mod
             }, label=f"servers li[{mod}] {tag}")
 
 
+_JS_MOUNT_OPEN_LAST_ROW = """async () => {
+  const client = await import("/m/ui/client.js");
+  const host = document.createElement("div");
+  host.id = "kit-open-last";
+  const root = host.attachShadow({ mode: "open" });
+  const tint = new CSSStyleSheet();
+  tint.replaceSync("moxi-ui-row[open] { background: var(--moxi-selected-soft); }");
+  root.adoptedStyleSheets = [client.kitStyles, tint];
+  const box = document.createElement("div");
+  box.className = "moxi-box";
+  const table = document.createElement("div");
+  table.className = "moxi-table";
+  table.setAttribute("role", "table");
+  table.style.setProperty("--moxi-row-columns", "minmax(0, 1fr) 120px");
+  const labels = document.createElement("div");
+  labels.className = "moxi-labels";
+  labels.setAttribute("role", "row");
+  for (const word of ["Item", "Kind"]) {
+    const head = document.createElement("div");
+    head.setAttribute("role", "columnheader");
+    head.textContent = word;
+    labels.append(head);
+  }
+  table.append(labels);
+  for (const name of ["first", "last"]) {
+    const row = document.createElement("moxi-ui-row");
+    row.setAttribute("layout", "table");
+    row.setAttribute("toggles", "");
+    for (const text of [name, "skill"]) {
+      const cell = document.createElement("div");
+      cell.slot = "cell";
+      cell.textContent = text;
+      row.append(cell);
+    }
+    const opened = document.createElement("div");
+    opened.textContent = `What ${name} does.`;
+    row.append(opened);
+    table.append(row);
+  }
+  table.lastElementChild.setAttribute("open", "");
+  box.append(table);
+  root.append(box);
+  document.getElementById("moxi-panel").replaceChildren(host);
+}"""
+
+_JS_CORNER_PIXELS = """(el) => {
+  const box = el.shadowRoot.querySelector(".moxi-box").getBoundingClientRect();
+  const left = Math.ceil(box.left) + 1;
+  const right = Math.floor(box.right) - 2;
+  return {
+    top_left: { x: left, y: Math.ceil(box.top) + 1 },
+    top_right: { x: right, y: Math.ceil(box.top) + 1 },
+    bottom_left: { x: left, y: Math.floor(box.bottom) - 2 },
+    bottom_right: { x: right, y: Math.floor(box.bottom) - 2 },
+  };
+}"""
+
+
+@pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
+def test_an_open_last_row_keeps_the_boxs_bottom_corners_round(ui_page, theme, mode, colour_set):
+    ui_page.evaluate(_JS_MOUNT_OPEN_LAST_ROW)
+    host = ui_page.locator("#kit-open-last")
+    last = host.locator("moxi-ui-row").nth(1)
+    expect(last).to_have_attribute("open", "")
+    expect(last.get_by_text("What last does.")).to_be_visible()
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        fill = _rgb_tuple(last.evaluate("(el) => getComputedStyle(el).backgroundColor"))
+        # A pixel just inside the box's edge at each corner: outside the corner's arc, so
+        # the ground shows there, at the bottom as at the top, and never the open row's tint.
+        pixels = {}
+        for _ in range(5):
+            assert host.evaluate(_JS_WAIT_FOR_STILL_BOX, 2_000), f"{tag}: the box never stood still"
+            points = host.evaluate(_JS_CORNER_PIXELS)
+            pixels = {
+                corner: _decode_png_strip(ui_page.screenshot(
+                    clip={"x": point["x"], "y": point["y"], "width": 1, "height": 1}, timeout=3_000))[0]
+                for corner, point in points.items()
+            }
+            if host.evaluate(_JS_CORNER_PIXELS) == points:
+                break
+        else:
+            raise AssertionError(f"{tag}: the box never stood still through its screenshots")
+        assert pixels["bottom_left"] != fill and pixels["bottom_right"] != fill, (tag, fill, pixels)
+        assert pixels["bottom_left"] == pixels["top_left"], (tag, pixels)
+        assert pixels["bottom_right"] == pixels["top_right"], (tag, pixels)
+
+
 # --- 4. Settings page and Phones ---------------------------------------------------------
 
 def _fake_settings_sections() -> dict[str, dict]:

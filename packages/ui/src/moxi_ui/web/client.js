@@ -579,6 +579,8 @@ button[aria-expanded="true"] moxi-ui-icon { transform: rotate(180deg); }
               padding: 0 var(--moxi-space-3); border-bottom: 1px solid var(--moxi-border); background: var(--moxi-bg-sunken);
               font-weight: 600; }
 .moxi-box > .moxi-table > :first-child { border-radius: var(--moxi-radius-lg) var(--moxi-radius-lg) 0 0; }
+.moxi-box > .moxi-table > :last-child { border-bottom-left-radius: var(--moxi-radius-lg);
+                                       border-bottom-right-radius: var(--moxi-radius-lg); }
 .moxi-group > * { display: flex; align-items: center; gap: var(--moxi-space-2); min-width: 0; }
 .moxi-num { text-align: right; justify-self: stretch; font-variant-numeric: tabular-nums; }
 .moxi-labels > .moxi-num { text-align: right; }
