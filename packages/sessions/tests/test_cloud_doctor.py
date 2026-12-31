@@ -18,7 +18,7 @@ from conftest import write_config
 from moxi_dev.testing import console_script
 
 from moxi import config as core_config
-from moxi import terminal, times, units
+from moxi import paths, terminal, times, units
 from moxi_sessions import cloud, cloudpull, cloudstop, doctor
 
 KEY_A = "session_" + "A1" * 10
@@ -104,10 +104,29 @@ def ran_env(claude_dir: Path) -> dict:
     return json.loads((claude_dir / "env.json").read_text(encoding="utf-8"))
 
 
+#: The names that place a terminal's folders, the core's config among them, which the
+#: record of a terminal holds as that terminal has them: on Windows the core's config is
+#: under `WIN_PD_OVERRIDE_APPDATA` where it is set, whatever the home says.
+PLACES = (
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "USERPROFILE",
+    "WIN_PD_OVERRIDE_APPDATA",
+    "WIN_PD_OVERRIDE_LOCAL_APPDATA",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
+
+
 def record_with(terminal_record, path_dir: Path, config_dir: Path) -> None:
+    """The record of a terminal whose `PATH` is `path_dir` and whose Claude Code folder is
+    `config_dir`, with this test's home and the folders it places."""
     env = {"PATH": str(path_dir), "HOME": os.environ["HOME"],
            "CLAUDE_CONFIG_DIR": str(config_dir)}
-    for name in ("PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
+    for name in PLACES:
         if os.environ.get(name):
             env[name] = os.environ[name]
     terminal_record(env)
@@ -259,6 +278,30 @@ def test_ok_names_the_home_of_each_account_when_every_one_is_signed_in(accounts)
     assert row.state == "ok", row.detail
     assert (f"with the config folders {accounts['usual']} (usual, the default), "
             f"{accounts['spare']} (spare), each signed in with claude.ai") in row.detail
+
+
+def test_the_accounts_are_read_from_the_config_folder_the_terminal_names(
+        ready, terminal_record, tmp_path, monkeypatch):
+    """The terminal names a config folder of its own, which a timed pull's unit doesn't
+    carry: the record's names place the core's `accounts` setting."""
+    own = tmp_path / "own-config"
+    monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME",
+                       str(own))
+    record_with(terminal_record, ready.bin_dir, ready.config)
+    homes = {"spare": tmp_path / "spare-claude", "usual": tmp_path / "usual-claude"}
+    for home in homes.values():
+        home.mkdir()
+        say_auth(home, SIGNED_IN)
+    core_config.set_value("moxi", "accounts", [
+        {"id": account_id, "harness": "claude", "name": account_id.title(),
+         "home": str(home), "default": account_id == "usual"}
+        for account_id, home in homes.items()], by="test")
+    assert paths.core().config_file().is_relative_to(own)
+    say_auth(homes["spare"], {"loggedIn": False})
+    row = doctor.cloud_row()
+    assert row.state == "warn"
+    assert row.detail.startswith(f"under the account spare, with the config folder "
+                                 f"{homes['spare']}: ")
 
 
 @pytest.mark.parametrize("out", ["usual", "spare"])
