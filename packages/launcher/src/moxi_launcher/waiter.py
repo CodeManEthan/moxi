@@ -84,6 +84,7 @@ from pathlib import Path
 
 from moxi import exit as exits
 from moxi import paths, proc
+from moxi import times
 from moxi.config import ConfigError
 
 from . import store
@@ -229,7 +230,9 @@ def _said(detail: Mapping[str, object]) -> str:
         words.append(f"status {detail['status']}")
     if detail.get("cause"):
         words.append(f"cause {detail['cause']}")
-    words.append(f"at {detail.get('at')}")
+    at = detail.get("at")
+    if isinstance(at, str) and at:
+        words.append(f"ended {times.moment(at, show_seconds=True)}")
     return ", ".join(words)
 
 
