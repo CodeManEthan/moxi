@@ -193,7 +193,7 @@ class Result:
     """A search's answer.
 
     `hits`, best first. `rows`: how many rows the search looked through, after its
-    filters. `tokens`: the query as searched. `filling`: a `Filling` while the first full
+    filters, or None when the search wasn't asked to count them. `tokens`: the query as searched. `filling`: a `Filling` while the first full
     read hasn't finished, else None. `rebuilding`: the start time of a rebuild that is
     running (seconds since the epoch; 0.0 when it hasn't written its time yet), else
     None. `generation`: the index generation read. `unread`: the archive folders sessions'
@@ -203,7 +203,7 @@ class Result:
     """
 
     hits: tuple[Hit, ...]
-    rows: int
+    rows: int | None
     tokens: tuple[str, ...]
     filling: Filling | None
     rebuilding: float | None
@@ -474,6 +474,16 @@ class _Sets:
         return (f"{head}SELECT {fts}.rowid, bm25({fts}) AS score FROM {fts} "
                 f"WHERE {' AND '.join(where)} ORDER BY score LIMIT ?", params)
 
+    def counting(self) -> tuple[str, list[object]]:
+        """The statement that counts the rows inside the sets, and its parameters."""
+        ctes, params, within, outside = self.ctes()
+        source = within[0] if within else self.table
+        where = [f"c.id IN (SELECT id FROM {name})" for name in within[1:]]
+        where += [f"c.id NOT IN (SELECT id FROM {name})" for name in outside]
+        head = f"WITH RECURSIVE {', '.join(ctes)} " if ctes else ""
+        return (f"{head}SELECT count(*) FROM {source} AS c "
+                f"WHERE {' AND '.join(where) or '1'}", params)
+
     def admits(self, harness, session_id, project, at, agent, kind) -> bool:
         """The last look at a row read: whether every filter lets it through, by the
         same project rule as the sets."""
@@ -575,6 +585,15 @@ def _count(conn, table: str, filters: _Filters) -> int:
     return int(total)
 
 
+def _counted(conn, table: str, filters: _Filters | _Sets) -> int:
+    """The rows a table's filters let through: from the sets where the search has them,
+    else by today's count."""
+    if isinstance(filters, _Sets):
+        sql, params = filters.counting()
+        return int(conn.execute(sql, params).fetchone()[0])
+    return _count(conn, table, filters)
+
+
 def _has_sessions(conn) -> bool:
     return conn.execute(f"SELECT 1 FROM {STATE}.sqlite_master WHERE type = 'table' "
                         "AND name = 'sessions'").fetchone() is not None
@@ -668,7 +687,8 @@ def rebuilding(env: Mapping[str, str] | None = None) -> float | None:
 def search(query: str, *, project: str | None = None,
            since: float | int | datetime | None = None, harness: str | None = None,
            results: bool = False, subagents: bool = False, scratch: bool = False,
-           forks: bool = False, limit: int = 10, env: Mapping[str, str] | None = None) -> Result:
+           forks: bool = False, limit: int = 10, counted: bool = True,
+           env: Mapping[str, str] | None = None) -> Result:
     """Search the index for `query` and return the best `limit` hits: those holding
     every token first, then, when they are fewer than `limit`, those holding any token
     to fill the list (`Result.widened` says whether any was added).
@@ -678,7 +698,8 @@ def search(query: str, *, project: str | None = None,
     (`antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`, `muse`, `opencode` or `pi`).
     `results`
     searches tier 2, the ends of tool results, too; `subagents` subagent rows too; `scratch` scratch-kind sessions too;
-    `forks` fork-kind sessions too.
+    `forks` fork-kind sessions too. `counted` asks for `Result.rows`, how many rows the
+    filters let through; without it `rows` is None.
 
     Raises `IndexMissing` when there is no index, `IndexUnreadable` when there is one
     that can't be read, and `StateUnreadable` (an `IndexUnreadable`) when the index reads
@@ -726,8 +747,8 @@ def search(query: str, *, project: str | None = None,
                             if item[2:4] not in shown][:limit - len(found)]
                     widened = bool(more)
                     found += more
-            rows = sum(_count(conn, table, table_filters)
-                       for table, table_filters in filters.items())
+            rows = (sum(_counted(conn, table, table_filters)
+                        for table, table_filters in ranks.items()) if counted else None)
             from . import roots
 
             records = roots.read_all(conn)

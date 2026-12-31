@@ -87,6 +87,32 @@ def test_no_match_exits_0_and_says_how_many_rows(capsys):
     assert memory(capsys, "search", "three") == (0, "no match in 2 rows\n", "")
 
 
+def test_the_plain_text_counts_the_rows_only_on_a_miss(capsys, monkeypatch):
+    from moxi_memory import search
+
+    t = claude()
+    t.user("one")
+    t.assistant("two")
+    t.write()
+    run()
+    asked = []
+    real = search.search
+
+    def spied(*args, counted=True, **kw):
+        asked.append(counted)
+        return real(*args, counted=counted, **kw)
+
+    monkeypatch.setattr(search, "search", spied)
+    code, out, _ = memory(capsys, "search", "one")
+    assert code == 0 and "rows" not in out and asked == [False]
+    asked.clear()
+    assert memory(capsys, "search", "three") == (0, "no match in 2 rows\n", "")
+    assert asked == [False, True]
+    asked.clear()
+    assert json.loads(memory(capsys, "search", "one", "--json")[1])["rows"] == 2
+    assert asked == [True]
+
+
 def test_a_missing_index_before_setup_names_setup(capsys):
     code, out, err = memory(capsys, "search", "anything")
     assert code == 1 and out == ""
