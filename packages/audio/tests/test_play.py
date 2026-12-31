@@ -61,6 +61,43 @@ def test_one_sound_at_a_time_and_the_turn_passes_on_close():
         api.open_output(by="agent-two", rate_hz=RATE_HZ).close()
 
 
+def test_a_second_stream_of_the_same_program_is_busy_from_any_thread():
+    import threading
+
+    with fake_devices():
+        first = api.open_output(by="agent-one", rate_hz=RATE_HZ, what="done.wav")
+        with pytest.raises(api.Busy) as busy:
+            api.open_output(by="agent-two", rate_hz=RATE_HZ)
+        assert busy.value.by == "agent-one"
+        seen = []
+
+        def from_another_thread():
+            try:
+                api.open_output(by="agent-three", rate_hz=RATE_HZ).close()
+            except api.Busy as exc:
+                seen.append(exc.by)
+
+        thread = threading.Thread(target=from_another_thread)
+        thread.start()
+        thread.join(5)
+        assert seen == ["agent-one"]
+        first.close()
+        api.open_output(by="agent-two", rate_hz=RATE_HZ).close()
+
+
+def test_a_refusal_of_the_write_guard_comes_through_as_itself(monkeypatch):
+    from moxi import files, paths
+
+    def refused(*args, **kwargs):
+        raise paths.UnfencedTest("refused: a real place", call="lock")
+
+    with fake_devices() as kit:
+        monkeypatch.setattr(files, "lock", refused)
+        with pytest.raises(paths.UnfencedTest):
+            api.open_output(by="test", rate_hz=RATE_HZ)
+        assert kit.speaker.opened == []
+
+
 def test_a_record_without_its_lock_is_no_sound(tmp_path):
     with fake_devices():
         state.state_dir().mkdir(parents=True, exist_ok=True)
@@ -293,6 +330,20 @@ def test_with_no_sound_device_play_exits_1_and_never_says_played(tmp_path, agent
         kit.library.unavailable = True
         code, out = run("play", str(path))
     assert (code, out) == (1, "Not played: No sound device on this computer.")
+
+
+def test_with_only_pulseaudios_stand_in_play_exits_1_and_never_says_played(tmp_path, agent):
+    from moxi_audio import devices
+
+    path, _ = wav(tmp_path, 0.5)
+    no_card = (devices.Found(id="auto_null", name="Dummy Output", kind="output",
+                             is_default=True),
+               devices.Found(id="auto_null.monitor", name="Monitor of Dummy Output",
+                             kind="input", is_default=True))
+    with fake_devices(listed=no_card) as kit:
+        code, out = run("play", str(path))
+    assert (code, out) == (1, "Not played: No sound device on this computer.")
+    assert kit.speaker.opened == []
 
 
 def test_a_lost_device_ends_the_play_with_exit_1(tmp_path, agent):

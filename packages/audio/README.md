@@ -32,7 +32,9 @@ Whenever nothing is heard, `play` says why and exits with a code that tells it a
 So an agent never takes a sound for heard. On a computer with no sound device `play`
 says "No sound device on this computer." and never "Played": audio always uses the
 system's own sound (WASAPI on Windows, Core Audio on macOS, PulseAudio and then ALSA on
-Linux), never the library's silent stand-in. Installing works anywhere all the same.
+Linux), never the library's silent stand-in, and it leaves out PulseAudio's own stand-in
+output (`auto_null`, shown as Dummy Output) as it leaves out monitors. Installing works
+anywhere all the same.
 
 ## Muting
 

@@ -19,8 +19,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -247,12 +249,33 @@ def quiet_between() -> str:
     return str(settings.current()["play.quiet_between"])
 
 
-def claim() -> AbstractContextManager[None]:
+class TurnHeld(Exception):
+    """This program holds the one sound's turn already, in another of its streams."""
+
+
+#: The lock files whose turn a stream of this program holds now.
+_claimed: set[str] = set()
+_claimed_guard = threading.Lock()
+
+
+@contextmanager
+def claim() -> Iterator[None]:
     """Take the one sound's turn for the length of the block, at once or not at all:
-    raises `files.LockTimeout` while another program plays (`RuntimeError` while this one
-    does)."""
-    state_dir().mkdir(parents=True, exist_ok=True)
-    return files.lock(state_dir() / PLAYING_LOCK, timeout_s=0)
+    raises `files.LockTimeout` while another program plays, and `TurnHeld` while this one
+    does. Any other error, such as the write guard's in a test, comes through as itself."""
+    path = state_dir() / PLAYING_LOCK
+    key = os.path.abspath(path)
+    with _claimed_guard:
+        if key in _claimed:
+            raise TurnHeld(f"{path} is held by this program")
+        _claimed.add(key)
+    try:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        with files.lock(path, timeout_s=0):
+            yield
+    finally:
+        with _claimed_guard:
+            _claimed.discard(key)
 
 
 def write_playing(*, by: str, what: str) -> Playing:

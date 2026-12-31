@@ -1,7 +1,7 @@
 [play.enabled]
 type = "bool"
 default = true
-doc = "Let agents play sound through moxi audio play."
+doc = "Whether moxi audio play plays at all, for the person and agents alike; off, it plays nothing."
 read = "use"
 
 [play.longest_s]

@@ -7,7 +7,9 @@ computer with no sound at all. With none of the real ones there, `AudioUnavailab
 
 A monitor is what the computer plays, never a microphone. PulseAudio and PipeWire list
 each one among the inputs, named after its output with `.monitor` at the end, and that
-name is the device's id: `listed` leaves those out.
+name is the device's id: `listed` leaves those out. PulseAudio with no sound card offers
+the output `auto_null` in its place, a stand-in that plays nowhere: it is left out as a
+monitor is, by its id (its shown name is translated), so it is no default either.
 
 Every call reaches the library through `library()`. Inside a test run it refuses the real
 library unless `moxi_audio.testing` put a fake, or the null backend named on purpose, in
@@ -27,6 +29,11 @@ from .api import AudioUnavailable, Device, NoSuchDevice
 
 #: The end of a monitor's id.
 MONITOR_SUFFIX = ".monitor"
+#: The ids of outputs a sound server offers when there is no sound card, which play
+#: nowhere.
+STAND_IN_OUTPUTS = frozenset({
+    "auto_null",
+})
 
 #: Each backend's name as the library reports it, and how its device id is spelled in the
 #: id's bytes: text in 8-bit units, text in 16-bit units, or a number.
@@ -206,10 +213,20 @@ def is_monitor(found: Found) -> bool:
     return found.kind == "input" and found.id.endswith(MONITOR_SUFFIX)
 
 
+def is_stand_in(found: Found) -> bool:
+    """Whether `found` is an output that plays nowhere, offered when there is no card."""
+    return found.kind == "output" and found.id in STAND_IN_OUTPUTS
+
+
+def _kept() -> list[Found]:
+    return [found for found in library().found()
+            if not (is_monitor(found) or is_stand_in(found))]
+
+
 def listed() -> list[Device]:
-    """Every device, outputs then inputs, monitors left out of the inputs."""
-    every = library().found()
-    kept = [found for found in every if not is_monitor(found)]
+    """Every device, outputs then inputs, monitors left out of the inputs and stand-ins
+    out of the outputs."""
+    kept = _kept()
     return ([found.device() for found in kept if found.kind == "output"]
             + [found.device() for found in kept if found.kind == "input"])
 
@@ -217,7 +234,7 @@ def listed() -> list[Device]:
 def output_for(device_id: str | None) -> Found:
     """The output `device_id` names, else the system's default output (the first one
     when none says it is). Raises `NoSuchDevice` and `AudioUnavailable`."""
-    outputs = [found for found in library().found() if found.kind == "output"]
+    outputs = [found for found in _kept() if found.kind == "output"]
     if device_id is not None:
         for found in outputs:
             if found.id == device_id:

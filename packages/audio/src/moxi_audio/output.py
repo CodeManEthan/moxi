@@ -167,7 +167,7 @@ def open_output(device_id: str | None = None, *, by: str, rate_hz: int = 24000,
     try:
         try:
             hold.enter_context(state.claim())
-        except (files.LockTimeout, RuntimeError):
+        except (files.LockTimeout, state.TurnHeld):
             playing = state.playing()
             raise Busy(playing or state.Playing(by="unknown", what="sound", pid=0,
                                                 at=0.0)) from None

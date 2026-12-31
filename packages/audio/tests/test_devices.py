@@ -30,6 +30,31 @@ def test_a_microphone_is_no_output_to_open():
         api.open_output("fake-microphone", by="test")
 
 
+STAND_IN = devices.Found(id="auto_null", name="Sortie factice", kind="output", is_default=True)
+
+
+def test_pulseaudios_stand_in_output_is_neither_listed_nor_the_default():
+    from moxi_audio.testing import FAKE_DEVICES
+
+    with fake_devices(listed=(STAND_IN, *FAKE_DEVICES)):
+        listed = api.devices()
+        with api.open_output(by="test") as stream:
+            opened = stream.device.id
+    assert "auto_null" not in [device.id for device in listed]
+    assert [device.id for device in listed if device.kind == "output"] == [
+        "fake-speakers", "fake-headphones"]
+    assert opened == "fake-speakers"
+
+
+def test_pulseaudios_stand_in_output_is_no_output_to_open():
+    from moxi_audio.testing import FAKE_DEVICES
+
+    with fake_devices(listed=(STAND_IN, *FAKE_DEVICES)) as kit, \
+            pytest.raises(api.NoSuchDevice):
+        api.open_output("auto_null", by="test")
+    assert kit.speaker.opened == []
+
+
 def test_with_no_sound_device_devices_raises_audio_unavailable():
     with fake_devices() as kit:
         kit.library.unavailable = True
