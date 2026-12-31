@@ -30,6 +30,14 @@
    the running `moxi` can be are moved aside for the command's run (`_moxi_moved_aside`),
    since Windows refuses to remove or write over a running one.
 
+   Every module that stays installed keeps its version or goes up, and none is swapped
+   for the empty distribution that holds its name on PyPI: the call carries a version
+   constraint per Moxi distribution (`moxi._floors`), and the uv receipt keeps those of
+   the modules here, which hold `uv tool upgrade moxi` to the same. A module whose source
+   the person names (`--from`, or a URL or an editable folder in the receipt) is held to
+   nothing. Where no version fits, uv changes nothing, the install says in one sentence
+   what can't be had, and the exit is 1.
+
    The uv call may replace the running moxi's files (an upgrade a module needs), so from
    its start the install imports no module of moxi it hadn't imported before: what the
    later steps use is loaded with this module, and they run each settle step in a fresh
@@ -101,14 +109,14 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 # `units` is loaded here, before any uv call, since a step after the call uses it: the
 # settle child's command line names one of its flags (`moxi._settle.child_argv`).
-from . import _sources, names, units
+from . import _floors, _sources, names, units
 from ._settle import LEFT, NAMED, REFUSED as VALUE_REFUSED, SET, SETUP_ONLY
 from .cli import normalize, requirements, speakers_of
 from .exit import REFUSED
@@ -341,11 +349,14 @@ _TOOL_FILES = {"constraints": "--constraints", "overrides": "--overrides",
 
 
 def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
-                 scratch: Path, *, without: str | None = None
+                 scratch: Path, *, without: str | None = None,
+                 have: Mapping[str, str] | None = None
                  ) -> tuple[list[str], dict[str, str], list[Req]]:
     """The `uv tool install` re-run that keeps everything `receipt` holds and adds `added`.
     With `without` (a module name), it leaves out that module's distribution and every
-    extra named by it on another requirement, as `moxi uninstall` does.
+    extra named by it on another requirement, as `moxi uninstall` does. With `have` (the
+    installed versions, `moxi._floors.versions`), the constraints hold uv to them, in
+    place of the floors the receipt holds from an earlier run.
 
     Returns the argv, the environment variables to set, and the requirements it installs.
     Files for the receipt's constraints, overrides and excludes are written in `scratch`.
@@ -374,17 +385,25 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
     argv += ["--editable", head.editable] if head.editable else [head.text()]
     for req in rest:
         argv += ["--with-editable", req.editable] if req.editable else ["--with", req.text()]
-    for key, flag in _TOOL_FILES.items():
-        entries = tool.get(key)
-        if not entries:
-            continue
-        lines = []
-        for entry in entries:
+    kept: dict[str, list[Req]] = {}
+    for key in _TOOL_FILES:
+        kept[key] = []
+        for entry in tool.get(key) or ():
+            if key == "constraints" and _floors.is_floor(entry):
+                continue
             req = receipt_entry(entry, key)
             if req.editable:
                 raise InstallError(f"the uv receipt's {key} entry {entry!r} cannot be "
                                    f"written back (editable)")
-            lines.append(req.text())
+            kept[key].append(req)
+    for key, flag in _TOOL_FILES.items():
+        lines = [req.text() for req in kept[key]]
+        if key == "constraints" and have is not None:
+            if not lines:
+                argv += _person_constraints()
+            lines += _floors.floors(reqs, have, [*kept["constraints"], *kept["overrides"]])
+        if not lines:
+            continue
         path = scratch / f"{key}.txt"
         path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         argv += [flag, str(path)]
@@ -412,6 +431,11 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
     if len(bins) == 1:
         env["UV_TOOL_BIN_DIR"] = bins.pop()
     return argv, env, reqs
+
+
+def _person_constraints() -> list[str]:
+    return [word for path in _floors.constraint_files()
+            for word in ("--constraints", path)]
 
 
 def _with_ignored(options: dict, ignored: list[str]) -> dict:
@@ -526,10 +550,94 @@ def _quote(arg: str) -> str:
     return shlex.quote(arg)
 
 
+def run_resolving(argv: list[str], env: InstallEnv, extra_env: dict[str, str] | None = None,
+                  cwd: Path | None = None) -> tuple[int, bool]:
+    """`run` a uv or pip call that resolves versions in `env`. Returns its exit code, and
+    whether it failed since no released version fits.
+
+    A failed call is asked again as a dry run on `env`'s own interpreter, its output read
+    here. uv starts a tool's environment anew, with none of its installed versions to
+    take, when the Python it finds first isn't the one the environment was made with:
+    where the dry run finds an answer, a uv tool call is run once more with that Python
+    named, and the receipt's `python` is put back."""
+    code = run(argv, extra_env, cwd=cwd)
+    if code != 1:       # uv's exit code for a request it can't solve, among others
+        return code, False
+    solved = _solvable(argv, env.python, cwd=cwd)
+    if solved and env.kind == TOOL:
+        named = getattr(sys, "_base_executable", None) or sys.executable
+        print("uv may have started from another Python than this environment's; asking "
+              "again with that one named.", flush=True)
+        code = run([*argv[:3], "--python", named, *_without_python(argv[3:])], extra_env)
+        if code == 0:
+            tool = (env.receipt or {}).get("tool") or {}
+            _floors.settle_receipt(env.prefix / "uv-receipt.toml",
+                                   python=(tool.get("python"),))
+    return code, solved is False
+
+
+def _without_python(words: list[str]) -> list[str]:
+    at = words.index("--python") if "--python" in words else len(words)
+    return words[:at] + words[at + 2:]
+
+
+#: How long the dry run after a failed call may take.
+_DRY_RUN_TIMEOUT_S = 60
+
+
+def _solvable(argv: list[str], python: str, *, cwd: Path | None = None) -> bool | None:
+    """Whether uv finds versions for the call `argv` in the environment of `python`,
+    asked with `uv pip install --dry-run`, which changes nothing. None when that can't be
+    told: a call of pip, no network, or any failure but uv's that no version fits."""
+    words = _dry_run(argv, python)
+    if words is None:
+        return None
+    try:
+        done = subprocess.run(words, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", cwd=cwd, check=False,
+                              timeout=_DRY_RUN_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode == 0:
+        return True
+    none_fits = ("No solution found" in done.stderr
+                 and "network was disabled" not in done.stderr)
+    return False if none_fits else None
+
+
+def _unfit(asked: list[Req], command: Callable[[Req], list[str]], python: str, *,
+           cwd: Path | None = None) -> list[Req]:
+    """Of the extras a refused call asked for, the ones no released version fits when asked
+    for alone, by `command`; all of `asked` when each fits alone, or there is only one."""
+    if sum(len(req.extras) for req in asked) < 2:
+        return asked
+    found = []
+    for req in asked:
+        extras = [extra for extra in req.extras
+                  if _solvable(command(Req(req.name, [extra])), python, cwd=cwd) is False]
+        if extras:
+            found.append(Req(req.name, extras))
+    return found or asked
+
+
+def _dry_run(argv: list[str], python: str) -> list[str] | None:
+    """The `uv pip install --dry-run` that asks what `argv`, a `uv tool install` or a
+    `uv pip install`, asks; None for another command."""
+    uv, *words = argv
+    if words[:2] == ["pip", "install"]:
+        return [uv, "pip", "install", "--dry-run", *words[2:]]
+    if words[:2] != ["tool", "install"]:
+        return None
+    asked = ["--editable" if word == "--with-editable" else word
+             for word in _without_python(words[2:]) if word != "--with"]
+    return [uv, "pip", "install", "--dry-run", "--python", python, *asked]
+
+
 def _preload_later_steps() -> None:
     """Load what the steps after an install's uv call can reach: the terminal-agent path
     of the report, and what reads an extra's requirements."""
     from . import config, harnesses, place, proc  # noqa: F401 -- importing is the preload
+    from ._vendor import tomlkit  # noqa: F401 -- importing is the preload
     from ._vendor.packaging import requirements as _  # noqa: F401 -- importing is the preload
     from .terminal import _pasted, _walk  # noqa: F401 -- importing is the preload
 
@@ -966,7 +1074,7 @@ class Installer:
                 reqs = [Req(self.listed.distribution)]
             else:
                 reqs = [Req(names.distribution(module))]
-            if not self._install(reqs, before):
+            if not self._install(reqs):
                 line = self._go_on("Once the cause is fixed")
                 if line:
                     print(line, file=sys.stderr)
@@ -997,11 +1105,16 @@ class Installer:
             # Sorted, as a requirement read from metadata is, so the line is the same
             # whatever order the module declares its extras in.
             reqs = [Req(target["distribution"], sorted(chosen))]
-            if not self._install(reqs, after):
-                self._report()
+            if not self._install(reqs):
+                if (self.whole or self.installed or self.setup_failed or self.values
+                        or self.skills or self.skills_form):
+                    self._report()
                 return 1
             final = snapshot(env.python)
             self.here = _by_name(final)
+            if module not in self.here:
+                raise InstallError(f"the install finished, but {target['distribution']} no "
+                                   f"longer holds the Moxi module {module!r}")
             new = _new(after, final)
             self.installed += [m["name"] for m in new]
             self._setup(self._to_set_up(self.here[module], new))
@@ -1157,40 +1270,58 @@ class Installer:
             exit_code=3)
 
     # the route ---------------------------------------------------------------------
-    def _install(self, reqs: list[Req], before: dict) -> bool:
+    def _install(self, reqs: list[Req]) -> bool:
+        import tempfile
+
         _preload_later_steps()
-        env = self.env
+        env, asked = self.env, reqs
+        have = _floors.versions()
         reqs = union(reqs, self.froms)
         if env.kind == TOOL:
             import shutil
-            import tempfile
 
             uv = shutil.which("uv")
             if uv is None:
                 raise InstallError("this is a uv tool environment, and uv is not on PATH")
             with tempfile.TemporaryDirectory(prefix="moxi-install-") as scratch:
-                argv, extra_env, ran = tool_command(env.receipt, env.prefix, reqs, uv,
-                                                    Path(scratch))
+                def command(wanted: list[Req]):
+                    return tool_command(env.receipt, env.prefix, wanted, uv, Path(scratch),
+                                        have=have)
+
+                argv, extra_env, ran = command(reqs)
                 _check_uv(argv)
                 with _moxi_moved_aside(env):
-                    code = run(argv, extra_env)
+                    code, none_fits = run_resolving(argv, env, extra_env)
+                if none_fits:
+                    asked = _unfit(asked, lambda one: command([one])[0], env.python)
         else:
             sourced = []
             for req in reqs:
                 source = None if req.url or req.editable else installed_source(req.name)
                 sourced.append(source.merged(req) if source else req)
             reqs = ran = sourced
-            argv = _plain_command(reqs)
-            _check_uv(argv)
-            with _moxi_moved_aside(env):
-                code = run(argv, cwd=_installer_dir())
+            with tempfile.TemporaryDirectory(prefix="moxi-install-") as scratch:
+                held = Path(scratch) / "constraints.txt"
+                held.write_text("".join(f"{line}\n" for line in
+                                        _floors.floors(reqs, have)), encoding="utf-8")
+                argv = _plain_command(reqs, constraints=held)
+                _check_uv(argv)
+                with _moxi_moved_aside(env):
+                    code, none_fits = run_resolving(argv, env, cwd=_installer_dir())
+                if none_fits:
+                    asked = _unfit(asked, lambda one: _plain_command(
+                        [one], constraints=held), env.python, cwd=_installer_dir())
         if code != 0:
-            print(f"moxi install: the install failed (exit {code}); nothing was set up.",
-                  file=sys.stderr)
             if any(r.url for r in reqs) or self.froms:
+                print(f"moxi install: the install failed (exit {code}); nothing was set up.",
+                      file=sys.stderr)
                 print("Before PyPI holds the modules, give one --from for each Moxi "
-                      "distribution the module needs that this environment lacks; one "
-                      "left out is looked for on the index.", file=sys.stderr)
+                      "distribution the module needs that this environment lacks, or has "
+                      "at a version the module doesn't take; one left out is looked for on "
+                      "the index.", file=sys.stderr)
+            else:
+                print(f"moxi install: {self._not_had(asked, have, none_fits=none_fits)}",
+                      file=sys.stderr)
             if _sources.FLAG in argv:
                 if env.kind == TOOL and _sources.has_plain_workspace(ran):
                     print(_sources.WORKSPACE_HINT, file=sys.stderr)
@@ -1202,12 +1333,42 @@ class Installer:
             import tomllib
 
             path = env.prefix / "uv-receipt.toml"
+            _floors.settle_receipt(path)
             try:
                 env.receipt = tomllib.loads(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
                 raise InstallError(f"{path} cannot be read after the install: "
                                    f"{exc}") from None
         return True
+
+    def _not_had(self, asked: list[Req], have: dict[str, str], *, none_fits: bool) -> str:
+        """What a failed uv or pip call that asked for `asked` says, where `have` was
+        installed: what can't be had beside what is here, why, and what changed."""
+        named = {normalize(item["distribution"]): (name, item.get("version"))
+                 for name, item in self.here.items() if item.get("distribution")}
+        what, beside = [], []
+        for req in asked:
+            if req.key in named and req.extras:
+                name, version = named[req.key]
+                what.append(f"{name}'{'' if name.endswith('s') else 's'} "
+                            f"extra{'s' if len(req.extras) > 1 else ''} "
+                            f"{_listed(req.extras)}")
+                beside.append(f"{name} {version}")
+        if not what:
+            what = [self.module]
+            beside = [f"moxi {have[names.HARNESS]}"] if names.HARNESS in have else []
+            beside += [f"{name} {version}" for name, version in named.values()]
+        around = _listed(beside) if 0 < len(beside) <= 4 else "the modules installed here"
+        why = (" yet: no released version fits" if none_fits
+               else "; the lines above say why")
+        if _floors.versions() != have:
+            kept = "The installed modules changed on the way; to see them: moxi modules"
+        elif self.installed:
+            kept = f"{around} {'stay' if len(beside) > 1 else 'stays'} installed."
+        else:
+            kept = "Nothing was changed."
+        return (f"{_listed(what)} can't be installed beside "
+                f"{around}{why}. {kept}")
 
     # step 3 ------------------------------------------------------------------------
     def _setup(self, items: list[dict]) -> None:
@@ -1556,7 +1717,12 @@ def _installer_dir() -> Path:
     return where
 
 
-def _plain_command(reqs: list[Req]) -> list[str]:
+def _listed(words: list[str]) -> str:
+    """`words` as a sentence lists them: `a`, `a and b`, `a, b and c`."""
+    return " and ".join(filter(None, (", ".join(words[:-1]), *words[-1:])))
+
+
+def _plain_command(reqs: list[Req], *, constraints: Path | None = None) -> list[str]:
     import shutil
 
     for req in reqs:
@@ -1566,9 +1732,12 @@ def _plain_command(reqs: list[Req]) -> list[str]:
     texts = [req.text() for req in reqs]
     uv = shutil.which("uv")
     if uv is not None:
-        return [uv, "pip", "install", "--python", sys.executable,
+        held = ([] if constraints is None
+                else [*_person_constraints(), "--constraints", str(constraints)])
+        return [uv, "pip", "install", "--python", sys.executable, *held,
                 *_sources.ignored(reqs).flags(), *texts]
-    return [sys.executable, "-P", "-m", "pip", "install", *texts]
+    held = [] if constraints is None else ["--constraint", str(constraints)]
+    return [sys.executable, "-P", "-m", "pip", "install", *held, *texts]
 
 
 def _check_uv(argv: list[str]) -> None:

@@ -4,6 +4,15 @@
 
 ## 0.1.17 (2026-12-30)
 
+- `moxi install`, its extras and `moxi uninstall` no longer take a module that stays
+  installed to an older version, or to the empty 0.0.0 that holds its name on PyPI. Where
+  no released version of an extra fits beside what is installed, nothing changes, the exit
+  is 1 and one sentence names what can't be had. With comms installed,
+  `moxi install comms --with cache`, `--with memory`, `--all`, `moxi install cache` and
+  `moxi install memory` end so until those releases are out. The tool's uv receipt keeps
+  the version of each installed module as the least that `uv tool upgrade moxi` may leave,
+  so an upgrade raises them and never replaces one that doesn't take the new core yet. A
+  source given with `--from` may still be older.
 - `moxi install comms` and `moxi install statusline` install both from PyPI by name. The
   shipped catalogue, now version 17, no longer marks them unreleased.
 - On Windows a detached console program gets its own console without a window.

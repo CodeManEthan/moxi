@@ -30,7 +30,11 @@
    requirement; in a plain one, `uv pip uninstall` (or `pip uninstall`), each with the
    running `moxi`'s executables moved aside on Windows, as install does. The re-run
    ignores a checkout's uv sources for Moxi's distributions as install's does
-   (`moxi._sources`).
+   (`moxi._sources`), and holds each module that stays to its version or a newer one as
+   install's does (`moxi._floors`). uv takes an installed version without asking the
+   index for it, so one the index no longer has doesn't stop the uninstall; where uv
+   would start the environment anew with another Python, it is run again with this one
+   (`moxi.install.run_resolving`).
    Every module it pulled in stays installed, and none goes without its teardown; this
    is worked out at step 1. In a uv tool environment, what uv keeps is what the receipt
    asks for once the re-run leaves the module out, each requirement with its extras,
@@ -71,7 +75,7 @@ import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from . import names
+from . import _floors, names
 from .cli import normalize
 from .exit import REFUSED
 from .install import InstallError
@@ -304,7 +308,8 @@ class Uninstaller:
             keep.append(req or install.Req(names.distribution(name)))
         try:
             argv, extra_env, _ = install.tool_command(
-                env.receipt, env.prefix, keep, uv, scratch, without=module)
+                env.receipt, env.prefix, keep, uv, scratch, without=module,
+                have=_floors.versions())
         except InstallError as exc:
             raise InstallError(f"{stopped}: {exc}. Once uv's record of the moxi tool can be "
                                f"written back, run moxi uninstall {module} again.") from None
@@ -426,9 +431,15 @@ class Uninstaller:
         from ._settle import say
 
         env = self.env
+        install._preload_later_steps()
         with install._moxi_moved_aside(env):
-            code = (install.run(*plan) if plan is not None
-                    else install.run(uninstall_command(dist)))
+            if plan is None:
+                code = install.run(uninstall_command(dist))
+            else:
+                argv, extra_env = plan
+                code, _ = install.run_resolving(argv, env, extra_env)
+        if code == 0 and plan is not None:
+            _floors.settle_receipt(env.prefix / "uv-receipt.toml")
         if code != 0:
             say(f"moxi uninstall: removing {dist} failed (exit {code})", err=True)
             self.failed.append("package")
