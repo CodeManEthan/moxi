@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi rounds ci KEY` looks at a project's CI on GitHub and says what it found: the
+  repo and its visibility, the account gh is signed in as, each workflow file and what it
+  runs for, the checks GitHub requires for the branch a build lands on (by branch
+  protection and rulesets, none, or why they can't be known), what a build would wait
+  for, the jobs whose own condition may skip them, and where a build would be held for
+  ever. It reads through gh on github.com alone and writes nothing. A project on another
+  host is named with it.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its

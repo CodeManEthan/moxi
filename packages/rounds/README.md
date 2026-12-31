@@ -91,6 +91,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
+| `moxi rounds ci KEY` | a look at a project's CI on GitHub: its repo and the account gh is signed in as, its workflow files and what each runs for, the checks GitHub requires for the branch a build lands on or why they can't be known, and what a build would wait for; it only reads (see A project's CI on GitHub) |
 | `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; row 1 reads the stage as the self-start's pass does, so a parked stage reads declined with its hold; exits 3 when a row's verb was refused |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
@@ -4376,6 +4377,56 @@ Seven days after the round's newest landing, the director gets its before/after 
 once, and `moxi rounds throughput --round ROUND` prints them at any time (too soon
 before then). A ruling that changes the process with no build is checked with `--since
 S<n>`, every figure the 7 days before the ruling against the 7 after.
+
+## A project's CI on GitHub
+
+`moxi rounds ci KEY` looks at the CI of the project `KEY` and says what it found. It only
+reads: it writes nothing, pushes nothing and changes no setting, and it reads GitHub
+through `gh api` on github.com alone, whatever host gh is signed in to besides.
+
+    $ moxi rounds ci gadget
+    gadget is at github.com/ada-example/gadget, a private repo. gh is signed in there as ada-example.
+    Its CI: .github/workflows/test.yml, which runs for every pushed branch.
+    A build would wait for: test.yml, every job. GitHub requires no check for main, so Moxi goes by the workflow files.
+
+The branch a build lands on is the project's `into`, else the branch checked out at its
+root, and the workflow files are read at that branch's commit here. A build's own branch
+would be `moxi/<branch>-<6 characters>`, and branch filters are judged by a name of that
+shape.
+
+**What a build would wait for** comes in one of three cases:
+
+1. **The checks GitHub requires** for that branch, by branch protection and the active
+   rulesets, both read.
+2. **GitHub requires none.** Then the workflow files say it: every workflow that runs for
+   a build's branch, or for a pull request into the target, with its jobs. GitHub says
+   so when both reads of the rules answer and name no check. A free account's private
+   repo is in this case too: GitHub refuses both reads there with "Upgrade to GitHub Pro
+   or make this repository public to enable this feature", and the plain read of the
+   branch says it is not protected and names no check. Only all three together count.
+3. **They can't be known.** Any other refusal; a ruleset that asks for required
+   workflows, code scanning or required deployments, or has a rule of a type Moxi
+   doesn't know (rules on reviews, deletion, force pushes, linear history and signatures
+   ask for no test and are passed over); a workflow file that can't be read, or a filter
+   in it that can't be read for sure; a workflow started by another one's end
+   (`workflow_run`); or a CI outside GitHub's workflows (CircleCI, Jenkins and the like)
+   that GitHub doesn't require. The look says why, and the two ways on: mark the tests
+   as required on GitHub, or name them in a `ci` table.
+
+In case 2 it names the jobs whose own `if:` may skip them, which a build doesn't wait
+for when that condition skips them, and says that a script or a filter file such a
+condition reads is not compared. It also says where a build would be held for ever: a
+workflow that runs only for pull requests (Moxi opens none, and the look prints the line
+to add, `moxi/**` under `on: push: branches:`), a job meant for a pull request, a
+workflow switched off on GitHub (switch it on there, or take the file out), and no
+workflow that runs for a build at all.
+
+A project on another host (GitLab, Gitea, Forgejo, Bitbucket and the rest) is named
+with its host: Moxi reads only GitHub's CI so far. There, the project's own `check`
+command, or a `ci` table whose commands are the person's own scripts, is what works. An
+`origin` that is a folder on this computer, no `origin`, a gh that isn't installed or
+isn't signed in (`gh auth login`), and a locked keyring are each said in a line of
+their own.
 
 ## Generated files
 
