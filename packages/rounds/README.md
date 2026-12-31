@@ -166,6 +166,9 @@ lower-case letters, digits and `-`.
 | `moxi rounds finished ROUND --line TEXT` | record the round's finished line, one sentence of at most 320 characters, or `quiet`; from the round's opening on, also once it closed or was dropped; a later line replaces it |
 | `moxi rounds finished ROUND --backfill --line TEXT --record PTR` | admit a round that was ready at the list's first use, with its line and the pointer that says why it is owed; refused unless the round's landings and installs are on record |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
+| `moxi rounds idea ROUND [--description TEXT] (--said TEXT \| --record PTR) [--asked TEXT] [--so-far TEXT] [--next TEXT]` | write an idea down at its first mention, with the person's words, or add a note to an idea there already (see Ideas) |
+| `moxi rounds go ROUND (--said TEXT \| --record PTR) [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | record the person's go for an idea: a ruling with their words, and the round under way in the project's flow; nobody is put on it, and a second go writes nothing (see Ideas) |
+| `moxi rounds list [PROJECT] --ideas [--json]` | the ideas, each with whose it is, its line, the person's newest words, how far it got and what's next; an idea is in neither the open nor the `--closed` listing |
 | `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
@@ -174,6 +177,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds list [PROJECT] --tags [--json]` | the tags in use, by project, each with how many rulings (standing or not) and questions carry it |
 | `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work; each ended build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
+| `moxi rounds drop ROUND --said TEXT [--record PTR]` | drop an idea with the person's words, as the operator's drop |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed, and the build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
 | `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, unless `sweep.armed` was set to false. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network; with `--remove` it deletes them only once `sweep.refs_armed` is true, and until then removes nothing |
 
@@ -207,8 +211,52 @@ one token:
   the act id keeps two acts in one second apart.
 
 Only the shape is checked. A question with no `--from` and a ruling with no `--record`
-are refused. A question that is the operator's own takes `--record` in place of
+are refused; an idea's note, drop and go find or make their own (see Ideas). A question that is the operator's own takes `--record` in place of
 `--from`.
+
+## Ideas
+
+An idea is a round that is open and not started. It is written down at its first
+mention, with the person's words, and keeps its folder, name and log from then on: its
+go adds one event to that log, and nothing is copied.
+
+```text
+moxi rounds idea proj-a/voice-package --description "the talk plugin as a package" \
+    --said "I want the talk plugin as a package of its own" --next "does it need a page?"
+moxi rounds list --ideas
+moxi rounds go proj-a/voice-package --said "yes, build it"
+```
+
+- **The words are required.** `idea` takes `--said TEXT`, or `--record comms:ID` for a
+  message whose words are read; with neither, nothing is written. An agent's own idea
+  carries `--asked`, what the agent told the person, and `--said`, the person's answer.
+  The words are marked typed unless they were read from a message.
+- **The words are enough.** `idea`, `go` and `drop --said` never refuse the words for
+  want of a pointer: `--record` when given, else the moment in the session above the
+  command where its id has a pointer's shape, else one act through rounds' own door,
+  `page:rounds/<act id>@<UTC time>` (see Pointers).
+- **What an idea takes.** Notes, rulings, its lead, its finished line, a drop and a go.
+  Every other write is refused, naming `moxi rounds go ROUND`. A question on an idea is
+  refused too: put it in the idea's next thing to settle, or say go first.
+  `moxi rounds open` never opens an idea again; it names the go.
+- **Its opening asks for little.** The checklist marks and the small fixes' rule belong
+  to starting work, so they are asked at the go: `go` takes `--checklist`, and
+  `--broken` with `--proof`, as `open` does, and a refusal names `moxi rounds go ROUND`
+  with the missing flag. Where the project keeps small fixes on its list, the go's own
+  pointer is where the person asked to have it now, so the person's go is never refused
+  for that.
+- **The go** records a ruling of the round with the person's words, and
+  `round.started` with the project's flow and its steps as they are at that moment. It
+  puts nobody on the round: its answer says so, and what comes next, from the flow's
+  first step. A second go gives the same answer and writes nothing. The history prints
+  the go as "go recorded".
+- **Where an idea shows.** `list --ideas` lists it; it is in neither the open nor the
+  ended listing, and the page leaves it out of both. `show` prints its entry (the
+  person's newest words, how far it got, what's next) in place of a step, and `next`
+  says nobody works on it and names the go.
+- **After an update.** A server that keeps running, such as the connector or the ui
+  shell, and an older rounds on another machine show an idea as an open round at its
+  design step until they are restarted or updated.
 
 ## A round's lead
 

@@ -33,8 +33,8 @@ person's go is never refused for that. It asks for no worker: its answer says so
 what comes next, from the first step of the round's flow (`went_lines`). A second go
 gives the same answer and writes nothing.
 
-`item(state)` is what the index keeps of an idea: whose it is, its newest note and how
-many notes it has. A round that is no idea has none.
+`item(state)` is what the index keeps of an idea: whose it is, its line, its newest
+note and how many notes it has. A round that is no idea has none.
 """
 
 from __future__ import annotations
@@ -137,12 +137,13 @@ def newest(state: states.State) -> Mapping:
 
 def item(state: states.State) -> Iterator[tuple[str, Mapping]]:
     """The index's item of the round `state` is of while it is an idea: `entry`, with
-    whose it is, its newest note's words, how far it got and what's next, when and by
+    whose it is, its line, its newest note's words, how far it got and what's next, when and by
     whom that note was written, and how many notes it has."""
     if state.status != states.IDEA:
         return
     note = newest(state)
-    yield ENTRY, {"whose": state.idea, "notes": len(state.notes),
+    yield ENTRY, {"whose": state.idea, "description": state.description,
+                  "notes": len(state.notes),
                   "said": note.get("said"), "so_far": note.get("so_far"),
                   "next": note.get("next"), "typed": note.get("typed") is True,
                   "at": note.get("at"), "by": note.get("actor")}

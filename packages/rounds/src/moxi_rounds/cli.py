@@ -5020,7 +5020,8 @@ def _declare_list(verbs) -> None:
     said = ("List rounds, or what waits on the operator. With no option: the open "
             "rounds of every project, or of the one named, each with its flow, the "
             "step it is at and how many questions it has open and parked; with "
-            "--closed, the rounds that have ended. With --waiting: what waits on you "
+            "--closed, the rounds that have ended; with --ideas, the ideas, which are "
+            "in neither. With --waiting: what waits on you "
             "first, the open questions with the rulings made since each was asked, the "
             "decisions put to you, the jobs and put-off work that needs an answer; "
             "then agents' work, the questions you "
@@ -5045,6 +5046,11 @@ def _declare_list(verbs) -> None:
                              "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
+    parser.add_argument("--ideas", action="store_true",
+                        help="list the ideas: rounds written down and not started, "
+                             "each with whose it is, the person's newest words, how far "
+                             "it got and what's next; an idea is in neither the open "
+                             "nor the ended listing")
     parser.add_argument("--lead", metavar="NAME",
                         help="keep the rounds listing to the rounds NAME leads, their own "
                              "lead or else their project's, any @scope left off")
@@ -5075,6 +5081,7 @@ def _list(args, out) -> int:
 
     kinds = [flag for flag, given in (("--waiting", args.waiting),
                                       ("--closed", args.closed),
+                                      ("--ideas", args.ideas),
                                       ("--numbers", args.numbers),
                                       ("--questions", args.questions),
                                       ("--tags", args.tags)) if given]
@@ -5112,12 +5119,13 @@ def _list(args, out) -> int:
         found = listing.numbers(args.name)
         as_text = listing.numbers_as_text
     else:
-        found = listing.rounds(args.name, ended=args.closed)
+        found = listing.rounds(args.name, ended=args.closed, ideas=args.ideas)
         if args.lead is not None:
             found = listing.led_by(found, args.lead)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
-    if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
+    if as_text is listing.rounds_as_text and not (args.closed or args.ideas
+                                                   or args.as_json):
         from . import small_fixes
 
         for one in small_fixes.due_unmade(args.name):
