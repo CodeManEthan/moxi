@@ -30,7 +30,8 @@ running.
 A watcher can also hear an answer while Claude Code writes it: `Session.watch(stream=True)`
 adds `ReplyText` events, more of the main loop's answer each time, and a `ReplyTool` event,
 by the tool's name, when the turn starts a tool call. The watch's `reply` holds the text
-written before it began. Thinking, a tool's input and output, and a subagent's text never
+streamed before it began. The stream starts when the first watch asks for it, so what a
+turn wrote before then comes only with its end. Thinking, a tool's input and output, and a subagent's text never
 come on the stream. The turn still ends once, with the same final text, for the streaming
 watch and every other caller. A watcher that comes late, falls behind or goes away holds up
 neither the session nor another watcher. And a caller can cancel the running turn with

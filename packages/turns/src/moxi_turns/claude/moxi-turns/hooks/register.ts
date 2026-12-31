@@ -3135,6 +3135,11 @@ function syntheticReset(reading: Json): string | null {
 }
 
 /** Posts a reading on /report/usage, not waited for. */
+function postUsage($: Dollar, reading: Json): void {
+  if (hello === undefined || ended) return
+  void ask($, '/report/usage', { usage: usageOf(reading) }, REPORT_WAIT_MS)
+}
+
 // -- cancel --------------------------------------------------------------------------------
 
 /** End the running main-loop turn `turnId` and no other: `$.turn.abort` when it is the turn
@@ -3209,11 +3214,6 @@ export async function* tapped<T, R>(chain: AsyncIterable<T>, see: (chunk: T) => 
   } finally {
     if (!done) await it.return?.()
   }
-}
-
-function postUsage($: Dollar, reading: Json): void {
-  if (hello === undefined || ended) return
-  void ask($, '/report/usage', { usage: usageOf(reading) }, REPORT_WAIT_MS)
 }
 
 // -- the prompt list -----------------------------------------------------------------------

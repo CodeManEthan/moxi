@@ -2202,7 +2202,8 @@ describe('cancel', () => {
   test('the running turn is aborted, and cancel.done says so', async ($: E, on) => {
     const w = world(on)
     const aborted: unknown[] = []
-    on('turn.abort', async ($2, e) => { aborted.push(e.turnId) })
+    // A call on $ is answered with a value; a hook that gives none is skipped.
+    on('turn.abort', async ($2, e) => { aborted.push(e.turnId); return { value: undefined } as never })
     await attached($, w)
     await turnStart($, 't1')
     await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
@@ -2229,13 +2230,15 @@ describe('cancel', () => {
     ])
   })
 
-  test("an abort Claude Code refuses reads refused with its words", async ($: E, on) => {
+  test('an abort Claude Code refuses reads refused with its words', async ($: E, on) => {
+    // Nothing beneath the runner answers turn.abort, so the call on $ rejects with Claude
+    // Code's own words, as an abort it refuses does: they reach cancel.done unchanged.
     const w = world(on)
-    on('turn.abort', async () => { throw new Error('t1 is already ending') })
     await attached($, w)
     await turnStart($, 't1')
     await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
     await w.clock.settle()
-    expect(done(w)).toEqual([expect.objectContaining({ request: 'c1', state: 'refused', reason: 'Error: t1 is already ending' })])
+    expect(done(w)).toEqual([expect.objectContaining({ request: 'c1', state: 'refused',
+      reason: expect.stringContaining('no implementation for turn.abort') })])
   })
 })

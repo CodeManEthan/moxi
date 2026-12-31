@@ -2768,14 +2768,112 @@ def test_a_streaming_watch_gets_the_text_and_tools_in_order_and_the_end_once(cla
 
 def test_a_late_watch_gets_the_text_so_far_and_then_the_rest(claude):
     ep, runner, s = _streaming(claude)
+    first, first_events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
     runner.turn_start("T1")
-    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})   # nobody streams yet
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})
     w, events = _stream_watch(s)
     assert w.reply is not None and (w.reply.turn_id, w.reply.text) == ("T1", "Hello, ")
+    assert runner.no_line()                       # the stream is on already
     runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
     got = drain(events)
     assert [(type(e).__name__, getattr(e, "text", None)) for e in got] == [
         ("ReplyText", "there.")]
+    assert [getattr(e, "text", None) for e in drain(first_events)] == [
+        None, "Hello, ", "there."]
+    w.close()
+    first.close()
+
+
+def test_a_first_watch_mid_turn_gets_the_stream_from_then_and_no_reply(claude):
+    ep, runner, s = _streaming(claude)
+    runner.turn_start("T1")                       # the runner posts nothing: off
+    w, events = _stream_watch(s)
+    assert w.streams is True and w.reply is None
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "the rest"})
+    assert [(type(e).__name__, e.text) for e in drain(events)] == [("ReplyText", "the rest")]
+    # Once nobody streams, the runner posts no more, and what was streamed is no longer
+    # the text so far: the next watch to ask gets no reply.
+    w.close()
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": False}
+    again, _ = _stream_watch(s)
+    assert again.reply is None
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    again.close()
+
+
+def test_a_runner_loaded_again_is_told_the_stream_is_on_and_the_watch_goes_on(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    # The runner is loaded again: its stream starts off, and its session report says so.
+    runner.report(leg.R_SESSION, session_id="s-1", mod_version="0.3.25",
+                  can=["reply-stream"])
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    runner.turn_start("T1")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "still here"})
+    runner.turn_complete("T1", answer="still here")
+    got = drain(events)
+    assert [type(e).__name__ for e in got] == ["TurnStarted", "ReplyText", "TurnEnded"]
+    assert got[1].text == "still here"
+    w.close()
+
+
+def _delivered_and_held(runner, s):
+    """A delivery whose turn has started and waits for its tie."""
+    d = s.deliver("work")
+    line = runner.next_line()
+    assert line["op"] == leg.LINE_SUBMIT
+    runner.enter(line["nonce"], draft=False, agents=None)
+    runner.turn_start("T1")
+    return d
+
+
+def _held_steps(runner):
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "tool": "Read"})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
+
+
+def _streamed(got):
+    return [(type(e).__name__, getattr(e, "text", None) or getattr(e, "tool", None))
+            for e in got]
+
+
+STREAMED_HELD = [("TurnStarted", None), ("ReplyText", "Hello, "), ("ReplyTool", "Read"),
+                 ("ReplyText", "there."), ("TurnEnded", None)]
+
+
+def test_a_delivered_turn_whose_tie_comes_after_its_last_step_streams_it_all(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    d = _delivered_and_held(runner, s)
+    _held_steps(runner)
+    assert drain(events) == []                    # held for the tie, in order
+    late, late_events = _stream_watch(s)          # a late watch during the hold
+    assert late.reply is None
+    runner.close(d.id, leg.END_RESOLVE)
+    assert bare(d.wait_started(2)) == turns.Started("T1")
+    runner.turn_complete("T1", answer="Hello, there.")
+    assert _streamed(drain(events)) == STREAMED_HELD
+    assert _streamed(drain(late_events)) == STREAMED_HELD
+    w.close()
+    late.close()
+
+
+def test_a_delivered_turn_whose_tie_comes_with_its_end_streams_it_all(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    d = _delivered_and_held(runner, s)
+    _held_steps(runner)
+    runner.turn_complete("T1", answer="Hello, there.")
+    assert drain(events) == []                    # the end waits with the start
+    runner.close(d.id, leg.END_RESOLVE)
+    assert bare(d.wait_ended(2)) == turns.Ended("T1", "answer", answer="Hello, there.")
+    assert _streamed(drain(events)) == STREAMED_HELD
     w.close()
 
 
