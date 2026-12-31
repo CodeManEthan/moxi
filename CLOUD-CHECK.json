@@ -1,0 +1,32 @@
+{
+  "tip": "172afbe1be7bb5abb24b77eeb6410925c265bb1a",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 1,
+  "packages": {
+    "comms": "not run",
+    "usage": "not run",
+    "repo": "not run",
+    "connector": "not run",
+    "rounds": "not run"
+  },
+  "failed_ids": [
+    "static: stamps packages/comms/web (web sources changed since last build; build-stamp.txt not updated)",
+    "static: stamps packages/usage/web (web sources changed since last build; build-stamp.txt not updated)",
+    "static: stamps packages/repo/web (web sources changed since last build; build-stamp.txt not updated)",
+    "static: stamps packages/connector/web (web sources changed since last build; build-stamp.txt not updated)",
+    "static: stamps packages/rounds/web (web sources changed since last build; build-stamp.txt not updated)"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 238,
+  "failure_text": {
+    "static: stamps packages/comms/web (web sources changed since last build; build-stamp.txt not updated)": "moxi-dev check: comms: its web sources changed since its last build; run `npm run build` and commit what it writes",
+    "static: stamps packages/usage/web (web sources changed since last build; build-stamp.txt not updated)": "moxi-dev check: usage: its web sources changed since its last build; run `npm run build` and commit what it writes",
+    "static: stamps packages/repo/web (web sources changed since last build; build-stamp.txt not updated)": "moxi-dev check: repo: its web sources changed since its last build; run `npm run build` and commit what it writes",
+    "static: stamps packages/connector/web (web sources changed since last build; build-stamp.txt not updated)": "moxi-dev check: connector: its web sources changed since its last build; run `npm run build` and commit what it writes",
+    "static: stamps packages/rounds/web (web sources changed since last build; build-stamp.txt not updated)": "moxi-dev check: rounds: its web sources changed since its last build; run `npm run build` and commit what it writes"
+  },
+  "notes": "Static step stamps failed (passes at BASE; the build edits web/test/*.test.mjs in comms, connector, repo, rounds, usage without rebuilding their stamps), so web, sync, lint and all suites never ran. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine."
+}
