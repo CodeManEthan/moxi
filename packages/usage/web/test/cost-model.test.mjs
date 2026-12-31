@@ -103,7 +103,12 @@ test("the caption, and when sessions were last read", () => {
   assert.equal(sessionsRead(null, TODAY, UTC), null);
 });
 
-test("a range's days, its words, and by month only past 92 days", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-08T12:00:00Z");
+
+test("a range's days, its words, and by month only past 92 days", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.deepEqual(rangeDays({ kind: "today" }, TODAY), { since: TODAY, until: TODAY });
   assert.deepEqual(rangeDays({ kind: "7d" }, TODAY), { since: "2026-11-02", until: TODAY });
   assert.deepEqual(rangeDays({ kind: "30d" }, TODAY), { since: "2026-10-10", until: TODAY });

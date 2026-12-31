@@ -30,7 +30,12 @@ const dayRow = (period, cost, extra = {}) => ({ period, model: "m", requests: 1,
 const report = (rows) => ({ since: null, until: null, tz: "UTC", filters: [], rows, total: dayRow(null, 0),
   unpriced_models: [], rules: [], index: { passed: true, last_pass: 1, note: null } });
 
-test("a day falls in the period that holds its local noon", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-16T12:00:00Z");
+
+test("a day falls in the period that holds its local noon", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const open = periods().periods[0];
   assert.deepEqual(periodDays(open, UTC),
                    ["2026-11-14", "2026-11-15", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"]);
@@ -42,7 +47,8 @@ test("a day falls in the period that holds its local noon", () => {
   assert.equal(periodSpan(open, UTC), "Nov 14 to Nov 20");
 });
 
-test("a reset between a day's noon and its evening leaves the day in the period it closes", () => {
+test("a reset between a day's noon and its evening leaves the day in the period it closes", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   // Tue Dec 1 15:00 UTC: Dec 1's noon is before it, so Dec 1 belongs to the period before.
   const afternoon = { opened: "2026-12-01T15:00:00Z", resets_at: "2026-12-08T15:00:00Z" };
   assert.deepEqual(periodDays(afternoon, UTC),
@@ -65,7 +71,8 @@ test("the calendar reads every day since the oldest period opened", () => {
   assert.equal(calendarPath(periods({ periods: [] }), TODAY, UTC), null);
 });
 
-test("a column a period, the oldest left, a row a day named by its weekday, empty past today", () => {
+test("a column a period, the oldest left, a row a day named by its weekday, empty past today", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const cal = calendarModel(periods(), report([dayRow("2026-11-15", 30), dayRow("2026-11-14", 3),
                                                dayRow("2026-11-13", 12), dayRow("2026-09-01", 1)]), TODAY, UTC);
   assert.equal(CALENDAR_LABEL, "13 windows, a column each");
@@ -87,7 +94,8 @@ test("a column a period, the oldest left, a row a day named by its weekday, empt
   assert.equal(cal.aria, "Each day's estimated cost over the last 13 windows, a column each");
 });
 
-test("a cost not whole is worded at least, and one with no price says so", () => {
+test("a cost not whole is worded at least, and one with no price says so", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const cal = calendarModel(periods(), report([dayRow("2026-11-15", 5, { complete: false }), dayRow("2026-11-14", null)]),
                             TODAY, UTC);
   const open = cal.columns.at(-1);
@@ -95,7 +103,8 @@ test("a cost not whole is worded at least, and one with no price says so", () =>
   assert.equal(open.cells[0].words, "Nov 14: no price");
 });
 
-test("a month is named over the column where it changes, and the open column is marked", () => {
+test("a month is named over the column where it changes, and the open column is marked", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const cal = calendarModel(periods(), report([]), TODAY, UTC);
   // The columns open Aug 22, 29, Sep 5, …, Oct 31, Nov 7 and Nov 14 (the open one).
   assert.deepEqual(cal.columns.map((column) => column.head),
@@ -131,7 +140,8 @@ test("a month's name that would touch the one before it is left out, but the fir
   });
 });
 
-test("the table lists every day to today, oldest first, with its window and cost", () => {
+test("the table lists every day to today, oldest first, with its window and cost", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const cal = calendarModel(periods(), report([dayRow("2026-11-15", 30)]), TODAY, UTC);
   assert.deepEqual(cal.table.columns.map((column) => column.label), ["Day", "Window", "Est. cost"]);
   assert.equal(cal.table.rows[0].key, "2026-08-22");
