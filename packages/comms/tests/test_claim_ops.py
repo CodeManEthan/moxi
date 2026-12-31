@@ -14,7 +14,7 @@ import pytest
 from claim_kit import FakeProc, World
 from conftest import CHECKS_MODE_BITS
 from moxi_comms import claimfile, claimhold
-from moxi_comms.claimhold import NOT_HEADLESS, NOT_INSIDE, ClaimHolder
+from moxi_comms.claimhold import NOT_HEADLESS, NOT_INSIDE, NOT_JOINED, ClaimHolder
 from moxi_comms.membership import SELF, TREE, ProcView, Root, inside, root_of, sessions_of
 from moxi_comms.paths import claim_socket
 
@@ -175,11 +175,33 @@ def test_end_with_no_end_to_run_is_refused(rig, tmp_path):
     h.close()
 
 
+def test_leave_answers_a_caller_inside_a_joined_session_and_runs_its_leave(rig, world):
+    p = world.session("planner")
+    p.holder.start_joined({"project": "proj-a"})
+    p.holder.mark_joined()
+    left = threading.Event()
+    p.holder.on_leave = left.set
+    stranger = world.proc.spawn()
+    answer = world.call(p, stranger, "leave")
+    assert answer["error"] == NOT_INSIDE and not left.is_set()
+    assert world.call(p, p.verb_pid, "leave") == {"ok": True, "leaving": True}
+    assert left.wait(10)
+
+
+def test_leave_is_refused_on_a_claim_that_is_not_joined_or_still_pending(rig, world):
+    p = world.session("planner")
+    p.holder.on_leave = lambda: pytest.fail("a launched session does not leave")
+    refused = {"ok": False, "error": NOT_JOINED, "not_joined": True}
+    assert world.call(p, p.verb_pid, "leave") == refused
+    p.holder.start_joined({})
+    assert world.call(p, p.verb_pid, "leave") == refused, "pending"
+
+
 def test_the_socket_names_every_op_it_answers(rig, tmp_path):
     from moxi import ipc
 
     h = _holder(tmp_path)
-    with pytest.raises(ipc.RpcError, match="claim, state, mail, end"):
+    with pytest.raises(ipc.RpcError, match="claim, state, mail, end, leave"):
         h.dispatch("stop", os.getpid())
     h.close()
 

@@ -396,6 +396,64 @@ def join(name: str, *, harness_pid: int, harness_start: str, session_id=None,
         return Answer(AT_WORK, reason="an earlier join is still at work")
 
 
+def leave(*, harness_pid: int, harness_start: str, wait_s: float = WORD_WAIT_S) -> Answer:
+    """Take the running `claude` (`harness_pid`, started at `harness_start`) off comms,
+    from its turns endpoint. The handler's lock is held until the adapter has let go of
+    its own, so a join typed right after starts clean. When the adapter is already gone,
+    the handler takes the adapter's lock and removes the claim file itself, so no
+    respawn brings the name back."""
+    from moxi import files
+
+    from .. import claimfile
+    from ..claimhold import ClaimUnreachable, call, remove_socket
+
+    deadline = time.monotonic() + wait_s
+    key = claimfile.joined_key(harness_pid, harness_start)
+    try:
+        with key_lock(handler_lock_path(key), timeout_s=_left(deadline)):
+            record = claimfile.read(key)
+            if not claimfile.is_joined(record):
+                return Answer(NOT_JOINED, reason="this session is not on comms")
+            held = (record.get("claim") or {}).get("qualified")
+            try:
+                said = call(record["socket"], "leave", timeout=max(0.1, _left(deadline)))
+            except ClaimUnreachable:
+                said = None
+            if said is not None and not said.get("ok"):
+                return Answer(FAILED, held, str(said.get("error") or ""))
+            with key_lock(_adapter_lock(key), timeout_s=_left(deadline)):
+                if said is None and claimfile.is_joined(claimfile.read(key)):
+                    claimfile.remove(key)
+                    remove_socket(record["socket"])
+            return Answer(LEFT, held)
+    except files.LockTimeout:
+        return Answer(AT_WORK, reason="an earlier /comms is still at work")
+
+
+def respawn_joined(key: str, record: dict, *, wait_s: float, stopped_at: str | None,
+                   start=None):
+    """The daemon's new adapter for the joined claim `record` keyed `key`, whose adapter
+    is gone while `claude` runs: started from the claim file and the daemon's own
+    scrubbed environment (`respawn_env`), on all three systems. Waits at most `wait_s`
+    for its word over a one-use address, and answers it, `(code, reason)`, or None. A
+    word nobody takes changes nothing: the claim is already joined. Raises
+    `respawn.CannotRespawn` when its `claude` has ended."""
+    from .respawn import CannotRespawn, claude_root
+
+    root = claude_root(record)
+    if root is None:
+        raise CannotRespawn("its claude process could not be found")
+    post = WordPost(time.monotonic() + wait_s).open()
+    spec = {"key": key, "pid": root.pid, "start": root.start, "word": post.address,
+            "respawn": stopped_at or "-"}
+    try:
+        (start or start_adapter)(spec, respawn_env(record))
+    except OSError as exc:
+        post.close()
+        raise CannotRespawn(f"a new adapter could not be started: {exc}") from exc
+    return post.wait()
+
+
 def _marked(key: str, deadline: float) -> bool:
     """Whether the claim keyed `key` is joined, its pending mark gone, by `deadline`:
     the adapter clears it at once when its word was taken, and an adapter that died
@@ -544,12 +602,15 @@ def serve_spec(spec: dict) -> int:                        # pragma: no cover - s
         def tell(code: str, reason: str = "") -> bool:
             return say(code, reason)
 
+        leave = threading.Event()
+
         def shim_made(shim) -> None:
             holder.append(shim)
+            shim.claims.on_leave = leave.set
 
         return _adapter_process(session, env, pid, handle, -1, respawned=respawned,
                                 on_word=on_word, tell=tell, joined_with=joined_with,
-                                on_shim=shim_made)
+                                on_shim=shim_made, leave=leave)
 
 
 __all__ = [
@@ -580,10 +641,12 @@ __all__ = [
     "join",
     "joined_with_of",
     "key_lock",
+    "leave",
     "main",
     "post_word",
     "request_env",
     "respawn_env",
+    "respawn_joined",
     "serve_spec",
     "session_for",
     "start_adapter",

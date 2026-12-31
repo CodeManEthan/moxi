@@ -1228,7 +1228,7 @@ def watch_root(root: ProcId | None, ready_fd: int) -> Handle | None:
 def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
           turns=None, respawned: bool = False, brief: str | None = None,
           exit_rule: headless_mod.ExitRule | None = None, launched=None,
-          unplaced=None) -> int:
+          unplaced=None, leave: threading.Event | None = None) -> int:
     """The adapter process's life: bind, give the wrapper its word, deliver until
     `claude` ends, close.
 
@@ -1264,7 +1264,10 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     it comes in time, and an undelivered `BOUND` changes nothing. A daemon that is not
     there is no failure (the supervisor binds when it returns, as an MCP shim respawned
     by Claude Code did), said as `OFFLINE`. A bind that fails keeps the claim file, since
-    `claude` still runs and the file is how its session learns that mail has stopped."""
+    `claude` still runs and the file is how its session learns that mail has stopped.
+
+    `leave`, a joined session's (`joined`), is set when the session leaves comms: the
+    adapter then lets the name go, removes its claim file and ends while `claude` runs."""
     from moxi import exit as moxi_exit
 
     from ..context import gets_start_text, layer_one_form, leaves_start_text_out
@@ -1309,12 +1312,15 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
         return moxi_exit.TEMPFAIL
     log.info("%sadapter for claude pid %d is up (pid %d)",
              "respawned " if respawned else "", harness_pid, os.getpid())
-    claude_ended = False
+    claude_ended = left = False
     try:
-        wait_for_exit(harness_fd)
-        claude_ended = True
+        wait_for_exit(harness_fd, leave)
+        left = leave is not None and leave.is_set()
+        claude_ended = not left
     finally:
-        if claude_ended:
+        if left:
+            log.info("this session left comms; letting the name go")
+        elif claude_ended:
             log.info("claude pid %d has ended; closing this session's comms", harness_pid)
             adapter.note_host_ended()
         else:
@@ -1322,7 +1328,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
             # session's mail has stopped (`claimfile.adapter_gone`).
             log.error("this adapter is ending while claude pid %d runs: its mail stops "
                       "until a new one binds", harness_pid)
-        adapter.stop(remove_claim_file=claude_ended)
+        adapter.stop(remove_claim_file=claude_ended or left)
     return 0
 
 

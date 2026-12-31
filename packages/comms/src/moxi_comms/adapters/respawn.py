@@ -63,8 +63,13 @@ environment with `moxi.proc.process_env` there as on Linux. On Windows the sessi
 wrapper is its root and outlives the adapter, so it replaces a lost one itself
 (`session.Keeper`), within the same cap counted in its own memory. A refused bind starts
 nothing; the next start or prompt leaves `ASK` for the wrapper to take and try once,
-outside that cap. The daemon's `Respawner` starts none there. No respawn path reads
-another process's environment on Windows.
+outside that cap. The daemon's `Respawner` starts none there for a launched session. No
+respawn path reads another process's environment on Windows.
+
+**A joined session** (`joined`) has no wrapper and no stamps in `claude`'s environment.
+On all three systems the daemon starts its new adapter from the claim file and its own
+environment, scrubbed of comms' variables as a launch does it (`joined.respawn_joined`),
+and never reads `claude`'s.
 
 **Not a headless session.** A headless session's host holds a lifeline whose other end
 only its adapter held, so it ends when its adapter dies, and a name is free once its
@@ -136,7 +141,8 @@ SYSTEMD_RUN_STDERR_CHARS = 300
 #: `Respawner`'s default: find `systemd-run` when this process runs in a service.
 FIND = object()
 #: Whether the session's wrapper, its root, replaces a lost adapter itself (Windows), so
-#: the daemon and the listener start none.
+#: the daemon and the listener start none. It holds only for claims that aren't joined:
+#: a joined session has no wrapper, and the daemon replaces its adapter itself.
 WRAPPER_REPLACES = sys.platform == "win32"
 #: What the daemon and the listener log for a gone adapter where `WRAPPER_REPLACES`.
 WRAPPER_REPLACES_LINE = ("the comms adapter of claim %s is gone; on this system the "
@@ -410,13 +416,17 @@ class Respawner:
     while `claude` runs (the module's docstring). `stopping` is the daemon's stop event;
     nothing starts once it is set. `systemd_run` is the path the starter runs under, or
     None to fork it; by default `systemd-run` when `in_service`. Where
-    `wrapper_replaces` (Windows) it starts none and logs at info that the session's
-    wrapper replaces its adapter."""
+    `wrapper_replaces` (Windows) it starts none for a launched session and logs at info
+    that the session's wrapper replaces its adapter. A joined session's claim
+    (`joined`) has no wrapper: on every system its new adapter is started from the claim
+    file and this daemon's own scrubbed environment (`start_joined`,
+    `joined.respawn_joined`), and `claude`'s environment is never read."""
 
     def __init__(self, stopping: threading.Event, *, systemd_run=FIND,
                  gone_wait_s: float = GONE_WAIT_S, poll_s: float = GONE_POLL_S,
                  word_wait_s: float = WORD_WAIT_S, clock=time.monotonic,
-                 start=None, wrapper_replaces: bool = WRAPPER_REPLACES):
+                 start=None, wrapper_replaces: bool = WRAPPER_REPLACES,
+                 start_joined=None):
         if systemd_run is FIND:
             systemd_run = shutil.which("systemd-run") if in_service() else None
         self.systemd_run = systemd_run
@@ -425,6 +435,9 @@ class Respawner:
         self.gone_wait_s, self.poll_s, self.word_wait_s = gone_wait_s, poll_s, word_wait_s
         self.clock = clock
         self._start = start or respawn_adapter
+        if start_joined is None:
+            from .joined import respawn_joined as start_joined
+        self._start_joined = start_joined
         self._lock = threading.Lock()
         #: claim key -> the clock at each respawn this daemon started inside the window.
         self._recent: dict[str, list[float]] = {}
@@ -454,7 +467,7 @@ class Respawner:
                     return
                 if record.get("kind") != CLAUDE_KIND:
                     continue
-                if self.wrapper_replaces:
+                if self.wrapper_replaces and not claimfile.is_joined(record):
                     log.info(WRAPPER_REPLACES_LINE, key)
                 elif self._take(key):
                     try:
@@ -489,9 +502,12 @@ class Respawner:
         if self.wrapper_replaces:
             from .. import claimfile
 
-            if (claimfile.read(key) or {}).get("kind") == CLAUDE_KIND:
+            record = claimfile.read(key) or {}
+            if record.get("kind") == CLAUDE_KIND and not claimfile.is_joined(record):
                 log.info(WRAPPER_REPLACES_LINE, key)
-            return None
+                return None
+            if not claimfile.is_joined(record):
+                return None
         if not self._take(key):
             return None
         try:
@@ -505,8 +521,8 @@ class Respawner:
     def wait_gone(self, key: str) -> dict | None:
         """The claim file keyed `key` once its adapter is gone: a `claude-shim` file whose
         socket answers no one while `claude` runs, read every `poll_s` for at most
-        `gone_wait_s`. None when the file is not there or not a `claude-shim`'s, when
-        `claude` has ended, when the socket still answers at the end, or when the daemon
+        `gone_wait_s`. None when the file is not there or not a `claude-shim`'s, when it
+        is a pending joined claim, when `claude` has ended, when the socket still answers at the end, or when the daemon
         stops."""
         from .. import claimfile
 
@@ -514,6 +530,8 @@ class Respawner:
         while True:
             record = claimfile.read(key)
             if record is None or record.get("kind") != CLAUDE_KIND:
+                return None
+            if claimfile.is_pending(record):
                 return None
             if not claimfile.tree_root_alive(record):
                 return None
@@ -531,11 +549,17 @@ class Respawner:
         word, or None when none was started or it gave none in time."""
         if self.stopping.is_set() or not self.admit(key):
             return None
+        from .. import claimfile
+
         who = (record.get("claim") or {}).get("qualified") or key
         try:
-            env = session_env(record)
-            word = self._start(env, key, record, wait_s=self.word_wait_s,
-                               stopped_at=stopped_at, systemd_run=self.systemd_run)
+            if claimfile.is_joined(record):
+                word = self._start_joined(key, record, wait_s=self.word_wait_s,
+                                          stopped_at=stopped_at)
+            else:
+                env = session_env(record)
+                word = self._start(env, key, record, wait_s=self.word_wait_s,
+                                   stopped_at=stopped_at, systemd_run=self.systemd_run)
         except CannotRespawn as exc:
             log.warning("the comms adapter of %s (claim %s) is gone and no new one was "
                         "started: %s", who, key, exc)
