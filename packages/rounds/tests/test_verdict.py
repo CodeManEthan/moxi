@@ -1287,6 +1287,69 @@ def test_a_render_report_is_recorded_with_each_finding_s_page(built, tmp_path):
         ("B1.L1", "render"), ("B1.L2", "render")]
 
 
+def shot_marked(round_dir, tip, mark):
+    """A set at the tip `tip` whose run recorded the mark `mark`."""
+    log.append(log.round_log(round_dir), "render.ran",
+               {"stage": "B1", "shot_at": "tip", "argv": ["render"], "tip": tip,
+                "exit_code": 0, "folder": "shots", "pages": 1, "missing": [],
+                "problems": [], "mark": mark}, by="coder")
+
+
+def naming_set(path, mark):
+    """The render report `path`, naming the set of `mark` as the one its judge read."""
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('step = "render"', f'step = "render"\nset = "{mark}"'),
+                    encoding="utf-8")
+    return path
+
+
+def test_a_render_report_keeps_the_mark_of_the_set_it_names(built):
+    round_dir, _repo, tree = built
+    shot_marked(round_dir, tree.rev(), "a" * 16)
+
+    done = record(naming_set(of_render(round_dir, tree.rev(), "publishable"), "a" * 16))
+
+    [event] = [one for one in events(round_dir) if one["type"] == "verdict.recorded"]
+    assert event["set"] == done.verdict.set_mark == "a" * 16
+    assert done.set_said == f"it counts for the set {'a' * 16}"
+
+
+def test_a_render_verdict_on_an_older_set_says_a_newer_one_waits(built):
+    round_dir, _repo, tree = built
+    shot_marked(round_dir, tree.rev(), "a" * 16)
+    shot_marked(round_dir, tree.rev(), "b" * 16)
+
+    done = record(naming_set(of_render(round_dir, tree.rev(), "publishable"), "a" * 16))
+
+    assert done.verdict.set_mark == "a" * 16
+    assert done.set_said == (
+        f"it counts for the set {'a' * 16} alone: a newer set, {'b' * 16}, at "
+        f"{tree.rev()[:12]}, waits for a judge, so the step is not closed by it")
+
+
+def test_a_render_report_that_names_no_set_counts_as_before_and_says_so(built):
+    round_dir, _repo, tree = built
+    shot_marked(round_dir, tree.rev(), "a" * 16)
+
+    done = record(of_render(round_dir, tree.rev(), "publishable"))
+
+    [event] = [one for one in events(round_dir) if one["type"] == "verdict.recorded"]
+    assert "set" not in event and done.verdict.set_mark is None
+    assert done.set_said.startswith("the report names no set")
+
+
+def test_a_set_mark_that_matches_no_recorded_set_is_refused(built):
+    round_dir, _repo, tree = built
+    shot_marked(round_dir, tree.rev(), "a" * 16)
+    before = raw(round_dir)
+
+    said = refusal(naming_set(of_render(round_dir, tree.rev(), "publishable"), "c" * 16))
+
+    assert (f"the report names the set {'c' * 16}, and no set of B1 on record has that "
+            "mark") in said
+    assert raw(round_dir) == before
+
+
 def test_the_builder_s_own_render_report_is_refused(built):
     round_dir, _repo, tree = built
 

@@ -309,6 +309,8 @@ def _status(args, out: TextIO) -> int:
         for name, level, text in answer.get("rows") or ():
             print(f"  {name}: {level}: {text}", file=out)
         _print_instruction_status(answer.get("instructions") or (), out)
+        if "instructions" in (answer.get("unread") or ()):
+            print("instructions: not read: the targets took too long to read", file=out)
     if snap.grants is not None:
         print(f"grants: {snap.grants.count}"
               + (f", {snap.grants.stale} stale" if snap.grants.stale else ""), file=out)

@@ -6,6 +6,7 @@ removal of a build's sets."""
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import sys
@@ -988,9 +989,13 @@ def test_next_sends_a_set_that_waits_to_its_judge(opened, work):
         f"the set in {shots_dir}: only the pictures below, of the 5 that "
         f"{shots_dir}/compare.json reads differs, new or gone or that show the page of an "
         f"open render finding; each base picture is in {shots_dir}/base")
+    mark = ran(opened)[-1]["mark"]
+    assert re.fullmatch(r"[0-9a-f]{16}", mark)
+    assert (f'the set in {shots_dir} has the mark {mark}: the report names it with '
+            f'set = "{mark}"') in group["reads"]
     assert group["then"] == [f"the judge reads the set in {shots_dir} and writes "
-                             f"render-B1.md, then: moxi rounds verdict {ROUND} "
-                             f"{opened.parent}/render-B1.md"]
+                             f'render-B1.md naming set = "{mark}", then: moxi rounds '
+                             f"verdict {ROUND} {opened.parent}/render-B1.md"]
 
 
 def test_next_gives_the_projects_render_brief(opened, work, command, write_config):
@@ -1147,9 +1152,11 @@ def test_a_later_tip_that_owes_no_pictures_keeps_its_set_unjudged(opened, work):
 
     group = render_group()
 
+    mark = ran(opened)[-1]["mark"]
     assert group["then"] == [f"the judge reads the set in {shots_dir} and writes "
-                             f"render-B1.md with head {shot}, the commit it was shot at, "
-                             f"then: moxi rounds verdict {ROUND} {opened.parent}/render-B1.md"]
+                             f'render-B1.md naming set = "{mark}" with head {shot}, the '
+                             "commit it was shot at, then: moxi rounds verdict "
+                             f"{ROUND} {opened.parent}/render-B1.md"]
     with pytest.raises(Refused, match=f"the set of B1 at {shot[:12]} serves its tip"):
         shoot()
     assert len(ran(opened)) == 1
@@ -1389,8 +1396,7 @@ def test_a_kept_worktree_that_fails_the_proof_is_never_moved_or_removed(
         (kept / ".git").write_text("gitdir: /elsewhere\n")
         mine = kept / "mine.txt"
     elif kind == "other checkout":
-        repo.git("worktree", "add", "--quiet", "--detach", str(other), "main")
-        repo.git("worktree", "move", str(other), str(kept))
+        repo.git("worktree", "add", "--quiet", "--detach", str(kept), "main")
         repo.git("-C", str(kept), "checkout", "--quiet", "-b", "theirs")
         mine = kept / "mine.txt"
     else:
@@ -1644,6 +1650,41 @@ def test_a_retry_that_publishes_a_differing_set_at_a_judged_tip_owes_its_judge(
     assert row(opened).state != steps.DONE
     group = render_group()
     assert group["then"][0].startswith(f"the judge reads the set in {again.shots_dir}")
+
+
+@pytest.mark.parametrize(("first", "waits"), [("fail-base+clipped", True),
+                                               ("fail-base", False)])
+def test_a_verdict_counts_for_the_set_its_judge_read(opened, work, command, first, waits):
+    command["now"] = first
+    shoot()
+    read = ran(opened)[-1]["mark"]
+    command["now"] = "by-head"
+    # The judge reads the first set while the retry publishes another at the same tip.
+    shoot()
+    assert (ran(opened)[-1]["mark"] != read) == waits
+
+    log.append(opened, "verdict.recorded",
+               {"kind": report_block.STEP, "step": "render", "verdict": "publishable",
+                "pass": report_block.FULL, "stage": "B1", "head": work.rev(),
+                "by": "judge", "findings": [], "set": read}, by="judge")
+
+    assert (row(opened).state != steps.DONE) == waits
+    assert render_step.logged(folded(opened), _build(opened)).owed == waits
+
+
+def test_a_set_s_mark_is_made_from_its_index_and_tiles(tmp_path):
+    index = {"version": 1, "pages": [{"page": "rounds", "data": "fixture", "shots": [
+        {"width": 390, "band": "shown", "theme": "light", "files": ["a.png"]}]}]}
+    (tmp_path / "a.png").write_bytes(b"one")
+    mark = render_step.set_mark(tmp_path, index)
+
+    assert re.fullmatch(r"[0-9a-f]{16}", mark)
+    assert render_step.set_mark(tmp_path, json.loads(json.dumps(index))) == mark
+    (tmp_path / "a.png").write_bytes(b"two")
+    assert render_step.set_mark(tmp_path, index) not in (mark, None)
+    assert render_step.set_mark(tmp_path, {**index, "made_by": "another"}) != mark
+    (tmp_path / "a.png").unlink()
+    assert render_step.set_mark(tmp_path, index) is None
 
 
 # -- a retained set serves after a rewrite ------------------------------------------------

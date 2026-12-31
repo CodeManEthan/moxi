@@ -519,7 +519,10 @@ A `Provider` holds:
 - `start(env)` and `stop()`, async, run once each in the connector's process. A provider
   whose `start` raises serves no tools and shows a `fail` row.
 - `status()`: rows of `(name, level, text)`, the level `ok`, `warn` or `fail`, shown by
-  `moxi connector status` and the doctor.
+  `moxi connector status` and the doctor. The server calls it in a thread of its own, never
+  two at once for one provider, and waits 1.5 s for all providers together; a provider
+  that takes longer shows one `warn` row, `<module> status`, saying its rows weren't read,
+  and the doctor says the same. Its rows are read again at the next ask.
 - `gate`, optional: a `Gate` for the sign-in code (see "Signing in").
 - `section`, optional, interface 2: a `Section`, the provider's part of `startup`. Its
   `kind` (a short name such as `mail`) and `title` (fixed text of at most 60 characters,

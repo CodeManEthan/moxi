@@ -11,7 +11,7 @@
 # modules its package's own `[project] dependencies` name, an extra's left out. `[]` says
 # none; a row without the key leaves them unknown. `moxi modules --available --json` follows
 # it to say what installing a module would bring beside it.
-version = 16
+version = 17
 
 [[module]]
 name = "browsers"
@@ -36,7 +36,6 @@ requires = ["loadout"]
 name = "comms"
 distribution = "moxi-comms"
 summary = "Messages between coding-agent sessions, delivered into their turns"
-unreleased = true
 requires = ["turns"]
 
 [[module]]
@@ -145,7 +144,6 @@ requires = []
 name = "statusline"
 distribution = "moxi-statusline"
 summary = "A Claude Code status line: your directory, branch, model and context, with the figures installed modules add"
-unreleased = true
 requires = []
 
 [[module]]

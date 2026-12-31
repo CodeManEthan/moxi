@@ -926,8 +926,14 @@ OpenCode has no archive key: its records are one database the harness keeps. Non
 configured by default.
 
 **sessions never writes, creates, moves, renames, deletes or locks anything in an archive
-folder, and never changes a mode there.** It opens files there read only. Claude Code
-can't resume a session from an archive folder, and nothing cleans one but you.
+folder, and never changes a mode there.** It opens files there read only.
+
+To resume an older session, copy its file and any same-named directory beside it
+back to the corresponding folder in the harness's own root. The next listing picks
+up the live copy. Claude Code clears old transcripts, so it can clear a transcript
+you copied back with its old date. If the archive folder is another account's own
+root, you can add that account to the core `accounts` list to see and resume its
+sessions as ordinary sessions.
 
 **Offline is not gone.** A folder answers when it can be listed within `archives.answer_wait_s`
 (5 seconds by default; raise it for a slow link). Before a call asks archive folders,
@@ -949,9 +955,15 @@ Only a caller that asks pays that wait:
   since=None, heads=True)` lists every folder of a harness, the live roots and then each
   archive folder, one `Listing` each, for a caller that walks
   them all.
-- Every other reader (the sessions page, the list, other modules' own lookups) reads the
-  non-archive roots only. A session only in an archive folder is refused by the page, which names
-  the root it asked.
+- The Sessions page server's older-session routes require `archived=1`.
+  `/api/archived` filters and pages a local index of the configured folders. It starts a
+  detached walk for each folder due for a refresh. If a folder goes offline, its last
+  indexed rows stay visible in the response. The ordinary list uses the live roots.
+- An opted-in session request tries the live roots first. If it needs an archive
+  folder, the thread, earlier turns, subagents and background shells use separate
+  readers. Up to four older reads can run at once. A request waits up to ten seconds,
+  including any wait for a reader. The shell view uses the transcript and output
+  tails Sessions already kept.
 
 What the API says of a folder: a probe of one that doesn't answer is `unreadable: <why>`,
 never `miss`; `Found.unknown` is true when no folder asked holds the session and one
@@ -980,6 +992,10 @@ with the same path, size and modification time. On Windows and macOS, the walk l
 files that the operating system marks as not downloaded using file metadata alone.
 On Linux it reads the head and tail of each new transcript. An archive folder that stops
 answering keeps its last known entries.
+
+Opening a marked older session on the page or with `moxi sessions read` tries to read
+the file. If the read returns no data or fails, download the file or make it available
+offline in your file sync app, then try again.
 
 The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
 the local index. They show whether the index is readable and report each folder's saved
@@ -2270,7 +2286,7 @@ id or text read.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.14/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -2452,4 +2468,4 @@ counts as part of it. It changes text, so a caller that redacts runs it as
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/sessions/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.14/packages/sessions/LICENSE).

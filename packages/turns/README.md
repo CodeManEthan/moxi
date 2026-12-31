@@ -145,7 +145,8 @@ launches, in its caller or as a process of its own (the internal entry
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
 of its conversation, live or not). The Codex host's `session` answer carries the
 `sessions` folder of its Codex home as `cache_source`. OpenCode sessions run under an
-experimental host: no real run has confirmed it yet. It too runs in its caller or as a
+experimental host, tried with the real OpenCode 1.19.6 and 2.7.0 on Linux, macOS and
+Windows. It too runs in its caller or as a
 process of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
 one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 OpenCode's window in its terminal (`opencode attach` on 1.x) unless it runs with
@@ -681,7 +682,7 @@ system prompt.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
-[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.13/packages/turns/contracts/socket-protocol.md).
+[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.14/packages/turns/contracts/socket-protocol.md).
 `moxi_turns.find` and `moxi_turns.wait_ready` each take one lookup: `session_id` names a
 session, `pid` walks up from a process to the nearest harness, and `harness_pid` matches
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
@@ -709,6 +710,9 @@ adapter for that harness, or an empty set when turns has no adapter for it.
 uv tool install moxi
 moxi install turns
 ```
+
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added, turns among them.
 
 `moxi install turns` installs turns with `moxi`, runs its setup, and offers the `codex`
 extra. The setup copies the Claude plugin's folder into turns' data directory, writes
@@ -1311,8 +1315,8 @@ under 64 MiB by removing the least recently written sessions first. The settings
 also names that folder; an older one without it still refuses calls but writes no results.
 The plugin uses only the runtime's own modules. It is one default export with the id
 `moxi.turns.guards`, which OpenCode 1 loads through its `server` and OpenCode 2 through
-its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is; turns' OpenCode
-host itself starts OpenCode 1 only.
+its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is. turns' OpenCode
+host starts either.
 
 Under turns' OpenCode host. The host serves a hook server and names it in its server's
 environment (`MOXI_TURNS_OPENCODE_HOST`). With that variable set, the plugin runs the
@@ -1355,9 +1359,8 @@ installed, `moxi doctor turns` names a plugin that is missing, or whose settings
 ping that isn't there. Its plugin row passes only when a short dry run of OpenCode
 reports the guard plugin active by its id `moxi.turns.guards`; a plugin OpenCode
 reports failed fails the row with OpenCode's reason, and when OpenCode can't be asked
-the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
-turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
-OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
+the row warns that activation is unconfirmed at best, never passes. On OpenCode 2 too,
+turns' guard plugin loads and refuses covered calls.
 
 ### Grok's hook
 
@@ -1909,7 +1912,9 @@ file's lock; a record that can't be written is logged once and costs the start n
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`
 sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
-(`$MOXI_HOME/config/turns/config.toml` with `MOXI_HOME` set).
+(`$MOXI_HOME/config/turns/config.toml` with `MOXI_HOME` set). On Windows it is
+`moxi\config\turns\config.toml` in your roaming application data folder, usually
+`%APPDATA%`.
 
 - `commands.allow`: the session commands (`clear`, `exit`, `compact`) every session may be
   asked to run; a launch may add more for itself. Default none.
@@ -2458,8 +2463,9 @@ Limits:
 
 ## Requirements
 
-- Linux and Python 3.12 or later.
-- `moxi`, Moxi's core, 0.1.16 or later.
+- Linux, macOS or Windows, and Python 3.12 or later. What a harness or a host needs of the
+  system is said with it.
+- `moxi`, Moxi's core, 0.1.17 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
 - The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
   Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is
@@ -2490,13 +2496,13 @@ Limits:
 - Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's
   extension API.
 - The terminal host's Grok needs Grok 1.0.92 or later, on Linux.
-- OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
-  `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
-  plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered
-  calls, but turns' host doesn't run on OpenCode 2 yet. `moxi doctor turns` reads the
-  installed version: its OpenCode row fails on 2 or later and warns when the version
-  can't be read. To install a 1.x: `npm install -g opencode-ai@1`.
+- OpenCode sessions (experimental) need OpenCode 1.x or 2.x, on PATH or in
+  `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19 and on 2.7.0. turns' host
+  and its OpenCode plugin run on both. `moxi doctor turns` reads the installed version:
+  its OpenCode binary row fails on any other major version and when the version can't be
+  read. To install a 2.x: `npm install -g @opencode/cli@2`; a 1.x: `npm install -g
+  opencode-ai@1`.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.13/packages/turns/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.14/packages/turns/LICENSE).
