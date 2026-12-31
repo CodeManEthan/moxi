@@ -1,279 +1,224 @@
-# B5 build report: the CI look (ci-look), built in a cloud session
+## Fix pass (wic-b5-f1)
 
-Stage B5 of the design in way-in-for-ci/design.md (v4, frozen). Branch
-`claude/cloud-build-wic-b5`, from base f621d796121235551e8f5f9aa79fc283b11cc64b. Every run
-below was made in this cloud container (Linux, 4 cores, Python 3.12, run as a user other
-than root, under tini). Nothing was made or changed on GitHub except this branch.
+A fix pass over the eight open findings of verify-b5-wic-b5-vb1.md (L1 to L8), made in a
+cloud session from 7b7b152488 (the same files as c22fe11fe1). **No merge.** The cloud
+prompt says never to merge or fetch main, and the lead's note says no merge of main
+either. So the merge brought nothing, and it touched no finding's code.
 
-Commits, in order:
+L9 to L12 are no-action and were left alone. No new rule about who may read what was
+added.
 
-| Commit | What |
+**The fix:** commit 7c0353683, `rounds: the CI look counts what it can't be sure of as
+waited for`. It touches packages/rounds alone, in the build's own files: ci_workflows.py,
+ci_look.py, ci_github.py, their three test files, README.md and CHANGELOG.md. It still
+writes nothing on GitHub, and no test makes a gh call.
+
+### Each finding
+
+- **L1, fixed.** Path filters are now checked whole before the "no changed files given"
+  return (`_check`). The checks are: a list of `!` patterns alone, a `!` in a
+  `paths-ignore`, and every pattern compiled. So `['!docs/**']`, `['src/[']` and
+  `['a??']` are `not known` with or without files, and the look tells such a workflow as
+  case 3 ("Moxi can't tell which tests ... requires"). It no longer says "not waited for
+  where ...". `_ignores` used to stop at its first match, so it never read a bad pattern
+  after one that matched (a sixth case, for `branches-ignore` as well). It now checks the
+  whole list first.
+  Tests: `test_a_path_filter_that_can_t_be_read_is_not_known_without_the_files` (8 cases,
+  `paths` and `paths-ignore`), `test_a_path_filter_of_bangs_alone_or_a_bang_in_ignore_is_not_known_without_files`,
+  `test_a_branch_ignore_pattern_after_one_that_matches_is_still_read`, and in the look
+  `test_a_path_filter_that_can_t_be_read_leaves_the_tests_unknown` (3 cases).
+- **L2, fixed.** `**/` at the start of a pattern or after a `/` matches no folder too:
+  `(?:.*/)?`. `**/README.md` takes in `README.md`, and `src/**/*.py` takes in
+  `src/main.py`. A `**/` right after other text (`a**/b`) keeps GitHub's plain reading,
+  `.*` then `/`, so it doesn't take in `ab`. Widening it there would make
+  `paths-ignore` and `branches-ignore` leave out more than GitHub does. The same
+  `pattern()` serves `paths`, `paths-ignore`, `branches` and `branches-ignore`.
+  Tests: `test_paths_read_as_github_s_table_of_patterns` has each row of GitHub's table
+  of path patterns (15 rows, plus `src/**/*.py` and `a**/b`), through `takes_in` and
+  through `for_push` with changed files. `test_branches_read_as_github_s_table_of_patterns`
+  has each row of the branch table plus `**/fix`, under `branches` and
+  `branches-ignore` both. `test_paths_ignore_with_two_stars_and_a_slash_takes_in_names_at_the_top_too`
+  covers the top level. Only the new `**/` rows are red before the fix: the other rows
+  already passed.
+- **L3, fixed.** `needs` is matched in any case, and so is the job name after it. A name
+  stands for each job in `needs` that is the same with case ignored. If no job matches,
+  the reading is None, as before. `needs` whole in any case (`toJSON(NEEDS)`) reads
+  every job it needs. The event readings of L5 are case-blind too (`GitHub.Event_Name`,
+  `GITHUB.HEAD_REF`, `'PUSH'`).
+  Tests: `test_needs_and_the_job_it_names_are_read_in_any_case` (4 spellings, each also
+  shown unlike when the job it reads changes) and
+  `test_needs_whole_in_another_case_reads_every_job_it_needs`.
+- **L4, fixed by the simpler of the two ways.** `decides` is None for a job with `uses:`
+  and for every job of a workflow whose `on` has `workflow_call`, even alongside other
+  events. So none of these is ever `alike`. The docstring says this is what B1 can rely
+  on: such a job is never excused by its own condition. `skippable` follows: it now
+  lists only jobs `decides` can tie to their lines, so the look no longer lists a
+  `uses:` job as "not waited for". It says instead that the job is waited for even when
+  its condition skips it, and that such a skip holds a build.
+  Tests: `test_a_job_that_calls_a_workflow_is_never_alike_whatever_its_with_says`,
+  `test_the_jobs_of_a_workflow_a_call_starts_are_never_alike` (2 cases),
+  `test_a_skippable_job_is_one_that_may_be_excused_and_a_call_is_not`, and in the look
+  `test_a_job_that_calls_a_workflow_is_waited_for_whatever_its_condition`.
+- **L5, fixed.** `speaks_of_pull_request` treats any `if:` that reads the run's event as
+  meant for a pull request. That covers `github.event_name` in either spelling,
+  `github.event` whole, the `github` context whole (`toJSON(github)`), and an index of
+  `github` that isn't a literal. Only one form counts as shown otherwise: a condition,
+  bare or in one `${{ }}`, that is `github.event_name == 'push'` (either order, either
+  spelling, any case), joined by `&&` alone at its top level to parts that read no
+  event. Any `||` at the top level, `!`, `!=`, `contains(...)`, `fromJSON(...)` or
+  brackets around the comparison count as meant for the pull request. `refs/pull/` and
+  `github.event.number` count as naming pull requests (a sixth case of the kind).
+  Tests: `test_any_read_of_the_event_but_a_push_alone_is_meant_for_the_pull_request`
+  (20 cases; 12 of the 15 expected True are red before the fix, and the
+  other 3 were True already) and in the look `test_a_job_for_any_event_but_a_push_is_said_to_be_held`.
+- **L6, fixed.** A new function, `ci_workflows.skipped_with(flow)`, gives each job with no
+  `if:` of its own whose `needs` reach a skippable job, all the way down. The look adds a
+  line for them: "Not waited for when a job it needs is skipped by its condition: smoke,
+  in test.yml; report, in test.yml." A workflow with such jobs is no longer said to be
+  waited for "every job".
+  Tests: `test_the_jobs_that_need_a_skippable_one_are_skipped_with_it_all_the_way_down`,
+  and in the look `test_a_job_that_needs_a_skippable_one_is_named_all_the_way_down`.
+- **L7, fixed.** In case 1 the look reads and tells the state of each workflow that runs
+  for a build's branch or for a pull request into the target. One that is off reads:
+  "test.yml is switched off on GitHub, so a check GitHub requires that comes from it
+  would never come, and a build would be held for ever. Switch it on there, or take the
+  file out." A failed read of the states is said as in case 2.
+  Test: `test_a_workflow_switched_off_is_named_where_github_names_the_checks`.
+- **L8, fixed.** If a rule's `parameters` isn't a table, the answer is not known: "a
+  ruleset asks for checks with parameters that can't be read". If the plain branch
+  read's `protection` isn't a table, the free-account case reads as not known. That
+  reason now says "says it is protected, names a check for it or can't be read". The one
+  existing test that held the old wording was updated.
+  Tests: `test_a_rule_whose_parameters_are_not_a_table_is_not_known` (3 shapes) and
+  `test_a_free_refusal_with_a_branch_whose_protection_is_not_a_table_is_not_known`
+  (3 shapes).
+
+**Red before the fix.** With the fix's source stashed and the new tests kept, the three
+files gave 55 failed, 167 passed. Every finding has a red there. The two tests added
+after that run (`test_a_skippable_job_is_one_that_may_be_excused_and_a_call_is_not` and
+the look's `test_a_job_that_calls_a_workflow_is_waited_for_whatever_its_condition`)
+were run the same way at the end: both red (2 failed).
+
+### The sixth case: readings gone through
+
+The rule I worked to: what the reader can't be sure about is owed, never excused.
+
+- **Changed:**
+  - `_ignores` stopped at its first match, so a bad pattern later in a `-ignore` list
+    went unread. It now checks the whole list first (L1).
+  - A `uses:` job with an `if:` of its own was listed by the look as "not waited for"
+    (L4).
+  - `refs/pull/`, `github.event.number`, `toJSON(github)` and `toJSON(github.event)`
+    speak of pull requests, and so does an index of `github` by an expression (L5).
+  - `**/` after other text keeps its plain reading, so an `-ignore` list doesn't leave
+    out more than GitHub does (L2).
+- **Read, no change needed:**
+  - `for_pull_request` takes RUNS before NOT_KNOWN across `pull_request` and
+    `pull_request_target`. It runs either way.
+  - An unknown key under an event, `types` that isn't a list of words, both a filter
+    and its `-ignore` form, and more than 300 files are already not known.
+  - `needs[...]` indexed by an expression is already counted as `needs` whole.
+  - An `if:` naming a job it doesn't need is already None.
+  - `_closure` with a job it can't tie is already None.
+  - `filters_alike` compares `on` whole.
+  - The rule reads are unchanged beyond L8. Every other odd shape there already returned
+    a reason.
+- **Left as the design's (L11, no-action):** an `if:` on `github.event.head_commit.message`
+  or `vars.*`. Counting `github.event.*` in general as meant for a pull request would
+  have made every `[skip ...]` job say "held for ever". That is a new rule, not mine to
+  take.
+
+### Runs (all on the cloud container, Linux, 4 cores, `-n 2`)
+
+| run | result |
 |---|---|
-| 9c37d77ff | cloud notes (this file's first draft, no code) |
-| 541521428 | S1: ci_workflows.py and its tests |
-| 21f33ad86 | S2: ci_github.py, gh_kit.py and their tests |
-| c13fb176e | S3: ci_look.py, cli.py, README, CHANGELOG and their tests |
-| 8c6534c5c | S3 follow-up: gh with no account signed in (exit 4) is said as such; a locked keyring held by a test |
-| 9222699b9 | S1 follow-up: an event written as `null` or `~` is an event with no filter |
+| test_ci_look.py, test_ci_github.py, test_ci_workflows.py at the base 7b7b152 | 143 passed |
+| the same three with the new tests, fix stashed | 55 failed, 167 passed |
+| the same three at 7c0353683 | 224 passed |
+| packages/rounds whole at 7c0353683 | 68 failed, 13,684 passed, 7 skipped, 46:36 |
+| packages/rounds `-m browser`, Chromium: test_browser_page.py | 144 passed, 8:39 |
+| packages/rounds `-m browser`, Chromium: the other browser files | 102 passed, 6:02 |
+| the three ci files, five times | 224 passed each time, 9.1 to 9.5 s |
+| test_contract, test_changelog, test_keep_sorted, test_module, test_references | 49 passed, 2 skipped |
+| `moxi-dev check --only names packages/rounds` | clean |
+| ruff on the touched files and packages/rounds/tests | All checks passed |
+| `moxi-dev check --static` | exit 1, from this report alone: `machine fail` on two home paths in the first builder's CLOUD-REPORT.md at the root (lines 247 and 261), none in code; every other part passes. Run with local `main` pointed at the base f621d79 for that run and set back, as the first builder did; my report names no home path |
+| `moxi-dev check --only lint` | exit 0 (sync pass, lint pass) |
 
-The two follow-ups were found reading my own code over before hand-in. The brief says to
-commit each slice once; I committed each fix on its own in place of amending a pushed
-commit, which the cloud prompt forbids. Each is small and tested.
+The 68 reds of the whole run are all in test_rule.py. They are the base's: the first
+builder saw the same 68 at f621d79 and at its tip, and the lead's note names them. The
+whole run had 81 more passes than the first builder's run at its tip (13,603), which is
+the count of new test cases.
 
-The files are the design's ten, under packages/rounds: `src/moxi_rounds/ci_look.py`,
-`ci_workflows.py`, `ci_github.py` (new), `cli.py`; `tests/gh_kit.py`, `test_ci_look.py`,
-`test_ci_workflows.py`, `test_ci_github.py` (new); `README.md`, `CHANGELOG.md`. No other
-file changed. packages/turns and packages/moxi are not touched.
+**Decisions without the skills.** No commit skill or module-shaping skill is here. I
+followed CONTRIBUTING.md:
+- a new public function (`skipped_with`) has a docstring that says what it gives;
+- names follow its naming lines, and the names check made me rename one test that said
+  "folder";
+- the Unreleased CHANGELOG entry and the README's section say the new readings;
+- the commit uses the repo's own style, with no trailers and `[skip ci]` last.
 
-## S1: what the workflow files say (541521428, 9222699b9)
+No switch was added. No Citations rows moved, since the build has none.
 
-**Built.** `ci_workflows.py` reads `.github/workflows/*.yml|*.yaml` at a commit (`git
-ls-tree` of that folder alone, then `gitreads.Git.text_at` for each file) and answers,
-for each workflow, `for_push(flow, branch, changed)` and `for_pull_request(flow, target,
-changed)`: `RUNS`, `NOT_RUN`, `BY_PATHS` (runs only where the change takes in a file its
-path filter names, files not given) or `NOT_KNOWN`, each with why.
-
-- **The YAML reader is PyYAML's `BaseLoader`.** rounds depends on PyYAML already
-  (`pyyaml>=6.0,<7` in its pyproject, used by gh_auth.py and the start preview). No new
-  dependency. `BaseLoader` keeps every value as written, so `on` stays `on` (a YAML 1.1
-  reader takes it for `true`) and a branch `2024` stays a name. Anchors and aliases are
-  read as YAML reads them.
-- Triggers read: `on` as a word, a list or a table; `push` with `branches`,
-  `branches-ignore`, `tags`, `tags-ignore`, `paths`, `paths-ignore`; `pull_request` and
-  `pull_request_target` with `branches`, `branches-ignore`, `paths`, `paths-ignore`,
-  `types` (by default opened, reopened, synchronize). The patterns follow GitHub's
-  cheat sheet: `*` without `/`, `**`, `?`, `+`, `[...]`, `\`, and `!` where the last
-  match decides.
-- Everything uncertain is `NOT_KNOWN`: a file that isn't UTF-8, isn't YAML, isn't a
-  table, or has no `on` or no jobs; a pattern that can't be read; `!` patterns alone; a
-  `!` in an `-ignore` list; a filter and its `-ignore` form together; a key under an
-  event that isn't read here; more than 300 changed files (GitHub reads only 300); a
-  `workflow_run` workflow. `workflow_call` alone never runs by itself.
-- `decides(flow, key)` gives what decides whether a job runs: the file's `on` and
-  top-level `env`, the job's `if:` and `needs`, and each job its `if:` reads
-  (`needs.X`, `needs['X']`, or `needs` whole for all it needs), each one whole with
-  every job it needs, all the way down. `alike(tip, target, key)` holds only where both
-  give the same; a job that can't be tied to its lines, or an `if:` reading a job it
-  doesn't need, is never alike. `filters_alike` compares `on`.
-  `speaks_of_pull_request(job)` tells a job meant for the pull request.
-
-**Tests.** `tests/test_ci_workflows.py`, 71 tests: every trigger the design's "triggers"
-list names (no filter, `branches`, `branches-ignore`, `!` patterns, `*` against a slash,
-`moxi/**`, tags only, pull request only with the target's name, a list, a word or a table
-under `on`, `workflow_call` alone, a file that can't be read), `on` read as true, an
-anchor, paths in and out, a file missing at the tip, and the comparison: an old `if:`
-alike, and unlike for a changed `if:`, `needs`, `env`, `on`, an output that feeds the
-`if:`, and the job that output comes from; `needs.*` and `toJSON(needs)` all the way
-down; a job added by the build; one that can't be tied.
-
-**For the next slice.** The look judges filters with a sample build branch name (see
-Decisions). B1 should call `for_push` with the build's real branch and its changed files,
-and compare the tip's files with the target's by `alike` and `filters_alike`.
-
-## S2: what GitHub says (21f33ad86)
-
-**Built.** `ci_github.py` reads through `gh api --hostname github.com` alone, starting gh
-the CI reader's way (`ci._output`, so `ci.require_auth` checks the keyring and a failure
-is `ci.ReadFailed`), and parses every page gh prints one after another.
-
-- `read_repo(slug)`: GitHub's own full name (a renamed repo comes back renamed), its
-  visibility, default branch and whether the account may push.
-- `read_account()`: the login gh acts as (`gh api user`).
-- `read_workflow_states(slug)`: every workflow with its state, from every page; a list
-  short of GitHub's `total_count` is a failed read.
-- `read_required(slug, branch)`, by section 4's three cases: `NAMED` from protection's
-  required checks (with `app_id`) and the active rulesets' `required_status_checks`
-  rules (with `integration_id`); `NONE` when both reads answer with none, protection
-  with 404 "Branch not protected" or no required checks; also `NONE` for a free
-  account's private repo, only when both reads are refused with 403 and the words
-  "Upgrade to GitHub Pro or make this repository public to enable this feature" and the
-  plain branch read says `protected: false` with no required checks. Everything else is
-  `NOT_KNOWN` with why: any other refusal, one of the two refused for a free account,
-  a plain read that says protected or names a check, `workflows`, `code_scanning`,
-  `required_deployments`, and any rule type not known. Reviews, deletion, force pushes,
-  linear history and signatures (`pull_request`, `deletion`, `non_fast_forward`,
-  `required_linear_history`, `required_signatures`) are passed over.
-
-**The stand-in.** `tests/gh_kit.py` writes a Python `gh` with `moxi_dev.testing.console_script`
-onto PATH. It answers `gh api [--paginate] [--hostname H] PATH` from a table the test
-writes, prints only the first page without `--paginate`, ends a refusal as gh does
-(body on stdout, `gh: MESSAGE (HTTP N)` on stderr, exit 1), can fail with no HTTP answer,
-and records every argv. Only made-up names are used.
-
-**Tests.** `tests/test_ci_github.py`, 33 tests: each visibility, a renamed repo, the
-account, a repo gh can't see and no network, `GH_HOST` set elsewhere and github.com read
-all the same; case 1 by protection and rulesets with apps, rulesets alone over two
-pages; case 2 by 404 and no rules, by protection without checks, and the free account's
-three answers; the free refusal with the branch saying protected and naming a check, the
-branch read failing, and each read refused alone; other refusals (403 integration, 404,
-403 admin rights, 500), rulesets refused, a failed read; each unreadable or unknown rule
-type; a non-list rules page; a branch name with a slash; workflow states over two pages
-and short of the total.
-
-**For the next slice.** `ci_github` doesn't read runs, check runs or statuses: that is
-B1's. `refusal_of` turns a `ci.ReadFailed` into its HTTP status and message.
-
-## S3: moxi rounds ci KEY (c13fb176e, 8c6534c5c)
-
-**Built.** `ci_look.py` and one verb in `cli.py`: `moxi rounds ci KEY`. It reads the
-project's root, its target (its `into`, else the branch checked out there), `origin`'s
-address, and then S2's reads and S1's files at the target's commit, and prints section
-1's look without the yes and without a command to turn anything on. It writes nothing:
-a test compares the refs, the git config and the work tree before and after, and checks
-that every gh call is a plain `gh api` read with no method or field.
-
-    gadget is at github.com/ada-example/gadget, a private repo. gh is signed in there as ada-example.
-    Its CI: .github/workflows/test.yml, which runs for every pushed branch.
-    A build would wait for: test.yml, every job. GitHub requires no check for main, so Moxi goes by the workflow files.
-
-It also says, each where it holds: the checks GitHub requires (case 1); "Moxi can't tell
-which tests KEY requires: WHY." with the two ways on (case 3, the design's words);
-"Not waited for when its own condition skips it: deploy, in test.yml." with the design's
-line that a script or filter file is not compared; a path-filtered workflow; a workflow
-that runs only for pull requests, with the line to add (`moxi/** under on: push:
-branches:`); a job meant for a pull request; a workflow switched off on GitHub, with
-the two ways on; no workflow for a build; an outside CI (CircleCI, Jenkins, GitLab CI,
-Travis, Azure) that GitHub doesn't require; a required check that comes from a
-pull-request-only workflow. Hosts: "KEY is on gitlab.com, and Moxi reads only GitHub's CI
-so far." for any host but github.com, and lines of their own for an origin that is a
-folder here, no origin, a root that isn't a git repo, a repo gh can't find, gh not
-installed, not signed in, or a locked keyring.
-
-`cli.py`: one block (`_declare_ci`, `_ci`) beside throughput, and one line each in
-`_DECLARE` and the sorted `_VERBS`; both lists need the entry for the verb to exist.
-
-README: a row in the command table and a section "A project's CI on GitHub". CHANGELOG:
-one entry under Unreleased.
-
-**Tests.** `tests/test_ci_look.py`, 39 tests: the design's example look; writes nothing;
-the starter workflow (pull requests only) with the line to add; no workflow for a build;
-a job skipped by its own condition; a job meant for the pull request; a path filter; a
-workflow switched off; several workflows; case 1 and a required check from a
-pull-request-only workflow; case 3 for `workflow_run`, an unreadable file and `!`
-patterns alone, a refused protection read, a free refusal with a protected branch, a
-free refusal of one read alone, an outside CI; `into` as the target; gitlab.com,
-codeberg.org and a company host with gh never started; a bare repo in a folder as origin;
-no origin; origin's address forms; gh not signed in (401 and exit 4), keyring locked, gh
-missing, a repo gh can't find, a public repo, an unknown project.
-
-The page is not changed, so no render test is added.
-
-## Tests and the check
-
-All runs in this container, Linux, with `-n 2` where marked, one pytest run at a time
-apart from the start (see The cloud session).
-
-| Run | Result |
-|---|---|
-| packages/rounds whole, at the base f621d79, `-n 2` | 68 failed, 13,458 passed, 7 skipped, 2 errors, 46:07 |
-| packages/rounds whole, at 9222699b9, `-n 2` | 68 failed, 13,603 passed, 7 skipped, 53:01 |
-| packages/rounds `-m browser`, Chromium: test_browser_page.py | 144 passed, 8:20 |
-| packages/rounds `-m browser`, Chromium: the other seven browser files | 102 passed, 5:50 |
-| test_ci_look.py, test_ci_github.py, test_ci_workflows.py, `-n 2`, five times | 143 passed each time |
-| test_changelog, test_contract, test_keep_sorted, test_skill, test_module, test_references with the three new files | 199 passed, 2 skipped |
-| `moxi-dev check --only names/refs/pronouns/machine/times/starts` on each slice's files, `ruff check` | pass |
-| `moxi-dev check --only lint packages/rounds` | pass (3 contracts kept, deptry clean) |
-| `moxi-dev check --static` at 9222699b9 | exit 0 |
-
-**The 68 failures are the same at the base and the tip**, all in tests/test_rule.py
-(`moxi rounds: error: unrecognized arguments: Q1` from `moxi rounds rule ROUND Q1 ...`).
-They are red at the base too, and no file of this build reads `rule`. The base's two
-errors (test_list.py and test_precheck_owed.py, a `StopIteration`) did not recur at the
-tip. The tip has 145 more passes, the new tests' count.
-
-`--static` compares with `main`. Here local `main` was the old GitHub main, 2,067 commits
-behind the base, so I pointed the local `main` at the base for that run alone and set it
-back after (local only; nothing pushed).
-
-No pre-check and no `moxi rounds check` were run: the lead or the queue sends the tip.
-
-## Decisions the design left open
-
-1. **YAML reader: PyYAML's `BaseLoader`.** Weight: small. Forecloses nothing. rounds has
-   it already.
-2. **Branch filters in the look are judged by a sample build branch name,
-   `moxi/build-a1b2c3`**, since the look runs before any build has a name. Weight:
-   small. A filter that tells different `moxi/` names apart could answer differently for
-   a real build; B1 judges the real name. Forecloses nothing.
-3. **The look reads the workflow files at the target's commit in the local repo**, not
-   at GitHub's head of it. Weight: small. Forecloses nothing; B1 reads at the tip and the
-   target as section 4 says.
-4. **A required check that comes from a pull-request-only workflow** is found only by an
-   exact match of the check's name with a job's name. Matrix or reusable-workflow names
-   aren't matched, so the look then says nothing about it. Weight: small. Forecloses
-   nothing.
-5. **A collaborator without admin rights gets "not known".** GitHub refuses the
-   protection read to anyone who can't administer the repo, and the design counts any
-   refusal but the free account's as case 3. I followed the design; the plain branch
-   read's own summary of required checks could stand in, but that would be a new rule.
-   Weight: medium, for the lead. Forecloses nothing.
-6. **Rule types are strict.** Only the five that ask for no test are passed over; any
-   other type, `creation`, `update` and `merge_queue` among them, is "not known", as the
-   design says for a type Moxi doesn't know. Weight: medium: a repo with such a ruleset
-   always reads as not known. Forecloses nothing.
-7. **Outside CI files looked for**: `.circleci/config.yml`, `.gitlab-ci.yml`,
-   `.travis.yml`, `Jenkinsfile`, `azure-pipelines.yml` at the top, the list section 8
-   gives. Weight: small.
-8. **The look exits 0 whenever it was made**, whatever it found, "not known" included;
-   an unknown project exits as rounds' errors do. Weight: small; B1 can add its own exit.
-9. **Words the design doesn't give** are mine, in the design's manner: the lines for no
-   origin, an origin that is a folder, a root that isn't a git repo, gh missing or not
-   signed in, a locked keyring, a repo gh can't find, a renamed repo, a path filter, a
-   switched-off workflow, the pull-request-only workflow and the line to add, and no
-   workflow for a build. Weight: small.
-10. **gh "not signed in" is told by a 401, a `gh auth login` in gh's words, or exit 4**
-    (gh's code for no account and no token). Weight: small.
-
-No setting, switch or deploy step was added. No question for the operator.
+**New tip:** 7c0353683 for the fix. This report's commit follows it.
 
 ## The cloud session
 
-- **The notes copy** was at /home/user/moxi-notes: 831M, 39,510 files. Its clone time
-  can't be told from here. I read: notes/designs/way-in-for-ci/cloud-prompt-b5.md,
-  brief-b5-build-1.md, base-b5-1.md, note-b5.md, slices-b5.txt, lead-notes.md, and
-  design.md through section 12 and the first stages of its rounds block. Nothing I was
-  sent to was missing. Earlier stages' build reports: none, since B5 is the first stage.
-  The b5-build.md the brief names is this file.
+- **The notes copy** is the moxi-notes folder beside the moxi checkout. It is 835M
+  with 39,738 files (`du -sh`, `find -type f`). It was there before my first command (its
+  folder is dated 14:06:36 and my first command ran at 14:06:44). How long its clone
+  took can't be told from here.
+- **Files of it I read:**
+  - notes/designs/way-in-for-ci/cloud-prompt-wic-b5-f1-fix.md
+  - cloud-brief-wic-b5-f1-fix.md
+  - verify-b5-wic-b5-vb1.md
+  - design.md, section 4 only
+  - b5-build.md, through the CLOUD-REPORT.md in the start, which is its cloud copy
+- **Files I was sent to that are not there:**
+  - The lead's helper scripts (vm-suite.sh, vm-static.sh, mini2-turn.sh) and the
+    machine-load gate file, named in the brief.
+    The prompt says to run here in their place, so I could go on.
+  - The comms messages the brief cites. I went on from the brief's text.
 - **What this session could not do that a builder on the lead's computer does:**
-  - the rounds commands (claim, next, check, merge-target, finish, switch): no round store here;
-  - the test machines mini-2 and mac-1, and `moxi remote run`;
-  - the commit step's `moxi repo rules` and its Commit-Check line: commits carry the repo's plain style and `[skip ci]`;
-  - the commit and module-shaping skills: I followed CONTRIBUTING.md, whose naming, comment and keep-sorted rules the checks above hold;
-  - the live read with a signed-in gh: no sign-in of the person's here;
-  - Firefox, WebKit, a render set.
-- **Installed or worked around:** `native-tls = true` in /etc/uv/uv.toml (a minute); the
-  `checker` user, uv and the CA bundle copied, the checkout given to it, git's
-  safe.directory (a minute); tini from apt (about a minute); Playwright's Chromium 1248
-  linked to the preinstalled 1243 under /home/checker/.cache/ms-playwright (a minute);
-  local `main` pointed at the base for `--static` and set back (no cost). Runs past 10
-  minutes went to the background with a log, as the cloud prompt says.
-- **One pytest at a time:** the base run of the whole suite ran in the background while
-  I ran the new test files and the name checks beside it, for the first 45 minutes. From
-  the tip run on, every pytest ran alone.
-- **Times (UTC, Dec 31, 2026):** first command 11:22:01; last push at the end of this
-  file's commit, about 13:30. Of about 128 minutes, test and check runs took about 125
-  minutes of runner time: the base suite (46, in the background), the tip suite (53),
-  browser (14), `--static` (6), lint, names and the repeats (about 6). I waited on them
-  alone for about 75 minutes.
-- **Tokens**, from /root/.claude/projects/-home-user/acc0a818-1409-5099-9234-de9f42b97384.jsonl,
-  summed once per message id at 13:24 UTC: input_tokens 185, cache_read_input_tokens
-  15,387,955, cache_creation_input_tokens 194,768, output_tokens 88,878, requests 97.
-- Logs of the runs were under /home/checker in the container and are gone with it; the
-  figures above are what they said.
+  - no `moxi rounds` claim, next, check, merge-target, finish or switch: there is no
+    round store here;
+  - no runs on mini-2, mac-1, mini-1 or mac1-vm;
+  - no `moxi repo rules` commit step, and no Commit-Check trailer;
+  - no commit, module-shaping or moxi-rounds skill;
+  - no Firefox or WebKit browser runs, and no render set.
+- **What I had to install or work around, with the time each cost:**
+  - uv's native-tls, the checker user, uv and the CA bundle copied, the chown and
+    safe.directory: about a minute;
+  - tini from apt: under a minute;
+  - Playwright asks for Chromium 1248, and the container has 1243, so I linked
+    the preinstalled chromium-1243 and chromium_headless_shell-1243 under those names in
+    the checker user's ~/.cache/ms-playwright: a minute;
+  - a foreground command ends at 10 minutes, so the whole suite, the browser tier, the
+    repeats, the contract files and the static checks ran one after another in one
+    detached script, and I waited on its log.
+- **Times (UTC):**
+  - first command 14:06:44;
+  - first push 14:22:51;
+  - last push: this report's commit, pushed at about 15:42;
+  - test and check runs took about 80 minutes of the wall time (14:23 to 15:33 in one
+    chain, then the static check again and the late reds). Most of it was the whole
+    suite (46:36) and the browser tier (14:41).
+- **Tokens** (this session's transcript, counted once per message id, at 15:41): input 113,
+  cache read 7,102,102, cache creation 135,410, output 45,730, over 60 requests.
 
 ## Hand-in
 
 state: done
 left: none
 owed:
-owed: the live read on Linux with a signed-in gh, of a public repo, nothing made or changed: a scratch project whose origin is that repo, then `moxi rounds ci KEY`, and by hand `gh api --hostname github.com repos/OWNER/NAME/branches/main/protection`, `gh api --paginate --hostname github.com "repos/OWNER/NAME/rules/branches/main?per_page=100"` and `gh api --hostname github.com repos/OWNER/NAME/branches/main`
-owed: Windows (mini-2), the stand-in suite: `uv run --locked python -m pytest packages/rounds/tests/test_ci_look.py packages/rounds/tests/test_ci_github.py packages/rounds/tests/test_ci_workflows.py -n 2`, and one signed-in `moxi rounds ci KEY` of a public repo
-owed: macOS (mac-1), the same: `uv run --locked python -m pytest packages/rounds/tests/test_ci_look.py packages/rounds/tests/test_ci_github.py packages/rounds/tests/test_ci_workflows.py -n 2`, and one signed-in `moxi rounds ci KEY` of a public repo
+owed: Windows: `uv run --locked python -m pytest packages/rounds/tests/test_ci_look.py packages/rounds/tests/test_ci_github.py packages/rounds/tests/test_ci_workflows.py -n 2` on mini-2 (then the package whole)
+owed: macOS: `uv run --locked python -m pytest packages/rounds/tests/test_ci_look.py packages/rounds/tests/test_ci_github.py packages/rounds/tests/test_ci_workflows.py -n 2` on mac-1 (then the package whole)
 owed: Firefox: `uv run --locked python -m pytest packages/rounds/tests -m browser --browser firefox -n 2`
 owed: WebKit: `uv run --locked python -m pytest packages/rounds/tests -m browser --browser webkit -n 2`
-owed: `moxi rounds check moxi/way-in-for-ci B5 --wait`, sent by the lead or the queue; the builder's finish is queued by the lead
+owed: the scoped check: `moxi rounds check moxi/way-in-for-ci B5 --wait`
+owed: the commit step's Commit-Check: `moxi repo rules` at the tip
 
-All three slices are built and pushed, S1 in 541521428 and 9222699b9, S2 in 21f33ad86,
-S3 in c13fb176e and 8c6534c5c; nothing is left uncommitted. The whole rounds suite at the
-tip has the base's 68 failures in test_rule.py and none of its own. No render set is
-owed for this stage: it changes no page. Decisions 5 and 6 are for the lead to weigh.
+The fix is one commit, 7c0353683, on claude/cloud-build-wic-b5-f1. All eight findings
+are fixed, each with tests that were red before the fix. L9 to L12 were left as
+no-action. The brief's commission says the builder finishes. I hand in all the same, so
+the lead queues the re-check and the finish.
