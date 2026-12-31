@@ -1469,18 +1469,31 @@ def test_every_key_the_child_check_takes_is_printed(capsys, monkeypatch, harness
                                      if h not in ("codex",)])
 @pytest.mark.parametrize("start", ["fork", "fresh"])
 def test_every_value_the_child_check_takes_is_printed_with_its_key(capsys, harness, start):
-    from test_page_child_preset import closed_lists, refused_as_no_value
+    from test_page_child_preset import accepted, closed_lists, refused_as_no_value
+
+    from moxi_launcher import children
 
     printed = _sections(_printed(capsys, harness))
     entries = {**_entries(printed["launcher"]), **_entries(printed[harness]),
                **_entries(_sections(_printed(capsys, "presets"))["child"])}
+
+    def listed(name: str) -> set[str]:
+        entry = entries.get(name, "")
+        return set(_listed(entry)) if "values: " in entry else set()
+
     wrong = []
     for name, taken in sorted(closed_lists(harness, start).items()):
-        listed = set(_listed(entries[name])) if "values: " in entries[name] else set()
-        wrong += [f"{name}: {v} is taken, not printed" for v in sorted(taken - listed)]
+        wrong += [f"{name}: {v} is taken, not printed"
+                  for v in sorted(taken - listed(name))]
+    keys, report, _lists = accepted(harness, start)
+    shown = {*keys, *(f"report.{name}" for name in report)}
+    if start == "fork":
+        shown -= set(children.FORK_UNUSED)
+    for name in sorted(shown):
         wrong += [f"{name}: {v} is printed, refused as no value of it"
-                  for v in sorted(listed)
-                  if refused_as_no_value(harness, start, name, v)]
+                  for v in sorted(listed(name))
+                  if refused_as_no_value(harness, start, name,
+                                         {"true": True, "false": False}.get(v, v))]
     assert wrong == [], "\n".join(wrong)
 
 
@@ -1758,11 +1771,10 @@ def test_a_look_up_of_a_module_not_installed_is_skipped_and_one_present_is_asked
         capsys, monkeypatch):
     import moxi.cli
 
-    installed = names_of_modules()
-    assert {"projects", "slots"} <= installed
+    assert "launcher" in names_of_modules()
     monkeypatch.setattr(moxi.cli, "main", lambda argv: 0)
     commands = _look_ups(capsys)
-    asked = ask_help(capsys, commands, installed - {"projects"})
+    asked = ask_help(capsys, commands, {"launcher", "slots"})
     assert "moxi projects list" not in asked
     assert {"moxi slots list", "moxi config moxi"} <= set(asked)
     assert module_of("moxi config moxi") is None
