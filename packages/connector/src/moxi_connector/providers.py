@@ -45,6 +45,15 @@ started again until it ends, so a hung function holds one thread for each identi
 at most `REPLY_LATE_MAX` threads for one provider. A late, raised or invalid answer adds
 nothing, and each such fault of a provider is logged once in a connector run.
 
+**Status off the loop.** `status_rows()` reads every provider's `status()` where it is
+called. The control socket reads them through `read_status()`, which keeps the event loop
+that serves the chats free: each started provider's `status()` runs in a thread of its
+own, all of them together, and a read waits `STATUS_WAIT_S` seconds in all. A provider's
+`status()` still running from an earlier read is waited for again, never started a second
+time, so a hung one holds one thread. A provider that hasn't answered by then gives a
+`warn` row `<module> status` that says its rows weren't read, and is named among the
+modules not read.
+
 **Identities (interface 8).** A grant is *bound* when it is a key or names an identity
 (`moxi_connector.signin.Grant.bound`). To a bound grant the registry serves only
 providers that declare `identity` (`moxi_connector.provider.declares_identity`): the
@@ -73,6 +82,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
 import importlib
 import logging
 import re
@@ -100,6 +110,9 @@ REPLY_WAIT_S = 0.2
 #: Reply-line runs of one provider, each for another identity, that may be past their wait
 #: before the provider is asked nothing more until one ends.
 REPLY_LATE_MAX = 4
+#: Seconds all providers' `status()` get together in one `read_status`: under the control
+#: socket's wait (`moxi_connector.checks.ASK_WAIT`), so the answer comes in time.
+STATUS_WAIT_S = 1.5
 
 
 @dataclass
@@ -227,6 +240,8 @@ class Registry:
         self._reply_runs: dict[tuple[str, str | None], _ReplyRun] = {}
         #: Each reply-line fault already logged, by module.
         self._reply_faults: set[tuple[str, str]] = set()
+        #: The providers' `status()` runs that haven't ended, by module.
+        self._status_runs = Runs("moxi-connector-status")
 
     @classmethod
     def from_group(cls, *, withheld: Iterable[str] = ()) -> Registry:
@@ -483,6 +498,43 @@ class Registry:
         """The providers' own rows: one per entry that failed or was refused, one per
         clashing tool name, then each started provider's `status()`, its names prefixed
         with the module. A `status()` that raises is a `fail` row of its own."""
+        rows = self._entry_rows()
+        for entry in self._started():
+            rows.extend(self._provider_rows(entry))
+        rows.extend(self._own_rows())
+        return rows
+
+    async def read_status(self, *, wait_s: float = STATUS_WAIT_S
+                          ) -> tuple[list[StatusRow], list[str]]:
+        """`status_rows()` with every provider's `status()` run off the loop, together,
+        within `wait_s`; and the modules whose `status()` didn't answer in that time, each
+        of which gives one `warn` row in place of its own."""
+        asked = [(entry, self._status_runs.awaitable(
+                     entry.module, functools.partial(self._provider_rows, entry)))
+                 for entry in self._started()]
+        if asked:
+            await asyncio.wait([future for _entry, future in asked], timeout=wait_s)
+        rows = self._entry_rows()
+        unread = []
+        for entry, future in asked:
+            if not future.done():
+                unread.append(entry.module)
+                rows.append(StatusRow(f"{entry.module} status", "warn",
+                                      f"not read: its status took longer than {wait_s:g} "
+                                      "s, so its own rows are left out of this answer"))
+                continue
+            returned, value = future.result()
+            if returned:
+                rows.extend(value)
+            else:
+                rows.append(StatusRow(entry.module, "fail",
+                                      f"its status failed: {type(value).__name__}"))
+        rows.extend(self._own_rows())
+        return rows, unread
+
+    def _entry_rows(self) -> list[StatusRow]:
+        """A `fail` row per entry that failed or was refused, and one per clashing tool
+        name."""
         rows: list[StatusRow] = []
         for entry in self.entries:
             if entry.state in ("failed", "refused"):
@@ -490,21 +542,24 @@ class Registry:
         for name, mods in sorted(self.clashes().items()):
             rows.append(StatusRow(f"tool {name}", "fail",
                                   f"declared by {' and '.join(mods)}; served by neither"))
-        for entry in self.entries:
-            if entry.state != "started" or entry.provider is None:
-                continue
-            try:
-                for row in entry.provider.status():
-                    row = StatusRow(*row)
-                    level = row.level if row.level in LEVELS else "fail"
-                    rows.append(StatusRow(f"{entry.module} {row.name}", level, str(row.text)))
-            except Exception as exc:  # noqa: BLE001
-                rows.append(StatusRow(entry.module, "fail",
-                                      f"its status failed: {type(exc).__name__}"))
-        rows.extend(self._identity_rows())
-        rows.extend(self._startup_rows())
-        rows.extend(self._reply_rows())
         return rows
+
+    def _provider_rows(self, entry: Loaded) -> list[StatusRow]:
+        """The rows of `entry`'s `status()`, its names prefixed with the module; one
+        `fail` row when it raises."""
+        rows: list[StatusRow] = []
+        try:
+            for row in entry.provider.status():
+                row = StatusRow(*row)
+                level = row.level if row.level in LEVELS else "fail"
+                rows.append(StatusRow(f"{entry.module} {row.name}", level, str(row.text)))
+        except Exception as exc:  # noqa: BLE001
+            return [StatusRow(entry.module, "fail", f"its status failed: {type(exc).__name__}")]
+        return rows
+
+    def _own_rows(self) -> list[StatusRow]:
+        """The rows of the connector's own reading of the providers' declarations."""
+        return [*self._identity_rows(), *self._startup_rows(), *self._reply_rows()]
 
     def _reply_rows(self) -> list[StatusRow]:
         """A warning for each started provider whose reply declaration is refused."""
@@ -632,6 +687,56 @@ def _taking_as(take_as: Callable[[str, str | None], bool | str | None],
     return take
 
 
+class Runs:
+    """Calls run in threads of their own, one at a time for each key: a key whose call
+    hasn't ended is handed that call's future in place of a new call. Each future ends
+    with `(True, value)`, or `(False, exc)` for a call that raised."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self._lock = threading.Lock()
+        self._runs: dict[str, concurrent.futures.Future] = {}
+
+    def start(self, key: str, fn: Callable[[], object]) -> concurrent.futures.Future:
+        """The future of `fn()` under `key`: the running one, or a new one in a thread."""
+        with self._lock:
+            run = self._runs.get(key)
+            if run is not None:
+                return run
+            run = self._runs[key] = concurrent.futures.Future()
+        thread = threading.Thread(target=self._call, args=(key, run, fn), daemon=True,
+                                  name=f"{self.name}-{key}")
+        try:
+            thread.start()
+        except Exception as exc:  # noqa: BLE001 - handed back as a call that raised
+            self._end(key, run, (False, exc))
+        return run
+
+    def awaitable(self, key: str, fn: Callable[[], object]) -> asyncio.Future:
+        """`start(key, fn)` as a future of the running loop. Giving it up leaves the call,
+        which later readers may wait for, as it is."""
+        return _settled_in(asyncio.get_running_loop(), self.start(key, fn))
+
+    def running(self) -> list[str]:
+        """The keys whose call hasn't ended."""
+        with self._lock:
+            return sorted(self._runs)
+
+    def _call(self, key: str, run: concurrent.futures.Future, fn: Callable[[], object]
+              ) -> None:
+        try:
+            outcome = (True, fn())
+        except BaseException as exc:  # noqa: BLE001 - handed back to the readers
+            outcome = (False, exc)
+        self._end(key, run, outcome)
+
+    def _end(self, key: str, run: concurrent.futures.Future,
+             outcome: tuple[bool, object]) -> None:
+        with self._lock:
+            self._runs.pop(key, None)
+        run.set_result(outcome)
+
+
 def _late(wait_s: float) -> str:
     return f"it took longer than {wait_s:g} s"
 
@@ -656,5 +761,5 @@ def _settled_in(loop: asyncio.AbstractEventLoop, result: concurrent.futures.Futu
     return future
 
 
-__all__ = ["Loaded", "REPLY_LATE_MAX", "REPLY_WAIT_S", "Registry", "START_WAIT",
-           "STOP_WAIT", "load"]
+__all__ = ["Loaded", "REPLY_LATE_MAX", "REPLY_WAIT_S", "Registry", "Runs", "START_WAIT",
+           "STATUS_WAIT_S", "STOP_WAIT", "load"]
