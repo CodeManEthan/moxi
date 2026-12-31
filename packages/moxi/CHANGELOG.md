@@ -12,8 +12,10 @@
   `guide` for each module, empty when omitted.
 - `guide` is now a name of the core's, so no module may take it. A module of your own
   named `guide` stops loading with this core, and `moxi uninstall guide` refuses the
-  name: rename the module, or remove it with the tool that installed it (such as `uv
-  pip uninstall moxi-guide`).
+  name. You can rename the module or remove it. If you installed Moxi as a uv tool,
+  rerun `uv tool install moxi` with your other requirements and install options, leaving
+  out `moxi-guide`. If you installed Moxi in a virtual environment you created, activate
+  that environment and run `uv pip uninstall moxi-guide`.
 - On macOS a second install whose unit changed no longer leaves the service stopped:
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no
