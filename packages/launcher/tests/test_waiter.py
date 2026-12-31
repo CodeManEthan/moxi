@@ -430,3 +430,254 @@ def test_the_wait_verb_gives_each_waiter_the_queue_s_watch(tmp_path, monkeypatch
     assert given["slot"]["watch"]("c", "r1") == "the watch"
     lock = tmp_path / tick.LOCK_NAME
     assert made == [("c", "r1", lock, False), ("c", "r1", lock, True)]
+
+
+# -- an end written while the launch log is busy ------------------------------------------
+
+
+def hold_log(db: Path):
+    """Another process's hold of the launch log's write lock: an open `BEGIN
+    IMMEDIATE`, let go with `rollback()`."""
+    import sqlite3
+
+    lock_conn = sqlite3.connect(str(db), timeout=10, isolation_level=None)
+    lock_conn.execute("BEGIN IMMEDIATE")
+    return lock_conn
+
+
+class Tries:
+    """The waiter's pause between two tries of a write the log is busy for: `on_pause`
+    runs at each, and `clock` is the waiter's, moved on by `step_s` at each read."""
+
+    def __init__(self, monkeypatch, on_pause=None, *, step_s: float = 0.0):
+        self.pauses: list[float] = []
+        self.on_pause = on_pause
+        self.now = 0.0
+        self.step_s = step_s
+        monkeypatch.setattr(waiter, "_pause", self.pause)
+        monkeypatch.setattr(waiter, "_monotonic", self.clock)
+
+    def pause(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        if self.on_pause is not None:
+            self.on_pause(len(self.pauses))
+
+    def clock(self) -> float:
+        self.now += self.step_s
+        return self.now
+
+
+def quick_connect(monkeypatch, timeout: float = 0.05):
+    """`store.connect` with a busy timeout of `timeout`, for every connection the waiter
+    opens, so a held lock is met at once."""
+    real = store.connect
+    monkeypatch.setattr(store, "connect",
+                        lambda db=None, **kw: real(db, **{**kw, "timeout": timeout}))
+
+
+def test_an_end_the_log_is_busy_for_is_written_once_the_lock_is_let_go(tmp_path,
+                                                                       monkeypatch):
+    """The lock is held past the connection's busy timeout and let go at the waiter's
+    second pause: one `ended`, the harness's status, and the time the run ended, not the
+    time the write came through."""
+    db = tmp_path / "launcher.db"
+    conn = store.connect(db, timeout=0.05)
+    store.insert(conn, request_id="r1", by="ann", harness="codex", target="headless",
+                 cwd=str(tmp_path), values={}, argv=["codex"], env={}, posture="")
+    lock_conn = hold_log(db)
+    let_go: list[str] = []
+
+    def on_pause(count: int) -> None:
+        if count == 2:
+            let_go.append(store.now())
+            lock_conn.rollback()
+
+    tries = Tries(monkeypatch, on_pause)
+    try:
+        before = store.now()
+        detail = waiter.follow(conn, "r1", 4242, status=lambda _pid: 3)
+        [ended] = events(conn)
+    finally:
+        lock_conn.close()
+        conn.close()
+    assert len(tries.pauses) == 2 and let_go
+    assert (ended.detail["status"], ended.detail["signal"]) == (3, None)
+    assert before <= ended.detail["at"] < let_go[0]
+    assert ended.detail == detail
+
+
+def test_an_end_another_wrote_during_the_wait_is_not_written_twice(conn, tmp_path,
+                                                                   monkeypatch):
+    db = tmp_path / "launcher.db"
+    waiter_conn = store.connect(db, timeout=0.05)
+    lock_conn = hold_log(db)
+
+    def on_pause(_count: int) -> None:
+        lock_conn.rollback()
+        store.add_event(conn, waiter.ENDED, {"status": None, "signal": None, "by": "tick",
+                                             "at": store.now()}, request_id="r1")
+
+    Tries(monkeypatch, on_pause)
+    try:
+        detail = waiter.follow(waiter_conn, "r1", 4242, status=lambda _pid: 0)
+    finally:
+        lock_conn.close()
+        waiter_conn.close()
+    [ended] = events(conn)
+    assert ended.detail["by"] == "tick" and detail == ended.detail
+
+
+def test_a_connection_that_cant_be_used_is_left_for_a_fresh_one(conn, tmp_path,
+                                                                monkeypatch):
+    db = tmp_path / "launcher.db"
+    waiter_conn = store.connect(db, timeout=0.05)
+    lock_conn = hold_log(db)
+    opened = []
+
+    def reopen():
+        opened.append(True)
+        return store.connect(db)
+
+    def on_pause(_count: int) -> None:
+        waiter_conn.close()
+        lock_conn.rollback()
+
+    Tries(monkeypatch, on_pause)
+    try:
+        waiter.follow(waiter_conn, "r1", 4242, status=lambda _pid: 0, reopen=reopen)
+    finally:
+        lock_conn.close()
+    assert opened == [True]
+    assert len(events(conn)) == 1
+
+
+def test_an_end_the_log_stays_busy_for_past_the_bound_is_said_in_one_line(
+        conn, tmp_path, monkeypatch, capsys):
+    """Past `END_WRITE_S` the waiter says in its run log what it could not write, in one
+    line, writes no end, and exits `UNWRITTEN`; no traceback."""
+    db = tmp_path / "launcher.db"
+    quick_connect(monkeypatch)
+    held = []
+
+    def take_lock(_conn, _rid):
+        def watch(_row):
+            if not held:
+                held.append(hold_log(db))
+        return watch
+
+    tries = Tries(monkeypatch, step_s=waiter.END_WRITE_S / 4)
+    try:
+        code = waiter.run("r1", db=str(db), log=str(tmp_path / "r1.log"), cwd=str(tmp_path),
+                          command=child("raise SystemExit(3)"), watch=take_lock)
+    finally:
+        for lock_conn in held:
+            lock_conn.rollback()
+            lock_conn.close()
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if line.strip()]
+    assert code == waiter.UNWRITTEN and code != exits.OK
+    assert held and tries.pauses
+    assert len(said) == 1 and "r1" in said[0] and "not written" in said[0], said
+    assert "status 3" in said[0], said
+    assert "Traceback" not in out.err
+    assert not events(conn)
+
+
+def test_only_a_busy_log_is_tried_again(conn, monkeypatch):
+    import sqlite3
+
+    tries = Tries(monkeypatch)
+    calls = []
+
+    def full(*_args, **_kwargs):
+        calls.append(True)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "add_event", full)
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+        waiter.follow(conn, "r1", 4242, status=lambda _pid: 0)
+    assert calls == [True] and tries.pauses == []
+
+
+def test_a_harness_the_waiter_cannot_start_is_written_failed_after_a_busy_log(
+        conn, tmp_path, monkeypatch):
+    db = tmp_path / "launcher.db"
+    quick_connect(monkeypatch)
+    held = []
+    let_go: list[str] = []
+
+    def plan(*_args, **_kwargs):
+        held.append(hold_log(db))
+        raise jobcap.Refused("no such harness")
+
+    def on_pause(count: int) -> None:
+        if count == 2:
+            let_go.append(store.now())
+            held[0].rollback()
+
+    from moxi_launcher import jobcap
+
+    monkeypatch.setattr(jobcap, "plan", plan)
+    Tries(monkeypatch, on_pause)
+    try:
+        code = waiter.run("r1", db=str(db), log=str(tmp_path / "r1.log"), cwd=str(tmp_path),
+                          command=["no-such-harness"])
+    finally:
+        for lock_conn in held:
+            lock_conn.close()
+    assert code == exits.ERROR and let_go
+    row = store.get(conn, "r1")
+    assert (row.state, row.reason) == ("failed", targets.SPAWN_FAILED)
+    [failed] = events(conn, "start-failed")
+    assert "no such harness" in failed.detail["why"]
+    assert failed.at < let_go[0] and row.updated_at < let_go[0]
+
+
+def test_a_run_cut_at_its_bound_is_written_after_a_busy_log(tmp_path, monkeypatch):
+    """The wall-clock end: the tree is ended, the log is busy, and the end is written once
+    the lock is let go, with its cause."""
+    conn = bounded_conn(tmp_path, 1)
+    db = tmp_path / "launcher.db"
+    quick_connect(monkeypatch)
+    real_end = waiter.end_at_bound
+    held = []
+
+    def end_then_lock(row, **kw):
+        real_end(row, **kw)
+        held.append(hold_log(db))
+
+    def on_pause(count: int) -> None:
+        if count == 2:
+            held[0].rollback()
+
+    monkeypatch.setattr(waiter, "end_at_bound", end_then_lock)
+    tries = Tries(monkeypatch, on_pause)
+    try:
+        code = waiter.run("r1", db=str(db), log=str(tmp_path / "r1.log"), cwd=str(tmp_path),
+                          command=child("import time; time.sleep(120)"))
+    finally:
+        for lock_conn in held:
+            lock_conn.close()
+    try:
+        [ended] = events(conn)
+        row = store.get(conn, "r1")
+    finally:
+        conn.close()
+    assert code == exits.OK and len(tries.pauses) == 2
+    assert (ended.detail["cause"], ended.detail["by"]) == (waiter.WALL_CLOCK, waiter.WAITER)
+    assert not live.alive(row)
+
+
+def test_a_busy_log_after_the_end_leaves_the_end_written(conn, tmp_path, monkeypatch,
+                                                         capsys):
+    """The settling after the end meets a busy log: the end stays, the waiter says the
+    settling is left to the next tick, and exits as for any run that ended."""
+    def after(_conn, _rid, _detail):
+        raise store.Busy("the launch log is busy: database is locked")
+
+    code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
+                      cwd=str(tmp_path), command=child("pass"), after=after)
+    out = capsys.readouterr()
+    assert code == exits.OK
+    assert len(events(conn)) == 1
+    assert "next tick" in out.out and "Traceback" not in out.err

@@ -4259,10 +4259,12 @@ def waiter_alive(row: store.LaunchRow) -> bool:
 
 
 def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick",
-                 extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                 extra: Mapping[str, Any] | None = None,
+                 reopen: Callable[[], Any] | None = None) -> dict[str, Any]:
     """End launch `row`'s run at its wall-clock bound with the tree ender and write its
     `ended` event, as a tick does for a run whose waiter is gone (and a slot run's waiter
-    for its own, `extra` adding what its watch read: `in_hand_in`). Returns the event's
+    for its own, `extra` adding what its watch read: `in_hand_in`; the waiter writes it
+    through `waiter.write_end`, `reopen` its fresh connection). Returns the event's
     detail."""
     waiter.end_at_bound(row)
     detail: dict[str, Any] = {"status": None, "signal": None,
@@ -4270,14 +4272,18 @@ def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick",
                               "at": store.now()}
     if row.target == "slot":
         detail["slot"] = True
+    if by == waiter.WAITER:
+        return waiter.write_end(conn, row.request_id, detail, reopen=reopen)
     store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
     return detail
 
 
-def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any]) -> dict[str, Any]:
+def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any], *,
+                reopen: Callable[[], Any] | None = None) -> dict[str, Any]:
     """End a slot run its waiter's watch found idle past its stop (`stop`, the
     `waiter.stop_due` part): its tree ended with the tree ender, its hand-off written for
-    it when it wrote none, then its `ended` event. Returns the event's detail."""
+    it when it wrote none, then its `ended` event, through `waiter.write_end`. Returns the
+    event's detail."""
     waiter.end_at_bound(row)
     detail: dict[str, Any] = {"status": None, "signal": None, **stop,
                               "by": waiter.WAITER}
@@ -4285,8 +4291,7 @@ def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any]) -> dict[str
     detail["at"] = store.now()
     if row.target == "slot":
         detail["slot"] = True
-    store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
-    return detail
+    return waiter.write_end(conn, row.request_id, detail, reopen=reopen)
 
 
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
@@ -6048,13 +6053,20 @@ def follow_slot(request_id: str, *, db: str,
     seen, a server gone is not. At the row's wall-clock bound, read at each poll, it ends
     the harness's tree from the pid in the slot (never by `exit-session`) and writes the
     end with its cause; once its watch says a build job's run is idle past its stop
-    (`waiter.stop_due`) it ends it the same way (`end_at_stop`). The end is written
-    before the settling, so a waiter that can't take the lock leaves it for the next
-    tick. `watch(conn, request_id)`, when given, makes
+    (`waiter.stop_due`) it ends it the same way (`end_at_stop`). Each end is written
+    through `waiter.write_end`, which tries again while the launch log is busy; one it
+    could not write in `waiter.END_WRITE_S` is said in one line and the waiter exits
+    `waiter.UNWRITTEN`. The end is written before the settling, so a waiter that can't
+    take the lock, or meets a busy log there, leaves it for the next tick (`waiter.after_end`).
+    `watch(conn, request_id)`, when given, makes
     the watch called with the row at each poll while the run lives (`wrapup.watch`)."""
     from moxi import proc
 
     conn = store.connect(db)
+
+    def reopen():
+        return store.connect(db)
+
     try:
         me = proc.identity(os.getpid())
         store.add_values(conn, request_id, **{waiter.WAITER: {
@@ -6072,35 +6084,39 @@ def follow_slot(request_id: str, *, db: str,
                     continue
                 if seen != "running" or found is None:
                     if seen == "ended" and waiter.ended_event(conn, request_id) is None:
-                        end = _write_slot_end(conn, request_id)
+                        end = _write_slot_end(conn, request_id, reopen=reopen)
                     break
                 row = found
             if not live.alive(row):
                 if waiter.ended_event(conn, request_id) is None and slot_server_answers(row):
-                    end = _write_slot_end(conn, request_id)
+                    end = _write_slot_end(conn, request_id, reopen=reopen)
                 break
             if waiter.past_bound(row):
                 end = end_at_bound(conn, row, by=waiter.WAITER,
-                                   extra=waiter.in_hand_in(watching))
+                                   extra=waiter.in_hand_in(watching), reopen=reopen)
                 break
             if watching is not None:
                 watching(row)
                 if (stop := waiter.stop_due(watching)) is not None:
-                    end = end_at_stop(conn, row, stop)
+                    end = end_at_stop(conn, row, stop, reopen=reopen)
                     break
             time.sleep(poll_s)
-        if after is not None and end is not None:
-            after(conn, request_id, end)
+        if end is not None:
+            waiter.after_end(after, conn, request_id, end)
         return codes.OK
+    except waiter.EndUnwritten as exc:
+        waiter.say(str(exc))
+        return waiter.UNWRITTEN
     finally:
         conn.close()
 
 
-def _write_slot_end(conn, request_id: str) -> dict[str, Any]:
-    """Write a slot run's one `ended` event, as its waiter saw it: no status."""
+def _write_slot_end(conn, request_id: str, *,
+                    reopen: Callable[[], Any] | None = None) -> dict[str, Any]:
+    """Write a slot run's one `ended` event, as its waiter saw it: no status, through
+    `waiter.write_end`."""
     end = {"status": None, "signal": None, "slot": True, "at": store.now()}
-    store.add_event(conn, waiter.ENDED, end, request_id=request_id)
-    return end
+    return waiter.write_end(conn, request_id, end, reopen=reopen)
 
 
 # -- queue list ----------------------------------------------------------------------------

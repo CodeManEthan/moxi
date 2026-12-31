@@ -1214,16 +1214,17 @@ def _made_words(slot: int | str) -> str:
     return f"made slot {slot}: no slot was free"
 
 
-def fail(conn: sqlite3.Connection, request_id: str, reason: str, why: str,
-         **more: Any) -> Started:
+def fail(conn: sqlite3.Connection, request_id: str, reason: str, why: str, *,
+         at: str | None = None, **more: Any) -> Started:
     """End a launch's row `failed` with `reason` from before or just after its start (or
     before its session is ready), and record why, with anything in `more`, as a
-    `start-failed` event. The exit code is the reason's (`failed_exit`)."""
+    `start-failed` event, both at `at` (default now). The exit code is the reason's
+    (`failed_exit`)."""
     store.set_state(conn, request_id, "failed", reason=reason,
-                    leaving=("spawning", "started", "ready"))
+                    leaving=("spawning", "started", "ready"), at=at)
     detail = {"reason": reason, "why": why,
               **{k: v for k, v in more.items() if v is not None}}
-    store.add_event(conn, "start-failed", detail, request_id=request_id)
+    store.add_event(conn, "start-failed", detail, request_id=request_id, at=at)
     return Started("failed", failed_exit(reason), reason=reason,
                    line=f"launch {request_id} failed: {why}")
 
