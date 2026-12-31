@@ -290,22 +290,97 @@ def test_a_scope_for_one_project_section_keeps_the_other_sections_skill(loadout,
     assert (record["section"], record["harness"]) == ("app-codex", "codex")
 
 
+@pytest.mark.parametrize("reader", ["muse", "antigravity"])
 @pytest.mark.parametrize("act", ["disable", "remove", "uninstall"])
-def test_the_last_want_releases_a_managed_shared_skill(project_skills, act):
+def test_the_last_want_releases_a_managed_shared_skill(project_skills, act, reader):
     root, select = project_skills
-    select("muse")
+    select(reader)
     assert install.install().code == 0
     shared = root / ".agents" / "skills" / "review" / "SKILL.md"
-    assert shared.is_file()
+    assert shared.is_file() and (shared.parent / place.MARK).is_file()
     if act == "uninstall":
         assert teardown.teardown(say=lambda _: None) == 0
     else:
         if act == "disable":
-            writes.disable("skill:review@muse", project=str(root))
+            writes.disable(f"skill:review@{reader}", project=str(root))
         else:
             writes.remove("skill", "review", project=str(root))
         assert install.install(Scope(projects=(str(root),), item=("skill", "review"))).code == 0
     assert not shared.exists()
+
+
+def _use_antigravity():
+    from moxi.harnesses import own_dir
+
+    path = own_dir("antigravity") / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"modelProvider": "gemini"}', encoding="utf-8")
+
+
+def test_antigravity_moves_codex_onto_the_shared_skill_in_two_runs_both_ways(project_skills):
+    root, select = project_skills
+    _use_antigravity()
+    shared = root / ".agents" / "skills" / "review" / "SKILL.md"
+    codex = root / ".codex" / "skills" / "review" / "SKILL.md"
+    select("codex")
+    assert install.install().code == 0 and codex.is_file() and not shared.exists()
+    select("codex", "antigravity")
+    first = install.install()
+    assert first.code == 0, first.text()
+    assert shared.is_file() and codex.is_file()   # the new copy first, the old one later
+    assert install.install().code == 0
+    assert shared.is_file() and not codex.exists()
+    rows = _project_rows(install.status())
+    assert rows["codex"].target == rows["antigravity"].target == str(shared.parent)
+    select("codex")
+    assert install.install().code == 0
+    assert shared.is_file() and codex.is_file()
+    assert install.install().code == 0
+    assert codex.is_file() and not shared.exists()
+
+
+def test_a_persons_shared_skill_in_the_way_costs_codex_nothing(project_skills):
+    root, select = project_skills
+    _use_antigravity()
+    codex = root / ".codex" / "skills" / "review" / "SKILL.md"
+    select("codex")
+    assert install.install().code == 0
+    theirs = root / ".agents" / "skills" / "review" / "SKILL.md"
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text("---\nname: review\ndescription: Theirs.\n---\nx\n", encoding="utf-8")
+    select("codex", "antigravity")
+    for _ in range(2):
+        out = install.install()
+        assert codex.is_file()
+        assert theirs.read_text(encoding="utf-8").endswith("x\n")
+    assert _project_rows(out)["antigravity"].state not in ("ok", "partly")
+
+
+def test_an_agent_for_muse_and_antigravity_is_antigravitys_and_muse_reads_off(loadout, tmp_path):
+    from moxi_loadout import planner
+
+    root = tmp_path / "app"
+    root.mkdir()
+    _use_antigravity()
+    kit.agent(loadout / "agents" / "helper.md", "helper")
+    target = root / ".agents" / "agents" / "helper.md"
+
+    def want(*names):
+        kit.manifest(loadout, f'[project.{toml_string(root)}]\nagents = ["helper"]\n'
+                              f'[agent.helper]\nharnesses = {json.dumps(names)}\n')
+
+    for names, owner in ((("muse",), "muse"), (("antigravity", "muse"), "antigravity"),
+                         (("muse",), "muse"), (("muse", "antigravity"), "antigravity")):
+        want(*names)
+        for out in (install.install(), install.status()):
+            assert out.code == 0, out.text()
+            rows = _project_rows(out, "agent", "helper")
+            assert rows[owner].state in ("ok", "partly")
+            if owner == "antigravity":
+                assert rows["muse"].state == "off"
+                assert rows["muse"].reason == planner.MUSE_AGENT_SHARED
+        assert target.is_file() and not target.is_symlink()
+        assert ("mainAgent" in target.read_text(encoding="utf-8")) == (owner == "antigravity")
 
 
 def test_project_muse_agents_are_copies_and_warn_when_antigravity_is_present(loadout, tmp_path):

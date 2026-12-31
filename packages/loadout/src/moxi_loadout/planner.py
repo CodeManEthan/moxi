@@ -410,6 +410,7 @@ def build(manifest: Manifest, machine, data: dict, *,
                         key = Path(root).resolve(), name
                         plan.project_skills.setdefault(key, []).append(want)
     _route_project_skills(plan)
+    _share_project_agents(plan)
     for (agents_dir, user), wants in muse_agent_dirs(plan).items():
         reason = _muse_agent_link(agents_dir, user=user, replace_own=True)
         if not reason:
@@ -702,6 +703,29 @@ def _muse_agent_link(agents_dir: Path, *, user: bool, replace_own: bool = False)
     except OSError as exc:
         return f"Can't check {agents_dir} for links: {_why(exc)}"
     return ""
+
+
+#: Why Muse gets no agent file of its own where Antigravity's stands in its place.
+MUSE_AGENT_SHARED = ("Antigravity's agent file stands in .agents/agents in its place; Muse "
+                     "drops that file, whose mainAgent key it doesn't know, so Muse gets none "
+                     "here while the agent goes to Antigravity")
+
+
+def _share_project_agents(plan: Plan) -> None:
+    """A project agent wanted for Muse and Antigravity in one place: Antigravity's file is
+    placed there, and Muse's want reads `off` (`MUSE_AGENT_SHARED`). Once Antigravity no
+    longer wants it, Muse gets its own again."""
+    from moxi import place
+
+    taken = {place.target_key(w.item.dest) for w in plan.wants
+             if w.harness == "antigravity" and w.kind == "agent" and w.item is not None
+             and w.item.dest is not None and w.scope != USER}
+    for want in plan.wants:
+        if want.harness == "muse" and want.kind == "agent" and want.item is not None \
+                and want.item.dest is not None and place.target_key(want.item.dest) in taken:
+            want.item = want.generated = None
+            want.partly, want.mendable = "", False
+            want.state, want.reason, want.unsupported = "off", MUSE_AGENT_SHARED, True
 
 
 def muse_agent_blocks(plan: Plan) -> dict[tuple[str, str], str]:
