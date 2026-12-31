@@ -99,7 +99,9 @@ the `PATH` the terminal record holds and the record's `CLAUDE_CONFIG_DIR`:
 * `warn`, with each reason: there is no terminal record, or it can't be read; no `claude`
   or no `git` is on the `PATH` the record holds; `claude auth status --json`, run with that `claude`
   and environment within `AUTH_WAIT_S`, doesn't say it is signed in with claude.ai (only
-  its `loggedIn` and `authMethod` are read), or doesn't answer; the core reports the
+  its `loggedIn` and `authMethod` are read), or doesn't answer, under any Claude Code
+  account the core's `accounts` setting lists (`cloudpull.account_envs`), each one that
+  isn't signed in named by its id and folder where there are several; the core reports the
   `cloud` timer not written; the newest pull answered `failed`; a session is `failing`;
   Claude Code won't copy a session into the empty repository a pull runs in; a session is
   set aside after refusals that name no reason sessions knows;
@@ -718,6 +720,13 @@ CLAUDE_AI = "claude.ai"
 #: The `cloud` row's fix for a `claude` that isn't signed in with claude.ai.
 SIGN_IN_FIX = ("Sign in to Claude Code with your claude.ai account: run claude in your own "
                "terminal and type /login")
+#: The `cloud` row's fix, where there are several accounts, for one that isn't signed in
+#: with claude.ai.
+ACCOUNTS_SIGN_IN_FIX = ("Sign in to Claude Code with your claude.ai account in each config "
+                        "folder the detail names: run claude in your own terminal with "
+                        "CLAUDE_CONFIG_DIR set to that folder and type /login. A signed-out "
+                        "default account stops pulls for all accounts, since a pull asks the "
+                        "next account only when one answers that it has no such session")
 #: The names a unit has from the account and the system rather than from a shell, taken
 #: from this process: on Linux and macOS, and on Windows.
 POSIX_ACCOUNT_ENV = ("USER", "LOGNAME", "SHELL", "LANG", "TMPDIR")
@@ -866,6 +875,43 @@ def _signed_in(claude: str, env) -> _Fault | None:
                       "Claude Code is signed in another way, and a pull of a cloud "
                       "session needs a claude.ai sign-in", SIGN_IN_FIX)
     return None
+
+
+def _accounts_signed_in(claude: str, envs) -> tuple[list[_Fault], str]:
+    """`_signed_in` under each account of `envs` (`cloudpull.account_envs`, the default
+    account's first): a fault for each one that isn't signed in with claude.ai, naming its
+    id and config folder, and the `ok` words for when none is."""
+    from moxi import paths
+
+    faults: list[_Fault] = []
+    shown: list[str] = []
+    for position, (account_id, run_env) in enumerate(envs):
+        config_dir = str(paths.claude_home(run_env))
+        is_default = position == 0
+        shown.append(f"{config_dir} ({account_id}" + (", the default)" if is_default
+                                                       else ")"))
+        fault = _signed_in(claude, run_env)
+        if fault is None:
+            continue
+        which = "the default account" if is_default else "the account"
+        line = f"under {which} {account_id}, with the config folder {config_dir}: {fault.line}"
+        if fault.line.startswith(f"{claude} can't be run"):
+            # The same program for every account: once is the answer for all.
+            faults.append(fault)
+            break
+        if fault.words != SIGN_IN_FIX:
+            faults.append(fault._replace(line=line))
+        elif is_default:
+            faults.append(_Fault(line, "The default Claude Code account is not signed in "
+                                       "with claude.ai, so pulls stop for all accounts",
+                                 ACCOUNTS_SIGN_IN_FIX))
+        else:
+            faults.append(_Fault(line, "A Claude Code account is not signed in with "
+                                       "claude.ai, so a pull can't copy its sessions",
+                                 ACCOUNTS_SIGN_IN_FIX))
+    said = (f"pulls run {claude} with the config folders {', '.join(shown)}, each signed "
+            "in with claude.ai")
+    return faults, said
 
 
 def _timer_unwritten() -> _Fault | None:
@@ -1031,7 +1077,8 @@ def cloud_row(env=None, *, saved=None) -> Row:
             "Run a Moxi command in your own terminal, which records that terminal",
             tuple(_RECORD_COMMAND)))
     else:
-        pull_env = cloudpull.pull_env(timer_env(env, saved=saved), record=record)
+        envs = cloudpull.account_envs(timer_env(env, saved=saved), record=record)
+        pull_env = envs[0][1]
         if paths.which("git", pull_env) is None:
             problems.append(_Fault(
                 f"{cloudpull.NO_GIT}, so every timed pull fails",
@@ -1047,7 +1094,7 @@ def cloud_row(env=None, *, saved=None) -> Row:
                 "programs, so each one fails",
                 f"Install Claude Code, or run {terminal.RECORD_COMMAND} in the terminal "
                 "that runs claude"))
-        else:
+        elif len(envs) == 1:
             not_in = _signed_in(found, pull_env)
             if not_in is not None:
                 problems.append(not_in)
@@ -1055,6 +1102,11 @@ def cloud_row(env=None, *, saved=None) -> Row:
                 config_dir = str(paths.claude_home(pull_env))
                 claude = (f"pulls run {found} with the config folder {config_dir}, signed "
                           "in with claude.ai")
+        else:
+            not_in, claude = _accounts_signed_in(found, envs)
+            problems += not_in
+            if not not_in:
+                config_dir = str(paths.claude_home(pull_env))
     unwritten = _timer_unwritten()
     if unwritten is not None:
         problems.append(unwritten)

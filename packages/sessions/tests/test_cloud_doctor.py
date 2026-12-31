@@ -1,7 +1,9 @@
 """sessions' `cloud` doctor row: what a timed pull of a cloud session will use.
 
-A stand-in `claude` answers `auth status --json` with the text of `auth.json` beside it
-and keeps the environment it ran with in `env.json`. No test runs a real `claude`.
+A stand-in `claude` answers `auth status --json` with the text of the `auth.json` in the
+config folder its `CLAUDE_CONFIG_DIR` names, where there is one, else of the `auth.json`
+beside it, and keeps the environment it ran with in `env.json`. No test runs a real
+`claude`.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import pytest
 from conftest import write_config
 from moxi_dev.testing import console_script
 
+from moxi import config as core_config
 from moxi import terminal, times, units
 from moxi_sessions import cloud, cloudpull, cloudstop, doctor
 
@@ -29,7 +32,9 @@ if sys.argv[1:] != ["auth", "status", "--json"]:
     sys.exit(2)
 with open(os.path.join(here, "env.json"), "w", encoding="utf-8") as fh:
     json.dump(dict(os.environ), fh)
-with open(os.path.join(here, "auth.json"), encoding="utf-8") as fh:
+own = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or here, "auth.json")
+with open(own if os.path.isfile(own) else os.path.join(here, "auth.json"),
+          encoding="utf-8") as fh:
     sys.stdout.write(fh.read())
 """
 
@@ -230,6 +235,62 @@ def test_warn_when_claude_is_not_signed_in_with_claude_ai(ready, answer, line, p
     words = doctor.SIGN_IN_FIX if isinstance(answer, dict) else None
     assert said(row) == (problem, words, None)
     assert row.fix == words
+
+
+# --- the accounts -----------------------------------------------------------------------
+
+@pytest.fixture
+def accounts(ready, tmp_path):
+    """Two Claude Code accounts in the core's `accounts` setting: `spare`, listed first,
+    and the default `usual`, each signed in with claude.ai in its own folder."""
+    homes = {"spare": tmp_path / "spare-claude", "usual": tmp_path / "usual-claude"}
+    for home in homes.values():
+        home.mkdir()
+        say_auth(home, SIGNED_IN)
+    core_config.set_value("moxi", "accounts", [
+        {"id": account_id, "harness": "claude", "name": account_id.title(),
+         "home": str(home), "default": account_id == "usual"}
+        for account_id, home in homes.items()], by="test")
+    return homes
+
+
+def test_ok_names_the_home_of_each_account_when_every_one_is_signed_in(accounts):
+    row = doctor.cloud_row()
+    assert row.state == "ok", row.detail
+    assert (f"with the config folders {accounts['usual']} (usual, the default), "
+            f"{accounts['spare']} (spare), each signed in with claude.ai") in row.detail
+
+
+@pytest.mark.parametrize("out", ["usual", "spare"])
+def test_warn_naming_the_account_that_is_not_signed_in(accounts, out):
+    say_auth(accounts[out], {"loggedIn": False})
+    row = doctor.cloud_row()
+    assert row.state == "warn"
+    which = "the default account" if out == "usual" else "the account"
+    assert row.detail.startswith(f"under {which} {out}, with the config folder "
+                                 f"{accounts[out]}: ")
+    assert "isn't signed in; a pull needs a claude.ai sign-in" in row.detail
+    assert [name for name in accounts if name in row.detail] == [out]
+    assert said(row) == (
+        "The default Claude Code account is not signed in with claude.ai, so pulls stop "
+        "for all accounts" if out == "usual" else
+        "A Claude Code account is not signed in with claude.ai, so a pull can't copy its "
+        "sessions", doctor.ACCOUNTS_SIGN_IN_FIX, None)
+    assert "A signed-out default account stops pulls for all accounts" in row.fix_words
+
+
+def test_warn_naming_both_accounts_when_neither_is_signed_in(accounts):
+    for home in accounts.values():
+        say_auth(home, {"loggedIn": True, "authMethod": "api_key"})
+    row = doctor.cloud_row()
+    assert row.state == "warn"
+    usual = f"under the default account usual, with the config folder {accounts['usual']}: "
+    spare = f"under the account spare, with the config folder {accounts['spare']}: "
+    assert row.detail.startswith(usual)
+    assert row.detail.index(spare) > len(usual)
+    assert row.detail.count("is signed in with api_key, not claude.ai") == 2
+    assert said(row) == ("Several things are wrong with the pulls of your cloud sessions",
+                         doctor.ACCOUNTS_SIGN_IN_FIX, None)
 
 
 # --- the timer --------------------------------------------------------------------------
