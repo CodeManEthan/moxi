@@ -166,7 +166,7 @@ jobs:
     name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     # Longer than rounds-macos's hour: the launcher's group, whole on macOS, takes about
-    # 52 minutes there, and its suite may take 7 more. On Windows it runs split
+    # 52 minutes there, and its suite may take about 9 more. On Windows it runs split
     # (tools/ci/pick.py's SPLITS). rounds on macOS has room in the hour.
     timeout-minutes: 75
     steps:
