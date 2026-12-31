@@ -225,6 +225,34 @@ place. A page of an installed module that isn't the phone's is not placed there:
 line names it, and the panel says `<title> opens at the desk, on the computer's Moxi
 page.` with a link to Home.
 
+First under the top line on every signed-in phone page the shell says `This phone reads
+only here.`, a page that opens at the desk included. The line is absent only where the
+shell mounts the phone's acts (`gatewayActs()`) and the page's row says `has_phone_acts`.
+A page adds its own sentence after it, saying what it leaves to the desk:
+
+```js
+import { phoneLine } from "/m/ui/client.js";
+
+connectedCallback() {
+  super.connectedCallback();
+  phoneLine(this, "Read the rest of the chat at the desk.");  // null takes it away
+}
+```
+
+`phoneLine(page, text)` takes the page's element or any element inside it, its shadow
+roots included. The shell keeps the sentence only from the page it placed last, which it
+holds before connecting it, so a page may call while it connects, and clears it whenever
+the panel changes, so a late call from a page left behind marks nothing. Where the line is
+absent the sentence stands alone, so what the page leaves out is said either way: a
+sentence that is only about acts is not set there. At the desk the call does nothing.
+Home's is `Launch and answer at the desk.`, or `Launch at the desk.` while the acts are
+mounted, and none without launcher.
+
+So a module's page joins the phone in four steps, with no change to the shell: until its
+reads are the gateway's and its marks are reviewed it shows the desk line; then its page
+says `phone_needs`, naming in it the modules whose reads and acts its phone screen is made
+of; and it sets its own sentence with `phoneLine`.
+
 ## A module on Home
 
 Home, at `/m/ui/`, shows one main piece and a row per module with something to report.
@@ -794,7 +822,8 @@ if (outcome.outcome === "accepted") {
   as a page job's start: `{title, lines, label}`, `label` being the confirming button's
   words. Confirm runs `run` once and resolves `{outcome: "done", value}`; Cancel or
   Escape resolves `{outcome: "cancelled"}` without running it; a failing `run` closes the
-  sheet and rejects. On the phone it resolves `{outcome: "desk", text}`.
+  sheet and rejects. On the phone it resolves `{outcome: "desk", text}`, the sheet saying
+  `Do this at the desk: the phone can't run it.`
 - `api()` on a confirmed act's path throws a `TypeError`, so a component can't skip the
   sheet. `confirm()` on any other path throws one too. The shell reads which paths are
   confirmed from the page's export.
