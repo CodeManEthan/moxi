@@ -269,8 +269,16 @@ def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fak
     piece = home_at(ui_page, 1024 + STRIP)
     panel = open_options(piece)
     expect_box_at(piece, STRIP + CLEAR)
-    # Names longer than the narrowest column holds in one row.
-    piece.locator(".above .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
+    # Make the trigger's text wrap even when it is the only visible item on the line.
+    piece.locator(".above .trig").last.evaluate("""trigger => {
+        const room = trigger.parentElement.clientWidth;
+        const sample = document.createTextNode(" a preset whose name is a long one");
+        trigger.append(sample);
+        const range = document.createRange();
+        range.selectNode(sample);
+        const width = [...range.getClientRects()].reduce((sum, rect) => sum + rect.width, 0);
+        sample.data = sample.data.repeat(Math.ceil(room / width) + 1);
+    }""")
     piece.locator(".chip").evaluate("el => el.append(' a longer model')")
     assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
     line, box = piece.locator(".above").bounding_box(), piece.locator(".box").bounding_box()
