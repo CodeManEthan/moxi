@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a `.moxi-box` the kit rounds a table's last child at the bottom, so an open or
+  tinted last row keeps the box's rounded bottom corners.
 - Module layout checks and `ui_render` require `allow_desk_line=True` to accept the phone's desk line.
 - On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
   it why not. A session that ends while a page is open goes there too, past a page that
