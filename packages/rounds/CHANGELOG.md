@@ -6,7 +6,7 @@
   repo and its visibility, the account gh is signed in as, each workflow file and what it
   runs for, the checks GitHub requires for the branch a build lands on (by branch
   protection and rulesets, none, or why they can't be known), what a build would wait
-  for, the jobs whose own condition may skip them, and where a build would be held for
+  for, the jobs whose own condition may skip them and the jobs that need them, and where a build would be held for
   ever. It reads through gh on github.com alone and writes nothing. A project on another
   host is named with it.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same

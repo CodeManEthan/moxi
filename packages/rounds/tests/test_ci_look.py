@@ -341,3 +341,68 @@ def test_the_free_refusal_alone_on_one_read_leaves_the_tests_unknown(project, gh
     assert lines[-2].startswith(f"Moxi can't tell which tests {KEY} requires: GitHub "
                                 "refused only one of the two reads")
     assert FREE_403
+
+
+@pytest.mark.parametrize(("paths", "why"), [
+    ("['!docs/**']", "its filter has `!` patterns alone"),
+    ("['src/[']", "the pattern 'src/[' has a [ that isn't closed"),
+    ("['a??']", "the pattern 'a??' has a ? with nothing before it"),
+])
+def test_a_path_filter_that_can_t_be_read_leaves_the_tests_unknown(project, gh, capsys,
+                                                                   paths, why):
+    flows(project, gh, docs=f"on:\n  push:\n    paths: {paths}\n" + JOBS)
+    lines = looked(capsys)
+    assert lines[1] == f"Its CI: .github/workflows/docs.yml, which Moxi can't read: {why}."
+    assert lines[-2] == f"Moxi can't tell which tests {KEY} requires: docs.yml: {why}."
+    assert lines[-1] == CANT
+    assert not any("not waited for" in one for one in lines)
+
+
+def test_a_job_for_any_event_but_a_push_is_said_to_be_held(project, gh, capsys):
+    both = ("on: [push, pull_request]\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+            "  preview:\n    if: github.event_name != 'push'\n    runs-on: x\n"
+            "    steps: []\n")
+    flows(project, gh, test=both)
+    lines = looked(capsys)
+    assert ("preview, in test.yml, is meant for a pull request, and Moxi opens none, so a "
+            "build whose run skips it would be held for ever.") in lines
+    assert not any(one.startswith("Not waited for") for one in lines)
+
+
+def test_a_job_that_needs_a_skippable_one_is_named_all_the_way_down(project, gh, capsys):
+    deploy = EVERY + ("  deploy:\n    if: github.ref == 'refs/heads/main'\n"
+                      "    runs-on: x\n    steps: []\n"
+                      "  smoke:\n    needs: deploy\n    runs-on: x\n    steps: []\n"
+                      "  report:\n    needs: smoke\n    runs-on: x\n    steps: []\n")
+    flows(project, gh, test=deploy)
+    lines = looked(capsys)
+    assert lines[3:] == [
+        "Not waited for when its own condition skips it: deploy, in test.yml.",
+        "Not waited for when a job it needs is skipped by its condition: smoke, in test.yml; "
+        "report, in test.yml.",
+        ci_look.NOT_COMPARED,
+    ]
+
+
+def test_a_workflow_switched_off_is_named_where_github_names_the_checks(project, gh, capsys):
+    flows(project, gh, test=EVERY)
+    gh.answer(PATHS["protection"], gh_kit.protection_body(("test", None)))
+    gh.answer(PATHS["rules"], [])
+    gh.answer(PATHS["workflows"], gh_kit.workflows_page(
+        (1, ".github/workflows/test.yml", "disabled_manually")))
+    assert looked(capsys)[-1] == (
+        "test.yml is switched off on GitHub, so a check GitHub requires that comes from it "
+        "would never come, and a build would be held for ever. Switch it on there, or take "
+        "the file out.")
+
+
+def test_a_job_that_calls_a_workflow_is_waited_for_whatever_its_condition(project, gh,
+                                                                          capsys):
+    caller = EVERY + ("  call:\n    if: github.ref == 'refs/heads/main'\n"
+                      "    uses: ./.github/workflows/called.yml\n")
+    flows(project, gh, test=caller)
+    lines = looked(capsys)
+    assert lines[2].startswith("A build would wait for: test.yml, every job.")
+    assert lines[3:] == ["call, in test.yml, is waited for even when its condition skips "
+                         "it, since what decides it isn't all in this file, so a build "
+                         "whose run skips it would be held for ever."]

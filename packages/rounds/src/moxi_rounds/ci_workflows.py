@@ -15,10 +15,11 @@ request changes a file its path filter takes in, and the files weren't given) an
 `NOT_KNOWN`, each with why (`Answer`). `for_push(flow, branch, changed)` answers for a
 push of `branch`; `for_pull_request(flow, target, changed)` for a pull request into
 `target` opened or pushed to. A filter is read as GitHub's filter patterns read it (`*`
-any text but `/`, `**` any text, `?` and `+` the character before it zero or one and one
-or more times, `[...]` one of the characters, `\\` the next character as itself, and a
-leading `!` taking out what the patterns before it took in), and every doubt ends in
-`NOT_KNOWN`: a pattern that can't be read, a list of `!` patterns alone, a `!` in an
+any text but `/`, `**` any text, `**/` at the start or after a `/` also no folder at all,
+`?` and `+` the character before it zero or one and one or more times, `[...]` one of the
+characters, `\\` the next character as itself, and a leading `!` taking out what the
+patterns before it took in), and every doubt ends in `NOT_KNOWN`, whether or not the
+changed files are given: a pattern that can't be read, a list of `!` patterns alone, a `!` in an
 `-ignore` list, a filter and its `-ignore` form together, a key under an event that isn't
 known here, a value that isn't text or a list of it, and more than 300 changed files (GitHub
 reads only the first 300 of a diff). A workflow started by another's end (`workflow_run`)
@@ -32,9 +33,12 @@ each of those whole with every job it needs, all the way down. `alike(tip, targe
 is true only where both files give that the same, and `filters_alike` where both give the
 same `on`: the reader of a skipped job or a filtered workflow excuses it only then. A job
 key that can't be tied to its lines, or an `if:` that reads a job the file doesn't have,
-decides nothing (None), so it is never alike. `speaks_of_pull_request(job)` says whether
-a job's `if:` names pull requests (`pull_request`, `github.head_ref`, `github.base_ref`,
-or an event other than `push`).
+decides nothing (None), so it is never alike, and so does a job that calls another
+workflow and every job of one `workflow_call` starts. `needs` and job names are read in
+any case. `speaks_of_pull_request(job)` says whether a job's `if:` may mean it for pull
+requests: it names them, or reads the run's event in any way but the one that shows a
+push alone. `skippable` gives the jobs an `if:` of their own may skip and that may be
+excused for it, and `skipped_with` the jobs that need one of them, all the way down.
 """
 
 from __future__ import annotations
@@ -75,11 +79,22 @@ _PUSH_KEYS = frozenset({"branches", "branches-ignore", "paths", "paths-ignore", 
                         "tags-ignore"})
 _PULL_KEYS = frozenset({"branches", "branches-ignore", "paths", "paths-ignore", "types"})
 _NEEDS_NAMED = re.compile(r"\bneeds\s*(?:\.\s*([A-Za-z_][\w-]*)|\[\s*'([^']*)'\s*\]|"
-                          r"\[\s*\"([^\"]*)\"\s*\])")
-_NEEDS = re.compile(r"\bneeds\b")
-_EVENT_NAME = re.compile(r"\bgithub\s*\.\s*event_name\b|\bgithub\s*\[\s*'event_name'\s*\]")
-_LITERAL = re.compile(r"'((?:[^']|'')*)'")
-_PULL_WORDS = re.compile(r"pull_request|\bgithub\s*\.\s*(?:head_ref|base_ref)\b")
+                          r"\[\s*\"([^\"]*)\"\s*\])", re.IGNORECASE)
+_NEEDS = re.compile(r"\bneeds\b", re.IGNORECASE)
+#: What in an `if:` reads the event that started the run: `github.event_name` in either
+#: spelling, `github.event` or the `github` context whole, and an index of `github` that
+#: isn't a plain name.
+_EVENT_READ = re.compile(r"\bgithub\s*(?:\.\s*event_name\b|\[\s*['\"]event_name['\"]\s*\]"
+                         r"|\.\s*event\b(?!\s*[.\[])|\[\s*['\"]event['\"]\s*\](?!\s*[.\[])"
+                         r"|\[\s*[^'\"\s]|(?![\w.\[\s-]))", re.IGNORECASE)
+_PULL_WORDS = re.compile(r"pull_request|refs/pull/|\bgithub\s*(?:\.\s*(?:head_ref|base_ref)\b|"
+                         r"\[\s*['\"](?:head_ref|base_ref)['\"]\s*\]|"
+                         r"\.\s*event\s*\.\s*number\b)", re.IGNORECASE)
+#: The one `if:` read of the event that shows a job is not meant for a pull request:
+#: the run's event is a push, with nothing else in the condition that could undo it.
+_PUSH_ONLY = re.compile(r"(?:github\s*(?:\.\s*event_name|\[\s*'event_name'\s*\])\s*==\s*"
+                        r"'push'|'push'\s*==\s*github\s*(?:\.\s*event_name|"
+                        r"\[\s*'event_name'\s*\]))", re.IGNORECASE)
 
 
 class Unknown(Exception):
@@ -262,7 +277,11 @@ def pattern(text: str) -> re.Pattern:
             position += 2
             continue
         if char == "*":
-            if text.startswith("**", position):
+            if text.startswith("**/", position) and (position == 0
+                                                      or text[position - 1] == "/"):
+                out.append("(?:.*/)?")
+                position += 3
+            elif text.startswith("**", position):
                 out.append(".*")
                 position += 2
             else:
@@ -304,9 +323,9 @@ def _patterns(filters: Mapping, key: str) -> list[str] | None:
 
 def takes_in(patterns: Sequence[str], name: str) -> bool:
     """Whether a filter list with `!` patterns takes `name` in: the last pattern that
-    matches decides. Raises `Unknown` for a list of `!` patterns alone."""
-    if all(one.startswith("!") for one in patterns):
-        raise Unknown("its filter has `!` patterns alone")
+    matches decides. Raises `Unknown` for a list of `!` patterns alone, or where any
+    pattern of it can't be read."""
+    _check(patterns, ignore=False)
     taken = False
     for one in patterns:
         negated = one.startswith("!")
@@ -315,9 +334,20 @@ def takes_in(patterns: Sequence[str], name: str) -> bool:
     return taken
 
 
-def _ignores(patterns: Sequence[str], name: str) -> bool:
-    if any(one.startswith("!") for one in patterns):
+def _check(patterns: Sequence[str], *, ignore: bool) -> None:
+    """Raises `Unknown` where any pattern of the list can't be read, before any is
+    matched: a `!` in an `-ignore` list, a list of `!` patterns alone, or one `pattern`
+    can't read."""
+    if ignore and any(one.startswith("!") for one in patterns):
         raise Unknown("its `-ignore` filter has a `!` pattern")
+    if not ignore and all(one.startswith("!") for one in patterns):
+        raise Unknown("its filter has `!` patterns alone")
+    for one in patterns:
+        pattern(one[1:] if not ignore and one.startswith("!") else one)
+
+
+def _ignores(patterns: Sequence[str], name: str) -> bool:
+    _check(patterns, ignore=True)
     return any(pattern(one).fullmatch(name) for one in patterns)
 
 
@@ -341,6 +371,7 @@ def _by_files(filters: Mapping, changed: Sequence[str] | None, what: str) -> Ans
         return None
     if taken is not None and ignored is not None:
         raise Unknown("it has both `paths` and `paths-ignore`")
+    _check(taken if taken is not None else ignored, ignore=taken is None)
     if changed is None:
         return Answer(BY_PATHS, f"for {what} that changes a file its path filter takes in")
     if len(changed) > PATHS_READ:
@@ -445,20 +476,23 @@ def _pull_answer(flow: Workflow, event: str, target: str,
 def reads_of(job: Job) -> tuple[str, ...] | None:
     """The jobs whose result or output `job`'s `if:` reads, in the order it names them:
     every job it needs where it reads `needs` whole. None where it reads a job it doesn't
-    need, since GitHub gives such an `if:` nothing to read."""
+    need, since GitHub gives such an `if:` nothing to read. `needs` and the names after it
+    are read in any case, and a name stands for every job it needs that it names so."""
     if job.condition is None:
         return ()
     named: list[str] = []
     matches = list(_NEEDS_NAMED.finditer(job.condition))
     for match in matches:
         one = next(group for group in match.groups() if group is not None)
-        if one != "*" and one not in named:
-            named.append(one)
+        if one == "*":
+            continue
+        tied = [need for need in job.needs if need.casefold() == one.casefold()]
+        if not tied:
+            return None
+        named += [need for need in tied if need not in named]
     whole = len(_NEEDS.findall(job.condition)) > len(matches)
     if whole:
         named += [one for one in job.needs if one not in named]
-    if any(one not in job.needs for one in named):
-        return None
     return tuple(named)
 
 
@@ -480,11 +514,16 @@ def _closure(flow: Workflow, start: Iterable[str]) -> dict[str, object] | None:
 
 def decides(flow: Workflow, key: str) -> str | None:
     """Everything in `flow`'s file that decides whether its job `key` runs, as one text
-    two files can be compared by; None where the job can't be tied to its lines."""
-    if flow.problem is not None:
+    two files can be compared by; None where the job can't be tied to its lines.
+
+    It is None, too, for a job that calls a workflow (`uses:`), and for every job of a
+    workflow that `workflow_call` starts: what decides those lies partly in another file
+    (the called one, or the caller's `with:` and `secrets:`), which this text doesn't hold.
+    So such a job is never `alike`, and is never excused by its own condition."""
+    if flow.problem is not None or CALLED in flow.events:
         return None
     job = flow.job(key)
-    if job is None or job.problem is not None:
+    if job is None or job.problem is not None or _calls(flow, key):
         return None
     read = reads_of(job)
     if read is None:
@@ -495,6 +534,11 @@ def decides(flow: Workflow, key: str) -> str | None:
     return json.dumps({"on": flow.raw.get("on"), "env": flow.raw.get("env"),
                        "if": job.condition, "needs": list(job.needs), "read": whole},
                       sort_keys=True)
+
+
+def _calls(flow: Workflow, key: str) -> bool:
+    value = flow.raw.get("jobs", {}).get(key)
+    return isinstance(value, dict) and "uses" in value
 
 
 def alike(tip: Workflow, target: Workflow | None, key: str) -> bool:
@@ -515,18 +559,90 @@ def filters_alike(tip: Workflow, target: Workflow | None) -> bool:
 
 
 def speaks_of_pull_request(job: Job) -> bool:
-    """Whether `job`'s `if:` names pull requests: `pull_request`, `github.head_ref`,
-    `github.base_ref`, or an event other than `push`."""
+    """Whether `job`'s `if:` may mean it for pull requests: it names `pull_request`,
+    `refs/pull/`, `github.head_ref`, `github.base_ref` or `github.event.number`, or it reads
+    the run's event in any way (`github.event_name` in either spelling, `github.event` or
+    `github` whole) other than the one shown not to: a condition that is the event being a
+    push, joined by `&&` alone to parts that read no event. Names are read in any case."""
     if job.condition is None:
         return False
     if _PULL_WORDS.search(job.condition):
         return True
-    if _EVENT_NAME.search(job.condition):
-        return any(one.replace("''", "'") != PUSH
-                   for one in _LITERAL.findall(job.condition))
-    return False
+    if not _EVENT_READ.search(job.condition):
+        return False
+    return not _push_only(job.condition)
+
+
+def _push_only(condition: str) -> bool:
+    """Whether `condition` is the run's event being a push, `&&` other parts that read no
+    event, with no `||` and no `!` around it."""
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    if "${{" in text:
+        return False
+    parts = _top_level_and(text)
+    if parts is None:
+        return False
+    pushes = [one for one in parts if _PUSH_ONLY.fullmatch(one)]
+    others = [one for one in parts if not _PUSH_ONLY.fullmatch(one)]
+    return bool(pushes) and not any(_EVENT_READ.search(one) for one in others)
+
+
+def _top_level_and(text: str) -> list[str] | None:
+    """`text` split at each `&&` outside brackets and literals; None where an `||`
+    stands there too, or the brackets or literals don't close."""
+    parts, depth, start, position, quoted = [], 0, 0, 0, False
+    while position < len(text):
+        char = text[position]
+        if quoted:
+            if char == "'":
+                if text.startswith("''", position):
+                    position += 2
+                    continue
+                quoted = False
+        elif char == "'":
+            quoted = True
+        elif char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and text.startswith("||", position):
+            return None
+        elif depth == 0 and text.startswith("&&", position):
+            parts.append(text[start:position].strip())
+            start = position + 2
+            position += 2
+            continue
+        position += 1
+    if quoted or depth:
+        return None
+    parts.append(text[start:].strip())
+    return parts
 
 
 def skippable(flow: Workflow) -> tuple[Job, ...]:
-    """The jobs of `flow` that an `if:` of their own may skip."""
-    return tuple(one for one in flow.jobs if one.condition is not None)
+    """The jobs of `flow` that an `if:` of their own may skip and that may be excused
+    when it does: each `decides` can tie to its lines. One it can't (a job that calls a
+    workflow, a job of one a call starts, an `if:` on a job it doesn't need) is waited
+    for whatever its condition says."""
+    return tuple(one for one in flow.jobs
+                 if one.condition is not None and decides(flow, one.key) is not None)
+
+
+def skipped_with(flow: Workflow) -> tuple[Job, ...]:
+    """The jobs of `flow` with no `if:` of their own that a skipped job may skip with it:
+    each that needs one of `skippable`, or one of these, all the way down."""
+    reached = {one.key for one in skippable(flow)}
+    found: list[Job] = []
+    grew = True
+    while grew:
+        grew = False
+        for one in flow.jobs:
+            if one.key not in reached and any(need in reached for need in one.needs):
+                reached.add(one.key)
+                found.append(one)
+                grew = True
+    return tuple(one for one in flow.jobs if one in found)

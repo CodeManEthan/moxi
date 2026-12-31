@@ -253,7 +253,10 @@ def _rule_checks(pages: list) -> list[Check] | str:
                 return f"a ruleset asks for {UNREAD[kind]}, which Moxi can't read"
             if kind != REQUIRED_CHECKS:
                 return f"a ruleset has a rule of a type Moxi doesn't know: {kind}"
-            wanted = (rule.get("parameters") or {}).get(REQUIRED_CHECKS)
+            parameters = rule.get("parameters")
+            if not isinstance(parameters, dict):
+                return "a ruleset asks for checks with parameters that can't be read"
+            wanted = parameters.get(REQUIRED_CHECKS)
             if not isinstance(wanted, list):
                 return "a ruleset asks for checks without naming them"
             for one in wanted:
@@ -268,7 +271,10 @@ def _rule_checks(pages: list) -> list[Check] | str:
 def _plain_names_none(found: object) -> bool:
     if not isinstance(found, dict) or found.get("protected") is not False:
         return False
-    wanted = (found.get("protection") or {}).get(REQUIRED_CHECKS) or {}
+    protection = found.get("protection") or {}
+    if not isinstance(protection, dict):
+        return False
+    wanted = protection.get(REQUIRED_CHECKS) or {}
     if not isinstance(wanted, dict):
         return False
     return not wanted.get("contexts") and not wanted.get("checks")
@@ -299,7 +305,8 @@ def read_required(slug: str, branch: str, *, cwd) -> Required:
             return Required(NOT_KNOWN, why=f"the read of {branch} failed: {exc.why}")
         if not _plain_names_none(plain):
             return Required(NOT_KNOWN, why=f"GitHub refused the reads of the rules, and "
-                            f"says {branch} is protected or names a check for it")
+                            f"its answer for {branch} says it is protected, names a check for "
+                            "it or can't be read")
         return Required(NONE, why=f"GitHub requires no check for {branch}",
                         is_free_private=True)
     if isinstance(protection, Refusal):
