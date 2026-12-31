@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Clear and compact on OpenCode 2.** Moxi's clear creates the new session, follows it
+  and closes the window and opens it on the new session (`OpenCodeWindow.move`); that
+  close doesn't end the session, a close by the person still does, and mail handed in
+  during the clear goes to the new session. Compact posts OpenCode 2's compact route with
+  no model and ends with `Ready(compact)`, or fails with OpenCode's words. The listeners'
+  text at a clear, a followed `/new` or a compaction waits in the inbox as one synthetic
+  item of turns' and goes in with the person's next prompt, or in front of the host's
+  own post when that comes first. The plugin's `execute.after` hook brings the
+  after-tool rows' text to OpenCode 2, and `tool_points()` reads the placed plugin there
+  as on 1.x. The `session` answer on 2.x carries `cache_source`, from `opencode debug
+  paths`, and `agent_model`, from the host's own server; `moxi_turns.opencode` names
+  `database_of` and `agent_model_2`, the readers of both.
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
   its mail or held prompt, and follows the event stream when status reads fall behind.
 - **The OpenCode host runs OpenCode 2.** It reads `opencode --version` before each
@@ -13,7 +25,7 @@
   OpenCode's inbox at a load, at each execution's end, after a lost server and when it
   gives a delivery up, so mail reported lost never runs later and none runs twice. With
   no window a refused permission carries a message, so the model goes on; a window
-  follows `/new` and a fork made in it. Clear and compact are not offered on 2.x yet.
+  follows `/new` and a fork made in it.
   A server that exits before it listens is reported with its last lines, the password
   masked. The doctor's binary row reads `ok` for 1.x and 2.x.
 - turns' Codex host runs on Windows, with Codex 0.172.0 or later. `codex_host_refusal(env)`

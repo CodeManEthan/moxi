@@ -650,7 +650,11 @@ the detail.
   `moxi comms opencode <identity>` (also
   `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <identity>`), reads `[opencode]`, opens
   a window by default, and chooses a free model at launch. `--name` runs on OpenCode 1
-  and OpenCode 2; the roster form needs OpenCode 1 for now. The host finds `opencode` on
+  and OpenCode 2. A roster row with a model list needs OpenCode 1: OpenCode 2 gives a
+  model's price only on its running server, so comms can't tell a free one before the
+  launch, never takes one whose price it doesn't know, and refuses the launch with the
+  way on (launch by `--name` with `--model`, or install OpenCode 1). A row with no model
+  list launches on either. The host finds `opencode` on
   PATH and then in OpenCode's installer directory; put the wanted version first on PATH
   to pin it. A roster row that names `binary` is refused.
 
