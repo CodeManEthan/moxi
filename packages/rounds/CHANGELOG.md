@@ -44,6 +44,12 @@
   check's. A result's branch is read by the commit `git ls-remote` names, so readers in
   one worktree never take each other's fetch. Turn the setting on only once the part
   task and the tips carry it; README has the task's prompt.
+- With usage installed (the new `usage` extra), a build's commission saves its repo's
+  usual usage ranges as its guess, its landing closes its group with every agent run of
+  the round's log and of the launcher's queue jobs tied to it and saves what it used,
+  and its drop closes it as dropped; the notice timer's pass closes the builds landed in
+  the last 90 days once; `moxi rounds show` prints each open build's usual usage to a
+  person, never to a launched agent.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's

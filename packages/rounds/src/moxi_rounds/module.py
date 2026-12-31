@@ -48,7 +48,12 @@ OPTIONAL = {
              "names, where its cloud_build.week_stop is above 0, for moxi rounds place, "
              "which previews where a build of the project would be placed; nothing routes "
              "a build by it yet. Without it, or with one that doesn't offer interface 12, "
-             "the preview says such a project's builds would be placed here, and why.",
+             "the preview says such a project's builds would be placed here, and why. "
+             "Saves the usual usage ranges of a build's repo as its guess at its "
+             "commission, closes its group with the runs made for it at its landing or "
+             "drop and saves what it used, and moxi rounds show prints an open build's "
+             "usual usage to a person, never to a launched agent. Without it nothing is "
+             "saved or printed.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "

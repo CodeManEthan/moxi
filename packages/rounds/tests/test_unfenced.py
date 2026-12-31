@@ -245,6 +245,11 @@ ALLOWED = {
            "and its start list"),
     ("start_lines.py", "_turns_setting", "moxi.config.schema_for"): (
         1, "the schema turns' announcement names, for that read"),
+    ("build_usage.py", "keep_days", "moxi.config.load"): (
+        1, "the launcher's own settings, which the core places, read for how long its "
+           "queue keeps ended jobs"),
+    ("build_usage.py", "keep_days", "moxi.config.schema_for"): (
+        1, "the schema the launcher's announcement names, for that read"),
     ("start_preview.py", "_placed", "moxi.paths as a module"): (
         1, "the home folder and the tools' skills folders a launch's environment places, "
            "read for the skill a tool lists; nothing of rounds' is placed there"),
