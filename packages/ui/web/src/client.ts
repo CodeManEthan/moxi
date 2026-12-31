@@ -898,6 +898,23 @@ export function gatewayActs(): boolean {
   return here.acts;
 }
 
+let takeLine: ((page: Element, text: unknown) => void) | null = null;
+
+/**
+ * On the phone, sets the sentence `page` adds to the shell's line under the top line, after
+ * `This phone reads only here.`; null takes it away. Where the phone can act on the page
+ * and the line is absent, the sentence stands there alone, so it says what the phone
+ * doesn't do on the page either way; a sentence that is only about acts is not set there.
+ * `page` is the page's own element or any element inside it, its shadow roots included.
+ * The shell takes it only from the page it placed last, which it holds before it connects
+ * it, so a page may call this while it connects; it clears the sentence whenever the panel
+ * changes, so a call from a page left behind marks nothing. At the desk it does nothing.
+ */
+export function phoneLine(page: Element, text: string | null): void {
+  if (!here.gateway || takeLine === null) return;
+  takeLine(page, text);
+}
+
 /** Whether `module` is installed and present. */
 export function installed(module: string): boolean {
   return row(module)?.state === "present";
@@ -1203,6 +1220,13 @@ export function readLater(read: () => unknown, ms: number): () => void {
  */
 export async function place(host: Element, module: string, name: string,
                             attrs: Record<string, string> = {}): Promise<Element | null> {
+  return placeMade(host, module, name, attrs, () => {});
+}
+
+/** `place`, with `made` given the element after its attributes are set and before it is
+ * appended, so the shell holds a page before it connects. */
+async function placeMade(host: Element, module: string, name: string, attrs: Record<string, string>,
+                         made: (element: Element) => void): Promise<Element | null> {
   checkName("module", module);
   checkName("component", name);
   const info = components(module).find((item) => item.name === name);
@@ -1212,7 +1236,7 @@ export async function place(host: Element, module: string, name: string,
   if (url === null) return null;
   const end = reading.begin();
   try {
-    return await placeElement(host, info, url, module, name, attrs);
+    return await placeElement(host, info, url, module, name, attrs, made);
   } finally {
     end();
   }
@@ -1221,7 +1245,7 @@ export async function place(host: Element, module: string, name: string,
 /** Loads `url`, waits for it to define the component's element, and appends one to `host`;
  * null when the script fails to load or to define it in time. */
 async function placeElement(host: Element, info: ComponentInfo, url: string, module: string, name: string,
-                            attrs: Record<string, string>): Promise<Element | null> {
+                            attrs: Record<string, string>, made: (element: Element) => void): Promise<Element | null> {
   try {
     await import(url);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1235,6 +1259,7 @@ async function placeElement(host: Element, info: ComponentInfo, url: string, mod
   }
   const element = document.createElement(info.element);
   for (const [attr, value] of Object.entries(attrs)) element.setAttribute(attr, value);
+  made(element);
   host.append(element);
   return element;
 }
@@ -1701,7 +1726,7 @@ if (document.getElementById("moxi-shell") !== null) {
   boot({
     gateway: here.gateway,
     installed,
-    place,
+    place: (host, module, name, attrs = {}, made = () => {}) => placeMade(host, module, name, attrs, made),
     modules: () => view.modules.filter((item) => item.state === "present").map((item) => ({
       name: item.name,
       page: components(item.name).find((comp) => comp.name === "page") ?? null,
@@ -1725,6 +1750,7 @@ if (document.getElementById("moxi-shell") !== null) {
     onState: (fn) => push.hub.onState(fn),
     state: (module) => push.hub.state(module),
     setNavigator: (fn) => { showPanel = fn; },
+    setPhoneLine: (fn) => { takeLine = fn; },
     gate,
     signOut: async () => {
       const value = key();

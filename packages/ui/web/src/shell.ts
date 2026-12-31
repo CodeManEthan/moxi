@@ -84,6 +84,7 @@ import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
+import { PageSentence, readsParts } from "./reads-model.ts";
 import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
 import type { Review } from "./review-model.ts";
 import { isTextField } from "./text-field.ts";
@@ -120,13 +121,17 @@ export interface ShellDeps {
   toast(text: string, action?: { label: string; run: () => void }): unknown;
   /** A clock for a line shown only after a while (`WaitClock`). */
   clock(dueMs: number): Clock;
-  place(host: Element, module: string, name: string, attrs?: Record<string, string>): Promise<Element | null>;
+  /** Places a component; `made` gets the element before it is connected. */
+  place(host: Element, module: string, name: string, attrs?: Record<string, string>,
+        made?: (element: Element) => void): Promise<Element | null>;
   modules(): PanelModule[];
   onModules(fn: () => void): void;
   onSession(fn: (signedIn: boolean) => void): void;
   onState(fn: (state: UpstreamState) => void): void;
   state(module: string): UpstreamState | null;
   setNavigator(fn: (module: string, route: string) => void): void;
+  /** Hands the shell `phoneLine`'s calls: the element that called and its sentence. */
+  setPhoneLine(fn: (page: Element, text: unknown) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
   /** On the phone, `POST /api/signout`: the answer's status, 0 for none. */
@@ -1165,6 +1170,7 @@ export function boot(deps: ShellDeps): void {
   // On the phone no side panel is mounted, at any width: Home counts for itself there.
   const sides = deps.gateway ? NO_SIDES : mountPanels(root, top, panel, settings, deps);
   let shown = "";
+  let signedIn = true;
   let reviews = 0;
   let pageTitle: string | null = null;
   let seq = 0;
@@ -1181,8 +1187,28 @@ export function boot(deps: ShellDeps): void {
                           at !== null && deps.known(at.module), deps.gateway);
   };
 
-  const say = (title: string, ...lines: string[]): void => {
+  /** On the phone, the line under the top line: its own words, then the sentence of the
+   * page shown (`phoneLine`). At the desk, or signed out, it is hidden. */
+  const drawReads = (): void => {
+    const parts = deps.gateway && signedIn ? readsParts(true, sentence.text) : [];
+    reads.replaceChildren(...parts.flatMap((part, at) => {
+      const span = el("span", part.text);
+      span.dataset.line = part.line;
+      return at === 0 ? [span] : [" ", span];
+    }));
+    reads.hidden = parts.length === 0;
+  };
+  const sentence = new PageSentence(drawReads);
+  deps.setPhoneLine((page, text) => sentence.take(page, text));
+
+  /** The panel changes: an older draw's answer is dropped, and no page's sentence stands. */
+  const changed = (): void => {
     seq += 1;
+    sentence.hold(null);
+  };
+
+  const say = (title: string, ...lines: string[]): void => {
+    changed();
     const box = el("section");
     box.className = "moxi-message";
     box.append(el("h1", title), ...lines.map((line) => el("p", line)));
@@ -1262,7 +1288,7 @@ export function boot(deps: ShellDeps): void {
     }
     if (waiting) return;
     waiting = true;
-    seq += 1;
+    changed();
     panel.replaceChildren();
     name(topName(deps.gateway, where(location.pathname), deps.modules()));
   };
@@ -1292,7 +1318,7 @@ export function boot(deps: ShellDeps): void {
       return;
     }
     if (atDeskOnly(deps.gateway, item)) {
-      seq += 1;
+      changed();
       const line = el("p", deskLine(item.page.title));
       line.dataset.line = "desk";
       const home = el("a", "Home");
@@ -1309,15 +1335,19 @@ export function boot(deps: ShellDeps): void {
       name(topName(deps.gateway, at, deps.modules()));
       return;
     }
-    seq += 1;
+    changed();
     const mine = seq;
     panel.replaceChildren();
     name(topName(deps.gateway, at, deps.modules()));
     const url = item.page.url;
+    // The page is held before it connects, so it may set its sentence while connecting.
+    const made = (element: Element): void => {
+      if (mine === seq) sentence.hold(element);
+    };
     // A script that did not load may be a start that failed: the proxy answers its 502
     // with the exit and the log, and a second fetch within 10 s gets the same answer
     // with no new start.
-    const load = await loadPanel(module, () => deps.place(panel, module, "page", { route }),
+    const load = await loadPanel(module, () => deps.place(panel, module, "page", { route }, made),
                                  () => scriptFailure(module, url), () => mine === seq);
     if (load !== null && "error" in load) say(load.error.title, ...load.error.lines);
   };
@@ -1535,6 +1565,7 @@ export function boot(deps: ShellDeps): void {
   const toSignIn = (): void => {
     if (leaving) return;
     leaving = true;
+    changed();
     panel.replaceChildren();
     location.replace(signInPath(freshN()));
   };
@@ -1577,20 +1608,21 @@ export function boot(deps: ShellDeps): void {
     signIn.addEventListener("click", () => { signIn.href = `/signin?n=${freshN()}`; });
     notice.replaceChildren("This phone is signed out of Moxi. ", signIn);
   }
-  deps.onSession((signedIn) => {
+  deps.onSession((isSignedIn) => {
     if (deps.gateway) signIn.href = `/signin?n=${freshN()}`;
-    if (deps.gateway && !signedIn) {
+    if (deps.gateway && !isSignedIn) {
       toSignIn();
       return;
     }
-    notice.hidden = signedIn;
-    reads.hidden = !deps.gateway || !signedIn;
-    if (!signedIn) return;
+    notice.hidden = isSignedIn;
+    signedIn = isSignedIn;
+    drawReads();
+    if (!isSignedIn) return;
     void showReview();
     gate.refresh(true, redraw);
   });
   // The phone's every page says, first under the top line, that it only reads there.
-  reads.hidden = !deps.gateway;
+  drawReads();
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   settle();
   renderBand();
