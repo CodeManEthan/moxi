@@ -181,6 +181,20 @@ test("without projects the filter is Folder, each folder written whole from the 
   assert.equal(tilde("/work/x", null), "/work/x");
 });
 
+test("a Windows folder is written with slashes, and with a tilde under its home whatever the case", () => {
+  assert.equal(tilde("C:\\Users\\alice\\code\\proj-a", "C:\\Users\\Alice"), "~/code/proj-a");
+  assert.equal(tilde("C:\\Users\\alice\\code\\proj-a\\", "C:\\Users\\alice\\"), "~/code/proj-a/");
+  assert.equal(tilde("c:\\users\\alice", "C:\\Users\\Alice"), "~");
+  assert.equal(tilde("C:/Users/alice/x", "C:\\Users\\alice"), "~/x");
+  assert.equal(tilde("C:\\Users\\alicia\\x", "C:\\Users\\alice"), "C:/Users/alicia/x");
+  assert.equal(tilde("D:\\work\\x", "C:\\Users\\alice"), "D:/work/x");
+  assert.equal(tilde("\\\\server\\share\\x", "C:\\Users\\alice"), "//server/share/x");
+  assert.equal(tilde("C:\\work\\x", null), "C:/work/x");
+  assert.equal(tilde("C:\\work\\x", "/home/alice"), "C:/work/x");
+  assert.equal(tilde("/home/alice/x", "C:\\Users\\alice"), "/home/alice/x");
+  assert.equal(tilde("/home/alice/a\\b", "/home/alice"), "~/a\\b");
+});
+
 test("Harness and Model show only with more than one to choose, or when one is set", () => {
   const models = (...ids) => report(ids.map((model) => ({ ...sums(), model, provenance: [] })));
   const one = filterLine(facts({ lanes: [lane("claude", 3), lane("codex", 0)], models: models("m-a", null) }), UTC);

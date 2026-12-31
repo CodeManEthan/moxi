@@ -352,6 +352,12 @@ test("a blank name is no name, a folder is its last segment, and each harness ha
   assert.equal(lastSegment("/work/proj-a/"), "proj-a");
   assert.equal(lastSegment("proj-b"), "proj-b");
   assert.equal(lastSegment("/"), "/");
+  assert.equal(lastSegment("C:\\work\\proj-a"), "proj-a");
+  assert.equal(lastSegment("C:\\work\\proj-a\\"), "proj-a");
+  assert.equal(lastSegment("\\\\server\\share\\proj-a"), "proj-a");
+  assert.equal(lastSegment("/work/a\\b"), "a\\b");
+  assert.deepEqual(rowName(row("w1", NOW, { name: "plan", folder: "C:\\work\\proj-a" }), TODAY, UTC),
+                   { name: "plan", where: "proj-a" });
   assert.equal(rowName(row("t1", NOW, { harness: "codex", folder: null, started: null }), TODAY, UTC).name, "Codex session");
   assert.equal(rowName(row("o1", NOW, { harness: "opencode", folder: null, started: null }), TODAY, UTC).name, "OpenCode session");
   assert.equal(harnessWords("gemini"), "gemini");
@@ -1212,6 +1218,16 @@ test("a folder under the home folder is worded with a tilde, and any other as it
   assert.equal(folderWords("/work/proj-a", ""), "/work/proj-a");
   assert.equal(folderWords("/work/proj-a", "/"), "/work/proj-a");
   assert.equal(folderWords("work/proj-a", "work"), "work/proj-a");
+});
+
+test("a Windows folder is worded with slashes, and with a tilde under its home whatever the case", () => {
+  assert.equal(folderWords("C:\\Users\\alice\\code\\proj-a", "C:\\Users\\Alice"), "~/code/proj-a");
+  assert.equal(folderWords("c:\\users\\alice\\", "C:\\Users\\Alice"), "~");
+  assert.equal(folderWords("C:\\Users\\alicia\\x", "C:\\Users\\alice"), "C:/Users/alicia/x");
+  assert.equal(folderWords("D:\\work\\x", "C:\\Users\\alice"), "D:/work/x");
+  assert.equal(folderWords("\\\\server\\share\\x", null), "//server/share/x");
+  assert.equal(folderWords("C:\\work\\x", "/home/alice"), "C:/work/x");
+  assert.equal(folderWords("/home/alice/x", "C:\\Users\\alice"), "/home/alice/x");
 });
 
 test("the list keeps the home folder its answer names, and null when it names none", () => {

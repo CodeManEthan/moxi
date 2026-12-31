@@ -13,7 +13,7 @@ import type { Clock } from "./days.ts";
 import { Feed, parseReport } from "./feed.ts";
 import type { Report, SessionRef, SessionRow, Sums } from "./feed.ts";
 import type { Launch } from "./launched-model.ts";
-import { stateKeys } from "./filter-model.ts";
+import { slashed, stateKeys } from "./filter-model.ts";
 import type { PageState } from "./filter-model.ts";
 import { percentWords } from "./limits-model.ts";
 import { displayName } from "./harness-names.ts";
@@ -26,9 +26,9 @@ export function sessionHarness(harness: string): string {
   return displayName(harness);
 }
 
-/** A folder's last segment: `proj-a` for `/work/proj-a/`. */
+/** A folder's last segment: `proj-a` for `/work/proj-a/` and for `C:\\work\\proj-a`. */
 export function lastSegment(folder: string): string {
-  const cut = folder.replace(/\/+$/, "");
+  const cut = slashed(folder).replace(/\/+$/, "");
   const last = cut.slice(cut.lastIndexOf("/") + 1);
   return last !== "" ? last : folder;
 }
