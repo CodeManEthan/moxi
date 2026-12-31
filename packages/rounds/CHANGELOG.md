@@ -13,6 +13,32 @@
   index's rows are made again (`index.DERIVED`). After the update, restart a server
   that keeps running, such as the connector or the ui shell, and update rounds on every
   other machine: until then they show an idea as an open round at its design step.
+- Chat hold notices follow a question's full move history. Puts, completed calls and
+  set-asides hand notices to one sender thread, and each drain limits when it can start
+  an attempt, including retries.
+- A question put through comms now keeps whom it was put to, and a chat app identity of
+  the Moxi connector holds the ones put to it. Three settings, each off as shipped, let
+  those holds go back on the operator's list, still open: `notices.chat_quiet_minutes`
+  after the app has been quiet that long (with `notices.timer` on), `asking.held_max`
+  past that many held, and `asking.set_aside`, a new `set-aside` kind of the connector's
+  `answer` that takes the operator's exact words. Each agent that put one is told once,
+  as held mail that asks nothing and never expires. Needs comms' interface 16 for the
+  first two.
+- Cloud build placings can send again after a previous session ends. A failed
+  take-in restores the worktree, oversized reports are refused, and the connector
+  warning names the project whose cloud was shut.
+
+- `moxi rounds build ROUND B<n> --cloud --wait` sends a build placed in the cloud to a
+  Claude cloud session: it pushes a start commit to the build's cloud branch, starts the
+  project's `cloud_build.start` task with the build's brief in its text, waits, and
+  takes the session's commits in, each committed again with the repo's hooks and line,
+  once the tree equals the session's. It records `build.sending`, `build.sent`, the
+  build's cloud claim and `build.taken_in`, writes the session's report as the build's
+  report, and, run by hand, records the hand-in. Every end but a build taken in and exit
+  75 places the build here. `--take-in` takes in a report that came late. A report that
+  names a connector shuts the project's cloud to builds until `moxi rounds place
+  PROJECT --cloud-open --record PTR`. With `cloud_build.start` empty, as it ships,
+  nothing is sent.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its

@@ -158,6 +158,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` | record the hand-in of a build or fix pass: the block FILE holds (a hand-off file, or a report's last `## Hand-in` section) and the count of the files the build changed, read from git (see The hand-in) |
 | `moxi rounds place ROUND B<n> [--json]` | a preview of where a stage's build would be placed now, here on this computer or in a Claude cloud session, and why; it writes nothing to the round and places no build (see Where a build is built, under Stages) |
 | `moxi rounds place ROUND B<n> --here\|--cloud --record PTR [--json]` | record a new placing of a build that is not marked for the queue and that no claim holds: `--here` places it here and marks it to build here, `--cloud` takes that mark off and places it as its mark would |
+| `moxi rounds place PROJECT --cloud-open --record PTR` | open the project's cloud to its builds again after a cloud build's report named a connector (see Sending a build to the cloud, under Stages) |
+| `moxi rounds build ROUND B<n> --cloud [--wait \| --take-in]` | send a build placed in the cloud to a Claude cloud session, and with `--wait` wait for it and take its commits in; `--take-in` takes in a report that came after the command ended (see Sending a build to the cloud, under Stages). It exits 0 for a build taken in, 3 for a gate that failed, 1 for a session that ended with nothing taken in, and 75 for a refusal that may pass; every end but 0 and 75 places the build here |
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files` or `settled_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted and settling the files of `settled_files` both sides changed; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>] [--pick on\|off]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator] [--pick on\|off]` | record a switch, something that must be done after landing before the work runs as built, with the lead's pick, and print its id; with `N<n>`, attach a stage or say `how`, `needs` or the pick again (see Switches) |
@@ -1624,12 +1626,11 @@ pass and hands in nothing. A lead may still run `hand-in` by hand.
 ### Where a build is built
 
 Every queued build is placed, here on this computer or in a Claude cloud session, by
-the mark that queues it, before the mark. No build is sent to the cloud yet: a build
-placed in the cloud holds one of its project's cloud places, and the launcher's queue
-is given the command that would send it (`moxi rounds build ROUND B<n> --cloud
---wait`), which this release does not have. With `cloud_build.start` empty, as it
-ships, every build is placed here and nothing else changes. The table says which
-builds go to the cloud:
+the mark that queues it, before the mark. A build placed in the cloud holds one of its
+project's cloud places, and the launcher's queue is given the command that sends it
+(`moxi rounds build ROUND B<n> --cloud --wait`, see Sending a build to the cloud
+below). With `cloud_build.start` empty, as it ships, every build is placed here and
+nothing else changes. The table says which builds go to the cloud:
 
 ```toml
 [projects.proj-a]
@@ -1643,7 +1644,7 @@ cloud_build = { start = "build", at_once = 6, week_stop = 75, account = "work" }
 | `week_stop` | 0 | no build is placed in the cloud once the week's usage of `account` reads this percent or more; 0 never stops |
 | `account` | `""` | the usage account the task spends, as usage names it; needed where `week_stop` is above 0 |
 | `wait_s` | 14400 | how long a sent session is waited for before its place is given up, in seconds |
-| `branch` | `claude/cloud-build-{slug}-{stage}` | the branch the session pushes, from `{project}`, `{slug}` and `{stage}` |
+| `branch` | `claude/cloud-build-{slug}-{stage}` | the branch name template, from `{project}`, `{slug}` and `{stage}`. Later placings get a numeric suffix once the template's branch has been sent in the round |
 | `push_env` | `{}` | as `cloud_check`'s |
 | `slices_max` | 0 | the most slices a build's brief may hold and still go to the cloud; 0 for no limit |
 | `not_touches` | `[]` | the words of a stage's `touches` (`fleet`, `harness`, `outside`) that keep its build here |
@@ -1704,6 +1705,89 @@ placed, and here if none is. With `--json` it prints the answer as data: `round`
 `stage`, `place` (`here` or `cloud`), `why`, `line` (the line that held, or null),
 `unknown` (the lines not known), `unknown_why`, `at_once` and `recorded`, always false:
 nothing is written to the round.
+
+### Sending a build to the cloud
+
+`moxi rounds build ROUND B<n> --cloud --wait` sends a build placed in the cloud to one
+cloud session, waits for it and takes its commits in. The launcher's queue runs it for
+a build placed in the cloud; you may run it by hand the same way.
+
+**The gates.** The build is open, its placing is in the cloud, its build step is marked
+for the queue with a brief that, with its base brief, holds no more than 60,000
+characters now, its worktree holds nothing uncommitted and is at the build's base, no
+claim holds it but its own cloud claim, and cloud is installed. A gate that fails places
+the build here and exits 3. A build not placed in the cloud is refused with how to
+place it, and nothing is written.
+
+**The send.** The command makes a start commit with the base's tree and the base as
+its parent (`cloud build of ROUND B<n> [skip ci]`) and pushes it, never forced, to the
+build's `cloud_build.branch` on `cloud_check.remote`, with `cloud_build.push_env` set
+for that push alone; no workflow starts. It records `build.sending` before the push and
+gives the build's row in the count its end, `wait_s` from now, then starts the task
+`cloud_build.start` names with this text: five lines, `round:`, `stage:`, `base:`,
+`start:` (the start commit) and `branch:`, a blank line, then the stage's base brief
+and build brief as they are, in no more than 65,536 characters. `build.sent` records
+what became of it, `started`, `unclear` or `refused`, with the session's link. With
+the first start that started a session, or may have, the command records the build's
+claim (`build.claimed` with `cloud`, the link), carrying the launcher's request id where
+one is stamped. One send starts at most one session: a command ended after its push,
+and run again, finds its start commit with no outcome on record and starts nothing.
+A new placing after a send gets its own branch so the earlier session can keep its
+branch.
+
+**The wait** reads the round's log and the branch again every 90 s, holding no lock of
+the round. A run again after exit 75 joins what is going. A session that gave no report
+in `cloud_build.wait_s` from its send, or a branch that does not sit on the start
+commit, ends with exit 1 and the build placed here, its place given back; the branch
+stays on the remote. An update of the install pending ends the command with 75.
+
+**The take-in.** A report is at the tip when the tip changes `CLOUD-REPORT.md` and the
+file holds a `## Hand-in` section. The report may hold up to 256 KiB of UTF-8 text.
+Its owed items may hold up to 128 lines and 16 KiB in total. An oversized report is
+refused with the limit it exceeded. Before anything is applied the branch is proved: the
+tip is one commit that changes `CLOUD-REPORT.md` alone, on top of commits that sit one
+on another down to the start commit, none of them a merge. A commit below the tip that
+changes `CLOUD-REPORT.md` alone is a note of the session's and is not taken in. Each
+code commit is applied in the build's worktree and committed by `git commit`, hooks on,
+with its author, its message less `[skip ci]` and the line the repo's commit rules give
+(`Commit-Check:`, where the repo module gives one). The tree here must then equal the
+session's, `CLOUD-REPORT.md` aside. A merge, a tip that is not the report alone, a base
+that is not the start commit, a tree that differs or a commit a hook refuses leaves the
+worktree at its base, places the build here and exits 1. The report is written into the
+round's folder as the build's report (`b<n>-build.md`) and `build.taken_in` is
+recorded. A failure before that record restores the worktree to its clean base.
+Nothing named in the report is opened or run. A report whose hand-in is not `done` places
+the build here, so what is left is built here. Run by the queue, the driver hands the
+job in from that report, with each run it owes; run by hand, with no launcher's request
+id, the command records the hand-in itself and frees the build step of its own claim.
+
+**A late report.** `moxi rounds build ROUND B<n> --cloud --take-in` takes in a report
+that came after the command ended, and nothing else. It is refused unless the worktree
+is still clean at the build's base.
+
+**Connectors.** A cloud build's session should be given none. Its report says which it
+was given on a `connectors:` line. A report that names any is taken in all the same,
+since its code is proved, but the project's cloud then takes no build: every placing
+places a build here with "no cloud place free", until a person opens it with `moxi
+rounds place PROJECT --cloud-open --record PTR`. Use the project key of the stage's
+repo, which the take-in prints.
+
+**The build task** is yours to make in the cloud module's `tasks`: its environment, its
+model and its tools, with no connectors, since a fire can't read a task's connectors
+back. Its prompt must have the session:
+
+1. read the five fields at the head of the text it is fired with;
+2. fetch the branch named by `branch:` and work from the commit named by `start:`;
+3. build the brief that follows the blank line, all of it;
+4. commit with `[skip ci]` in every message and push only the named branch, never
+   forced;
+5. write `CLOUD-REPORT.md` last, alone in its own commit, with a `## Hand-in` section
+   (its `state:`, and each run it could not make on an `owed:` line) and a
+   `connectors:` line naming every connector it was given, or `none`.
+
+**What a build spends.** Each send is one session of the account the task runs on, for
+as long as the build takes. Each cloud build pushes the build's code to a branch on the
+project's remote, which rounds never deletes.
 
 ### Verifying a build
 
@@ -2590,7 +2674,9 @@ options and the gate). rounds:
   ones;
 - once the message is posted, records each new question from `comms:<message id>`,
   asked by the sender, holding no stage and with no options, and writes a `question.put`
-  event with the same pointer on each question put by ref.
+  event with the same pointer on each question put by ref. Where comms names the send's
+  recipients, each put carries them (`to`), and each new question gets a put of its own
+  beside its `question.asked`, written by the sender.
 
 A send's `--see PTR` gives each new question it asks those references: rounds checks
 their shapes and count before the post, as `ask` does, lists them once after the new
@@ -2604,6 +2690,49 @@ pointer `comms:<reply id>`, and the one told gets the question, the reply's id a
 `rule` command. If it put several, each still open gets a replied mark, and the one told
 gets the questions and the step: pair each answer the reply gives with `rule`, and leave
 a question it doesn't answer as it is.
+
+### Questions a chat app holds
+
+A question put to a name the Moxi connector's chat app acts as (comms' `chat_activity`
+names them) is held by that app identity: rounds keeps who put it, and lets the hold go
+by itself, so a question left over after a call goes back on the operator's list. Each
+question stays open there, answered or ruled only as before; nothing is refused, listed
+by itself or asked of anyone. Three settings turn it on, each off as shipped:
+
+- `notices.chat_quiet_minutes`: once the app has been quiet that long, counted from the
+  later of its last completed call and the last mail handed to it, with no call in
+  flight, every question it was handed goes back, the ones in its last answer too. A put
+  is let go once: a later pass in the same quiet spell lets go only what an earlier one
+  missed. The notice pass checks it every 15 minutes, only while
+  `notices.timer` is on.
+- `asking.held_max`: past that many held, the oldest the app has had a later call to act
+  on go back. Checked at each put, after each completed call of the chat, and on the
+  pass.
+- `asking.set_aside`: the connector's `answer` takes `set-aside`, with the operator's
+  exact words in `said`, one entry per question (two names of one moved question are one
+  entry): every app's hold of it ends, and it stays open for any agent to put again. A
+  name is an app's only where comms says so, or without comms where the record of the
+  holds let go already shows it; a question no app holds is left as it is, with an
+  `ignored` receipt. The answer comes once the record stands, and the messages go
+  afterwards; off, `set-aside` is refused with a line that says it is turned off and the
+  question stays open.
+
+A question whose text comms never handed to the app (pushed, cleared unread, or only
+counted in a ring) is never let go by quiet or count. Each agent that put a question
+let go is told once, in one message for that agent's questions of the release: the ids,
+why and when, and that they are open on the list. It asks nothing and takes no reply. It
+goes as comms' held mail under rounds' send-only name and never expires, so it wakes no
+cold session. Only a process outside every session can try a send. The notice pass can
+send what's owed, and puts that release holds, completed calls and set-asides hand the
+work to one sender thread. Before every try, rounds reads the questions again and uses
+each question's current ref. It leaves out questions answered, closed or put again
+since the release. A message with none left is dropped. One message for the same
+delivery is one put, however often a send's record runs. Puts, completed calls and
+answers return without waiting for delivery. A drain starts attempts only within its
+time limit, including retries. The record of the holds let go is `app-holds.jsonl` in
+rounds' state folder. It all
+needs comms' interface 16; with an older comms, or none, nothing is let go by quiet or
+count, and set-aside still works.
 
 ## Rulings
 
@@ -4989,6 +5118,11 @@ directories):
   `locks/project-renders` and `locks/round-renders` for their generated files, and
   `locks/sweep.lock` for the sweep. They hold nothing but the pid of the process writing,
   and are never in a rounds folder, so none is backed up or pushed.
+- `app-holds.jsonl` in its state directory: the record of the questions a chat app held
+  that were let go, each with the message each putter is owed (see "Questions a chat
+  app holds"). Nothing rebuilds it. `app-holds-cache.json` in its cache directory is
+  what the held set read of each log, read again where a log changed; deleting it loses
+  nothing.
 - `cloud-sessions/<project>.json` in its state directory: a row for each cloud session this
   machine has going for the project's checks, which only bounds how many go at once
   (`cloud_check.at_once`). A row names the request it is for (the round, the stage and

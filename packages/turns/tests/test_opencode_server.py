@@ -4,6 +4,7 @@ failure, and the server's tie to its host: it never outlives the host, by any de
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -138,6 +139,115 @@ def test_a_wrapper_killed_alone_leaves_a_server_its_stop_still_ends(tmp_path):
         assert not _pid_alive(pid) and not _port_open(server.url)
     finally:
         server.stop(grace=0.1)
+
+
+class _HeldEnd:
+    """A lifeline whose end is held back, as on a busy machine: `close()` and
+    `terminate()` act only `HOLD_S` later, on a thread of their own. Everything else is
+    the lifeline's own."""
+
+    HOLD_S = 1.0
+
+    def __init__(self, lifeline):
+        self._lifeline = lifeline
+        self.threads: list[threading.Thread] = []
+
+    def __getattr__(self, name):
+        return getattr(self._lifeline, name)
+
+    def _later(self, act) -> None:
+        def run():
+            time.sleep(self.HOLD_S)
+            act()
+
+        thread = threading.Thread(target=run, daemon=True)
+        self.threads.append(thread)
+        thread.start()
+
+    def close(self) -> None:
+        self._later(self._lifeline.close)
+
+    def terminate(self, *args) -> None:
+        self._later(lambda: self._lifeline.terminate(*args))
+
+
+def test_a_stop_that_waits_returns_once_a_slow_end_is_done(tmp_path):
+    server = _started(tmp_path, wrapped=True)
+    pid = _said(server.last_lines, "server pid")
+    held = server.process.lifeline = _HeldEnd(server.process.lifeline)
+    try:
+        time.sleep(1.5)      # the watchdog's scan has seen what the wrapper started
+        server.process.kill()
+        assert _until(lambda: not server.alive, PROC_WAIT_S)
+        server.stop(grace=1.0, wait=True)
+        assert not _pid_alive(pid) and not _port_open(server.url)
+    finally:
+        server.stop(grace=0.1)
+        for thread in held.threads:
+            thread.join(PROC_WAIT_S)
+        held._lifeline.close()
+
+
+class _Job:
+    """A stand-in Windows job, which every act is written down by, and whose `running()`
+    reads what `runs` gives."""
+
+    def __init__(self, runs):
+        self.runs = runs
+        self.acts: list[str] = []
+
+    def terminate(self, *args) -> None:
+        self.acts.append("terminate")
+
+    def running(self) -> int:
+        self.acts.append("running")
+        return self.runs()
+
+    def close(self) -> None:
+        self.acts.append("close")
+
+
+class _Ended:
+    """A first process that has exited, started in `job`."""
+
+    pid = 4321
+
+    def __init__(self, job):
+        self.lifeline = job
+
+    def wait(self, timeout=None) -> int:
+        return 0
+
+
+def _tied_to(job) -> opencode_server.Server:
+    server = opencode_server.Server("opencode", env={}, cwd=".", argv=["opencode"])
+    server._tied = _Ended(job)  # noqa: SLF001 -- the job a start would have made
+    return server
+
+
+def _unreadable() -> int:
+    raise OSError("the job's accounting can't be read")
+
+
+def test_a_job_that_never_empties_ends_the_wait_at_the_bound_and_is_closed(monkeypatch,
+                                                                            caplog):
+    monkeypatch.setattr(opencode_server, "GONE_WAIT", 0.3)
+    job = _Job(lambda: 1)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger=opencode_server.log.name):
+        _tied_to(job).stop(wait=True)
+    assert 0.3 <= time.monotonic() - started < PROC_WAIT_S
+    assert "(pid 4321) or what it started was not gone within 0.3s" in caplog.text
+    assert job.acts[0] == "terminate" and job.acts.count("running") > 1
+    assert job.acts[-1] == "close" and job.acts.count("close") == 1
+
+
+def test_a_job_that_cant_be_asked_is_closed_all_the_same(caplog):
+    job = _Job(_unreadable)
+    with caplog.at_level(logging.WARNING, logger=opencode_server.log.name):
+        _tied_to(job).stop(wait=True)
+    assert job.acts == ["terminate", "running", "close"]
+    assert "can't be read" in caplog.text and "was not gone" not in caplog.text
 
 
 def test_an_ordinary_stop_leaves_neither_a_server_nor_a_watchdog(tmp_path):
