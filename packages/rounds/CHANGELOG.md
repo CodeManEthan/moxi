@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `moxi-rounds` skill says how to cut a round into builds: small things in the same
+  round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
   pictures, kept as `mark` in its `render.ran` and printed by `moxi rounds next` and the
   judge's brief. A render report names the set its judge read with `set = "<mark>"`, and
