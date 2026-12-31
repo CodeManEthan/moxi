@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A render finding raised marked `before = true` can be set `no-action` without the
+  mark again: the base half of a run of both halves recorded since it was raised counts
+  as a look at the base, with the demands of a run of its own (exit 0, no problem, pages
+  listed, the page not missing), so `verdict` no longer refuses it while `--at base` is
+  refused. A base half that took no set, or one recorded before the finding was raised,
+  shows nothing, and the finding still needs a `[[wait]]` that names it. The refusal
+  names a way past that works: `moxi rounds render` for a finding an older report raised
+  with no picture, and `before = true` with its picture and base for one raised with its
+  picture. `next` reads the base half the same way for an older report's `before`
+  finding.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its

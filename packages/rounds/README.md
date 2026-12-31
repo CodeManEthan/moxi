@@ -1871,10 +1871,18 @@ differs from a report step's in what it carries and what it may set:
   fault with `before = true`, its `base`, state `no-action` and a `[[wait]]` whose text
   names the finding's id. That waiting item, `B<n>.W<k>`, lets the build finish and holds
   the round's close until it is marked done, so the old defect is the operator's to have
-  fixed or to let stand. A finding an older report marked `before` with no picture is set
-  `no-action` without being marked again once a set of its page shot at the base by an
-  older run is on record since it was raised; until then `next` names `moxi rounds
-  render`, which takes both halves at the same tip, and the judge settles it from them.
+  fixed or to let stand. A finding raised marked `before` may later be set `no-action`
+  without the mark once its page was seen at the base by a run recorded since it was
+  raised. A page was seen at the base when a recorded run took it there, as the base
+  half of a run of both halves or, in an older log, as a run at the base alone: that
+  half or run exited 0, its index has no problem and lists pages, and it does not name
+  the page missing. A half that took no set shows nothing, and so does one recorded
+  before the finding was raised. Until then `verdict` refuses the report and names the
+  way past: for a finding an older report marked `before` with no picture, `moxi rounds
+  render`, which takes both halves at the same tip while the set that serves it has no
+  compare, and the judge settles it from them; for one raised with its picture, listing
+  it again with `before = true`, its `picture` and the `base` that `compare.json` gives,
+  since the verb shoots nothing while that set serves the tip.
 
 The render step settles by the owed rule (Flows and steps), not by the report-step rule
 above: a publishable render report read at a head leaves the step done until a later
@@ -4876,8 +4884,8 @@ mark that no recorded set of the build has is refused. While a set serves the ti
 also while its judge is still to come; a set whose base half failed is the one
 exception. A set taken before the compare was made has no `compare.json` and is read
 whole. A `render.ran` with `shot_at = "base"` is an older run at the base alone: it is
-never a render verdict, and still answers the page of a finding an older report marked
-`before`. `--at base` is refused, naming the plain command.
+never a render verdict, and, as the base half of a run does, still answers the page of a
+finding an older report marked `before`. `--at base` is refused, naming the plain command.
 
 **Where the sets are kept.** A set lives in rounds' `shots` store, out of any repo, at
 `<rounds data>/shots/<project>/<slug>/B<n>/<head, 12 hex>/` (`moxi paths rounds` names
