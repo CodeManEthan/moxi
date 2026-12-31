@@ -102,6 +102,45 @@ export function routeOf(target: Target): string {
 export interface Ask {
   /** Answer a transcript that can't be shown with its state (`with_state=1`). */
   withState?: boolean;
+  /** The moment to read around, epoch seconds, in place of the last turns. */
+  at?: number | null;
+  /** The kind of record the moment is, of `MOMENT_KINDS`. */
+  kind?: MomentKind | null;
+  /** With `at`: how many records before and after it, `MOMENT_DEFAULT` each unless set. */
+  earlier?: number;
+  later?: number;
+}
+
+/** The kinds of record a moment can be: a person's or a model's message, a tool call, a
+ * tool result. */
+export const MOMENT_KINDS = ["user", "assistant", "tool", "result"] as const;
+export type MomentKind = (typeof MOMENT_KINDS)[number];
+export const isMomentKind = (value: unknown): value is MomentKind =>
+  typeof value === "string" && (MOMENT_KINDS as readonly string[]).includes(value);
+/** The records a moment's read takes on either side unless asked; `Show earlier` and
+ * `Show later` each ask for `MOMENT_STEP` more on their side, up to `MOMENT_MAX`. */
+export const MOMENT_DEFAULT = 30;
+export const MOMENT_STEP = 60;
+export const MOMENT_MAX = 480;
+/** What a screen reader hears on the record of the moment. */
+export const HERE_LINE = "The moment you opened";
+/** The line on a side that reached `MOMENT_MAX` with more to come. */
+export const REST_LINE = "Open in Sessions for the rest";
+
+/** What one side of a moment's records offers: `more` (Show earlier or Show later), `rest`
+ * (it reached `MOMENT_MAX`, with more to come), or null (the session has no more there). */
+export type MomentSide = "more" | "rest" | null;
+
+/** What each side of `answer`, read around a moment as `ask` asked, offers. */
+export function momentSides(answer: WindowAnswer, ask: Ask): { earlier: MomentSide; later: MomentSide } {
+  const side = (more: boolean, asked: number | undefined): MomentSide =>
+    !more ? null : (asked ?? MOMENT_DEFAULT) >= MOMENT_MAX ? "rest" : "more";
+  return { earlier: side(answer.has_earlier, ask.earlier), later: side(answer.has_later === true, ask.later) };
+}
+
+/** `ask` with `MOMENT_STEP` more records on `side`, up to `MOMENT_MAX`. */
+export function askMore(ask: Ask, side: "earlier" | "later"): Ask {
+  return { ...ask, [side]: Math.min(MOMENT_MAX, (ask[side] ?? MOMENT_DEFAULT) + MOMENT_STEP) };
 }
 
 /** `/api/window`'s query for `target`, with `before` for the turns before an earlier
@@ -110,6 +149,12 @@ export function windowPath(target: Target, before: string | null = null, ask: As
   const query = new URLSearchParams({ harness: target.harness, session: target.session });
   if (target.agent !== null) query.set("agent", target.agent);
   if (before !== null) query.set("before", before);
+  if (typeof ask.at === "number") {
+    query.set("at", String(ask.at));
+    if (ask.kind !== undefined && ask.kind !== null) query.set("kind", ask.kind);
+    if (ask.earlier !== undefined) query.set("earlier", String(ask.earlier));
+    if (ask.later !== undefined) query.set("later", String(ask.later));
+  }
   if (ask.withState === true) query.set("with_state", "1");
   return `api/window?${query}`;
 }
@@ -450,6 +495,9 @@ export interface Pages {
   limitLine: string | null;
   /** The line for a window that reaches the session's first record, else null. */
   startLine: string | null;
+  /** The place in `items` of the record of the moment a read around one names; null for
+   * any other read. */
+  here: number | null;
 }
 
 export const LIMIT_LINE = "The read stopped at its size limit, so the oldest turn shown may be cut short.";
@@ -473,6 +521,7 @@ export function pages(latest: WindowAnswer, earlier: WindowAnswer[]): Pages {
     before: oldest.has_earlier ? oldest.before : null,
     limitLine: oldest.ended === "limit" ? LIMIT_LINE : null,
     startLine: !oldest.has_earlier ? START_LINE : null,
+    here: earlier.length === 0 && typeof latest.here === "number" && latest.here < items.length ? latest.here : null,
   };
 }
 

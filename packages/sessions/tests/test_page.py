@@ -285,7 +285,9 @@ def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     block = module.COMPONENTS["window"]
     assert block["place"] == "block" and not block.get("home", False)
     attrs = block["attributes"]
-    assert set(attrs) == {"harness", "session", "agent"}
+    assert set(attrs) == {"harness", "session", "agent", "at", "kind"}
+    assert attrs["at"]["type"] == "string" and not attrs["at"].get("required", False)
+    assert attrs["kind"]["values"] == ["user", "assistant", "tool", "result"]
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
                                            "antigravity", "pi", "copilot", "chat"],

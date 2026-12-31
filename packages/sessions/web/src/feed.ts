@@ -125,10 +125,14 @@ export interface WindowAnswer {
   last_activity: number | null;
   turns: number;
   has_earlier: boolean;
-  /** Sent back as `before` for the turns before these. */
+  /** Sent back as `before` for the turns before these; null for a read around a moment. */
   before: string | null;
   /** How the backward read ended: `start`, `limit` or null. */
   ended: string | null;
+  /** Read around a moment: the place in `records` of the record nearest it. */
+  here?: number;
+  /** Read around a moment: the session has records after these. */
+  has_later?: boolean;
   /** What a stored cloud copy doesn't hold, a line each; absent from an older server. */
   lacks?: string[];
   records: Row[];
@@ -211,8 +215,13 @@ export function parseWindow(data: unknown): WindowAnswer | null {
   if (data.lacks !== undefined && !(isList(data.lacks) && data.lacks.every(isText))) return null;
   const rows = data.records;
   if (!rows.every((row) => isRow(row) && isText(row.kind) && isRow(row.at) && isList(row.unknown))) return null;
+  if (data.here !== undefined) {
+    if (!Number.isInteger(data.here) || (data.here as number) < 0 || (data.here as number) >= rows.length) return null;
+    if (typeof data.has_later !== "boolean") return null;
+  }
   setHarnessNames(data.harness_names);
-  return data as unknown as WindowAnswer;
+  // A read around a moment leaves out turns, before and ended.
+  return { ...data, turns: data.turns ?? 0, before: data.before ?? null, ended: data.ended ?? null } as unknown as WindowAnswer;
 }
 
 /** `/api/subagents`' value, or null. */

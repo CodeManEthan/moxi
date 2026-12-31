@@ -2,8 +2,9 @@
 a real shell that starts sessions' real page server: the contract check, reading only
 sessions' own routes; the session's view; a subagent opened in the block itself, with
 Back; a Claude Code subagent named by the `agent` attribute; a session the page server
-can't find, shown with sessions' line; the state the block tells its page; the link that
-opens sessions' page at the session's route; and the 360 px width check.
+can't find, shown with sessions' line; the state the block tells its page; a moment, marked,
+scrolled to once and paged both ways up to 480 records a side; the link that opens
+sessions' page at the session's route; and the 360 px width check.
 
 The records are written by `moxi_sessions.testing`'s builders under the roots the shell's
 environment names (see `browser_seed`).
@@ -13,11 +14,14 @@ from __future__ import annotations
 
 import re
 import sys
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 
 from browser_seed import AGENT, SESSION, THREAD, TURNS, seed, shell_options
+from moxi_sessions.testing import ClaudeTranscript
+from moxi_sessions.testing.claude import START
 from test_browser_list import in_zone
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -36,6 +40,56 @@ def seeded(ui_shell) -> dict[str, str]:
     # Times are shown in the zone the shell's time setting names.
     in_zone(ui_shell)
     return seed(ui_shell.env)
+
+
+#: A Claude Code session of one turn of `CALLS` tool calls, each with its result.
+MOMENT = "0190b000-0000-7000-8000-00000000d0e1"
+CALLS = 600
+#: The tool call the moment names, by its place among the calls.
+CALL = 300
+
+
+@pytest.fixture(scope="module")
+def moment(seeded, ui_shell) -> float:
+    """Writes `MOMENT`; returns the time of call `CALL`, one record a second."""
+    t = ClaudeTranscript(Path(ui_shell.env["CLAUDE_CONFIG_DIR"]) / "projects", session_id=MOMENT)
+    t.user("look at every file")
+    req = t.request()
+    at = None
+    for i in range(CALLS):
+        call = req.tool_use("Read", {"file_path": f"/work/project/f{i}.md"})
+        if i == CALL:
+            at = START + (len(t.lines) - 1) * t.step
+        t.tool_result(call, f"file {i}")
+    req.text("read them all")
+    t.write()
+    return at
+
+
+#: Counts each scroll a block asks for, in `window.__scrolls`.
+_JS_COUNT_SCROLLS = """() => {
+  window.__scrolls = 0;
+  const own = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (...args) {
+    window.__scrolls += 1;
+    return own.apply(this, args);
+  };
+}"""
+
+
+def _placed_at(page, ui_component_check, at: float, kind: str = "tool"):
+    page.evaluate(_JS_COUNT_SCROLLS)
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "claude", "session": MOMENT, "at": str(at),
+                                "kind": kind}, keep=True).locator
+    expect(block.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
+    return block
+
+
+def _read(page, block, action: str) -> None:
+    with page.expect_response(lambda answer: "/m/sessions/api/window?" in answer.url):
+        block.locator(f'[data-action="{action}"]').click()
+    expect(block.get_by_role("button", name="Refresh")).to_be_enabled()
 
 
 def texts(block, role: str):
@@ -137,6 +191,93 @@ def test_the_block_tells_its_page_once_per_state(seeded, ui_contexts, ui_times, 
     expect(view).to_have_attribute("data-state", "up")
     # A read that leaves the state as it was tells the page nothing.
     assert said(page) == [{"state": "shown", "line": None}]
+    ui_times.check(page)
+
+
+def test_a_moment_is_marked_and_scrolled_to_once(moment, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = _placed_at(page, ui_component_check, moment)
+    records = block.locator('ol[data-part="records"] > li')
+    here = block.locator('li[data-here="true"]')
+    expect(here).to_have_count(1)
+    expect(here).to_contain_text(f"f{CALL}.md")
+    expect(here.locator('[data-line="here"]')).to_have_text("The moment you opened")
+    expect(records).to_have_count(61)
+    expect(here).to_be_in_viewport()
+    style = here.evaluate("(el) => { const s = getComputedStyle(el); "
+                          "return [s.borderTopWidth, s.borderTopStyle, s.backgroundColor]; }")
+    assert style[0] == "1px" and style[1] == "solid"
+    assert style[2] not in ("rgba(0, 0, 0, 0)", "transparent")
+    assert page.evaluate("() => window.__scrolls") == 1
+    _read(page, block, "refresh")
+    expect(here).to_contain_text(f"f{CALL}.md")
+    assert page.evaluate("() => window.__scrolls") == 1
+    ui_times.check(page)
+
+
+def test_a_moment_pages_both_ways_and_keeps_its_mark(moment, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = _placed_at(page, ui_component_check, moment)
+    records = block.locator('ol[data-part="records"] > li')
+    here = block.locator('li[data-here="true"]')
+    expect(records).to_have_count(61)
+    _read(page, block, "show-earlier")
+    expect(records).to_have_count(121)
+    _read(page, block, "show-later")
+    expect(records).to_have_count(181)
+    expect(here).to_contain_text(f"f{CALL}.md")
+    # Each page reads more records; none scrolls the reader back to the moment.
+    assert page.evaluate("() => window.__scrolls") == 1
+    ui_times.check(page)
+
+
+def test_a_side_at_480_with_more_to_come_opens_sessions_for_the_rest(
+        moment, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = _placed_at(page, ui_component_check, moment)
+    records = block.locator('ol[data-part="records"] > li')
+    for _ in range(8):
+        _read(page, block, "show-earlier")
+    # 300 calls and their results, and the turn's first line, are before the call.
+    expect(records).to_have_count(480 + 1 + 30)
+    rest = block.get_by_role("link", name="Open in Sessions for the rest")
+    expect(rest).to_have_count(1)
+    expect(rest).to_have_attribute("data-side", "earlier")
+    expect(rest).to_have_attribute("href", f"/m/sessions/claude/{MOMENT}")
+    expect(block.locator('[data-action="show-earlier"]')).to_have_count(0)
+    expect(block.locator('[data-action="show-later"]')).to_have_count(1)
+    ui_times.check(page)
+
+
+def test_a_moment_at_the_sessions_start_says_so(moment, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = _placed_at(page, ui_component_check, START - 100, kind="user")
+    expect(block.locator('li[data-here="true"]')).to_contain_text("look at every file")
+    expect(block.locator('[data-line="start"]')).to_have_count(1)
+    expect(block.locator('[data-action="show-earlier"]')).to_have_count(0)
+    expect(block.locator('[data-action="show-later"]')).to_have_count(1)
+    ui_times.check(page)
+
+
+def test_a_block_without_a_moment_marks_nothing(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    page.evaluate(_JS_COUNT_SCROLLS)
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "claude", "session": SESSION}, keep=True).locator
+    expect(texts(block, "user")).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
+    expect(block.locator('[data-here="true"]')).to_have_count(0)
+    expect(block.locator('[data-action="show-earlier"]')).to_have_count(0)
+    expect(block.get_by_role("button", name="Earlier turns")).to_have_count(1)
+    assert page.evaluate("() => window.__scrolls") == 0
+    ui_times.check(page)
+
+
+def test_a_moment_the_block_cannot_read_is_refused(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "claude", "session": SESSION, "at": "soon"},
+                               keep=True).locator
+    expect(block.locator('[data-line="refused"]')).to_contain_text("is not a moment")
     ui_times.check(page)
 
 
