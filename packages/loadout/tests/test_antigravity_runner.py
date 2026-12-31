@@ -305,6 +305,36 @@ def test_text_after_a_failed_call_or_none_is_dropped_with_one_line(runner, resul
     assert proc.stderr.decode().count("\n") == 1 and "dropped" in proc.stderr.decode()
 
 
+#: A stop after a call, and the text that follows the result.
+STOP_SAID = ("A hook asked to stop, and nothing after a call stops Antigravity, so the session "
+             "goes on")
+STOPS = {
+    "reason": ({"continue": False, "stopReason": "stop here"}, "stop here"),
+    "no reason": ({"continue": False}, STOP_SAID),
+    "reason not text": ({"continue": False, "stopReason": 3}, STOP_SAID),
+    "and a block": ({"continue": False, "stopReason": "stop here", "decision": "block",
+                     "reason": "look"}, "look\nstop here"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(STOPS))
+def test_a_stop_after_a_call_follows_the_result_as_text(runner, case):
+    start, cwd = runner
+    answer, text = STOPS[case]
+    proc, out, _ = start(_post(cwd), event="PostToolUse", answer=json.dumps(answer))
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"overwriteResult": f"the result\n\n{text}"}
+    assert not proc.stderr
+
+
+def test_a_stop_after_a_failed_call_is_dropped_with_one_line(runner):
+    start, cwd = runner
+    proc, out, _ = start(_post(cwd, result="", error="it failed"), event="PostToolUse",
+                         answer=json.dumps({"continue": False, "stopReason": "stop here"}))
+    assert (proc.returncode, out) == (0, {})
+    assert proc.stderr.decode().count("\n") == 1 and "dropped" in proc.stderr.decode()
+
+
 @pytest.mark.parametrize("answer,code,steps", [
     (json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                         "additionalContext": "ctx"}}), 0, "ctx"),
