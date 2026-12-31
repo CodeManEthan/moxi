@@ -92,17 +92,22 @@ def build(rounds, repo, *, name: str = ROUND, stage: str = "B1", key: str = "pro
     tree = type(repo)(made.worktree)
     for one in files:
         tree.commit(one, f"{one} of {stage}")
-    ready(path, name, stage, tree)
+    ready(path, name, stage, tree, pages=pages)
     return path, tree
 
 
-def ready(path: Path, name: str, stage: str, tree) -> None:
+def ready(path: Path, name: str, stage: str, tree, *, pages: tuple[str, ...] = ()) -> None:
+    """`stage` checked and verified at its tip by a report with its reviewer's look at
+    each of `pages`, else at the page it changed."""
     checking.check(name, stage, by="coder")
+    looks = [line for page in pages or ("page.html",)
+             for line in ("", "[[look]]", f'page = "{page}"',
+                          'saw = "the page is whole at 390 and 1280 wide"')]
     report = path.parent / f"build-report-{stage}.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
         'kind = "build"', 'switches = "none"', 'verdict = "publishable"',
         'pass = "full"', 'by = "critic"', 'model = "a-model"', f'stage = "{stage}"',
-        f'head = "{tree.rev()}"']) + "\n```\n", encoding="utf-8")
+        f'head = "{tree.rev()}"', *looks]) + "\n```\n", encoding="utf-8")
     verdicts.record(name, report, by="critic")
 
 

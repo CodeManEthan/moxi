@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (builds, commissioning, log, opening, page_look, report_block,
-                         skips, verdicts)
+from moxi_rounds import (builds, checking, commissioning, finish_gates, fixes, log,
+                         opening, page_look, report_block, skips, steps, verdicts)
+from moxi_rounds import settings as own
 from moxi_rounds import state as states
+from moxi_rounds.errors import Refused
 from moxi_rounds.gitreads import Git
 
 ROUND = "proj-a/a-round"
@@ -326,3 +328,141 @@ def test_the_recorded_looks_fold_into_the_verdict(opened, repo):
     [verdict] = folded(opened).verdicts
 
     assert verdict.looks == ({"page": "page.html", "saw": "whole at 390 and 1280"},)
+
+
+# -- what refuses ---------------------------------------------------------------------
+
+def report(path: Path, head: str, *pages: str, verdict: str = "publishable",
+           finding: str | None = None, name: str = "report") -> Path:
+    """A build report by `critic` at `head`, with a look at each of `pages`; with
+    `finding`, the minor L1 in that state."""
+    lines = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"',
+             'pass = "full"', 'by = "critic"', 'model = "a-model"', 'stage = "B1"',
+             f'head = "{head}"']
+    if finding is not None:
+        lines += ["", "[[finding]]", 'id = "L1"', 'severity = "minor"',
+                  f'state = "{finding}"', 'text = "the label wraps early"']
+        if finding == "open":
+            lines.append('goes = "fix"')
+    for one in pages:
+        lines += ["", "[[look]]", f"page = {json.dumps(one)}",
+                  'saw = "whole at 390 and 1280 wide, nothing overlaps"']
+    made = path.parent / f"{name}.md"
+    made.write_text("# report\n\n```toml rounds\n" + "\n".join(lines) + "\n```\n",
+                    encoding="utf-8")
+    return made
+
+
+def seen(path: Path):
+    return checking.seen_of(folded(path), ROUND, settings=own.load())["B1"]
+
+
+def verify_row(path: Path) -> steps.Step:
+    state = folded(path)
+    return steps.one(state, "verify-build", "B1", name=ROUND,
+                     seen=checking.seen_of(state, ROUND, settings=own.load()))
+
+
+def gates(path: Path) -> list[int]:
+    state = folded(path)
+    return [one.number for one in finish_gates.unmet(state, "B1", seen=seen(path),
+                                                     name=ROUND)]
+
+
+def test_verdict_refuses_a_publishable_report_of_a_page_change_until_it_lists_a_look(
+        opened, repo):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("site/index.html", "<p>hello</p>")
+    checking.check(ROUND, "B1", by="coder")
+
+    with pytest.raises(Refused) as refused:
+        verdicts.record(ROUND, report(opened, tip, name="bare"), by="critic")
+    [unmet] = [one for one in refused.value.unmet if "[[look]]" in one.reason]
+    assert unmet.reason.startswith(
+        "B1 changes page files (site/index.html), and proj-a has no way yet to take "
+        "their pictures, so its reviewer looks: open each changed page in a browser at "
+        f"{tip[:12]} and add a [[look]] for it to the report, page = the page you "
+        "opened, saw = what you saw")
+    assert "moxi rounds verdict proj-a/a-round" in unmet.fix
+    assert seen(opened).look.owed
+    assert verify_row(opened).state != steps.DONE
+    assert finish_gates.VERIFIED in gates(opened)
+
+    verdicts.record(ROUND, report(opened, tip, "http://127.0.0.1:8000/"), by="critic")
+
+    assert not seen(opened).look.owed
+    assert verify_row(opened).state == steps.DONE
+    assert finish_gates.VERIFIED not in gates(opened)
+
+
+def test_finish_refuses_again_after_a_later_commit_changes_the_page(opened, repo):
+    declare(opened)
+    work = commission(repo)
+    first = work.commit("site/index.html", "<p>hello</p>")
+    checking.check(ROUND, "B1", by="coder")
+    verdicts.record(ROUND, report(opened, first, "site/index.html"), by="critic")
+    assert finish_gates.VERIFIED not in gates(opened)
+
+    tip = work.commit("site/index.html", "<p>hello again</p>")
+    checking.check(ROUND, "B1", by="coder")
+
+    row = verify_row(opened)
+    assert row.state == steps.READY
+    assert any(one.startswith("B1 changes page files (site/index.html)")
+               for one in row.owes)
+    assert finish_gates.VERIFIED in gates(opened)
+    with pytest.raises(Refused, match=r"\[\[look\]\]"):
+        verdicts.record(ROUND, report(opened, tip, name="again"), by="critic")
+
+
+def test_a_fold_first_report_is_taken_without_a_look(opened, repo):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>a page</p>")
+
+    verdicts.record(ROUND, report(opened, tip, verdict="fold-first", finding="open"),
+                    by="critic")
+
+    assert seen(opened).look.owed
+
+
+def test_a_look_with_no_page_change_since_is_kept_under_the_leads_mark(opened, repo):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>a page</p>")
+    verdicts.record(ROUND, report(opened, tip, "page.html", finding="open"),
+                    by="critic")
+    fixed = work.commit("notes.txt", "the fix")
+    fixes.fix(ROUND, "B1.L1", [fixed], no_behaviour_change=True, by="planner")
+
+    assert not seen(opened).look.owed
+
+
+def test_a_fix_the_lead_marked_still_owes_a_look_when_it_changes_a_page(opened, repo):
+    declare(opened)
+    work = commission(repo)
+    tip = work.commit("page.html", "<p>a page</p>")
+    verdicts.record(ROUND, report(opened, tip, "page.html", finding="open"),
+                    by="critic")
+    fixed = work.commit("page.html", "<p>the label fixed</p>")
+    fixes.fix(ROUND, "B1.L1", [fixed], no_behaviour_change=True, by="planner")
+    checking.check(ROUND, "B1", by="coder")
+
+    assert seen(opened).look.owed
+    assert verify_row(opened).state != steps.DONE
+    assert finish_gates.VERIFIED in gates(opened)
+
+
+def test_verdict_lists_each_page_the_stage_names_that_has_no_look(opened, repo):
+    declare(opened, pages=("site", "site:about.html"))
+    work = commission(repo)
+    tip = work.commit("notes.txt", "no page file")
+
+    with pytest.raises(Refused) as refused:
+        verdicts.record(ROUND, report(opened, tip, "site", name="half"), by="critic")
+    [unmet] = [one for one in refused.value.unmet if "[[look]]" in one.reason]
+    assert unmet.reason.endswith("these still need one: site:about.html")
+
+    verdicts.record(ROUND, report(opened, tip, "site", "site:about.html"), by="critic")
+    assert not seen(opened).look.owed
