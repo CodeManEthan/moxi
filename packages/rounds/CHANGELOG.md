@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `moxi rounds open --broken use|data|landings --proof PTR` is taken in every project, on
+  every flow with a level above it and on every flow with no design step, judged on the
+  flow the round follows once its checklist marks have stepped it up: with the shipped
+  flows `track`, `fix` and `small`, and no longer only where a project keeps its small
+  fixes on a list. `full` refuses it, and so does `fix` with marks that step it up to
+  `full`; the refusal names the flow to give. Every other refusal names the round's own
+  flow, without `--checklist none` for a flow with a design step. An opening with a
+  design step tells nobody and prints the `broken:` line alone.
+- `moxi rounds mark ROUND --broken use|data|landings --proof PTR` marks an open round as
+  a fix for something broken after its opening, with the new event `round.broken`.
+  `show` and `list` read it as they read the mark from the opening. It is refused
+  without `--proof`, on a flow that takes no mark, on a small-fix group's round, on a
+  round opened with `--asked`, on a round marked already and on one that has ended. It
+  sends no message and opens no way past the small fixes' list, which the opening and
+  the commission decide as before. An older rounds reads a log with the event as before,
+  without the mark.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
