@@ -1,0 +1,22 @@
+{
+  "tip": "020792eb7e604c9eccb16b221b0457023a345368",
+  "base": "ddc5e520b2d846bffd64148ef146d3decf62496f",
+  "command": "uv run --locked moxi-dev check --base ddc5e520b2d846bffd64148ef146d3decf62496f",
+  "exit": 1,
+  "packages": {
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_page_feed.py::test_a_read_that_changed_only_its_time_is_published_once_a_minute"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1
+  },
+  "duration_s": 704.9,
+  "notes": "services: 1 failed, 2554 passed, 1 skipped; the one failure passed its rerun alone (flaky). git 2.43.0 (git-core PPA blocked by proxy); memory not capped (no systemd user manager).",
+  "failure_text": {
+    "tests/test_page_feed.py::test_a_read_that_changed_only_its_time_is_published_once_a_minute": "        await until_async(lambda: settled(feed))\n>       assert sent == [\"read 1\"]\nE       AssertionError: assert ['2026-12-31T...6Z', 'read 1'] == ['read 1']\nE         \nE         At index 0 diff: '2026-12-31T08:38:26Z' != 'read 1'\nE         Left contains one more item: 'read 1'\nE         Use -v to get more diff\n\ntests/test_page_feed.py:222: AssertionError"
+  }
+}
