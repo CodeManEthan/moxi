@@ -1,0 +1,30 @@
+{
+  "tip": "9e736f685dcb1d529ae0e8a6fdbf092052aabd86",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base \"09bc31e8cc884e8cea63074ce409390ee0b78c7f\"",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "repo": "passed",
+    "projects": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "cache": 8,
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "projects": 28,
+    "connector": 0
+  },
+  "duration_s": 3600,
+  "notes": "The 3600 s bound (timeout -s INT) cut the run during the rounds suite, early in it; no summary line was printed and rounds is listed failed only because it never finished. No test failed: the other 7 suites passed. Static steps passed. The package list comes from the lint steps. Git is 2.43.0 (the git-core PPA is blocked by the proxy). Chromium 1243 is symlinked as 1248 and launched fine."
+}
