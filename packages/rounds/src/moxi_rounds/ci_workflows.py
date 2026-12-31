@@ -69,6 +69,8 @@ PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 CHAINED = "workflow_run"
 CALLED = "workflow_call"
 
+#: What YAML writes for no value, as BaseLoader keeps it.
+_EMPTY = (None, "", "~", "null", "Null", "NULL")
 _PUSH_KEYS = frozenset({"branches", "branches-ignore", "paths", "paths-ignore", "tags",
                         "tags-ignore"})
 _PULL_KEYS = frozenset({"branches", "branches-ignore", "paths", "paths-ignore", "types"})
@@ -223,7 +225,7 @@ def _events(on: object) -> dict[str, object]:
         for key, value in on.items():
             if not isinstance(key, str):
                 raise Unknown(f"names an event that is not a word: {key!r}")
-            events[key] = {} if value in (None, "") else value
+            events[key] = {} if value in _EMPTY else value
         return events
     raise Unknown("has an `on` that names no event")
 
