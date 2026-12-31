@@ -1,0 +1,17 @@
+{
+  "tip": "f845400f458efa3eede7e1ada8bf5e23dd264b82",
+  "base": "f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "command": "uv run --locked moxi-dev check --base f621d796121235551e8f5f9aa79fc283b11cc64b",
+  "exit": 0,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 45
+  },
+  "duration_s": 1067.4,
+  "notes": "All static steps and suites passed (turns plus 16 reader suites), browser tests included via preinstalled Chromium 1243 linked as 1248. git 2.43.0 (PPA blocked), older than 2.54; no failures resulted."
+}
