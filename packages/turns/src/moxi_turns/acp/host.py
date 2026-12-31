@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import contextlib
 import json
@@ -24,7 +25,8 @@ from moxi_turns import codex_hooks, protocol
 from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
 from moxi_turns.host_life import _Life, _Stopped
-from moxi_turns.results import Agent, Agents, Failed, Passed, Ran, Refused, StopFacts
+from moxi_turns.results import (SOUND_TYPE, Agent, Agents, Failed, Passed, Ran, Refused,
+                                StopFacts, check_sound)
 
 from . import mcp
 from .chat import READ_BYTES, Chat, has_run
@@ -139,6 +141,13 @@ def _starts_with_slash(text: str) -> bool:
     a harness can read as one of the person's commands."""
     first = next((c for c in text if not c.isspace() and c != "\ufeff"), "")
     return first == "/"
+
+
+def _takes_audio(capabilities) -> bool:
+    """Whether an agent's `agentCapabilities` say its prompts may hold `audio` blocks."""
+    prompt = capabilities.get("promptCapabilities") if isinstance(capabilities, dict) \
+        else None
+    return isinstance(prompt, dict) and prompt.get("audio") is True
 
 
 def _as_plain_text(text: str, by: str | None) -> str:
@@ -1083,6 +1092,8 @@ class AcpHost(Harness):
             offered.add("steer")
         if self.profile.compact_prompt is not None:
             offered.add("compact")
+        if _takes_audio(self.agent_capabilities):
+            offered.add("sound")
         if self.profile.stop_shell is not None and self._sessions.clear:
             offered.add("stop-shells")
         if self._hooks_registered() and self._pre_tool_complete:
@@ -1147,6 +1158,9 @@ class AcpHost(Harness):
 
     def submit(self, delivery: Delivery) -> None:
         reason = self.endpoint.entering(delivery.id)
+        audio = None
+        if reason is None and delivery.sound is not None:
+            audio, reason = self._audio_block(delivery.sound)
         if reason is not None:
             self.on_expired(delivery.id)
             self.endpoint.on_refused(delivery.id, reason)
@@ -1182,7 +1196,7 @@ class AcpHost(Harness):
             self._chat.change(f"delivery:{delivery.id}", turn_id=turn_id)
             self.endpoint.turn_started(turn_id, delivery.id)
             if sent is None:
-                self._send_prompt(delivery.text, context, by=delivery.by)
+                self._send_prompt(delivery.text, context, by=delivery.by, audio=audio)
                 return
             # A held steer: the agent has its text, and its own request is this turn's.
             self._pending = sent
@@ -1199,7 +1213,22 @@ class AcpHost(Harness):
                        delivery=delivery.id, state=state, reason=reason, by=delivery.by,
                        session_id=self.session_id, turn_id=self._turn_id)
 
-    def _send_prompt(self, text: str, context: str | None, *, by: str | None = None) -> None:
+    def _audio_block(self, sound: str) -> tuple[dict | None, str | None]:
+        """The prompt's `audio` block for the sound file at `sound`, read now, or the
+        reason it can't go in: `no-sound` when the agent takes none, `sound-gone` when the
+        file no longer passes its check or can't be read. The content goes into the
+        prompt alone, never into a log or an error."""
+        if "sound" not in self.can:
+            return None, "no-sound"
+        try:
+            data = check_sound(sound).read_bytes()
+        except (OSError, ValueError):
+            return None, "sound-gone"
+        return {"type": "audio", "mimeType": SOUND_TYPE,
+                "data": base64.b64encode(data).decode("ascii")}, None
+
+    def _send_prompt(self, text: str, context: str | None, *, by: str | None = None,
+                     audio: dict | None = None) -> None:
         more = [] if self._first_prompt_context is None else [self._first_prompt_context]
         if context and self.profile.prompt_context(self.sign_in) == "inline":
             more.append(context)
@@ -1211,6 +1240,8 @@ class AcpHost(Harness):
             more = []
         self._blocks = [{"type": "text", "text": one}
                         for one in _prompt_texts(text, by, more, plain=self._plain)]
+        if audio is not None:
+            self._blocks.append(audio)
         self._busy_tries = 0
         self._send_blocks()
 

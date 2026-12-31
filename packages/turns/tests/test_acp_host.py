@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ import pytest
 from moxi_turns.acp.host import launch
 from moxi_turns.acp.profiles import Sessions
 from moxi_turns.acp.profiles import test_profile as make_test_profile
+from moxi_turns.client import Session, TurnsError
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.harness import CommandRequest
 
@@ -482,3 +484,115 @@ def test_the_host_gives_its_initialize_detail_for_a_launch_log(turns_env, tmp_pa
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
+
+
+# -- a sound file beside the text ---------------------------------------------------------
+
+def _wav(path: Path) -> Path:
+    """A short silent WAV file the test makes itself."""
+    import wave
+
+    with wave.open(str(path), "wb") as fh:
+        fh.setnchannels(1)
+        fh.setsampwidth(2)
+        fh.setframerate(16000)
+        fh.writeframes(b"\0\0" * 160)
+    return path
+
+
+def _hearing_host(tmp_path, log, **more):
+    """A host on an agent of a made-up name that says its prompts may hold sound, with no
+    check of the name in its profile."""
+    profile = replace(make_test_profile((sys.executable, str(FAKE))), server_name=None)
+    env = {**os.environ, "FAKE_ACP_LOG": str(log), "FAKE_ACP_AUDIO": "1",
+           "FAKE_ACP_NAME": "an-agent-turns-never-heard-of", **more}
+    return launch_test_host(profile, cwd=tmp_path, env=env)
+
+
+def _prompts(log):
+    return [frame["params"]["prompt"] for frame in map(json.loads,
+                                                        log.read_text().splitlines())
+            if frame.get("method") == "session/prompt"]
+
+
+def test_an_agent_that_says_it_takes_sound_gets_the_files_content_as_audio(turns_env,
+                                                                          tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    before = sound.read_bytes()
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = _hearing_host(tmp_path, log)
+    try:
+        assert host.agent_info["name"] == "an-agent-turns-never-heard-of"
+        assert "sound" in endpoint.session()["capabilities"]
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        assert session.takes_sound()
+        delivery = session.deliver("what do you hear?", sound=sound)
+        ended = delivery.wait_ended(10)
+        assert ended.outcome == "answer"
+        assert ended.answer == f"answer:heard:audio/wav:{len(before)} what do you hear?"
+        [prompt] = _prompts(log)
+        assert prompt[0] == {"type": "text", "text": "what do you hear?"}
+        assert prompt[-1] == {"type": "audio", "mimeType": "audio/wav",
+                              "data": base64.b64encode(before).decode("ascii")}
+        assert sound.read_bytes() == before         # left where it was, as it was
+        # The content went to the agent alone: no file of the endpoint holds it.
+        data = base64.b64encode(before).decode("ascii")
+        for path in endpoint.dir.rglob("*"):
+            if path.is_file():
+                assert data not in path.read_text(errors="replace"), path
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_an_agent_that_says_nothing_of_sound_refuses_it_and_prompts_nothing(turns_env,
+                                                                          tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = launch_test_host(cwd=tmp_path,
+                                      env={**os.environ, "FAKE_ACP_LOG": str(log)})
+    try:
+        assert "sound" not in host.can
+        assert "sound" not in endpoint.session()["capabilities"]
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        assert not session.takes_sound()
+        with pytest.raises(TurnsError) as caught:
+            session.deliver("what do you hear?", sound=sound)
+        assert caught.value.data == {"capability": "sound"}
+        delivery = endpoint.deliver("what do you hear?", sound=str(sound))
+        assert endpoint.wait(delivery.id, "ended", 5).reason == "no-sound"
+        assert _prompts(log) == []
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_a_sound_file_gone_when_the_agent_is_prompted_refuses_sound_gone(turns_env,
+                                                                         tmp_path):
+    sound = _wav(tmp_path / "said.wav")
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = _hearing_host(tmp_path, log)
+    try:
+        sound.unlink()
+        delivery = endpoint.deliver("what do you hear?", sound=str(sound))
+        assert endpoint.wait(delivery.id, "ended", 5).reason == "sound-gone"
+        assert _prompts(log) == []
+        after = endpoint.deliver("hello")
+        assert endpoint.wait(after.id, "ended", 5).answer == "answer:hello"
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+@pytest.mark.parametrize("capabilities, takes", [
+    ({"promptCapabilities": {"audio": True}}, True),
+    ({"promptCapabilities": {"audio": False, "image": True}}, False),
+    ({"promptCapabilities": {"audio": "yes"}}, False),
+    ({"promptCapabilities": None}, False),
+    ({}, False),
+    (None, False),
+])
+def test_only_an_audio_true_in_prompt_capabilities_offers_sound(capabilities, takes):
+    from moxi_turns.acp.host import _takes_audio
+
+    assert _takes_audio(capabilities) is takes

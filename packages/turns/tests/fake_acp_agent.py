@@ -1,7 +1,13 @@
-"""A small ACP v1 agent used by turns' host tests."""
+"""A small ACP v1 agent used by turns' host tests.
+
+`FAKE_ACP_AUDIO` set: its answer to `initialize` says its prompts may hold sound
+(`promptCapabilities.audio`), and a prompt's `audio` blocks are answered by what it heard:
+`heard:<media type>:<bytes>` for each, then the text. `FAKE_ACP_NAME`: the name it reports
+in place of `moxi-test-acp`."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -139,13 +145,16 @@ for line in sys.stdin:
         version = json.loads(os.environ.get("FAKE_ACP_AGENT_VERSION", '"1.0"'))
         result(request_id, {
             "protocolVersion": 2 if bad == "version" else 1,
-            "agentInfo": {"name": "other-agent" if bad == "name" else "moxi-test-acp",
+            "agentInfo": {"name": "other-agent" if bad == "name"
+                          else os.environ.get("FAKE_ACP_NAME", "moxi-test-acp"),
                           **({} if version is None else {"version": version})},
             "agentCapabilities": {
                 "loadSession": True,
                 "sessionCapabilities": {"close": {}, "resume": {}}
                 if os.environ.get("FAKE_ACP_NO_PROMPT_CAP") else
                 {"close": {}, "resume": {}, "systemPrompt": True},
+                **({"promptCapabilities": {"audio": True}}
+                   if os.environ.get("FAKE_ACP_AUDIO") else {}),
             },
         })
     elif method == "session/new":
@@ -332,6 +341,10 @@ for line in sys.stdin:
         if text == "exit-agent":
             sys.stdout.flush()
             os._exit(3)
+        heard = [f"heard:{part.get('mimeType')}:{len(base64.b64decode(part['data']))}"
+                 for part in params.get("prompt", []) if part.get("type") == "audio"]
+        if heard:
+            text = " ".join([*heard, text])
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": params["sessionId"],
             "update": {"sessionUpdate": "agent_message_chunk", "content": {

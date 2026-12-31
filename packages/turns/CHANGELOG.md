@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A delivery can carry a sound file.** `Session.deliver(text, sound=PATH)` hands a WAV
+  file in beside the text on a session that offers the new capability `sound`, and
+  `Session.takes_sound()` says whether it does now. A Codex session offers it while its
+  model takes audio, by `model/list`'s `inputModalities`, follows the model as it changes
+  and gets the path as `localAudio`; a Codex without `model/list` takes none and works as
+  before. An ACP agent offers it when it sets `promptCapabilities.audio` and gets the
+  content as an `audio` block. Every other session refuses with the `capability` error
+  and hands in nothing, the text neither. A bad file is refused before anything is sent,
+  each kind with its own sentence; a delivery that waited reads `refused` `no-sound` or
+  `sound-gone` when the session or the file changed meanwhile. The `session` answer
+  carries `capabilities`, what the session offers now. The socket protocol adds
+  `deliver`'s `sound`, the capability `sound`, the refusals `no-sound` and `sound-gone`
+  and `session`'s `capabilities`; an older endpoint is never sent a sound.
+
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling

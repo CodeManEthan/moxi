@@ -5,6 +5,22 @@ OpenCode or Pi: put a new turn, a steer or a session command into it, and hear b
 session is ready, when a turn starts and ends, and when the session is gone. It also runs
 guards, checks that refuse an agent's tool call before it runs.
 
+A delivery can carry a sound file beside its text: `Session.deliver(text, sound=PATH)`,
+with the absolute path of a WAV file, on a session that offers `sound`.
+`Session.takes_sound()` asks the session what it takes at that moment. What the session
+says it takes decides, never a list of harnesses or models: a Codex session offers
+`sound` while its model lists `audio` among its `inputModalities` and follows the model
+when it changes, and an ACP agent offers it when its answer to `initialize` sets
+`promptCapabilities.audio`. Codex gets the file's path (`localAudio`), an ACP agent the
+file's content (an `audio` block, `audio/wav`). Claude Code and OpenCode take none. A
+session that takes none refuses with the `capability` error and nothing goes in, the text
+neither. The file is checked first: one that is missing, a folder, empty or not a WAV
+raises `ValueError` with its own sentence, and nothing is sent. A delivery that waited for
+the running turn is judged again when it is handed over: it reads `refused` `no-sound`
+when the session takes no sound then (a Codex model that changed), and `sound-gone` when
+the file can no longer be read. turns never copies, moves or removes the file, and its
+content goes into no log.
+
 Other modules call it to put input into a session (a new turn, a delivery held until the
 running turn ends, a steer into the running turn, `/clear`, `/compact` and `/exit`,
 optionally stopping the session's background shells) and to take session events out: the
