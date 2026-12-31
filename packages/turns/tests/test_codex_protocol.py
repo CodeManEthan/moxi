@@ -123,12 +123,20 @@ def test_a_model_list_page_says_which_models_take_sound():
             proto.model_page(bad)
 
 
-def test_the_model_is_read_from_a_load_answer_and_from_each_notice_shape():
+def test_the_model_is_read_from_a_load_answer_and_from_each_notice():
     assert proto.load_model({"thread": {}, "model": "m"}) == "m"
     assert proto.load_model({"thread": {}}) is None
     assert proto.notice_model("model/rerouted", {"fromModel": "a", "toModel": "b"}) == "b"
-    assert proto.notice_model("thread/settings/updated", {"model": "c"}) == "c"
+    settings = {"approvalPolicy": "never", "approvalsReviewer": "user",
+                "collaborationMode": {"mode": "default", "settings": {"model": "c"}},
+                "cwd": "/w", "model": "c", "modelProvider": "openai",
+                "sandboxPolicy": {"type": "workspaceWrite"}}
     assert proto.notice_model("thread/settings/updated",
-                              {"threadId": "t", "settings": {"model": "d"}}) == "d"
-    assert proto.notice_model("thread/settings/updated", {"settings": {}}) is None
+                              {"threadId": "t", "threadSettings": settings}) == "c"
+    # Codex names the model under `threadSettings` alone: no other place is read.
+    for elsewhere in ({"threadId": "t", "model": "d"},
+                      {"threadId": "t", "settings": {"model": "d"}},
+                      {"threadId": "t", "threadSettings": {}},
+                      {"threadId": "t", "threadSettings": "d"}):
+        assert proto.notice_model("thread/settings/updated", elsewhere) is None
     assert proto.notice_model("turn/started", {"model": "e"}) is None

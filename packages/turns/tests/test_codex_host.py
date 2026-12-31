@@ -2124,11 +2124,14 @@ def _turn_inputs(app):
     return [params["input"] for method, params in app.calls if method == "turn/start"]
 
 
-def _settings_notice(model, shape):
-    """`thread/settings/updated` naming `model`, at the top or under `settings`."""
-    if shape == "top":
-        return {"threadId": "thread-1", "model": model}
-    return {"threadId": "thread-1", "settings": {"model": model}}
+def _settings_notice(model, cwd, thread="thread-1"):
+    """`thread/settings/updated` as Codex prints it: `threadId` and `threadSettings`, with
+    the fields `threadSettings` requires, its `model` among them."""
+    return {"threadId": thread, "threadSettings": {
+        "approvalPolicy": "never", "approvalsReviewer": "user",
+        "collaborationMode": {"mode": "default", "settings": {"model": model}},
+        "cwd": str(cwd), "model": model, "modelProvider": "openai",
+        "sandboxPolicy": {"type": "workspaceWrite"}}}
 
 
 def test_a_model_that_takes_sound_gets_the_file_as_local_audio(turns_env, tmp_path):
@@ -2180,25 +2183,29 @@ def test_a_codex_that_says_nothing_of_sound_takes_none_and_works_as_before(turns
         end_endpoint(endpoint)
 
 
-@pytest.mark.parametrize("shape", ["top", "settings"])
-def test_the_capability_follows_the_model_as_codex_names_it(turns_env, shape):
-    endpoint, harness, app = _host(turns_env, model="fake-ear-1")
+def test_the_capability_follows_the_model_as_codex_names_it(turns_env, tmp_path):
+    endpoint, harness, app = _host(turns_env)       # the default model takes none
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
-        assert session.takes_sound()
+        assert not session.takes_sound()
         app.on_notification("thread/settings/updated",
-                            _settings_notice("fake-eye-1", shape), None)
+                            _settings_notice("fake-ear-1", tmp_path), None)
+        assert session.takes_sound()
+        assert "sound" in endpoint.session()["capabilities"]
+        app.on_notification("thread/settings/updated",
+                            _settings_notice("fake-eye-1", tmp_path), None)
+        assert not session.takes_sound()
+        assert "sound" not in endpoint.session()["capabilities"]
+        # Another thread's settings say nothing of this session's model.
+        app.on_notification("thread/settings/updated",
+                            _settings_notice("fake-ear-1", tmp_path, "thread-9"), None)
         assert not session.takes_sound()
         app.on_notification("model/rerouted", {"threadId": "thread-1", "turnId": "t",
                                                "fromModel": "fake-eye-1",
                                                "toModel": "fake-ear-1"}, None)
         assert session.takes_sound()
-        # Another thread's settings say nothing of this session's model.
         app.on_notification("thread/settings/updated",
-                            {"threadId": "thread-9", "model": "fake-eye-1"}, None)
-        assert session.takes_sound()
-        app.on_notification("thread/settings/updated",
-                            _settings_notice("a-model-codex-did-not-list", shape), None)
+                            _settings_notice("a-model-codex-did-not-list", tmp_path), None)
         assert not session.takes_sound()
     finally:
         end_endpoint(endpoint)
@@ -2214,7 +2221,7 @@ def test_a_delivery_that_waited_is_judged_by_the_model_at_its_hand_over(turns_en
         assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         waiting = session.deliver("what do you hear?", sound=sound)
         app.on_notification("thread/settings/updated",
-                            _settings_notice("fake-eye-1", "settings"), None)
+                            _settings_notice("fake-eye-1", tmp_path), None)
         app.complete()
         assert bare(waiting.wait_started(PROC_WAIT_S)) == Refused("no-sound")
         assert bare(waiting.wait_ended(PROC_WAIT_S)) == Refused("no-sound")

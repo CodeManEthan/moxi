@@ -149,7 +149,7 @@ def start_params(thread_id: str, text: str, sound: str | None = None) -> dict:
 #: What a model's `inputModalities` in `model/list` holds when it takes sound.
 AUDIO_MODALITY = "audio"
 #: The notices that name a thread's model anew: `model/rerouted` (`toModel`) and
-#: `thread/settings/updated` (`model`, at the top or under `settings`).
+#: `thread/settings/updated` (`threadSettings.model`).
 MODEL_NOTICES = ("model/rerouted", "thread/settings/updated")
 
 
@@ -186,17 +186,15 @@ def load_model(answer) -> str | None:
 
 
 def notice_model(method: str, params) -> str | None:
-    """The model a `MODEL_NOTICES` notice names, or None. `thread/settings/updated` is
-    read with its model at the top or under `settings`."""
+    """The model a `MODEL_NOTICES` notice names, or None: `model/rerouted`'s `toModel`,
+    and `thread/settings/updated`'s `threadSettings.model`."""
     if not isinstance(params, dict):
         return None
     if method == "model/rerouted":
         model = params.get("toModel")
     elif method == "thread/settings/updated":
-        settings = params.get("settings")
-        model = params.get("model")
-        if model is None and isinstance(settings, dict):
-            model = settings.get("model")
+        settings = params.get("threadSettings")
+        model = settings.get("model") if isinstance(settings, dict) else None
     else:
         return None
     return model if isinstance(model, str) and model else None
