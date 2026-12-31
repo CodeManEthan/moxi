@@ -17,6 +17,9 @@ import pytest
 
 from moxi import modules
 from moxi_comms.adapters import shell_send
+from needs_launcher import reads_saved_settings
+
+pytestmark = reads_saved_settings
 
 BARE = "moxi comms"
 FULL = "/opt/tools/bin/moxi comms"
@@ -147,7 +150,8 @@ def test_no_launcher_an_older_one_and_one_that_fails_give_the_tools(
 
     monkeypatch.setattr(modules, "load", absent)
     got = shell_send.answer(harness, cwd=project, env=env, command=BARE, **extra)
-    assert got.sends is None and "launcher" in got.why
+    assert got.sends is None
+    assert got.why == "Moxi's launcher, an optional module, isn't installed"
     monkeypatch.setattr(modules, "load", real)
 
     found = real("launcher", interface=18)

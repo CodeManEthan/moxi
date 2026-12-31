@@ -675,7 +675,10 @@ exec uv run --locked moxi-dev stamp --staged
 
 `moxi-dev shots` takes the screenshots `moxi rounds render` hands to the render judge, and
 writes their `index.json` (the rounds README, "The render index"). It reads the paths the
-commits from `--since` to HEAD change and finds the pages:
+commits from `--since` to HEAD change and finds the pages. On HEAD's first-parent line,
+a merge counts only paths that differ from every parent, so changes carried in from any
+branch, including one other than the target, do not select pages on their own. To shoot
+those pages, name them with `--pages`.
 
 - a changed path under a package's `web/` or `src/<name>/web/`, or its `page.py` or
   `pagehandlers.py`, or a changed Python file under its `tests/` that holds a `render`

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Muse hook refusals, stops and context survive extra Claude response fields.
+- The hook runner reports a crashed guard on stderr in Muse and Grok.
+- Loadout installs manifest hooks and portable shell ask and deny rules for Muse.
+  The hook runner keeps refusals in effect when Muse skips approvals. The page
+  and status show coverage gaps and missing hook files.
 - Plain `moxi loadout status` lists an `ok` row that carries a reason, with its reason
   (Grok's own line hides the item, or a raw file in a project wins over yours), and the
   opened item's table gives such a row its why. `install` and the doctor print as before.

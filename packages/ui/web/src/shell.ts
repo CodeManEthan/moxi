@@ -6,8 +6,14 @@
 // hides it again. For `/m/<module>/<route>` it places `<moxi-<module>-page
 // route="<route>">`. Moving between panels is `history.pushState`; the push stream and the
 // top line stay. Everything is built with DOM calls and text nodes, never HTML strings. On
-// the phone it hides Settings, which only the desk reaches, and its signed-out notice
-// links to the gateway's sign-in page. Every move off the panel runs through the gate
+// the phone it hides Settings, which only the desk reaches, and a session that ends takes
+// the page to the gateway's sign-in page (`location.replace`, past any page's hold), where
+// the desk shows its signed-out notice. There the band holds only the pages the phone
+// reads, each module's row saying so (`has_phone_page`), and ends with its foot: `This
+// phone is <name>`, the name read once from `/gw/phone`, and `Sign out`, which posts
+// `/api/signout` and on an answer that doesn't sign out says so under it. An installed
+// module's page that isn't one is not placed: the panel holds the desk line, which says it
+// opens at the desk, and a link to Home. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
 // At the desk, while some module's install choice waits for review, one line before the page
 // says how many and links to the Settings page's first module holding one
@@ -26,7 +32,8 @@
 // route in the page of the window that opened this one, if that window is still there,
 // and closes this one; else it opens the page here.
 //
-// On Home, a side is drawn only while a section fills it. With none, nothing of either
+// On Home at the desk, a side is drawn only while a section fills it; on the phone no side
+// is mounted at any width, and Home counts what needs you for itself. With none, nothing of either
 // side is in the document and the page is as it is without them. A section is a module's
 // block that declares `panel`: the shell places each once per visit to Home and removes
 // it on leaving Home or when the module goes. A left section draws its rows under its
@@ -90,6 +97,8 @@ export interface PanelModule {
   page: ComponentInfo | null;
   /** Why its `page` was refused, when it was. */
   refused: string | null;
+  /** Whether its row says `has_phone_page`: its page is one the phone reads. */
+  hasPhonePage: boolean;
 }
 
 /** What the shell takes from client.js. */
@@ -120,6 +129,10 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
+  /** On the phone, `POST /api/signout`: the answer's status, 0 for none. */
+  signOut(): Promise<number>;
+  /** On the phone, the device's name from `GET /gw/phone`; null when it gave none. */
+  phoneName(): Promise<string | null>;
   /** The install choices due for review (`GET /m/ui/api/settings/review`); null when the read
    * gave nothing the shell can use. */
   review(): Promise<Review | null>;
@@ -197,12 +210,14 @@ export interface BandEntry {
  * shell's own Modules last in `setup`. A group that is not `daily` reads as `setup` and
  * an order that is no number as 500. A page whose `band_unless` names a module of
  * `modules` is left out; its address still opens it. Settings is not in the band; the top
- * line holds it.
+ * line holds it. On the `phone` the band keeps only the pages whose module says
+ * `hasPhonePage`, Home and Modules by ui's own, and an emptied group is left out.
  */
-export function bandEntries(modules: PanelModule[]): BandEntry[] {
+export function bandEntries(modules: PanelModule[], phone = false): BandEntry[] {
   const present = new Set(modules.map((item) => item.name));
   const shown = (page: ComponentInfo): boolean => !(page.band_unless ?? []).some((name) => present.has(name));
-  const pages = modules.filter((item) => item.name !== "ui" && item.page !== null && shown(item.page)).map((item) => {
+  const read = (item: PanelModule): boolean => !phone || item.hasPhonePage;
+  const pages = modules.filter((item) => item.name !== "ui" && item.page !== null && shown(item.page) && read(item)).map((item) => {
     const page = item.page as ComponentInfo;
     const group: Group = page.group === "daily" ? "daily" : "setup";
     return { module: item.name, route: "", title: page.title, group,
@@ -211,8 +226,50 @@ export function bandEntries(modules: PanelModule[]): BandEntry[] {
                     || (a.module < b.module ? -1 : 1));
   const of = (group: Group): BandEntry[] => pages.filter((item) => item.group === group)
     .map(({ module, route, title }) => ({ module, route, title, group }));
-  return [{ module: "ui", route: "", title: "Home", group: "daily" }, ...of("daily"),
-          ...of("setup"), { module: "ui", route: "modules", title: "Modules", group: "setup" }];
+  const ui = phone ? modules.find((item) => item.name === "ui")?.hasPhonePage === true : true;
+  const home: BandEntry[] = ui ? [{ module: "ui", route: "", title: "Home", group: "daily" }] : [];
+  const own: BandEntry[] = ui ? [{ module: "ui", route: "modules", title: "Modules", group: "setup" }] : [];
+  return [...home, ...of("daily"), ...of("setup"), ...own];
+}
+
+/** The band's foot's first line on the phone, for the device name `/gw/phone` gave; null
+ * when it gave none, and the foot is `Sign out` alone. */
+export function phoneFoot(name: string | null): string | null {
+  return name === null ? null : `This phone is ${name}`;
+}
+
+/** The device name in a `/gw/phone` answer: the `name` of a 200, trimmed; null for any
+ * other answer, an unmarked 403 for a device that is gone among them, or an empty name. */
+export function phoneNameOf(status: number, data: unknown): string | null {
+  if (status !== 200 || typeof data !== "object" || data === null) return null;
+  const { name } = data as { name?: unknown };
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : null;
+}
+
+/** The dim line under `Sign out` for the status `/api/signout` answered (0 for no answer)
+ * from the computer at `host`; null when the phone is signed out (200) or was already
+ * (403), and the shell goes to the sign-in page. */
+export function signOutLine(status: number, host: string): string | null {
+  if (status === 200 || status === 403) return null;
+  if (status === 0) return "Not signed out: no answer from the computer.";
+  if (status === 503) return `Not signed out: Moxi on ${host} has no address for phones right now.`;
+  return `Not signed out: the computer answered ${status}.`;
+}
+
+/** The gateway's sign-in page, with a new `n` each time so no cached answer serves it. */
+export function signInPath(n: string): string {
+  return `/signin?n=${n}`;
+}
+
+/** The desk line's words, for a page at `title` the phone doesn't read. */
+export function deskLine(title: string): string {
+  return `${title} opens at the desk, on the computer's Moxi page.`;
+}
+
+/** Whether the shell on the `phone` leaves `item`'s page unplaced and draws the desk line:
+ * a module's own page, placed, that its row doesn't say is the phone's. */
+export function atDeskOnly(phone: boolean, item: PanelModule): boolean {
+  return phone && item.name !== "ui" && item.page !== null && !item.hasPhonePage;
 }
 
 /** Whether the band's `entry` is the page at `at`. Modules is current on `modules` and
@@ -259,15 +316,17 @@ export function settingsShown(gateway: boolean, at: { module: string; route: str
 
 /**
  * What the panel at `at` is, for telling whether an event changed it: its module, the
- * page's name and the module's page facts, not the full path, so an address a page
- * writes for itself is still the panel placed.
+ * page's name and the module's page facts. On the gateway this includes whether the
+ * phone reads it. An address a page writes for itself keeps the panel placed.
  */
 export function panelSignature(at: { module: string; route: string } | null, modules: PanelModule[],
-                               installed: boolean, known: boolean): string {
+                               installed: boolean, known: boolean, gateway = false): string {
   if (at === null) return "none";
   const item = modules.find((mod) => mod.name === at.module);
-  return JSON.stringify([at.module, pageName(at, modules), installed, known, item?.page?.url ?? "",
-                         item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? ""]);
+  const facts = [at.module, pageName(at, modules), installed, known, item?.page?.url ?? "",
+                 item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? ""];
+  if (gateway) facts.push(item?.hasPhonePage ?? false);
+  return JSON.stringify(facts);
 }
 
 /** Where the focus is when Tab is pressed with the band open: the page-name button,
@@ -280,8 +339,9 @@ export type TabMove = "first" | "last" | "button" | "settings" | "close" | null;
 
 /**
  * Keeps Tab with the band opened at a phone's width in the order it is seen, the band's
- * `names` names between the page-name button and `Settings` (`back` for Shift+Tab). From
- * the band's last name Tab goes to `Settings`, or with `Settings` hidden closes the band;
+ * `names` stops between the page-name button and `Settings` (`back` for Shift+Tab): its
+ * names, and on the phone its foot's `Sign out` last. From
+ * the band's last stop Tab goes to `Settings`, or with `Settings` hidden closes the band;
  * from `Settings` it closes the band. Either close lets the browser's Tab go on into the
  * page past the hidden names.
  */
@@ -1086,6 +1146,9 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   return { draw, seat };
 }
 
+/** The side panels where none are mounted: nothing to seat or draw. */
+const NO_SIDES = { draw: (): void => {}, seat: (): void => {} };
+
 export function boot(deps: ShellDeps): void {
   const root = document.getElementById("moxi-shell") as HTMLElement;
   const top = root.querySelector(".moxi-top") as HTMLElement;
@@ -1099,7 +1162,8 @@ export function boot(deps: ShellDeps): void {
   const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
-  const sides = mountPanels(root, top, panel, settings, deps);
+  // On the phone no side panel is mounted, at any width: Home counts for itself there.
+  const sides = deps.gateway ? NO_SIDES : mountPanels(root, top, panel, settings, deps);
   let shown = "";
   let reviews = 0;
   let pageTitle: string | null = null;
@@ -1114,7 +1178,7 @@ export function boot(deps: ShellDeps): void {
   const signature = (): string => {
     const at = where(location.pathname);
     return panelSignature(at, deps.modules(), at !== null && deps.installed(at.module),
-                          at !== null && deps.known(at.module));
+                          at !== null && deps.known(at.module), deps.gateway);
   };
 
   const say = (title: string, ...lines: string[]): void => {
@@ -1227,6 +1291,24 @@ export function boot(deps: ShellDeps): void {
         : `${module} declares no panel.`);
       return;
     }
+    if (atDeskOnly(deps.gateway, item)) {
+      seq += 1;
+      const line = el("p", deskLine(item.page.title));
+      line.dataset.line = "desk";
+      const home = el("a", "Home");
+      home.href = "/m/ui/";
+      home.dataset.module = "ui";
+      home.dataset.route = "";
+      const bar = el("div");
+      bar.className = "moxi-bar";
+      bar.append(home);
+      const box = el("section");
+      box.className = "moxi-message moxi-desk";
+      box.append(line, bar);
+      panel.replaceChildren(box);
+      name(topName(deps.gateway, at, deps.modules()));
+      return;
+    }
     seq += 1;
     const mine = seq;
     panel.replaceChildren();
@@ -1240,9 +1322,34 @@ export function boot(deps: ShellDeps): void {
     if (load !== null && "error" in load) say(load.error.title, ...load.error.lines);
   };
 
+  // On the phone the band ends with its foot: the phone's name, read once at boot, and
+  // `Sign out`, the band's last stop.
+  let phoneName: string | null = null;
+  let notSignedOut: string | null = null;
+  const signOut = el("button", "Sign out");
+  signOut.type = "button";
+  signOut.className = "moxi-signout";
+  const foot = (): HTMLElement => {
+    const box = el("div");
+    box.className = "moxi-pages-foot";
+    const line = phoneFoot(phoneName);
+    if (line !== null) {
+      const named = el("p", line);
+      named.dataset.line = "phone";
+      box.append(named);
+    }
+    box.append(signOut);
+    if (notSignedOut !== null) {
+      const line = el("p", notSignedOut);
+      line.dataset.line = "not-signed-out";
+      box.append(line);
+    }
+    return box;
+  };
+
   const renderBand = (): void => {
     const at = where(location.pathname);
-    const entries = bandEntries(deps.modules());
+    const entries = bandEntries(deps.modules(), deps.gateway);
     const groups = GROUPS.map((group) => entries.filter((entry) => entry.group === group))
       .filter((items) => items.length > 0).map((items) => {
         const box = el("span");
@@ -1260,7 +1367,7 @@ export function boot(deps: ShellDeps): void {
         }));
         return box;
       });
-    band.replaceChildren(...groups);
+    band.replaceChildren(...groups, ...(deps.gateway ? [foot()] : []));
     // On the Settings page and in the window form the top line's `Settings` is hidden,
     // and Tab skips it.
     settings.hidden = !settingsShown(deps.gateway, at) || at?.windowed === true;
@@ -1402,9 +1509,9 @@ export function boot(deps: ShellDeps): void {
     // Option-Tab is how Safari on macOS walks links, so the band takes it as Tab; Alt+Tab
     // elsewhere is the system's window switch and never reaches the page.
     if (event.key !== "Tab" || event.ctrlKey || event.metaKey) return;
-    const names = [...band.querySelectorAll<HTMLAnchorElement>("a")];
+    const names = [...band.querySelectorAll<HTMLElement>("a, button")];
     const on = document.activeElement;
-    const at = names.indexOf(on as HTMLAnchorElement);
+    const at = names.indexOf(on as HTMLElement);
     const from: TabFrom = on === button ? "button" : on === settings ? "settings" : at >= 0 ? at : null;
     const move = bandTab(from, names.length, event.shiftKey, !settings.hidden);
     if (move === null) return;
@@ -1418,8 +1525,37 @@ export function boot(deps: ShellDeps): void {
   const redraw = (): void => { renderPanel(); };
   addEventListener("popstate", () => gate.onPopstate(go));
   // While a page holds, the browser's own prompt covers a load of another document.
+  // An ended session's way to the sign-in page passes it: nothing held can be sent.
+  let leaving = false;
   addEventListener("beforeunload", (event) => {
-    if (gate.held) event.preventDefault();
+    if (gate.held && !leaving) event.preventDefault();
+  });
+  /** On the phone, an ended session: no old rows stay in view, and the sign-in page takes
+   * this one's place in the history. */
+  const toSignIn = (): void => {
+    if (leaving) return;
+    leaving = true;
+    panel.replaceChildren();
+    location.replace(signInPath(freshN()));
+  };
+  let signingOut = false;
+  signOut.addEventListener("click", () => {
+    if (signingOut) return;
+    signingOut = true;
+    notSignedOut = null;
+    renderBand();
+    signOut.focus();
+    void deps.signOut().then((status) => {
+      signingOut = false;
+      notSignedOut = signOutLine(status, location.hostname);
+      if (notSignedOut === null) {
+        toSignIn();
+        return;
+      }
+      // The band stays open, with the line under Sign out.
+      renderBand();
+      signOut.focus();
+    });
   });
   deps.setNavigator(go);
   // Each event that reads the review again starts the read before it asks for a draw, so
@@ -1443,6 +1579,10 @@ export function boot(deps: ShellDeps): void {
   }
   deps.onSession((signedIn) => {
     if (deps.gateway) signIn.href = `/signin?n=${freshN()}`;
+    if (deps.gateway && !signedIn) {
+      toSignIn();
+      return;
+    }
     notice.hidden = signedIn;
     reads.hidden = !deps.gateway || !signedIn;
     if (!signedIn) return;
@@ -1454,6 +1594,13 @@ export function boot(deps: ShellDeps): void {
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   settle();
   renderBand();
+  if (deps.gateway) {
+    void deps.phoneName().then((named) => {
+      if (named === null) return;
+      phoneName = named;
+      renderBand();
+    });
+  }
   void showReview();
   renderPanel();
   sides.seat();

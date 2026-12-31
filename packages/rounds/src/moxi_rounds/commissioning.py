@@ -74,10 +74,10 @@ command declares the same id and adopts its own stopped run's worktree.
 **Small fixes.** The rule goes by the project the build is in, whichever project's
 round commissions it. In a round opened while that project's `small_fixes` setting was
 `grouped`, the build is refused while the setting is still `grouped`, the flow the round
-follows has no design step and its opening carried no `broken`, unless the round is a
-group's and this is its one stage in its own project, also again after its build was
-dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use
-instead.
+follows has no design step and its opening carried neither `broken` nor `asked`, unless
+the round is a group's and this is its one stage in its own project, also again after its
+build was dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add`
+command to use instead, and both ways past the list.
 
 **A kind at the self-start.** A commission the self-start asks for with no kind chooses
 one under the lock (`start_kinds.choose`): the start kind a lead set ahead, else the
@@ -95,6 +95,10 @@ project's log can't be read (`SelfStartProjectUnreadable`).
 **Again after a drop.** A dropped build counts for nothing: its stage is commissioned
 again under the same id, with `existing` on the branch the drop kept or on a fresh
 branch once that one is deleted. Its worktree, if kept, is refused until it is gone.
+
+**Its usage.** Once the write is done and the lock let go, usage is told of the new
+build (`build_usage.after_write`): the repo's usual ranges as they stand are saved as its
+guess. A usage that is missing or fails saves no guess and leaves the commission as it is.
 """
 
 from __future__ import annotations
@@ -105,11 +109,11 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               finished, fix_step, folders, freezing, index, kind_guards, level_asks, levels,
-               on_hold, open_builds, paths, places, pointers, private_files, sizing,
-               skips, small_fixes, stages, start_kinds, stepping, steps, telling,
-               tracing, versions, write)
+from . import (acts, build_usage, builds, by_branch, claiming, commission_block,
+               design_block, ending, finished, fix_step, folders, freezing, index,
+               kind_guards, level_asks, levels, on_hold, open_builds, paths, places,
+               pointers, private_files, sizing, skips, small_fixes, stages,
+               start_kinds, stepping, steps, telling, tracing, versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -711,6 +715,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
            for event in written.events):
         # It went ahead without a sentence: its lead and the queue keeper are asked once.
         finished.ask(name, by=by, settings=settings, comms=comms)
+    build_usage.after_write(name, written.events, written.round_events)
     if act is not None:
         acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
                            verb="commission", caller_=caller_)

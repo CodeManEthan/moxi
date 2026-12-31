@@ -213,6 +213,9 @@ class Round:
     #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
     #: past the small fixes' list; None for any other.
     broken: Mapping | None = None
+    #: The pointer to where the person asked to have it now, for a round opened past
+    #: the small fixes' list with `--asked`; None for any other.
+    asked: str | None = None
     #: Each open build of it that is not plain (`levels.is_plain`), in the plan's
     #: order, as `{"stage", "level", "kind", "rank", "old_urgent"}`, with `runs` as its
     #: level's `as_set` says.
@@ -241,6 +244,7 @@ class Round:
                    if self.parked_release_pending else {}),
                 "parked_running": [dict(one) for one in self.parked_running],
                 "broken": None if self.broken is None else dict(self.broken),
+                "asked": self.asked,
                 "levels": [{key: one[key] for key in
                             ("stage", "level", "kind", "rank", "old_urgent")}
                            for one in self.levels],
@@ -347,8 +351,11 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     is_project_parked=not ended and parked.is_project_parked(own_log),
                     levels=level_rows,
                     kinds_ruled=() if ended else _kinds_ruled(summary),
-                    broken=next((dict(item.body)
-                                 for item in summary.of(index.BROKEN)), None),
+                    broken=next((dict(item.body) for item in summary.of(index.BROKEN)
+                                 if item.id != small_fixes.OPENED_ASKED), None),
+                    asked=next((item.body.get(small_fixes.OPENED_ASKED)
+                                for item in summary.of(index.BROKEN)
+                                if item.id == small_fixes.OPENED_ASKED), None),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git)
                     if read_step else None,
@@ -519,6 +526,8 @@ def rounds_as_text(listing: Rounds) -> str:
                 f"{row['stage']} ({row['command']})" for row in one.parked_release_pending)
         broken = small_fixes.broken_line(one.broken)
         waits += "" if broken is None else f"   {broken}"
+        asked = small_fixes.asked_line(one.asked)
+        waits += "" if asked is None else f"   {asked}"
         lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{held}"
                      f"{waits}   {counts}")
     if not listing.rounds:

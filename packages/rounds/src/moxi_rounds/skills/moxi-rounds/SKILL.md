@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, how to search past rulings and judge a design's searches, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a round into builds and a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, how to search past rulings and judge a design's searches, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -76,6 +76,11 @@ the round closes. Accept it when it stands as built; where it promises a follow-
 pointer names the task filed for it, and where nothing was filed, reject it, which owes
 a fix. A minor decision that names a difference the operator would see was under-called:
 raise it to major rather than settle it.
+
+## Cutting a round into builds
+
+Small things in the same round go into one build. On their own, each would cost a
+review, a test run and a landing.
 
 ## Cutting slices
 

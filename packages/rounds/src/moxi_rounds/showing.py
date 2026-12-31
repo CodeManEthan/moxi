@@ -1080,9 +1080,14 @@ def check_line(run: dict) -> str:
 def _run_source(run: dict) -> str:
     """Where a run's account is, after its `check_line`: `output FILE` for a run here or
     on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
-    in a cloud session."""
+    in a cloud session, or `result 1a2b3c4d5e6f on BRANCH-p1 (part 1/2 of BRANCH)` for a
+    pair's, by the part whose result it is (`cloud_split.result_place`)."""
     if run.get("by") == checking.BY_CLOUD:
-        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+        from . import cloud_split
+
+        _file, branch, part = cloud_split.result_place(run)
+        of = "" if part is None else f" (part {part} of {run.get('branch')})"
+        return (f"result {str(run.get('result_commit'))[:12]} on {branch}{of} in a "
                 "cloud session")
     if run.get("by") == checking.BY_CI and run.get("output") is None:
         return "read from CI"
@@ -1532,6 +1537,7 @@ def _head(found: Shown) -> dict:
             "flow": state.flow, "steps": state.steps,
             "checklist": _marks(state, found.project, settings),
             "broken": small_fixes.broken_of(state),
+            "asked": small_fixes.asked_of(state),
             "step": None if at is None else at.data(),
             "close": (None if state.status != states.OPEN
                       else {"waits": list(closing.waits(
@@ -1872,6 +1878,8 @@ def as_text(found: Shown) -> str:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
     if shown_as["broken"] is not None:
         lines.append(small_fixes.broken_line(shown_as["broken"]))
+    if shown_as["asked"] is not None:
+        lines.append(small_fixes.asked_line(shown_as["asked"]))
     if shown_as["ended"] is not None:
         lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"
