@@ -1,92 +1,90 @@
-"""Telling a finished round's line in a conversation: the notice IDs, the store of offers
-and told receipts, and the pick of the bullets one reply leads with.
+"""The finished rounds a person has heard about: the seen marks by notice ID, the items a
+read gives, and the words of each item's switches.
 
-**The notice.** Each ready round's line is one notice, under the round's notice ID
-(`finished.notice_id`): the same ID for a line recorded before IDs were given, kept
-when the round moves, and another for a new round that reuses a slug. The ID is a
-public receipt reference, bound to no session or conversation.
+**The list is read on request.** Nothing here hints that items wait or puts them into a
+prompt, a start text or an answer to something else. A person asks, the agent asked
+reads the items out (`moxi rounds finished` in a terminal, the connector's
+`finished_rounds` tool in a chat), and an item is seen only when somebody marks it so
+by its notice ID. A read marks nothing, however often it happens, so a call that is
+cut off loses nothing.
 
-**The store** (`store_path`, `told.json` beside the index in rounds' data directory).
-One record per notice ID: the round's name, each offer with its time and `route`
-(`ROUTES`), the text last offered, and once it is told, when, by which `route` and on
-what evidence (`EVIDENCE`): the line shown in a visible reply (`VISIBLE`), the
-assistant's acknowledgement of its ID (`ACKNOWLEDGED`), or a second handoff without
-either (`SECOND`). The second handoff is a stopping rule, not proof that anyone saw
-the line, and it is kept apart from the other two. The terminal, the connector and
-hosted sessions share the store of one machine; separate stores share no receipts.
-Every write is one locked update of the file (`moxi.files.update`), so a handoff and
-the told transition it makes are one write, before that caller picks another list.
-Two clients that pick together may both offer a line once: the second write counts
-the second handoff and tells it. An acknowledgement is idempotent.
+**The notice.** Each ready round is one item under its notice ID (`finished.notice_id`):
+the same ID for a line recorded before IDs were given, kept when the round moves, and
+another for a new round that reuses a slug.
 
-**What counts as an offer.** Only output handed over whole: the terminal's
-`moxi rounds finished --offer` once its text is written, and a connector tool answer
-whose last byte went out (`after_answer(True)`). A preview, a hint, a JSON read, a
-failed write and a bullet cut before the output count nothing.
+**The store** (`store_path`, `seen.json` beside the index in rounds' data directory).
+One record per notice ID: the round's name and, once it is seen, when, who marked it
+and by which way (`ROUTES`). The terminal and the connector share the store of one
+machine; separate stores share no marks. Every write is one update under the store's
+lock, waited for at most `WAIT_S` seconds: a lock another process holds past that is
+`Busy`, and nothing is marked. Marking an item seen twice changes nothing.
 
-**The pick** (`choose`). At most `MOST` bullets, oldest current work first, and at
-most one historical line ("Also available"): when both kinds wait, one place is kept
-for the historical line. A told line is never picked again, whatever later work the
-round does. A bullet that is unsafe (`fits`: a control character, over `BULLET_MOST`
-characters, or what the caller's own check refuses) stays pending and does not stop
-the others; a round whose log can't be read is not in the list at all.
+**The items** (`page`). The items not seen, oldest first, current work before the
+rounds admitted from before the first use ("Also available"). An item whose text is
+unsafe (`fits`: a control character, over `BULLET_MOST` characters) or that the
+caller's own check refuses is not given and not marked, and is counted as held back.
+A round whose log can't be read is not in the list at all.
 
-**The bullet** (`bullet_text`). The round's line, read fresh for each offer, and the
-action of its switches: an unanswered choice asks its question with the lead's pick
-and says how to answer; an approved switch still off says who turns it on and how; a
-step only the operator does gives that step; a switch chosen off says it stays off. A
-read that fails never makes a switch read on. Several switches get short names and
-point to `moxi rounds list --waiting` for each step, as a `how` naming a local path
-does for its command.
+**The item's switches** (`bullet_text`, `actions`). An unanswered choice asks its
+question with the lead's pick and says how to answer; an approved switch still off
+says who turns it on and how; a step only the person does gives that step; a switch
+chosen off says it stays off. A read that fails never makes a switch read on. Several
+switches get short names in a bullet and point to `moxi rounds list --waiting` for each
+step, as a `how` naming a local path does for its command.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import finished
 from .errors import UnfencedTest
 
 #: The store's file in rounds' data directory, beside the index.
-STORE_FILE = "told.json"
-#: The most bullets one list holds, and the most characters in one bullet.
-MOST = 3
+STORE_FILE = "seen.json"
+#: The most items one connector answer holds, and the most characters in one item.
+MOST = 10
 BULLET_MOST = 600
-#: The ways a line is handed over: the terminal's `--offer`, the connector's tool, and
-#: a hosted session's (`turns`) visible reply.
-CLI = "cli"
+#: How long a mark waits for the store's lock, in seconds.
+WAIT_S = 3.0
+#: The ways an item is marked seen: the terminal's `--ack` and the connector's tool.
+TERMINAL = "terminal"
 CONNECTOR = "connector"
-TURNS = "turns"
-ROUTES = (CLI, CONNECTOR, TURNS)
-#: What a told receipt rests on.
-VISIBLE = "visible"
-ACKNOWLEDGED = "acknowledged"
-SECOND = "second-handoff"
-EVIDENCE = (ACKNOWLEDGED, SECOND, VISIBLE)
-#: How many handoffs without a receipt tell a line.
-HANDOFFS = 2
+ROUTES = (CONNECTOR, TERMINAL)
 #: What a notice ID looks like.
 ID = re.compile(r"fin-[0-9a-f]{10}")
-#: The words before a historical line, and the command that answers a switch.
+#: The words before a historical item, the list that gives each switch's step, and the
+#: terminal command that shows every item.
 ALSO = "Also available"
 LIST_WAITING = "moxi rounds list --waiting"
-#: What the agent is told with every list: record an answer given now, then say the line.
-ANSWER_FIRST = ("If the operator answers one of these switches in this prompt, record "
-                "that answer first (the connector's answer tool, or moxi rounds rule "
-                "ROUND N<n>=on|off --record PTR), and say its question again only if it "
-                "is still open.")
+COMMAND = "moxi rounds finished"
+#: What the agent is told with every list: record an answer given now, then say the
+#: question again only if it is still open.
+ANSWER_FIRST = ("If the person answers one of these switches now, record that answer "
+                "first (the connector's answer tool, or moxi rounds rule ROUND "
+                "N<n>=on|off --record PTR), and say its question again only if it is "
+                "still open.")
+
+#: Threads of this process take turns at the store before its file lock is tried.
+_GATE = threading.Lock()
 
 
 class StoreError(Exception):
-    """The store can't be read or written: nothing is offered or told."""
+    """The store can't be read or written: nothing is marked."""
+
+
+class Busy(StoreError):
+    """Another process held the store's lock past the wait: nothing is marked."""
 
 
 def store_path(env=None) -> Path:
-    """The store's file: `told.json` in rounds' data directory."""
+    """The store's file: `seen.json` in rounds' data directory."""
     from . import paths
     return paths.data_dir(env) / STORE_FILE
 
@@ -99,315 +97,159 @@ def _parsed(raw: bytes | None) -> dict:
     try:
         found = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
-        raise StoreError(f"the told store doesn't read as JSON: {exc}") from exc
+        raise StoreError(f"the seen store doesn't read as JSON: {exc}") from exc
     if not isinstance(found, dict) or not isinstance(found.get("notices"), dict):
-        raise StoreError("the told store holds no notices table")
+        raise StoreError("the seen store holds no notices table")
     return found
 
 
 def read(path: Path | None = None) -> dict:
     """The store's notices, `{id: record}`; empty for a missing file. Raises
-    `StoreError` for a file that can't be read."""
+    `StoreError` for a file that can't be read. Takes no lock and writes nothing."""
     path = store_path() if path is None else Path(path)
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        raise StoreError(f"the told store can't be read: {exc}") from exc
+        raise StoreError(f"the seen store can't be read: {exc}") from exc
     return dict(_parsed(raw)["notices"])
 
 
-def told_of(notices: Mapping, notice: str | None) -> dict | None:
-    """The told receipt of `notice` in `notices`, or None while it is not told."""
+def seen_of(notices: Mapping, notice: str | None) -> dict | None:
+    """The seen mark of `notice` in `notices`, `{"at", "by", "route"}`, or None while it
+    is not seen."""
     if notice is None:
         return None
     record = notices.get(notice)
-    told = record.get("told") if isinstance(record, dict) else None
-    return told if isinstance(told, dict) else None
+    mark = record.get("seen") if isinstance(record, dict) else None
+    return mark if isinstance(mark, dict) else None
 
 
-def _update(path: Path | None, change: Callable[[dict], object]) -> object:
-    """`change` the notices under the store's lock, in one write; its answer."""
+def _update(path: Path | None, change: Callable[[dict], object], wait_s: float) -> object:
+    """`change` the notices under the store's lock, in one write, waiting at most
+    `wait_s` seconds for the lock; its answer. Raises `Busy` past the wait and
+    `StoreError` for a store that can't be read or written."""
     from moxi import files
 
     path = store_path() if path is None else Path(path)
-    answer: list[object] = []
-
-    def apply(raw: bytes | None) -> bytes:
-        found = _parsed(raw)
-        answer.append(change(found["notices"]))
-        return (json.dumps(found, sort_keys=True, indent=1) + "\n").encode("utf-8")
-
+    deadline = time.monotonic() + wait_s
+    if not _GATE.acquire(timeout=max(0.0, wait_s)):
+        raise Busy("another call of this process is marking items seen; nothing was "
+                   "marked")
     try:
-        files.update(path, apply)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with files.lock(path.with_name(path.name + ".lock"),
+                        timeout_s=max(0.0, deadline - time.monotonic())):
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            found = _parsed(raw)
+            answer = change(found["notices"])
+            files.atomic_write(path, (json.dumps(found, sort_keys=True, indent=1)
+                                      + "\n").encode("utf-8"))
+    except files.LockTimeout as exc:
+        raise Busy(f"the seen store is held by another process ({exc}); nothing was "
+                   "marked") from exc
     except StoreError:
         raise
     except OSError as exc:
-        raise StoreError(f"the told store can't be written: {exc}") from exc
-    return answer[0]
+        raise StoreError(f"the seen store can't be written: {exc}") from exc
+    finally:
+        _GATE.release()
+    return answer
 
 
-def _record(notices: dict, notice: str, name: str) -> dict:
-    record = notices.get(notice)
-    if not isinstance(record, dict):
-        record = {"round": name, "offers": [], "told": None}
-        notices[notice] = record
-    record["round"] = name
-    if not isinstance(record.get("offers"), list):
-        record["offers"] = []
-    return record
-
-
-@dataclass(frozen=True)
-class Bullet:
-    """One line of a list: the round's `notice` ID and `name`, the `text` shown, the
-    sentence or description it says (`line`), and whether it is historical (`also`)."""
-
-    notice: str
-    name: str
-    text: str
-    line: str
-    also: bool = False
-
-    def data(self) -> dict:
-        return {"notice": self.notice, "round": self.name, "text": self.text,
-                "also": self.also}
-
-
-def offered(bullets: Sequence[Bullet], route: str, *, at: str | None = None,
-            path: Path | None = None) -> dict[str, str | None]:
-    """Record that `bullets` were handed over whole by `route`, in one locked write: an
-    offer each, and the told receipt `SECOND` for a line that now has `HANDOFFS`
-    handoffs and no receipt. A line told already gets no offer. Returns each notice's
-    told evidence after the write (None while pending). Raises `StoreError`."""
+def marked(known: Mapping[str, str], route: str, *, by: str, at: str | None = None,
+           path: Path | None = None, wait_s: float | None = None) -> dict[str, dict]:
+    """Mark each notice of `known` (`{id: round name}`) seen through `route` by `by`, in
+    one locked write, waiting at most `wait_s` seconds (`WAIT_S` when left out) for the
+    lock. An item seen already keeps its first mark. Returns each notice's mark. Raises `Busy` or `StoreError`, and then nothing is marked."""
     from . import log
 
     if route not in ROUTES:
         raise ValueError(f"no such route: {route}")
     stamp = log.stamp() if at is None else at
 
-    def change(notices: dict) -> dict[str, str | None]:
-        after: dict[str, str | None] = {}
-        for one in bullets:
-            record = _record(notices, one.notice, one.name)
-            told = record.get("told")
-            if isinstance(told, dict):
-                after[one.notice] = told.get("by")
-                continue
-            record["offers"].append({"at": stamp, "route": route})
-            record["said"] = one.line
-            if len(record["offers"]) >= HANDOFFS:
-                record["told"] = {"at": stamp, "by": SECOND, "route": route}
-                after[one.notice] = SECOND
-            else:
-                after[one.notice] = None
-        return after
-
-    return _update(path, change)  # type: ignore[return-value]
-
-
-def acknowledged(known: Mapping[str, str], route: str, *, at: str | None = None,
-                 path: Path | None = None) -> dict[str, str]:
-    """Record each notice of `known` (`{id: round name}`) told by the acknowledgement
-    of its ID through `route`; idempotent: a told line keeps its first receipt.
-    Returns each notice's told evidence. Raises `StoreError`."""
-    return _told(known, ACKNOWLEDGED, route, at=at, path=path)
-
-
-def _told(known: Mapping[str, str], evidence: str, route: str, *, at: str | None,
-          path: Path | None) -> dict[str, str]:
-    from . import log
-
-    stamp = log.stamp() if at is None else at
-
-    def change(notices: dict) -> dict[str, str]:
+    def change(notices: dict) -> dict[str, dict]:
         after = {}
         for notice, name in known.items():
-            record = _record(notices, notice, name)
-            told = record.get("told")
-            if not isinstance(told, dict):
-                told = {"at": stamp, "by": evidence, "route": route}
-                record["told"] = told
-            after[notice] = str(told.get("by"))
+            record = notices.get(notice)
+            if not isinstance(record, dict):
+                record = {}
+                notices[notice] = record
+            record["round"] = name
+            mark = record.get("seen")
+            if not isinstance(mark, dict):
+                mark = {"at": stamp, "by": by, "route": route}
+                record["seen"] = mark
+            after[notice] = dict(mark)
         return after
 
-    return _update(path, change)  # type: ignore[return-value]
+    return _update(path, change, WAIT_S if wait_s is None else wait_s)  # type: ignore[return-value]
 
 
-def _plain(text: str) -> str:
-    return " ".join(str(text).casefold().split())
-
-
-def seen(reply_text: str | None, route: str = TURNS, *, at: str | None = None,
-         path: Path | None = None) -> tuple[str, ...]:
-    """Record told by `VISIBLE` each offered, pending line whose sentence or notice ID
-    the visible reply `reply_text` shows, in one locked write; the others keep their
-    offers and their bound. Returns the notices told now; writes nothing when the
-    reply shows none of them."""
-    from . import log
-
-    if not reply_text or not reply_text.strip():
-        return ()
-    shown = _plain(reply_text)
-
-    def matches(notice: str, record: object) -> bool:
-        if not isinstance(record, dict) or isinstance(record.get("told"), dict):
-            return False
-        if not record.get("offers"):
-            return False
-        said = _plain(record.get("said") or "")
-        return notice in reply_text or bool(said and said in shown)
-
-    if not any(matches(notice, record) for notice, record in read(path).items()):
-        return ()
-    stamp = log.stamp() if at is None else at
-
-    def change(notices: dict) -> tuple[str, ...]:
-        now = []
-        for notice, record in notices.items():
-            if matches(notice, record):
-                record["told"] = {"at": stamp, "by": VISIBLE, "route": route}
-                now.append(notice)
-        return tuple(sorted(now))
-
-    return _update(path, change)  # type: ignore[return-value]
-
-
-# -- the terminal ------------------------------------------------------------------------
-
-#: The rounds setting that turns automatic offers off; on as shipped.
-SETTING = "finished.offers"
-
-
-def offers_on(settings) -> bool:
-    """Whether automatic offers are on in `settings` (rounds' own, loaded)."""
-    try:
-        return bool(settings[SETTING])
-    except (KeyError, TypeError):
-        return True
-
-
-def with_told(found: finished.Listed, notices: Mapping, *, told: bool | None
-              ) -> finished.Listed:
-    """`found` with each line's told receipt from `notices`, kept to the pending lines
-    (`told` False), the told ones (True), or all (None)."""
-    from dataclasses import replace
-
-    kept = []
-    for one in found.lines:
-        receipt = told_of(notices, one.notice)
-        if told is not None and (receipt is not None) != told:
-            continue
-        kept.append(replace(one, told=receipt))
-    return replace(found, lines=tuple(kept))
-
-
-def offer(project: str | None = None, *, write: Callable[[str], None], by: str,
-          route: str = CLI, settings=None, check: Callable[[str], str | None] | None = None,
-          core=None) -> tuple[list[Bullet], dict[str, str | None]]:
-    """Pick the pending lines of every project, or of `project`, hand their text to
-    `write` whole, and only then record the handoff by `route`. Returns the bullets and
-    each one's told evidence after the write. Nothing is recorded when `write` raises;
-    raises `StoreError` for a store that can't be read or written."""
-    notices = read()
-    found = finished.listed(project, settings=settings, by=by)
-    bullets = choose(found.lines, notices, check=check, core=core)
-    write(as_text(bullets))
-    if not bullets:
-        return [], {}
-    return bullets, offered(bullets, route)
-
-
-def acknowledge(ids: Sequence[str], *, by: str, route: str = CLI, settings=None
-                ) -> dict[str, str]:
-    """Record told by acknowledgement each notice of `ids`, each the ID of a line ready
-    now. Raises `BadArgument` naming an ID that is no such line, before anything is
-    written."""
+def mark(ids: Sequence[str], *, by: str, route: str = TERMINAL, settings=None,
+         found: finished.Listed | None = None, path: Path | None = None,
+         wait_s: float | None = None) -> dict[str, dict]:
+    """Mark seen each notice of `ids`, each the ID of a round ready now (in `found`,
+    the list as `finished.listed` gives it, read now when left out). Raises
+    `BadArgument` naming an ID that is no such item before anything is written, and
+    `Busy` or `StoreError` with nothing marked."""
     from .errors import BadArgument
 
-    found = finished.listed(None, settings=settings, by=by)
-    known = {one.notice: one.name for one in found.lines if one.notice is not None}
     for one in ids:
         if not ID.fullmatch(one):
             raise BadArgument(f"{one} is no notice ID (fin- and 10 hex digits)",
-                              "moxi rounds finished --json")
+                              f"{COMMAND} --json")
+    if found is None:
+        found = finished.listed(None, settings=settings, by=by)
+    known = {one.notice: one.name for one in found.lines if one.notice is not None}
+    for one in ids:
         if one not in known:
-            raise BadArgument(f"{one} is the notice of no line ready now",
-                              "moxi rounds finished --json")
-    return acknowledged({one: known[one] for one in ids}, route)
+            raise BadArgument(f"{one} is the notice of no round ready now",
+                              f"{COMMAND} --json")
+    return marked({one: known[one] for one in ids}, route, by=by, path=path,
+                  wait_s=wait_s)
 
 
-# -- the hints ---------------------------------------------------------------------------
-
-#: The connector tool that offers the lines, and the command a hosted session runs.
-TOOL = "finished_rounds"
-OFFER = "moxi rounds finished --offer"
-
-
-def waiting(settings=None) -> int:
-    """How many lines wait to be told, from the index and the store alone: the round
-    logs are not brought up to date, nothing is written, and a project whose first use
-    is not on record counts none. 0 when offers are off. Raises what the reads raise."""
-    from . import index, listing
-    from . import settings as own
-
-    settings = own.load() if settings is None else settings
-    if not offers_on(settings):
-        return 0
-    notices = read()
-    homes, _unplaced, settings = listing._homes(None, settings, refresh=False)
-    count = 0
-    for home in homes:
-        if not home.rounds_dir.is_dir():
+def with_seen(found: finished.Listed, notices: Mapping, *, seen: bool | None
+              ) -> finished.Listed:
+    """`found` with each line's seen mark from `notices`, kept to the lines not seen
+    (`seen` False), the seen ones (True), or all (None)."""
+    kept = []
+    for one in found.lines:
+        mark_ = seen_of(notices, one.notice)
+        if seen is not None and (mark_ is not None) != seen:
             continue
-        own_log = index.read(home.project, home.rounds_dir)
-        held = finished.historical_of(own_log)
-        if held is None:
-            continue
-        found = index.rounds(home.project, home.rounds_dir)
-        lines, _asks, _left, _quiet = finished.of_summaries(own_log, found,
-                                                             historical=held)
-        count += sum(1 for one in lines
-                     if one.notice is not None and told_of(notices, one.notice) is None)
-    return count
+        kept.append(replace(one, seen=mark_))
+    return replace(found, lines=tuple(kept))
 
 
-def _rounds(count: int) -> str:
-    return f"{count} finished round{'' if count == 1 else 's'}"
-
-
-def hint(how: str, settings=None) -> str | None:
-    """One line saying that lines wait and how to get them (`how`, the tool's call or
-    the command), or None when none waits or they can't be counted. A hint offers
-    nothing and records nothing."""
-    try:
-        count = waiting(settings)
-    except UnfencedTest:
-        raise
-    except Exception:  # noqa: BLE001 -- a hint that can't be counted is left out
-        return None
-    if not count:
-        return None
-    return (f"{_rounds(count)} ready to use wait to be told to the operator: {how}, "
-            "and lead the reply with its lines.")
-
-
-# -- the bullets -------------------------------------------------------------------------
+# -- the switches' words -----------------------------------------------------------------
 
 def _short(body: Mapping, switch_id: str) -> str:
     return str(body.get("key") or body.get("what") or switch_id)
 
 
+#: A local path in a `how`: a home `~`, `$HOME` or `%VAR%`, a drive, a backslash, or a
+#: `/`, `./` or `../` that starts the text or follows anything but a letter, a digit or
+#: one of `_.-` (so a quote, `=`, a parenthesis or a space before it counts, and a
+#: round's name such as `proj/a` does not).
+_LOCAL = re.compile(r"\\|[A-Za-z]:[\\/]|~|\$\{?[A-Za-z_]\w*\}?[\\/]|%[A-Za-z_]\w*%"
+                    r"|(?:^|[^\w.\-])\.{0,2}/")
+
+
 def _local(how: str | None) -> bool:
-    """Whether `how` names a local path: a folder separator, a home `~`, or a drive."""
-    if not how:
-        return True
-    return bool(re.search(r"(^|\s)(~|/|\.\.?/)|\\|[A-Za-z]:[\\/]", how))
+    """Whether `how` names a local path, or is missing."""
+    return not how or bool(_LOCAL.search(how))
 
 
-def _said(name: str, switch_id: str, body: Mapping, core=None) -> tuple[str, str]:
-    """An open switch's action for the bullet, in full and short."""
+def _said(name: str, switch_id: str, body: Mapping, core=None, *,
+          paths: bool = False) -> tuple[str, str]:
+    """An open switch's action, in full and short. With `paths` a `how` that names a
+    local path is given as it is (a terminal); without, it points to `LIST_WAITING`."""
     from . import switches
 
     what = _short(body, switch_id)
@@ -430,8 +272,12 @@ def _said(name: str, switch_id: str, body: Mapping, core=None) -> tuple[str, str
                 f"moxi rounds rule {name} {switch_id}=on|off",
                 f"{switch_id} {what}: your answer, on or off")
     how = owes.how
-    shown = (f"{LIST_WAITING} gives the exact command" if _local(how)
-             else f"how: {how}")
+    if not how:
+        shown = f"{LIST_WAITING} gives the exact command"
+    elif paths or not _local(how):
+        shown = f"how: {how}"
+    else:
+        shown = f"{LIST_WAITING} gives the exact command"
     if owes.by == switches.OPERATOR:
         return (f"{switch_id} {what} is still off; your step ({shown})",
                 f"{switch_id} {what}: your step")
@@ -439,120 +285,134 @@ def _said(name: str, switch_id: str, body: Mapping, core=None) -> tuple[str, str
             f"({shown})", f"{switch_id} {what}: the {owes.by}'s step")
 
 
-def bullet_text(line: finished.Line, *, core=None) -> str:
-    """The bullet of `line`: the round, its line, and its switches' action."""
-    text = f"{line.name}: {line.text}"
-    if line.also:
-        text = f"{ALSO}: {text}"
-    full: list[str] = []
-    short: list[str] = []
-    for switch_id, body in line.open:
-        said, brief = _said(line.name, switch_id, body, core)
-        full.append(said)
-        short.append(brief)
+def _all_said(line: finished.Line, core, *, paths: bool) -> list[tuple[str, str]]:
+    said = [_said(line.name, switch_id, body, core, paths=paths)
+            for switch_id, body in line.open]
     for one in line.off:
         switch_id = str(one.get("id") or "")
         what = _short(one, switch_id)
-        full.append(f"{switch_id} {what} stays off, as you chose")
-        short.append(f"{switch_id} {what}: off")
-    if len(full) == 1:
-        return f"{text} ({full[0]})"
-    if full:
-        return f"{text} (switches: {'; '.join(short)}; {LIST_WAITING} gives each step)"
+        said.append((f"{switch_id} {what} stays off, as you chose",
+                     f"{switch_id} {what}: off"))
+    return said
+
+
+def actions(line: finished.Line, *, core=None) -> list[str]:
+    """What each switch of `line` needs, in full, a local path given as it is: what a
+    terminal prints under the item."""
+    return [full for full, _short_ in _all_said(line, core, paths=True)]
+
+
+def bullet_text(line: finished.Line, *, core=None) -> str:
+    """The item of `line` as one line: the round, its line, and its switches' action."""
+    text = f"{line.name}: {line.text}"
+    if line.also:
+        text = f"{ALSO}: {text}"
+    said = _all_said(line, core, paths=False)
+    if len(said) == 1:
+        return f"{text} ({said[0][0]})"
+    if said:
+        short = "; ".join(brief for _full, brief in said)
+        return f"{text} (switches: {short}; {LIST_WAITING} gives each step)"
     return text
 
 
 def fits(text: str) -> bool:
-    """Whether a bullet is safe to hand over: one line of printable text, at most
+    """Whether an item is safe to hand over: one line of printable text, at most
     `BULLET_MOST` characters."""
-    return (0 < len(text) <= BULLET_MOST and text.isprintable())
+    return 0 < len(text) <= BULLET_MOST and text.isprintable()
 
 
-def choose(lines: Iterable[finished.Line], notices: Mapping, *, most: int = MOST,
-           check: Callable[[str], str | None] | None = None, core=None
-           ) -> list[Bullet]:
-    """The bullets of one list from the ready `lines` (oldest first, as `listed` gives
-    them) and the store's `notices`: the pending lines only, at most `most`, current
-    work first, at most one historical line, kept a place when both kinds wait.
-    `check` takes a bullet's text and returns the text to hand over, or None for one
-    that can't be (redacted, unsafe); such a bullet stays pending and the next is
-    taken."""
-    current: list[Bullet] = []
-    also: list[Bullet] = []
-    for one in lines:
-        if one.notice is None or told_of(notices, one.notice) is not None:
+# -- one answer's items ------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Bullet:
+    """One item: the round's `notice` ID and `name`, the `text` given, and whether it
+    is historical (`also`)."""
+
+    notice: str
+    name: str
+    text: str
+    also: bool = False
+
+    def data(self) -> dict:
+        return {"notice": self.notice, "round": self.name, "text": self.text,
+                "also": self.also}
+
+
+@dataclass(frozen=True)
+class Page:
+    """One answer's items (`given`), how many more not seen could be given after them
+    (`more`), and how many not seen can't be given here (`held`)."""
+
+    given: tuple[Bullet, ...] = ()
+    more: int = 0
+    held: int = 0
+
+
+def ordered(lines: Iterable[finished.Line]) -> list[finished.Line]:
+    """`lines` oldest first, current work before the admitted older rounds."""
+    return sorted(lines, key=lambda one: (one.also, one.ready, one.name))
+
+
+def page(lines: Iterable[finished.Line], notices: Mapping, *, most: int = MOST,
+         check: Callable[[str], str | None] | None = None, core=None) -> Page:
+    """The items of one answer from the ready `lines` and the store's `notices`: those
+    not seen, in `ordered` order, at most `most`. `check` takes an item's text and
+    returns the text to hand over, or None for one that can't be (redacted); such an
+    item, and one that isn't safe (`fits`) or can't be made, is held back and counted,
+    and the next is taken."""
+    given: list[Bullet] = []
+    more = held = 0
+    for one in ordered(lines):
+        if one.notice is None or seen_of(notices, one.notice) is not None:
             continue
         try:
             text = bullet_text(one, core=core)
         except UnfencedTest:
             raise
-        except Exception:  # noqa: BLE001 -- one bullet that can't be made stays pending
+        except Exception:  # noqa: BLE001 -- an item that can't be made is held back
+            held += 1
             continue
-        if not fits(text):
-            continue
-        if check is not None:
+        if fits(text) and check is not None:
             text = check(text)
-            if text is None or not fits(text):
-                continue
-        made = Bullet(notice=one.notice, name=one.name, text=text, line=one.text,
-                      also=one.also)
-        (also if one.also else current).append(made)
-    if most <= 0:
-        return []
-    if also:
-        return [*current[:most - 1], also[0]]
-    return current[:most]
-
-
-def as_text(bullets: Sequence[Bullet]) -> str:
-    """The list as the agent gets it, ending in a line break: a bullet per line with its
-    notice ID, then what to do with an answer given now. Empty for no bullets."""
-    if not bullets:
-        return ""
-    out = ["Finished and ready to use (lead the reply with these lines):"]
-    out += [f"- {one.text} [{one.notice}]" for one in bullets]
-    out.append(ANSWER_FIRST)
-    return "\n".join(out) + "\n"
+        if text is None or not fits(text):
+            held += 1
+            continue
+        if len(given) >= most:
+            more += 1
+            continue
+        given.append(Bullet(notice=one.notice, name=one.name, text=text, also=one.also))
+    return Page(given=tuple(given), more=more, held=held)
 
 
 __all__ = [
     # keep-sorted start
-    "ACKNOWLEDGED",
     "ALSO",
     "ANSWER_FIRST",
     "BULLET_MOST",
     "Bullet",
-    "CLI",
+    "Busy",
+    "COMMAND",
     "CONNECTOR",
-    "EVIDENCE",
-    "HANDOFFS",
     "ID",
     "LIST_WAITING",
     "MOST",
-    "OFFER",
+    "Page",
     "ROUTES",
-    "SECOND",
-    "SETTING",
     "STORE_FILE",
     "StoreError",
-    "TOOL",
-    "TURNS",
-    "VISIBLE",
-    "acknowledge",
-    "acknowledged",
-    "as_text",
+    "TERMINAL",
+    "WAIT_S",
+    "actions",
     "bullet_text",
-    "choose",
     "fits",
-    "hint",
-    "offer",
-    "offered",
-    "offers_on",
+    "mark",
+    "marked",
+    "ordered",
+    "page",
     "read",
-    "seen",
+    "seen_of",
     "store_path",
-    "told_of",
-    "waiting",
-    "with_told",
+    "with_seen",
     # keep-sorted end
 ]

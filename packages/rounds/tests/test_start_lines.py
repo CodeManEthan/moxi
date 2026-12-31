@@ -80,8 +80,10 @@ def lines(env=ENV, **kwargs):
 
 
 def test_the_row_is_registered_on_start_beside_the_sweep():
-    assert (("ready",), "moxi_rounds.listener:ready") in listeners.LISTENERS
-    assert (("start",), "moxi_rounds.listener:start") in listeners.LISTENERS
+    assert listeners.LISTENERS == (
+        (("ready",), "moxi_rounds.listener:ready"),
+        (("start",), "moxi_rounds.listener:start"),
+    )
 
 
 def test_a_lead_reads_each_rounds_next_step_and_a_failed_job_since_its_handoff(

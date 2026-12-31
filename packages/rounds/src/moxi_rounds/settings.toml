@@ -554,14 +554,6 @@ read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."
 
-[finished.offers]
-type = "bool"
-default = true
-doc = "Offer the finished rounds' lines in conversations by itself: the connector's startup and its answers hint at them and its finished_rounds tool offers them, a hosted session's own prompt hints at moxi rounds finished --offer, and that command prints and records them. Set it to false to offer none: moxi rounds finished still lists every line, and a round still needs its finished line."
-read = "use"
-label = "Offer finished rounds in conversations"
-line = "Off, no conversation is offered a finished line; moxi rounds finished still lists them."
-
 [drive.per_tick]
 type = "int"
 default = 4

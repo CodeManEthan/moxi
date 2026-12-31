@@ -2,21 +2,16 @@
 
 ## Unreleased
 
-- Finished rounds are told in conversations. Each ready round's line has a notice ID,
-  and `told.json` beside the index keeps its offers and whether it is told: seen in a
-  visible reply, acknowledged by its ID, or handed over twice with neither.
-  `moxi rounds finished --offer` prints at most three lines, oldest current work first
-  with one place for a line admitted from before the first use, each with what its
-  switches still need, and records the offer; `--ack ID` records a line told;
-  `--told` lists the told ones. The plain list shows the lines not told with their IDs,
-  `list --waiting` counts only those, and a told line takes no new `--line`. The
-  connector's new `finished_rounds` tool offers the lines once its answer went out and
-  takes acknowledgements; the startup section and, on interface 9, every answer hint
-  that lines wait. With turns, the operator's own prompt gets a hint to run `--offer`,
-  and the turn's visible reply marks the lines it shows. The new setting
-  `finished.offers`, on as shipped, turns the offers off and leaves the list. The
-  Landed, Installed, Still off and On sends are unchanged. The index's rows are made
-  again once.
+- The finished rounds are read on request and marked seen by notice ID. Each ready
+  round has a notice ID, and `seen.json` beside the index keeps which are seen, when, by
+  whom and by which way. `moxi rounds finished` lists the rounds not seen, each with
+  its ID and what its switches need (its JSON adds `notice`, `seen` and `actions`);
+  `--ack ID [ID ...]` marks them seen; `--told` lists the seen ones. A line marked seen
+  takes no new `--line`. The connector's new `finished_rounds` tool gives at most ten
+  unseen items, oldest first, older admitted ones after the current ones, with how
+  many more there are and how many it can't give, and marks the IDs it is given first.
+  A mark waits a bounded time for the store's lock and marks nothing when it isn't had.
+  The moxi-rounds skill names the commands. The index's rows are made again once.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with
@@ -79,10 +74,10 @@
   every build stage of the plan landed, no install step open, a dropped round's landed
   work included once installed. Each shows its line, or its description where none
   came (`Landed part of:` for a dropped round), and its switches still open. It reads
-  the index, ended rounds included, and consumes nothing; `--json` gives the same, and
-  `list --waiting` points to it while any round is ready. The rounds ready when a
-  project's list is first read (or a finish or the install sweep first runs there) are
-  recorded as historical and not listed; `--historical` names them, and
+  the index, ended rounds included, and consumes nothing; `--json` gives the same. The
+  rounds ready when a project's list is first read (or a finish or the install sweep
+  first runs there) are recorded as historical and not listed; `--historical` names
+  them, and
   `moxi rounds finished ROUND --backfill --line TEXT --record PTR` admits one under
   `Also available`. The index's rows are derived again once.
 - A round that went ahead without a line asks its lead and the queue keeper for one,

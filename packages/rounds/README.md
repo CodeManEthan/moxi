@@ -162,10 +162,9 @@ lower-case letters, digits and `-`.
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>] [--pick on\|off]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator] [--pick on\|off]` | record a switch, something that must be done after landing before the work runs as built, with the lead's pick, and print its id; with `N<n>`, attach a stage or say `how`, `needs` or the pick again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: first check each queue landing no finish can follow, as a finish checks it; then, when its source record's state is done, mark done each open install step of every round, open, dropped or closed, whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
-| `moxi rounds finished [PROJECT] [--historical] [--json]` | the finished rounds ready to use, in every project or in PROJECT, oldest first: each round's finished line, or its description where none came, and its switches still open; then the rounds admitted from before the list's first use, under `Also available`, and the rounds that need their line. `--historical` also lists the rounds ready at the first use, not listed until admitted. It reads the index, ended rounds included, and consumes nothing (see Finished lines) |
-| `moxi rounds finished [PROJECT] --offer` | at most three lines not yet told, for a conversation, each with its notice ID and what its switches still need; once printed, the offer is recorded, and a line offered twice with no receipt is told (see Telling the lines) |
-| `moxi rounds finished --ack ID [--ack ID]` | record the line with that notice ID told: it was shown to the operator |
-| `moxi rounds finished [PROJECT] --told` | the lines already told, with when, by which way and on what |
+| `moxi rounds finished [PROJECT] [--historical] [--json]` | the finished rounds ready to use and not yet marked seen, in every project or in PROJECT, oldest first: each round's finished line, or its description where none came, its notice ID, and what each of its switches needs; then the rounds admitted from before the list's first use, under `Also available`, and the rounds that need their line. `--historical` also lists the rounds ready at the first use, not listed until admitted. It reads the index, ended rounds included, and consumes nothing (see Finished lines) |
+| `moxi rounds finished --ack ID [ID ...]` | mark seen the items with these notice IDs, once the person has heard them; a mark given again changes nothing (see Read on request) |
+| `moxi rounds finished [PROJECT] --told` | the rounds already marked seen, with when, by whom and by which way |
 | `moxi rounds finished ROUND --line TEXT` | record the round's finished line, one sentence of at most 320 characters, or `quiet`; from the round's opening on, also once it closed or was dropped; a later line replaces it |
 | `moxi rounds finished ROUND --backfill --line TEXT --record PTR` | admit a round that was ready at the list's first use, with its line and the pointer that says why it is owed; refused unless the round's landings and installs are on record |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
@@ -2267,13 +2266,13 @@ falls out with the drop, and its landed work counts once its installs are done. 
 that left the plan owes no landing, and a child round tells its own line. A waiting
 item, a retro or a close holds nothing.
 
-**The list.** `moxi rounds finished [PROJECT]` lists the ready rounds, oldest first,
-each with its line and each switch still open as rounds reads it now, `still open:`
-with a pointer to `list --waiting` for its step. A round with no line shows its
+**The list.** `moxi rounds finished [PROJECT]` lists the ready rounds not yet marked
+seen, oldest first, each with its line, its notice ID and, under `switch:`, what each
+of its switches needs as rounds reads it now. A round with no line shows its
 description, labelled `the round's description:`, and for a dropped round `Landed part
 of:`. A `quiet` round is counted, not listed. It reads the index, ended rounds
-included, and consumes nothing; `--json` gives the same. `list --waiting` ends with a
-line pointing to it while any round is ready.
+included, and consumes nothing; `--json` gives the same, each line with its `notice`,
+`seen` and `actions`.
 
 **The request for a missing line.** A round that went ahead without a line asks its
 lead and the queue keeper (comms' queue owner) for one, each once: at the commission
@@ -2294,46 +2293,35 @@ ROUND --backfill --line TEXT --record PTR` admits one, with the pointer that say
 its line is owed, and is refused unless its landings and installs are on record; it is
 then listed under `Also available`.
 
-**Telling the lines.** The line comes first the next time the operator talks with an
-agent, and is no ping of its own. Each ready round's line is one notice, under a notice
-ID (`fin-` and ten hex digits) taken from its log's first event: a line recorded before
-IDs existed has one, a move keeps it, and a new round that reuses a slug gets another.
-The list shows the lines not told, each with its ID. `told.json`, beside the index in
-rounds' data directory, keeps for each notice its offers, each with its time and way
-(`cli`, `connector`, `turns`), and once it is told, when and on what: the line seen in a
-visible reply, the acknowledgement of its ID, or a second handoff with neither. The
-second handoff stops the offers; it is no proof anyone saw the line. Each write is one
-locked update, the same on Windows, macOS and Linux, so two conversations that start
-together may each say a line once, and no more. Receipts stay on the machine whose
-store holds them. A told line is not offered again, and takes no new `--line`.
+**Read on request.** Nobody brings the list up. When a person asks what is finished
+or for an update, the agent asked reads it out: in a terminal `moxi rounds finished`,
+in a chat the connector's `finished_rounds` tool (see In the Claude apps). An item is
+seen only once somebody marks it so by its notice ID, after the person heard it:
+`moxi rounds finished --ack ID [ID ...]`, or the IDs the tool is given. A read marks
+nothing, however often it runs, so a call that is cut off loses nothing; `--told` lists
+the items marked. No prompt, session start, turn, startup section or other tool's
+answer names finished rounds, and `list --waiting` says nothing of them.
 
-A list holds at most three lines, oldest current work first, and at most one admitted
-from before the first use, which keeps a place when both kinds wait. Each line says its
-switches' action: a choice still unanswered gives its question, the lead's pick or that
-it is still pending, and how to answer (`moxi rounds rule ROUND N<n>=on|off` or the
-connector's `answer`); an approved switch still off names who turns it on and how; a
-step only you can do gives that step; a switch you chose off says it stays off. Several
-switches get short names, and a step that names a local path points to
-`list --waiting` for its command. A failed read never makes a switch read on. The text
-the agent gets says to record an answer given in the same prompt before it repeats the
-question. A line the connector's redaction would change, or one too long or unsafe to
-show, stays pending without holding the others.
+Each item is one notice, under a notice ID (`fin-` and ten hex digits) taken from its
+round log's first event: a line recorded before IDs existed has one, a move keeps it,
+and a new round that reuses a slug gets another. `seen.json`, beside the index in
+rounds' data directory, keeps for each notice when it was marked seen, by whom, and by
+which way (`terminal` or `connector`). A mark waits at most a few seconds for the
+store's lock, the same on Windows, macOS and Linux; when another process holds it
+longer, nothing is marked and the command or the tool says so. Marking an item twice
+changes nothing, and once seen, later work in its round does not put it back. A line
+marked seen takes no new `--line`. Marks stay in the store of the machine that made
+them.
 
-Only what was handed over whole counts as an offer: `--offer` once its text is printed,
-and a connector answer whose last byte went out. A preview, a hint, the plain list and
-its JSON use nothing up. In the Claude apps, the startup section's first line and, on a
-connector that offers interface 9, every answer under `finished`, say that lines wait;
-the `finished_rounds` tool gives them and takes the acknowledgements (see In the Claude
-apps). In a hosted session with turns, the operator's own prompt, and no job's, delivery's,
-plugin's or start's, gets a one-line hint to run `moxi rounds finished --offer` before
-replying; that hint reads only the index and the store. The turn's visible reply marks
-told each offered line it shows; where the host gives no visible text, the two-handoff
-bound settles them. All of it works without comms, turns or the connector, from the
-terminal alone.
-
-The rounds setting `finished.offers`, on as shipped, turns the offers off: no hint, no
-tool lines, and `--offer` offers nothing, while the list and the finished line stay. The
-Landed, Installed, Still off and On sends are the same whichever way it is set.
+Each item says its switches' action: a choice still unanswered gives its question, the
+lead's pick or that it is still pending, and how to answer (`moxi rounds rule ROUND
+N<n>=on|off` or the connector's `answer`); an approved switch still off names who
+turns it on and how; a step only you can do gives that step; a switch you chose off
+says it stays off. A failed read never makes a switch read on. In a chat, several
+switches get short names, and a step that names a local path anywhere in it, after a
+space, a quote, `=` or a parenthesis, points to `list --waiting` for its command; the
+terminal gives the command as it is. The Landed, Installed, Still off and On sends are
+the list's own and unchanged.
 
 ## Questions
 
@@ -7617,11 +7605,15 @@ its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
 
 ## In the Claude apps
 
-The `finished_rounds` tool gives at most three finished lines while the assistant answers
-you, each with its notice ID; the assistant leads its reply with them and then sends
-their IDs as `acknowledge`, which records them told. The offer is recorded only once the
-answer went out; while lines wait, the `questions` section's first line says so (see
-Finished lines, Telling the lines).
+The `finished_rounds` tool gives the finished rounds you have not heard about yet, at
+most ten, oldest first, those admitted from before the list's first use after the
+others, each with its notice ID and what its switches still need, and how many more
+there are. The assistant calls it only when you ask what is finished or for an update,
+reads the items out, and on a later call, once you have gone on, passes their IDs as
+`seen`; those are marked first, so that call moves on. An item the redaction would
+change, or one too long or unsafe to give, is not given and not marked: the answer
+counts it and names `moxi rounds finished`, which shows it in a terminal (see Finished
+lines, Read on request).
 
 With the `connector` extra, which brings rounds' `secrets` and `sessions` extras with it,
 rounds gives the connector's `startup` tool its `questions` section: what waits on your answer, for a new chat in the Claude apps to
