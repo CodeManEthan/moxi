@@ -423,12 +423,39 @@ def defined_values(harness: str, name: str, *, report: bool = False) -> set[str]
             if isinstance(v, str) and v}
 
 
+def takes_list(harness: str, name: str) -> bool:
+    """Whether key `name` (`report.KEY` for a report key) takes a list, whose values are
+    those of its items."""
+    if name.startswith("report."):
+        spec = children.REPORT_KEYS.get(name.split(".", 1)[1])
+    else:
+        spec = children.KEYS.get(name)
+    if spec is not None:
+        return spec.kind == "list"
+    row = catalog.row(harness, name)
+    return row is not None and row.type == "list"
+
+
+def given(harness: str, name: str, value: object) -> object:
+    """`value` as key `name` is given it: alone in a list for a key that takes a list."""
+    return [value] if takes_list(harness, name) and not isinstance(value, list) else value
+
+
+#: Keys that refuse `OUTSIDER` and take some words, but whose list is not closed: each
+#: with a value of the open form it takes, and why.
+OPEN_LISTS = {
+    "report.checklist": ("Heading: what to check",
+                         "takes any 'Heading: what to check' beside its built-in items"),
+}
+
+
 def closed_lists(harness: str, start: str) -> dict[str, set[str]]:
     """Each key with a closed list on a child of `harness` with `start`, and the values the
     real check takes for it: a key whose check refuses `OUTSIDER` but takes some value
     tried, each tried one at a time on the whole preset of that start. Report keys are
     named `report.KEY`. The values tried are the definitions' and every word of the
-    check's source."""
+    check's source, each alone in a list for a key that takes a list. A key the whole
+    preset already holds is tried like any other; a key of `OPEN_LISTS` is left out."""
     base = WHOLE[start]
     before = problems_of(base, harness)
     words = source_words()
@@ -439,7 +466,7 @@ def closed_lists(harness: str, start: str) -> dict[str, set[str]]:
         def new(value):
             return [p for p in problems_of(where(value), harness) if p not in before]
 
-        if not new(OUTSIDER):
+        if not new(OUTSIDER) or (f"report.{name}" if report_key else name) in OPEN_LISTS:
             return
         tried = words | defined_values(harness, name, report=report_key)
         taken = {word for word in tried if not new(word)}
@@ -447,23 +474,26 @@ def closed_lists(harness: str, start: str) -> dict[str, set[str]]:
             found[f"report.{name}" if report_key else name] = taken
 
     for name in sorted(keys):
-        if name not in base:
-            try_key(name, lambda v, n=name: {**base, n: v}, report_key=False)
+        try_key(name, lambda v, n=name: {**base, n: given(harness, n, v)},
+                report_key=False)
     for name in sorted(report):
-        try_key(name, lambda v, n=name: {**base, "report": {n: v}}, report_key=True)
+        try_key(name, lambda v, n=name: {**base, "report": {
+            n: given(harness, f"report.{n}", v)}}, report_key=True)
     return found
 
 
 def refused_as_no_value(harness: str, start: str, name: str, value: object) -> bool:
     """Whether the check refuses `value` for key `name` (`report.KEY` for a report key)
     on the whole preset of `start` as it refuses `OUTSIDER`: as no value of the key, and
-    not by a rule between it and another key."""
+    not by a rule between it and another key. A key that takes a list is given the value
+    alone in a list."""
     base = WHOLE[start]
     before = problems_of(base, harness)
 
-    def new(given):
-        values = ({**base, "report": {name.split(".", 1)[1]: given}}
-                  if name.startswith("report.") else {**base, name: given})
+    def new(given_value):
+        given_as = given(harness, name, given_value)
+        values = ({**base, "report": {name.split(".", 1)[1]: given_as}}
+                  if name.startswith("report.") else {**base, name: given_as})
         return [p for p in problems_of(values, harness) if p not in before]
 
     said, outside = new(value), new(OUTSIDER)
@@ -488,8 +518,31 @@ def test_every_value_the_child_check_takes_is_in_homes_child_form(harness, start
         listed = set(descriptors[name]["values"] or ())
         wrong += [f"{name}: {v} is taken, not on the form" for v in sorted(taken - listed)]
     for name, entry in sorted(descriptors.items()):
-        if entry["values"] and entry["type"] not in ("list", "table"):
+        if entry["values"] and entry["type"] == "table":
+            wrong.append(f"{name}: a table's values are on the form and not tried")
+        elif entry["values"]:
             wrong += [f"{name}: {value} is on the form, refused as no value of it"
                       for value in entry["values"]
                       if refused_as_no_value(harness, start, name, value)]
     assert wrong == [], "\n".join(wrong)
+
+
+#: Keys whose definition gives a closed list that no start's child check is asked
+#: about, each with why. None today: each is asked on a start that takes it.
+NOT_ASKED: dict[str, str] = {}
+
+
+@pytest.mark.parametrize("harness", [h for h in catalog.HARNESSES
+                                     if children.runs_children(h)])
+def test_every_key_with_a_closed_list_is_asked_on_a_start(harness):
+    defined = {name for name, spec in children.KEYS.items() if spec.values}
+    defined |= {f"report.{name}" for name, spec in children.REPORT_KEYS.items()
+                if spec.values}
+    asked = {name for start in WHOLE for name in closed_lists(harness, start)}
+    assert sorted(defined - asked - set(NOT_ASKED)) == []
+    assert sorted(set(NOT_ASKED) & asked) == []
+    for name, (value, _why) in OPEN_LISTS.items():
+        key = name.split(".", 1)[1]
+        for start, base in WHOLE.items():
+            assert problems_of({**base, "report": {key: given(harness, name, value)}},
+                               harness) == [], (name, start)
