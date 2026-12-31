@@ -1,0 +1,22 @@
+{
+  "tip": "c00b76b883f31f718eea8de1d9c3277f4a99ba83",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 1,
+  "packages": {
+    "usage": "not run"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "static: web packages/usage/web/test/calendar-model.test.mjs:55 (a reset between a day's noon and its evening leaves the day in the period it closes)",
+      "kind": "static",
+      "why": "assertion line is unchanged in BASE and periodSpan/dateWord are untouched by the build; got '2026-12-01 to 2026-12-07' because the run is on 2026-12-31 18:2x UTC, already 2027 in Tokyo, so the clock words Dec 2026 dates with their year",
+      "rerun": "not run"
+    }
+  ],
+  "skipped": {},
+  "duration_s": 253,
+  "notes": "Web step failed on one date-dependent node test (node --test 486 pass, 1 fail); the check stopped there, so no suites ran (usage not run). git 2.43.0 (git-core PPA blocked by proxy); Chromium linked from /opt/pw-browsers 1243 as 1248 and started fine; npm ci ok."
+}
