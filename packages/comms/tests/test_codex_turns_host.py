@@ -13,36 +13,28 @@ from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 from fake_codex import calls, control_call, events, install
 from moxi import proc as moxi_proc
 from moxi_comms import codex_threads
-
-#: What every test here rests on that Windows lacks, beside its own reason: turns' host
-#: runs there, but comms' stand-in Codex is a sh script (`fake_codex.install`),
-#: and its app-server listens on a Python AF_UNIX socket, which Python on Windows lacks.
-STAND_IN = ("Windows: the stand-in Codex is a sh script whose app-server listens on a "
-            "Python AF_UNIX socket")
-#: The stop these tests end with: SIGTERM, then exit 0 from the wrapper, a clean stop
-#: Windows doesn't give (its SIGTERM is TerminateProcess, and the exit is 1).
-CLEAN_STOP = "; the wrapper is stopped by SIGTERM and must exit 0"
-#: The turn's end these tests call for through the stand-in's control socket, another
-#: Python AF_UNIX socket (`control_call`).
-CONTROL = "; the turn is ended through the stand-in's AF_UNIX control socket"
-
+from moxi_dev.testing import toml_string
 
 IDENTITY = "hosted@proj-a"
-#: How long a wrapper gets to stop on SIGTERM before it is killed.
+#: How long a wrapper gets to stop before it is killed.
 STOP_GRACE = 20
+#: A wrapper starts in a process group of its own on Windows, so a Ctrl-Break stops it
+#: and what it started, and nothing else (`stop`).
+NEW_GROUP = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
 
 
 @pytest.fixture
 def spawn():
     """The wrappers, started tied to this worker (`moxi.proc.tie`), which nothing else
     reaps. Each one, with what it started, dies with this worker (a worker killed past
-    its timeout runs no teardown), and the teardown stops every one still running,
-    SIGTERM then SIGKILL, waits for it, and closes its lifeline, however the test
+    its timeout runs no teardown), and the teardown stops every one still running
+    (`stop`), waits for it, and closes its lifeline, however the test
     ended."""
     procs = []
 
     def _spawn(argv, **kwargs):
         proc = moxi_proc.tie(argv, **kwargs)
+        proc.own_group = bool(NEW_GROUP and kwargs.get("creationflags", 0) & NEW_GROUP)
         procs.append(proc)
         return proc
 
@@ -53,10 +45,13 @@ def spawn():
 
 
 def stop(proc) -> str:
-    """Stop a wrapper, SIGTERM then SIGKILL after `STOP_GRACE`, and wait for it.
-    Returns its output (a second call returns it again)."""
+    """Stop a wrapper as its platform stops a hosted terminal process: SIGTERM, or a
+    Ctrl-Break to a process group of its own on Windows (`NEW_GROUP`; one started without
+    one is terminated); then kill it after `STOP_GRACE`, and wait for it. Returns its
+    output (a second call returns it again)."""
     if proc.poll() is None:
-        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(signal.CTRL_BREAK_EVENT if getattr(proc, "own_group", False)
+                         else signal.SIGTERM)
     try:
         output = proc.communicate(timeout=STOP_GRACE)[0]
     except subprocess.TimeoutExpired:
@@ -71,7 +66,7 @@ def wrapper(spawn, records, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     config = tmp_path / "candidate.toml"
-    config.write_text(f'[codex.agents."{IDENTITY}"]\ncwd = "{work}"\n')
+    config.write_text(f'[codex.agents."{IDENTITY}"]\ncwd = {toml_string(work)}\n')
     env = dict(os.environ)
     env.update({
         "PATH": f"{binary.parent}{os.pathsep}{env.get('PATH', '')}",
@@ -81,7 +76,8 @@ def wrapper(spawn, records, tmp_path):
     return spawn(
         [sys.executable, "-m", "moxi_comms.adapters.codex", IDENTITY,
          "--config", str(config)],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        creationflags=NEW_GROUP)
 
 
 def digest_with(records, message_id) -> list:
@@ -92,7 +88,6 @@ def digest_with(records, message_id) -> list:
                     for item in c["params"].get("input") or [])]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CONTROL + CLEAN_STOP)
 def test_mail_sent_through_the_daemon_reaches_the_hosted_thread_and_settles(
         rig, tmp_path, monkeypatch, spawn):
     """comms' own path over turns' real host: `moxi comms send`, the daemon, the
@@ -121,7 +116,6 @@ def test_mail_sent_through_the_daemon_reaches_the_hosted_thread_and_settles(
     assert proc.returncode == 0, output
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CONTROL + CLEAN_STOP)
 def test_a_launch_without_comms_start_text_starts_its_thread_and_takes_mail(
         rig, tmp_path, monkeypatch, spawn):
     """The launch leaves comms' start text out: turns' host starts the thread with no
@@ -152,7 +146,6 @@ def test_a_launch_without_comms_start_text_starts_its_thread_and_takes_mail(
     assert proc.returncode == 0, output
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CLEAN_STOP)
 def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
         rig, tmp_path, spawn):
     records = tmp_path / "records"
@@ -165,9 +158,9 @@ def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
     config = tmp_path / "candidate.toml"
     config.write_text(
         f'[codex.agents."{IDENTITY}"]\n'
-        f'cwd = "{work}"\n'
+        f'cwd = {toml_string(work)}\n'
         'sandbox = "workspace-write"\n'
-        f'writable_roots = ["{writable}"]\n'
+        f'writable_roots = [{toml_string(writable)}]\n'
         'network_access = true\n'
         'model = "gpt-sample"\n'
     )
@@ -180,7 +173,8 @@ def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
     proc = spawn(
         [sys.executable, "-m", "moxi_comms.adapters.codex", IDENTITY,
          "--config", str(config)],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        creationflags=NEW_GROUP)
     try:
         assert wait_until(lambda: calls(records, "thread/start"), LIVE_S), \
             proc.stdout.read() if proc.poll() is not None else "thread/start did not arrive"
@@ -208,12 +202,16 @@ def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
     assert proc.returncode == 0, output
     assert wait_until(lambda: IDENTITY not in rig.daemon.bindings, LIVE_S)
     # The host stops its app-server and waits for it before it exits, so once the
-    # wrapper has exited 0 the app-server's exit is written, or it never will be (the
-    # host killed it). It is checked once.
-    assert any(row["event"] == "app-server-exit" for row in events(records))
+    # wrapper has exited 0 the app-server has ended. Off Windows its exit is written, or
+    # it never will be (the host killed it), and it is checked once; on Windows it is
+    # terminated and writes nothing as it goes.
+    server = next(row for row in events(records) if row["event"] == "app-server")
+    found = moxi_proc.identity(server["pid"])
+    assert found is None or not moxi_proc.alive(found)
+    if sys.platform != "win32":
+        assert any(row["event"] == "app-server-exit" for row in events(records))
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason=STAND_IN + CLEAN_STOP)
 def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
         rig, tmp_path, spawn):
     """A first launch starts a thread and injects its item; a second, `--name ...
@@ -245,7 +243,7 @@ def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
         [sys.executable, "-m", "moxi_comms.adapters.codex", "--name", name, "--scope",
          scope, "--no-window", "--resume", thread_id],
         cwd=str(tmp_path / "work"), env=env, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True)
+        stderr=subprocess.STDOUT, text=True, creationflags=NEW_GROUP)
     try:
         assert wait_until(lambda: calls(records, "thread/resume"), LIVE_S), \
             second.stdout.read() if second.poll() is not None else "no thread/resume"

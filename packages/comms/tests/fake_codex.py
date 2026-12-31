@@ -16,7 +16,7 @@ Everything it does is driven by the environment it inherits from the wrapper:
                                          under the temp directory when that path is
                                          too long for a Unix socket
     FAKE_CODEX_TAG       a label written into every event (which copy of the stub ran)
-    FAKE_CODEX_SELF      set by the installed wrapper: the path it was run as
+    FAKE_CODEX_SELF      set by the installed program: the path it was run as
     FAKE_CODEX_WINDOW    comma-separated window behaviours:
                            alt           enter the alternate screen and hide the cursor
                            raw           put the terminal in raw mode
@@ -29,6 +29,10 @@ Everything it does is driven by the environment it inherits from the wrapper:
                            quit-file     exit 0, as an operator's quit, once a file named
                                          `quit` appears in FAKE_CODEX_DIR (it is removed)
                          Without exit-on-drop it stays up when the connection drops.
+
+The app-server and its control socket listen through turns' link (`unix_link`), so they
+serve on Windows too; there the installed program is a `codex.exe` (`console_script`),
+elsewhere a sh script.
 
 Control socket ops (one JSON object per line, one answer per line):
     {"op": "complete", "status": "completed"}   end the live turn of every thread
@@ -51,7 +55,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "src"))
 
-VERSION = "codex-cli 0.160.0 (stub)"
+#: Turns' host on Windows takes no Codex before 0.172.0.
+VERSION = "codex-cli 0.172.0 (stub)"
+WINDOWS = sys.platform == "win32"
 
 
 def record_dir() -> Path | None:
@@ -65,7 +71,8 @@ def event(kind: str, **fields) -> None:
         return
     line = {"event": kind, "tag": os.environ.get("FAKE_CODEX_TAG", ""),
             "self": os.environ.get("FAKE_CODEX_SELF", ""),
-            "pid": os.getpid(), "pgid": os.getpgrp(), "t": time.time(), **fields}
+            "pid": os.getpid(), "pgid": os.getpgrp() if os.name == "posix" else None,
+            "t": time.time(), **fields}
     with open(records_dir / "events.jsonl", "a") as fh:
         fh.write(json.dumps(line) + "\n")
 
@@ -103,6 +110,19 @@ def app_server(socket_path: str) -> int:
                     fh.write(json.dumps({"pid": os.getpid(), "method": msg.get("method"),
                                         "params": msg.get("params") or {}}) + "\n")
             return super()._dispatch(conn, msg)
+
+        if WINDOWS:
+            def start(self):
+                # websockets binds a Unix socket by path only where Python has AF_UNIX.
+                from websockets.sync.server import unix_serve
+
+                self._server = unix_serve(self._handle, sock=_Listener(self.socket_path),
+                                          compression=None,
+                                          process_request=self._no_deflate)
+                self._thread = threading.Thread(target=self._server.serve_forever,
+                                                daemon=True)
+                self._thread.start()
+                return self
 
     store = str(records_dir / "threads.json") if records_dir is not None else None
     server = StubServer(socket_path, store=store)
@@ -155,11 +175,36 @@ def control_socket_path(records_dir: Path) -> Path:
     return path
 
 
+class _Listener:
+    """turns' Windows listener (`unix_link.listen`) as websockets reads a listener: by its
+    family, as it knows no Unix one on Windows, and with an address pair from `accept`."""
+
+    family = socket.AF_INET
+
+    def __init__(self, path) -> None:
+        from moxi_turns import unix_link
+
+        self._listener = unix_link.listen(path)
+
+    def accept(self):
+        sock, path = self._listener.accept()
+        return sock, (path, 0)
+
+    def getsockname(self):
+        return self._listener.getsockname(), 0
+
+    def fileno(self) -> int:
+        return self._listener.fileno()
+
+    def close(self) -> None:
+        self._listener.close()
+
+
 def control(server, path: Path) -> None:
+    from moxi_turns import unix_link
+
     with_suppress(os.unlink, str(path))
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(path))
-    listener.listen(4)
+    listener = unix_link.listen(path, 4)
     while True:
         conn, _ = listener.accept()
         threading.Thread(target=serve_control, args=(server, conn), daemon=True).start()
@@ -318,8 +363,19 @@ def main(argv) -> int:
 
 
 def install(bin_dir: Path, *, tag: str = "", name: str = "codex") -> Path:
-    """Write an executable `codex` into `directory` that runs this stub."""
+    """Write an executable `codex` into `directory` that runs this stub, and return its
+    path: a `codex.exe` on Windows, a sh script elsewhere."""
     bin_dir.mkdir(parents=True, exist_ok=True)
+    if WINDOWS:
+        from moxi_dev.testing import console_script
+
+        return console_script(bin_dir, name, (
+            "import os, sys\n"
+            f"os.environ.setdefault('FAKE_CODEX_TAG', {tag!r})\n"
+            "os.environ['FAKE_CODEX_SELF'] = __file__\n"
+            f"sys.path.insert(0, {str(HERE)!r})\n"
+            "import fake_codex\n"
+            "sys.exit(fake_codex.main(sys.argv[1:]))\n"))
     script = bin_dir / name
     script.write_text(f"#!/bin/sh\nFAKE_CODEX_TAG=${{FAKE_CODEX_TAG:-{tag}}} "
                       f"FAKE_CODEX_SELF=\"$0\" "
@@ -330,9 +386,10 @@ def install(bin_dir: Path, *, tag: str = "", name: str = "codex") -> Path:
 
 def control_call(records_dir: Path, op: dict, timeout: float = 5.0) -> dict:
     """One control op against the stub app-server whose records are in `directory`."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    from moxi_turns import unix_link
+
+    with unix_link.connect((records_dir / "control.path").read_text(), timeout) as s:
         s.settimeout(timeout)
-        s.connect((records_dir / "control.path").read_text())
         with s.makefile("rw") as f:
             f.write(json.dumps(op) + "\n")
             f.flush()
