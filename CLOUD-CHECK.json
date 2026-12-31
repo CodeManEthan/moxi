@@ -1,0 +1,24 @@
+{
+  "tip": "fdb7e4005685504623a6dff63ae45a176e67a846",
+  "base": "09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "command": "timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 09bc31e8cc884e8cea63074ce409390ee0b78c7f",
+  "exit": 124,
+  "packages": {
+    "comms": "passed",
+    "usage": "passed",
+    "repo": "passed",
+    "connector": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 76,
+    "usage": 5,
+    "repo": 41,
+    "connector": 0
+  },
+  "duration_s": 3600,
+  "notes": "The 3600 s bound cut the run during the rounds suite (13941 tests, ~77% done, no failures so far); no summary line was printed, so packages after rounds, if any, never ran. Static steps all passed; comms, usage, repo, connector suites passed with no failures; git 2.43.0 (PPA blocked), Chromium 1243 linked for Playwright 1248."
+}
