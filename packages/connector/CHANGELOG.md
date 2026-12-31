@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The server's `status`, which `moxi connector status` and the doctor ask for, reads the
+  providers' `status()` and the instruction targets in threads, off the loop that answers
+  the chats, so a slow read no longer holds every tool call. The read waits 1.5 s for all
+  providers together; one that takes longer gives a `warn` row `<module> status` that
+  says its rows weren't read, its name is in the answer's new `unread` list, and its call
+  isn't started again while it runs. Asks that come while a read runs share its answer.
 - The Connector page draws Today, Refused and Offers, closed and opened, with the earlier
   days of the first two. Today counts the day's calls by sign-in and how many failed, and
   gives each call what it did and how it ended; a send that was cut or hung up on reads
