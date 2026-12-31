@@ -489,3 +489,32 @@ def test_the_respawn_env_is_the_daemons_scrubbed_with_what_the_claim_says(monkey
     assert env[CLAIM_SOCKET_ENV] == str(paths.claim_socket("joined-1-2"))
     assert joined.CONFIG_DIR_ENV not in env, "removed as the claim says"
     assert env["MOXI_COMMS_DIRECTORS"] == "lead"
+
+
+# ------------------------------------------------------------------ the rest of the done line
+
+def test_a_joined_name_is_listed_by_moxi_comms_agents(rig, claude):
+    assert join_now(claude).state == joined.JOINED
+    code, out = rig.cli(["agents"])
+    assert code == 0
+    assert any(line.split()[0] == NAME for line in out.splitlines()), out
+
+
+def test_a_retry_while_the_first_adapter_still_binds_answers_that_it_is_at_work(
+        rig, claude):
+    """The first join's wait runs out while its adapter waits on a daemon that hasn't
+    answered: a join typed then meets that adapter's lock, starts no second adapter and
+    answers that the first is at work. The first lets the name go once it binds late, and
+    a join after that starts clean."""
+    key = claimfile.joined_key(*claude)
+    with rig.daemon._lock:
+        first = join_now(claude, wait_s=1.0)
+        assert first.state == joined.NO_ANSWER
+        assert wait_until(lambda: files.lock_held(respawn.lock_path(key)),
+                          timeout=PROC_WAIT_S), "the first adapter is still binding"
+        starts = []
+        again = join_now(claude, wait_s=1.0, start=lambda spec, env: starts.append(spec))
+        assert again.state == joined.AT_WORK and starts == []
+    assert wait_until(lambda: all_let_go(key), timeout=PROC_WAIT_S)
+    assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+    assert join_now(claude).state == joined.JOINED

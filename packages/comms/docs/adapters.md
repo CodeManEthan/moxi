@@ -509,6 +509,70 @@ the launch with exit 1, naming the turns to install. The host itself exits 1 whe
 does not guard a run nobody attends. `--dry-run` prints the host's
 line, the rule and the brief's file, and writes no brief.
 
+## A Claude Code session that joins
+
+A `claude` session that no wrapper started can join comms later, while it runs
+(`adapters/joined.py`). Its handler runs in the session's turns endpoint, a child of
+`claude`, and calls `joined.join` with the pid and start time of `claude`, the session id
+and the name, which is always global. comms starts the session's adapter as a process of
+its own, the same Claude adapter a launch gets, with `claude` as its root:
+
+1. It takes its lock, `respawn-<key>.lock` beside the claim files, before it touches the
+   claim file, the claim socket or its session folder, and holds it for its whole life.
+   One that finds it held touches nothing, says `starting` and ends.
+2. It takes a handle on `claude` and checks the start time, so a reused pid can't stand
+   in for it.
+3. It binds the name, writes its claim file and serves its claim socket.
+4. It gives its word back to the handler. The handler serves a `moxi.ipc` address with
+   a random name for this one join and hands it to the adapter as an argument. It takes
+   one word or, at 15 seconds, none, and closes. Only a `bound` the handler took is a
+   join.
+
+The key is `joined-<pid>-<start>`, the pid and start time of `claude`, so one `claude`
+has one key and a second join meets the first. The claim file is written with `joined`
+and `pending` true, and with what a new adapter needs that a launch keeps in the
+environment (`joined_with`): the project, who may steer and the lead, the comms command,
+the working folder, Claude Code's config folder (`CLAUDE_CONFIG_DIR`), turns' variable
+that leaves start texts out, and the launcher's request id. None of it is secret: a
+joined session has no tool token, and the posting token is never written. The adapter's
+environment is the endpoint's, scrubbed of every comms variable as a launch does it.
+
+`pending` goes when the handler has taken the word `bound`, and only then is the session
+joined. Every reader of claim files passes over a pending claim: it holds no name, it is
+no live session and its adapter is never replaced. The daemon's sweep at its start
+removes a pending claim whose lock nobody holds, so an adapter that died between its
+claim and its word leaves no name.
+
+The handler holds a lock of its own, `joined-<key>.lock`, from before it looks for a
+claim until it has answered. A second join typed meanwhile waits for it, within its own
+15 seconds, and then answers from what it finds: already joined, or an earlier join still
+at work while that join's adapter holds its lock. A join whose wait ran out says that
+comms didn't answer; its adapter, finding the address closed, lets the name go, removes
+its files and ends. Any word but `bound` (a refused name, a daemon that is not running)
+leaves no file and no name either.
+
+A leave asks the adapter's claim socket for `leave`, which answers only a caller inside
+the session and only for a joined claim: the adapter lets the name go, removes its files
+and ends. The handler keeps its lock until the adapter has let go of its own, so a join
+typed right after starts clean. When the adapter is already gone, the handler takes the
+adapter's lock and removes the claim file itself, so no respawn brings the name back.
+The end of `claude` frees the name as it does for a launched session.
+
+On Linux and macOS the started process forks the adapter and leaves, so the adapter is
+nobody's child. On Windows the adapter is started detached with the core's detached start
+and watches `claude` by its handle; there is no wrapper.
+
+A joined session's adapter that dies while `claude` runs is replaced at once by the daemon
+on all three systems, Windows included, within the same cap of 3 in 10 minutes. The new
+adapter is started from the claim file and the daemon's own environment, scrubbed of
+comms' variables as a launch does it, with Claude Code's config folder, turns' start-text
+variable and the launcher's request variable set or removed as the claim says. The daemon
+never reads `claude`'s environment for a joined claim. The new adapter's word comes back
+the same way, but a word nobody takes changes nothing: the claim is already joined. An
+adapter the daemon started ends with the daemon where the daemon's unit holds its
+children, and the sweep at the daemon's next start replaces it; the adapter a join
+started is outside that unit.
+
 ## Codex
 
 **Through turns' host.** `moxi comms codex` (also `moxi-comms-codex`) starts a Codex
