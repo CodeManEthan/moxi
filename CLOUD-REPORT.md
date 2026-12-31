@@ -118,7 +118,8 @@ Commit `fd989d9cdda018d4dbf176c9e76ca1750dacabce` on `claude/cloud-build-sar-b3`
 - At hand-in, on this tip: the whole sessions suite, `-n 2`: 3354 passed, 13 skipped
   (94.5 s; 3353 and 13 at the base). `moxi-dev check --static`: exit 0 (333.4 s).
   `moxi-dev check --only lint packages/sessions`: pass. `npm run check`: types and
-  built files match. Browser suite at this tip: running when this report was first pushed; the result follows in a later commit of this file.
+  built files match. Browser suite at this tip: in Chromium, two parts at `-n 2`: 332 passed, 2 skipped (14 min 3 s) and 182 passed, 22
+  skipped (9 min 35 s); none failed.
 
 ## Slice 3. Opening one: not built
 
@@ -178,7 +179,7 @@ No switch, and no deploy step.
   past 2 minutes was moved to the background by the harness; long runs went into
   detached logs. One output pipe through `head` cut a run's summary, and it was run
   again (about 5 minutes).
-- **Times (UTC, 2026-12-31)**: first command 05:53:47; last push 07:09. Test and
+- **Times (UTC, 2026-12-31)**: first command 05:53:47; last push 07:29. Test and
   check runs took about 70 minutes of the wall time, most of it the browser suite.
 - **Tokens** (this session's transcript, summed once per message id, taken at 07:08:49
   UTC): input 275, cache read 28,555,596, cache creation 267,661, output 99,097, over
