@@ -1147,7 +1147,8 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
 def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
                      ready_fd: int, *, respawned: bool = False,
                      on_word=None, launched=None,
-                     stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
+                     stdin_lifeline: bool = False, tell=None, joined_with=None,
+                     on_shim=None) -> int:  # pragma: no cover - forked
     """The forked adapter: the session's environment, standard streams to its log, then
     `claude_adapter.serve` until `claude` has ended. `respawned` is a new adapter for a
     session whose adapter is gone (`respawn`). `on_word(code, reason)` is called with
@@ -1159,7 +1160,11 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
     for the adapter that binds next.
 
     `launched()` names the process the wrapper ran (Windows; None: the root itself).
-    With `stdin_lifeline` fd 0 is the wrapper's lifeline and is left as it is."""
+    With `stdin_lifeline` fd 0 is the wrapper's lifeline and is left as it is.
+
+    A joined session's adapter (`joined`) gives its word through `tell(code, reason)`
+    instead of `ready_fd`, and its claim carries `joined_with`; `on_shim(shim)` is called
+    with its shim before it serves."""
     import logging
 
     log_path = session.log_path()
@@ -1167,7 +1172,7 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
 
     from . import claude_adapter
     from .respawn import write_note
-    tell = teller(ready_fd)
+    tell = tell or teller(ready_fd)
 
     def say(code: str, reason: str = "") -> bool:
         if on_word is not None:
@@ -1179,7 +1184,11 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
         return tell(code, reason)
 
     try:
-        shim = adapter_shim(session, harness_pid)
+        extra = {} if joined_with is None else {
+            "joined_with": joined_with, "work_dir": joined_with.get("work_dir")}
+        shim = adapter_shim(session, harness_pid, **extra)
+        if on_shim is not None:
+            on_shim(shim)
         return claude_adapter.serve(shim, harness_pid, handle, say=say,
                                     respawned=respawned, brief=session.brief,
                                     exit_rule=session.exit_rule, launched=launched,
