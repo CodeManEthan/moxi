@@ -1,5 +1,5 @@
 // <moxi-connector-page route="...">: the connector's page, drawn with the kit's
-// `kitStyles` in the page's column (`.moxi-page`).
+// `kitStyles` in the page's column (`.moxi-page`), announced among the shell's setup pages.
 //
 // Under the shell's top line: the title `Connector`, with the Door's state line as its
 // summary (`words.ts`); then the groups, in their order (`frame.ts`), each a section with
@@ -55,7 +55,8 @@ import {
 } from "./offers.ts";
 import type { Roster } from "./offers.ts";
 import {
-  doorLines, faultViews, isOff, parseDoor, proofLine, stateLine, stateMark, TURN_ON_FIRST, turnOnSteps,
+  APPS_URL, doorLines, faultViews, isOff, parseDoor, proofLine, SECURITY_NOTES, SECURITY_URL, stateLine, stateMark,
+  TURN_ON_FIRST, turnOnSteps, WHERE_EACH_APP,
 } from "./words.ts";
 import type { Door, DoorLine, FaultView, Step } from "./words.ts";
 
@@ -599,7 +600,8 @@ export class ConnectorPage extends LitElement {
       </moxi-ui-row>
       ${open ? html`${day === null ? this.#refusedList(refused) : this.#dayList("refused", day)}
         <p class="foot dim" data-line="refused-foot">${REFUSED_FOOT}</p>
-        ${this.#earlier(refused.earlier, "refused", day)}` : nothing}`;
+        ${this.#earlier(refused.earlier, "refused", day)}
+        <p class="foot" data-line="refused-security">${this.#securityNotes()}</p>` : nothing}`;
   }
 
   #refusedList(refused: Refused): TemplateResult | typeof nothing {
@@ -707,7 +709,9 @@ export class ConnectorPage extends LitElement {
 
   #addStep(step: AddStep, what: string): TemplateResult {
     return html`<li data-step=${what}>${step.before}${step.copy !== null ? html` <code>${step.copy}</code>${
-      this.#copyButton(what, step.copy)}` : nothing}${step.after}</li>`;
+      this.#copyButton(what, step.copy)}` : nothing}${step.after}${what === "add:0:0" ? html` <a class="moxi-link"
+      href=${APPS_URL} target="_blank" rel="noopener noreferrer" data-action="apps">${WHERE_EACH_APP}</a>`
+      : nothing}</li>`;
   }
 
   // -- the Door ----------------------------------------------------------------------------
@@ -751,7 +755,7 @@ export class ConnectorPage extends LitElement {
 
   #lineValue(one: DoorLine): TemplateResult | string {
     if (one.key === "settings") {
-      return html`<button type="button" class="moxi-link" data-action="settings"
+      return html`${this.#securityNotes()} · <button type="button" class="moxi-link" data-action="settings"
         @click=${() => navigate("ui", "settings/connector")}>${SETTINGS_LINK}</button>`;
     }
     if (one.key === "withheld") {
@@ -776,6 +780,12 @@ export class ConnectorPage extends LitElement {
       <ol class="steps">${steps.map((step, i) => html`<li class="step" data-step=${i + 1}>${step.command !== null
         ? html`<code>${step.command}</code>${this.#copyButton(`step:${i}`, step.command)}` : step.text}</li>`)}</ol>
     </div>`;
+  }
+
+  /** `Security notes`: the connector's security notes, in a tab of their own. */
+  #securityNotes(): TemplateResult {
+    return html`<a class="moxi-link" href=${SECURITY_URL} target="_blank" rel="noopener noreferrer"
+      data-action="security-notes">${SECURITY_NOTES}</a>`;
   }
 
   // -- copying -----------------------------------------------------------------------------

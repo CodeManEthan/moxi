@@ -33,26 +33,9 @@ MARKS = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
 
 TESTS = Path(__file__).resolve().parent
 
-#: The page as the connector announces it. Until the announcement lands, the shell's
-#: `sitecustomize` gives it to the connector's announcement in every process of the shell.
-PAGE = "moxi_connector.uipage:PAGE"
-COMPONENTS = {
-    "page": {"script": "page.js", "title": "Connector", "contract": 1, "place": "page",
-             "group": "setup", "order": 40,
-             "doc": "Whether the door chat apps reach Moxi through is open and working, today's "
-                    "calls, who is signed in, who was turned away and what it offers; Shut off, "
-                    "Revoke and Check again"},
-}
-
 SITECUSTOMIZE = textwrap.dedent('''\
     # Put the tests' fake machine in the connector's page server, and nowhere else.
     import sys
-
-    import moxi_connector.module as _announced
-
-    if getattr(_announced, "PAGE", None) is None:
-        _announced.PAGE = {page!r}
-        _announced.COMPONENTS = {components!r}
 
     _argv = list(getattr(sys, "orig_argv", ()))
     if "moxi_ui.loopback.serve" in _argv and _argv[_argv.index("moxi_ui.loopback.serve") + 1:][:1] == ["connector"]:
@@ -81,7 +64,7 @@ def fake_site(base: Path) -> tuple[Path, World]:
     site.mkdir(parents=True)
     world = World(base / "world.json")
     (site / "sitecustomize.py").write_text(
-        SITECUSTOMIZE.format(tests=str(TESTS), world=str(world.path), page=PAGE, components=COMPONENTS), encoding="utf-8")
+        SITECUSTOMIZE.format(tests=str(TESTS), world=str(world.path)), encoding="utf-8")
     return site, world
 
 

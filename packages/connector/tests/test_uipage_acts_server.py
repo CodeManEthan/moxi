@@ -1,8 +1,7 @@
 """The connector's page acts over a real page server process: while a job waits, the
 server doesn't exit for being idle, and once the job ends it does.
 
-The connector announces no page, so a module made for the test announces the connector's
-own declaration, `moxi_connector.uipage:PAGE`, and the runner serves it under that
+A module made for the test announces the connector's own declaration, `moxi_connector.uipage:PAGE`, and the runner serves it under that
 module's name. Every handler is the connector's and reads the connector's folders of the
 test's home, which the server inherits.
 """
