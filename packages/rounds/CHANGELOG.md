@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Cloud build placings can send again after a previous session ends. A failed
+  take-in restores the worktree, oversized reports are refused, and the connector
+  warning names the project whose cloud was shut.
+
 - `moxi rounds build ROUND B<n> --cloud --wait` sends a build placed in the cloud to a
   Claude cloud session: it pushes a start commit to the build's cloud branch, starts the
   project's `cloud_build.start` task with the build's brief in its text, waits, and

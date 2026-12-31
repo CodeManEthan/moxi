@@ -383,8 +383,7 @@ def count(repo: str, env=None):
 
 
 def branch_of(table: Mapping, *, name: str, stage: str) -> str:
-    """The branch the build of `stage` of the round `name` pushes, by `table`'s `branch`
-    template: its row's key in the count."""
+    """The base branch name for `stage` of the round `name`, by `table`'s template."""
     project, _, slug = name.partition("/")
     return str(table.get("branch") or "").format(project=project, slug=slug,
                                                  stage=stage.lower())
@@ -510,20 +509,29 @@ def place(state, stage, *, name: str, read: Ahead, settings=None, env=None,
             fields["week"] = week.why
             if week.stops:
                 return {**fields, "why": week.why}
-        return _taken(fields, table, stage, name=name, fit=fit, settings=settings, env=env)
+        return _taken(fields, table, state, stage, name=name, fit=fit, settings=settings,
+                      env=env)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- a placing that fails places here
         return {**fields, "why": f"the placing failed ({type(exc).__name__}: {exc})"}
 
 
-def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings,
+def _taken(fields: dict, table: Mapping, state, stage, *, name: str, fit: Fit, settings,
            env) -> dict:
     """`fields` with the place the count gave the build of `stage`: one add."""
     from .cloud_send import NoResult
 
-    branch = branch_of(table, name=name, stage=stage.id)
+    template_branch = branch_of(table, name=name, stage=stage.id)
     places = count(stage.repo, env)
+    # A sent branch stays on the remote. Give a new placing its own branch while
+    # keeping the same booking key for a placing interrupted before it was recorded.
+    sent = {str(one.get("branch")) for one in state.history
+            if one["type"] == places.kind.sending}
+    branch, number = template_branch, 1
+    while branch in sent:
+        number += 1
+        branch = f"{template_branch}-{number}"
     shut = shut_of(stage.repo, env)
     if shut is not None:
         return {**fields, "why": f"{NO_PLACE}: the cloud takes nothing now ({shut['why']})"}
@@ -547,10 +555,10 @@ def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings
 
 def shut_file(repo: str, env=None) -> Path:
     """The file of the project `repo`'s note that its cloud takes no build until a person
-    opens it, beside its count of cloud build places."""
+    opens it, beside its count of cloud build places. Match project keys ignoring case."""
     from . import paths
 
-    return paths.state_dir(env) / SESSIONS_DIR / f"{repo}.shut.json"
+    return paths.state_dir(env) / SESSIONS_DIR / f"{repo.casefold()}.shut.json"
 
 
 def shut_of(repo: str, env=None) -> dict | None:
@@ -580,22 +588,20 @@ def shut(repo: str, why: str, *, env=None) -> None:
     files.atomic_write(file, json.dumps({"why": why, "at": log.stamp()}))
 
 
-def open_cloud(project: str, *, record: str, settings=None, env=None) -> dict | None:
+def open_cloud(project: str, *, record: str, env=None) -> dict | None:
     """Open the cloud of `project` to its builds again: its note that the cloud takes no
     build is taken away and returned; None where none stood. `record` is the pointer to
     why, refused where it has no known shape."""
     from . import folders, pointers
-    from . import settings as own
     from .errors import Refused
 
-    settings = own.load() if settings is None else settings
-    home = folders.home(project, settings)
-    unmet = pointers.unmet(record, f"moxi rounds place {home.project} --cloud-open "
+    repo, _root = folders.root(project)
+    unmet = pointers.unmet(record, f"moxi rounds place {repo} --cloud-open "
                                    "--record PTR", names="why the cloud is opened again")
     if unmet is not None:
         raise Refused([unmet])
-    found = shut_of(home.project, env)
-    file = shut_file(home.project, env)
+    found = shut_of(repo, env)
+    file = shut_file(repo, env)
     if file.exists():
         file.unlink()
     return found

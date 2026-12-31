@@ -13,8 +13,9 @@ import pytest
 from test_build_place import neighbours  # noqa: F401 -- a fixture
 from test_build_placing import ROUND, brief, configure, records, rounds  # noqa: F401
 from test_ci import bare_remote
+from test_self_start import planned, repo  # noqa: F401 -- fixtures
 
-from moxi_rounds import build_place, cloud_build, cloud_send
+from moxi_rounds import build_place, cloud_build, cloud_send, places
 from moxi_rounds.cli import main
 
 STAGE = "B1"
@@ -67,12 +68,13 @@ def sent(rounds, neighbours, write_config, git_repo, tmp_path):  # noqa: F811
         return main(["build", ROUND, STAGE, "--cloud", *flags, "--as", "lead-a"])
 
     return SimpleNamespace(fire=fire, bare=bare, round_dir=round_dir, run=run,
-                           worktree=commissioned["worktree"], neighbours=neighbours,
+                           worktree=Path(places.expand_home(commissioned["worktree"])),
+                           neighbours=neighbours,
                            base=commissioned.get("base"), git=git_repo)
 
 
-def remote_head(sent) -> str | None:
-    found = sent.git.git("ls-remote", str(sent.bare), f"refs/heads/{BRANCH}")
+def remote_head(sent, branch=BRANCH) -> str | None:
+    found = sent.git.git("ls-remote", str(sent.bare), f"refs/heads/{branch}")
     return found.split()[0] if found else None
 
 
@@ -353,10 +355,11 @@ def clock(monkeypatch):
     the number of the sleep, from 1."""
     import time as real_time
 
-    from moxi_rounds import quiet
+    from moxi_rounds import log, quiet
 
     began = real_time.time()
     now = SimpleNamespace(s=0.0, sleeps=0, at={})
+    stamp = log.stamp
 
     def sleep(seconds):
         now.s += seconds
@@ -368,6 +371,8 @@ def clock(monkeypatch):
     monkeypatch.setattr(cloud_build, "_sleep", sleep)
     monkeypatch.setattr(cloud_send, "_monotonic", lambda: now.s)
     monkeypatch.setattr(cloud_send, "_now", lambda: began + now.s)
+    monkeypatch.setattr(log, "stamp",
+                        lambda when_s=None: stamp(began + now.s if when_s is None else when_s))
     monkeypatch.setattr(quiet, "look", lambda *args, **options: None)
     return now
 
@@ -417,6 +422,84 @@ def test_an_end_placed_here_is_never_sent_again_when_marked_again(waiting, clock
 
     assert placings(waiting)[-1][0] == "here"
     assert len(waiting.fire.texts) == 1
+
+
+def test_a_second_placing_after_timeout_sends_on_its_own_branch(waiting, clock):
+    assert waiting.run("--wait") == 1
+    first = remote_head(waiting)
+    assert main(["mark", ROUND, STAGE, "--step", "build", "--worker", "coder",
+                 "--as", "lead-a"]) == 0
+    assert main(["place", ROUND, STAGE, "--cloud", "--record", "comms:1234567"]) == 0
+    assert main(["mark", ROUND, STAGE, "--step", "build", "--queued", "--brief",
+                 str(brief(waiting.round_dir, STAGE)), "--as", "lead-a"]) == 0
+
+    assert waiting.run() == 0
+
+    previous, current = records(waiting.round_dir, cloud_build.SENDING)
+    assert previous["branch"] != current["branch"]
+    assert remote_head(waiting) == first
+    assert remote_head(waiting, current["branch"]) == current["push_commit"]
+    assert len(waiting.fire.texts) == 2
+
+
+def test_a_later_build_of_the_same_stage_sends_on_its_own_branch(waiting, clock):
+    from moxi_rounds import commissioning
+
+    assert waiting.run("--wait") == 1
+    first = remote_head(waiting)
+    assert main(["drop", ROUND, STAGE, "--by", "lead", "--record", "comms:1234567",
+                 "--as", "lead-a"]) == 0
+    commissioning.commission(ROUND, STAGE, builder="coder", by="planner", existing=True)
+    assert main(["mark", ROUND, STAGE, "--step", "build", "--queued", "--brief",
+                 str(brief(waiting.round_dir, STAGE)), "--as", "lead-a"]) == 0
+
+    assert waiting.run() == 0
+
+    previous, current = records(waiting.round_dir, cloud_build.SENDING)
+    assert previous["branch"] != current["branch"]
+    assert remote_head(waiting) == first
+    assert remote_head(waiting, current["branch"]) == current["push_commit"]
+    assert len(waiting.fire.texts) == 2
+
+
+def test_a_command_beside_a_waiting_send_joins_the_same_session(waiting, clock):
+    def join():
+        assert waiting.run() == 0
+        assert len(waiting.fire.texts) == 1
+        assert len(records(waiting.round_dir, "build.claimed")) == 1
+
+    clock.at[1] = join
+
+    assert waiting.run("--wait") == 1
+    assert len(records(waiting.round_dir, cloud_build.SENDING)) == 1
+
+
+def test_a_branch_present_before_the_first_send_does_not_claim_a_session(sent, capsys):
+    push_other(sent)
+    before = remote_head(sent)
+
+    assert sent.run() == 1
+
+    assert remote_head(sent) == before
+    assert sent.fire.texts == []
+    assert records(sent.round_dir, "build.claimed") == []
+    assert "sent to a cloud session" not in capsys.readouterr().out
+
+
+def test_a_send_between_the_log_and_branch_reads_is_joined(sent, monkeypatch):
+    read_branch = cloud_build.read_branch
+
+    def start_another_send(*args, **kwargs):
+        monkeypatch.setattr(cloud_build, "read_branch", read_branch)
+        assert sent.run() == 0
+        return read_branch(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_build, "read_branch", start_another_send)
+
+    assert sent.run() == 0
+    assert len(sent.fire.texts) == 1
+    assert len(records(sent.round_dir, "build.claimed")) == 1
+    assert placings(sent)[-1][0] == "cloud"
 
 
 def test_a_run_after_75_joins_its_session_with_its_own_claim_standing(
@@ -510,7 +593,7 @@ owed: the macOS run of the same
 
 def session(sent, tmp_path, *, files=("one.txt", "two.txt"), state="done", base=None,
             merge=False, message="build {name} [skip ci]", report_with=None,
-            notes=False, connectors="none"):
+            notes=False, connectors="none", report=REPORT, last_message=None):
     """Push to the build's branch what a cloud session would: a code commit for each of
     `files` on the start commit (on `base` where given), a merge where `merge`, then the
     report alone (with `report_with` beside it)."""
@@ -526,13 +609,19 @@ def session(sent, tmp_path, *, files=("one.txt", "two.txt"), state="done", base=
         (clone / name).write_text(f"{name}\n", encoding="utf-8")
         work.git("add", name)
         work.git("commit", "-q", "-m", message.format(name=name))
+    if last_message is not None:
+        raw_commit = tmp_path / "raw-commit"
+        headers = work.git("cat-file", "commit", "HEAD").split("\n\n", 1)[0]
+        raw_commit.write_bytes(headers.encode("utf-8") + b"\n\n" + last_message)
+        commit = work.git("hash-object", "-t", "commit", "-w", str(raw_commit))
+        work.git("reset", "--hard", "--quiet", commit)
     if merge:
         work.git("checkout", "-q", "-b", "side", "HEAD~1")
         work.commit("side.txt", "side")
         work.git("checkout", "-q", "build")
         work.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
     (clone / cloud_build.REPORT_FILE).write_text(
-        REPORT.format(state=state) + f"\nConnectors: {connectors}\n", encoding="utf-8")
+        report.format(state=state) + f"\nConnectors: {connectors}\n", encoding="utf-8")
     work.git("add", cloud_build.REPORT_FILE)
     if report_with:
         (clone / report_with).write_text("more\n", encoding="utf-8")
@@ -694,6 +783,110 @@ def test_each_commit_taken_in_passes_the_repo_s_hooks(waiting, clock, tmp_path):
     assert ran.read_text().split() == ["ran", "ran"]
 
 
+@pytest.mark.parametrize("error", ["git", "encoding", "write", "round lock", "append"])
+def test_a_take_in_that_cannot_be_recorded_puts_the_worktree_back(
+        waiting, tmp_path, monkeypatch, error):
+    from moxi import files
+
+    from moxi_rounds import log, write
+    from moxi_rounds.gitreads import Git, GitError
+
+    assert waiting.run() == 0
+    work = session(waiting, tmp_path, last_message=b"invalid \xff" if error == "encoding"
+                   else None)
+    second = work.rev("HEAD^")
+    report = waiting.round_dir / "b1-build.md"
+    report.write_bytes(b"the earlier report\n")
+    previous_mtime_ns = report.stat().st_mtime_ns
+    apply = cloud_build.Sender._apply
+    run = Git._run
+    atomic_write = files.atomic_write
+    append = log.append
+    acquire = files._acquire
+    round_lock = write.round_lock("proj-a", "a-round")
+    applied = False
+    expected = {"git": GitError, "encoding": UnicodeDecodeError, "write": OSError,
+                "round lock": cloud_build.TryAgain, "append": OSError}
+
+    def run_git(self, *args, **kwargs):
+        if error == "git" and args[0] == "log" and args[-1] == second:
+            raise GitError(["git", *args], "could not read the second commit")
+        return run(self, *args, **kwargs)
+
+    def write_file(path, *args, **kwargs):
+        if error == "write" and path == report:
+            raise OSError("could not write the report")
+        return atomic_write(path, *args, **kwargs)
+
+    def append_event(path, name, fields, **kwargs):
+        if error == "append" and name == cloud_build.TAKEN_IN:
+            raise OSError("could not append the take-in")
+        return append(path, name, fields, **kwargs)
+
+    def apply_commits(self, worktree, commits):
+        nonlocal applied
+        result = apply(self, worktree, commits)
+        applied = True
+        return result
+
+    def acquire_lock(path, timeout_s):
+        if error == "round lock" and applied and path == round_lock:
+            raise files.LockTimeout(path, None)
+        return acquire(path, timeout_s)
+
+    monkeypatch.setattr(Git, "_run", run_git)
+    monkeypatch.setattr(files, "atomic_write", write_file)
+    monkeypatch.setattr(log, "append", append_event)
+    monkeypatch.setattr(cloud_build.Sender, "_apply", apply_commits)
+    monkeypatch.setattr(files, "_acquire", acquire_lock)
+    sender = cloud_build.Sender(ROUND, STAGE, by="lead-a", wait_s=0)
+
+    with pytest.raises(expected[error]):
+        sender.run()
+
+    assert at_base(waiting)
+    assert report.read_bytes() == b"the earlier report\n"
+    assert report.stat().st_mtime_ns == previous_mtime_ns
+    assert records(waiting.round_dir, cloud_build.TAKEN_IN) == []
+
+
+def test_an_oversized_report_is_refused_before_its_blob_is_read(
+        waiting, tmp_path, monkeypatch, capsys):
+    from moxi_rounds.gitreads import Git
+
+    assert waiting.run() == 0
+    session(waiting, tmp_path, report=REPORT + ("é" * (256 * 1024)) + "\n")
+    text_at = Git.text_at
+
+    def read_text(self, commit, path):
+        assert path != cloud_build.REPORT_FILE, "the oversized blob was read"
+        return text_at(self, commit, path)
+
+    monkeypatch.setattr(Git, "text_at", read_text)
+    assert waiting.run("--wait") == 1
+
+    assert "report exceeds 262,144 bytes" in capsys.readouterr().err
+    assert at_base(waiting)
+    assert not (waiting.round_dir / "b1-build.md").exists()
+    assert records(waiting.round_dir, cloud_build.TAKEN_IN) == []
+
+
+@pytest.mark.parametrize("owed", ["owed: " + ("é" * 9000), "owed: one run\n" * 129],
+                         ids=["bytes", "lines"])
+def test_a_report_with_too_much_owed_text_is_refused_before_hand_in(
+        waiting, tmp_path, capsys, owed):
+    from moxi_rounds import hand_in
+
+    assert waiting.run() == 0
+    session(waiting, tmp_path, report="## Hand-in\n\nstate: done\n" + owed + "\n")
+
+    assert waiting.run("--wait") == 1
+
+    assert "owed runs exceed 128 lines or 16,384 bytes" in capsys.readouterr().err
+    assert at_base(waiting)
+    assert records(waiting.round_dir, cloud_build.TAKEN_IN, hand_in.HANDED_IN) == []
+
+
 # -- connectors, a late report and the output ------------------------------------------------
 
 def test_a_report_naming_a_connector_is_taken_in_and_the_next_placing_is_here(
@@ -729,6 +922,46 @@ def test_cloud_open_needs_a_record_and_a_project(rounds, capsys):  # noqa: F811
     assert "open to builds already" in capsys.readouterr().out
 
 
+def test_connectors_shut_the_stage_repo_and_the_printed_command_opens_it(
+        planned, repo, neighbours, tmp_path, write_config, capsys):  # noqa: F811
+    from moxi import cli
+
+    from moxi_rounds import commissioning
+
+    other_dir = tmp_path / "other"
+    repo.git("clone", "-q", str(repo.root), str(other_dir))
+    other = type(repo)(other_dir)
+    other.git("remote", "remove", "origin")
+    other.git("config", "user.name", "coder")
+    other.git("config", "user.email", "coder@example.test")
+    bare = bare_remote(other, tmp_path)
+    assert cli.main(["projects", "add", "proj-b", "--root", str(other_dir)]) == 0
+    round_dir = planned(on=False, repo="PROJ-B", b2_after=(),
+                        b1_branch="a-round-b1")
+    write_config('[projects.proj-b]\ncloud_build = { start = "build" }\n')
+    for stage in ("B1", "B2"):
+        commissioning.commission(ROUND, stage, builder="coder", by="planner")
+    neighbours["cloud"].api = Fire()
+    assert main(["mark", ROUND, STAGE, "--step", "build", "--queued", "--brief",
+                 str(brief(round_dir, STAGE)), "--as", "lead-1"]) == 0
+    send = ["build", ROUND, STAGE, "--cloud", "--as", "lead-1"]
+    assert main(send) == 0
+    session(SimpleNamespace(git=other, bare=bare), tmp_path, connectors="gmail")
+
+    assert main(send) == 0
+
+    command = capsys.readouterr().out.split("moxi rounds place ")[-1].strip().splitlines()[0]
+    assert command == "PROJ-B --cloud-open --record PTR"
+    assert build_place.shut_of("proj-a") is None
+    assert build_place.shut_of("proj-b") is not None
+    assert main(["place", ROUND, "B2", "--cloud", "--record", "comms:1234567"]) == 0
+    assert records(round_dir, build_place.PLACED)[-1]["place"] == "here"
+    assert main(["place", *command.replace("PTR", "comms:1234567").split()]) == 0
+    assert build_place.shut_of("proj-b") is None
+    assert main(["place", ROUND, "B2", "--cloud", "--record", "comms:1234567"]) == 0
+    assert records(round_dir, build_place.PLACED)[-1]["place"] == "cloud"
+
+
 def test_connectors_are_read_from_the_report_s_line_alone():
     assert cloud_build.connectors_of("x\n- **Connectors:** none\n") == ()
     assert cloud_build.connectors_of("connectors: a, `b`.\n") == ("a", "b")
@@ -760,6 +993,7 @@ def test_a_late_take_in_is_refused_unless_the_worktree_is_clean_at_its_base(
     assert main(["build", ROUND, STAGE, "--cloud", "--take-in"]) == 3
 
     assert records(waiting.round_dir, cloud_build.TAKEN_IN) == []
+    assert (waiting.worktree / "loose.txt").read_text() == "here\n"
 
 
 def test_take_in_waits_for_nothing(rounds, capsys):  # noqa: F811

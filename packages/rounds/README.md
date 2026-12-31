@@ -1585,7 +1585,7 @@ cloud_build = { start = "build", at_once = 6, week_stop = 75, account = "work" }
 | `week_stop` | 0 | no build is placed in the cloud once the week's usage of `account` reads this percent or more; 0 never stops |
 | `account` | `""` | the usage account the task spends, as usage names it; needed where `week_stop` is above 0 |
 | `wait_s` | 14400 | how long a sent session is waited for before its place is given up, in seconds |
-| `branch` | `claude/cloud-build-{slug}-{stage}` | the branch the session pushes, from `{project}`, `{slug}` and `{stage}` |
+| `branch` | `claude/cloud-build-{slug}-{stage}` | the branch name template, from `{project}`, `{slug}` and `{stage}`. Later placings get a numeric suffix once the template's branch has been sent in the round |
 | `push_env` | `{}` | as `cloud_check`'s |
 | `slices_max` | 0 | the most slices a build's brief may hold and still go to the cloud; 0 for no limit |
 | `not_touches` | `[]` | the words of a stage's `touches` (`fleet`, `harness`, `outside`) that keep its build here |
@@ -1672,7 +1672,9 @@ what became of it, `started`, `unclear` or `refused`, with the session's link. W
 the first start that started a session, or may have, the command records the build's
 claim (`build.claimed` with `cloud`, the link), carrying the launcher's request id where
 one is stamped. One send starts at most one session: a command ended after its push,
-and run again, finds the branch there with no outcome on record and starts nothing.
+and run again, finds its start commit with no outcome on record and starts nothing.
+A new placing after a send gets its own branch so the earlier session can keep its
+branch.
 
 **The wait** reads the round's log and the branch again every 90 s, holding no lock of
 the round. A run again after exit 75 joins what is going. A session that gave no report
@@ -1681,7 +1683,9 @@ commit, ends with exit 1 and the build placed here, its place given back; the br
 stays on the remote. An update of the install pending ends the command with 75.
 
 **The take-in.** A report is at the tip when the tip changes `CLOUD-REPORT.md` and the
-file holds a `## Hand-in` section. Before anything is applied the branch is proved: the
+file holds a `## Hand-in` section. The report may hold up to 256 KiB of UTF-8 text.
+Its owed items may hold up to 128 lines and 16 KiB in total. An oversized report is
+refused with the limit it exceeded. Before anything is applied the branch is proved: the
 tip is one commit that changes `CLOUD-REPORT.md` alone, on top of commits that sit one
 on another down to the start commit, none of them a merge. A commit below the tip that
 changes `CLOUD-REPORT.md` alone is a note of the session's and is not taken in. Each
@@ -1692,7 +1696,8 @@ session's, `CLOUD-REPORT.md` aside. A merge, a tip that is not the report alone,
 that is not the start commit, a tree that differs or a commit a hook refuses leaves the
 worktree at its base, places the build here and exits 1. The report is written into the
 round's folder as the build's report (`b<n>-build.md`) and `build.taken_in` is
-recorded; nothing in it is opened or run. A report whose hand-in is not `done` places
+recorded. A failure before that record restores the worktree to its clean base.
+Nothing named in the report is opened or run. A report whose hand-in is not `done` places
 the build here, so what is left is built here. Run by the queue, the driver hands the
 job in from that report, with each run it owes; run by hand, with no launcher's request
 id, the command records the hand-in itself and frees the build step of its own claim.
@@ -1705,7 +1710,8 @@ is still clean at the build's base.
 was given on a `connectors:` line. A report that names any is taken in all the same,
 since its code is proved, but the project's cloud then takes no build: every placing
 places a build here with "no cloud place free", until a person opens it with `moxi
-rounds place PROJECT --cloud-open --record PTR`.
+rounds place PROJECT --cloud-open --record PTR`. Use the project key of the stage's
+repo, which the take-in prints.
 
 **The build task** is yours to make in the cloud module's `tasks`: its environment, its
 model and its tools, with no connectors, since a fire can't read a task's connectors
