@@ -38,6 +38,21 @@ test("a window answer of shape 1 is read; another shape, or a row without its ki
   assert.equal(parseWindow([]), null);
 });
 
+test("a window answer with its state is read; one that can't be shown has no records", () => {
+  assert.equal(parseWindow({ ...WINDOW, state: "shown" }).state, "shown");
+  const line = "This session's transcript isn't in any folder Sessions reads.";
+  const missing = parseWindow({ shape: 1, harness: "claude", session: "s9", agent: null, state: "missing", line });
+  assert.equal(missing.state, "missing");
+  assert.equal(missing.line, line);
+  assert.deepEqual(missing.records, []);
+  assert.equal(missing.session, "s9");
+  for (const state of ["offline", "unreadable"]) {
+    assert.equal(parseWindow({ shape: 1, harness: "codex", session: "t1", agent: null, state, line: "why" }).state, state);
+  }
+  assert.equal(parseWindow({ shape: 1, harness: "claude", session: "s9", agent: null, state: "missing" }), null);
+  assert.equal(parseWindow({ ...WINDOW, state: "lost", line }), null);
+});
+
 test("a listing is read in each of its four states, and not in another", () => {
   for (const state of ["listed", "none", "unreadable", "unsupported"]) {
     assert.equal(parseListing({ ...LISTING, state }).state, state);

@@ -101,7 +101,7 @@ from .claude import SAFE_ID_RE
 from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
-from .page import ARCHIVED_ASKED, TYPED_ASKED
+from .page import ARCHIVED_ASKED, TYPED_ASKED, WITH_STATE_ASKED
 from .read import window as read_window
 from .shape import CLAUDE, CODEX, COPILOT, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
@@ -134,8 +134,21 @@ _ARCHIVE_LIST_S = 0.3
 _ARCHIVE_STORE_UNREADABLE = "Moxi couldn't read its list of older sessions. Try again in a moment."
 
 
-class _SessionMissing(lb.Refused):
+class _Missing(lb.Refused):
+    """No folder sessions reads has the session or subagent asked for."""
+
+
+class _SessionMissing(_Missing):
     """The live lookup did not find the requested session."""
+
+
+class _Offline(lb.Refused):
+    """A folder that has the session, or may have it, doesn't answer, or the lookup is
+    slow."""
+
+
+class _CantRead(lb.Refused):
+    """The session is there and can't be read."""
 
 
 # -- finding the source ---------------------------------------------------------------------
@@ -144,7 +157,7 @@ def _found(harness: str, session: str) -> Found:
     try:
         return finding.find(harness, session)
     except ConfigError as exc:
-        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+        raise _CantRead(f"sessions' config cannot be read: {exc}") from None
 
 
 def _source(harness: str, session: str) -> Source:
@@ -165,7 +178,7 @@ def _archive_keys() -> tuple[archived.ArchiveKey, ...]:
     try:
         return archived.configured_archives()
     except ConfigError as exc:
-        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+        raise _CantRead(f"sessions' config cannot be read: {exc}") from None
 
 
 def _archive_read(call: Any, handler: Callable, missing: str,
@@ -181,7 +194,7 @@ def _archive_read(call: Any, handler: Callable, missing: str,
         answers = archives.archive_answers((key.root for key in keys),
                                            wait_s=archives.configured_wait_s())
     except ConfigError as exc:
-        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+        raise _CantRead(f"sessions' config cannot be read: {exc}") from None
     offline = []
     for key in keys:
         at_root(key.root)
@@ -196,12 +209,12 @@ def _archive_read(call: Any, handler: Callable, missing: str,
             offline.append(key.root)
     for root in offline:
         if root in known:
-            raise lb.Refused(f"{root} isn't answering. The session is kept there; "
+            raise _Offline(f"{root} isn't answering. The session is kept there; "
                              "try again when it is back.")
     if offline:
-        missing += ". " + " ".join(f"{root} isn't answering, so Moxi couldn't look there."
-                                   for root in offline)
-    raise lb.Refused(missing)
+        raise _Offline(missing + ". " + " ".join(
+            f"{root} isn't answering, so Moxi couldn't look there." for root in offline))
+    raise _Missing(missing)
 
 
 async def _open(call: Any, handler: Callable) -> dict[str, Any]:
@@ -230,9 +243,9 @@ async def _open(call: Any, handler: Callable) -> dict[str, Any]:
             keys = tuple(key for key in await aio.offload(_archive_keys)
                          if key.harness == call.query["harness"])
     except TimeoutError:
-        raise lb.Refused("The session lookup is slow to answer. Try again in a moment.") from None
+        raise _Offline("The session lookup is slow to answer. Try again in a moment.") from None
     if not keys:
-        raise lb.Refused(missing)
+        raise _Missing(missing)
     cache_key = (handler, keys, tuple(sorted(call.query.items())))
     try:
         return await archivepool.shared.read(
@@ -240,7 +253,7 @@ async def _open(call: Any, handler: Callable) -> dict[str, Any]:
             deadline=deadline,
         )
     except archivepool.Slow as exc:
-        raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
+        raise _Offline(f"{exc} is slow to answer. Try again in a moment.") from None
 
 
 
@@ -278,8 +291,8 @@ def _subagent(source: Source, agent: str) -> Any:
         if entry.agent_id == agent:
             return entry
     if listing.state == LISTED or listing.reason is None:
-        raise lb.Refused(f"session {source.session_id} has no subagent {agent}")
-    raise lb.Refused(f"the subagents of session {source.session_id} cannot be listed: "
+        raise _Missing(f"session {source.session_id} has no subagent {agent}")
+    raise _CantRead(f"the subagents of session {source.session_id} cannot be listed: "
                      f"{listing.reason}")
 
 
@@ -303,8 +316,28 @@ def phone(call: Any) -> dict[str, Any]:
     return {"shape": SHAPE}
 
 
+#: The line of a window asked with `with_state` for a session no folder has.
+MISSING_LINE = "This session's transcript isn't in any folder Sessions reads."
+SHOWN, MISSING, OFFLINE, UNREADABLE = "shown", "missing", "offline", "unreadable"
+
+
 async def window_route(call: Any) -> dict[str, Any]:
-    return await _open(call, window)
+    """`/api/window`; with `with_state=1`, a transcript that can't be shown is a 200 with
+    its `state` and `line` and no records, and one that can is `shown`."""
+    if call.query.get("with_state") != WITH_STATE_ASKED:
+        return await _open(call, window)
+    try:
+        return {**await _open(call, window), "state": SHOWN}
+    except _Missing:
+        state, line = MISSING, MISSING_LINE
+    except _Offline as exc:
+        state, line = OFFLINE, exc.text
+    except _CantRead as exc:
+        state, line = UNREADABLE, exc.text
+    query = call.query
+    return {"shape": SHAPE, "harness_names": {name: harness_label(name) for name in HARNESSES},
+            "harness": query["harness"], "session": query["session"],
+            "agent": query.get("agent"), "state": state, "line": line}
 
 
 def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
@@ -349,7 +382,7 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
         else:
             header, found = around.header_of(), around.records
     except Unreadable as exc:
-        raise lb.Refused(exc.reason) from None
+        raise _CantRead(exc.reason) from None
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
     rows = [_window_row(record) for record in found]

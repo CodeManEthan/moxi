@@ -8,7 +8,7 @@ import {
   AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
-  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
+  stateSaid, textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
 } from "../src/views.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
@@ -89,6 +89,40 @@ test("the window's query names the session, the agent and before only when given
   assert.equal(windowPath({ harness: "opencode", session: "ses 1", agent: null }, "msg_&1"),
                "api/window?harness=opencode&session=ses+1&before=msg_%261");
   assert.equal(subagentsPath({ harness: "codex", session: "t1", agent: null }), "api/subagents?harness=codex&session=t1");
+});
+
+test("the window's query asks for its state only when asked", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, {}), "api/window?harness=claude&session=s1");
+  assert.equal(windowPath(target, null, { withState: false }), "api/window?harness=claude&session=s1");
+  assert.equal(windowPath(target, "4096", { withState: true }),
+               "api/window?harness=claude&session=s1&before=4096&with_state=1");
+});
+
+test("a window that can't be shown is drawn in its state with sessions' line", () => {
+  const line = "This session's transcript isn't in any folder Sessions reads.";
+  const missing = { ...WINDOW, records: [], state: "missing", line };
+  assert.deepEqual(windowView(state({ value: missing })), { state: "missing", answer: null, line });
+  const offline = { ...missing, state: "offline", line: "/older isn't answering." };
+  assert.deepEqual(windowView(state({ value: offline })), { state: "offline", answer: null, line: "/older isn't answering." });
+  const shown = { ...WINDOW, state: "shown" };
+  assert.deepEqual(windowView(state({ value: shown })), { state: "up", answer: shown, line: null });
+  const failure = { status: 0, why: "no answer from the shell" };
+  assert.deepEqual(windowView(state({ value: missing, failure })), { state: "failed", answer: null, line: failure.why });
+});
+
+test("the state the block tells its page", () => {
+  assert.equal(stateSaid(state({ loading: true })), null);
+  assert.equal(stateSaid(state({ gone: true })), null);
+  assert.deepEqual(stateSaid(state({ value: WINDOW })), { state: "shown", line: null });
+  assert.deepEqual(stateSaid(state({ value: { ...WINDOW, state: "shown" } })), { state: "shown", line: null });
+  assert.deepEqual(stateSaid(state({ value: { ...WINDOW, records: [], state: "unreadable", line: "zstd" } })),
+                   { state: "unreadable", line: "zstd" });
+  assert.deepEqual(stateSaid(state({ refused: "at reads the records around a moment" })),
+                   { state: "unreadable", line: "at reads the records around a moment" });
+  const failure = { status: 0, why: "no answer from the shell" };
+  assert.deepEqual(stateSaid(state({ failure })), { state: "unreadable", line: failure.why });
+  assert.deepEqual(stateSaid(state({ value: WINDOW, failure })), { state: "shown", line: null });
 });
 
 // -- formats ------------------------------------------------------------------------------------

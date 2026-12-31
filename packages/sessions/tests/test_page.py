@@ -213,7 +213,8 @@ def test_the_page_declares_its_reads_and_one_gateway_read():
     assert not any(r["stream"] or r["confirmed"] for r in routes.values())
     assert set(routes["/api/phone"]["returns"]) == {"shape"}
     assert set(routes["/api/window"]["query"]) == {"archived", "harness", "session", "agent", "turns",
-                                                  "before", "at", "kind", "earlier", "later"}
+                                                  "before", "at", "kind", "earlier", "later",
+                                                  "with_state"}
     assert set(routes["/api/subagents"]["query"]) == {"archived", "harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
         "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"]
@@ -704,6 +705,56 @@ def test_without_at_the_window_answers_as_before(roots):
 def test_at_with_turns_or_before_and_its_keys_without_at_are_refused(extra, said, roots):
     claude_turns(roots["claude"], 1).write()
     assert said in refused("/api/window", f"harness=claude&session={SESSION}{extra}")
+
+
+# -- with its state -------------------------------------------------------------------------
+
+def test_with_state_a_shown_window_is_the_same_answer_with_its_state(roots):
+    claude_turns(roots["claude"], 2).write()
+    plain = window("claude", SESSION)
+    body = window("claude", SESSION, "&with_state=1")
+    assert body.pop("state") == "shown" and body == plain
+    moment = window("claude", SESSION, f"&with_state=1&at={plain['records'][0]['time']}")
+    assert moment["state"] == "shown" and moment["here"] == 0
+
+
+def test_with_state_a_session_nowhere_sessions_reads_is_missing(roots):
+    claude_turns(roots["claude"], 1).write()
+    assert "was found" in refused("/api/window", "harness=claude&session=nothing")
+    body = window("claude", "nothing", "&with_state=1")
+    assert body["state"] == "missing" and body["line"] == pagehandlers.MISSING_LINE
+    assert body["session"] == "nothing" and body["agent"] is None
+    assert "records" not in body and "header" not in body
+
+
+def test_with_state_a_subagent_the_listing_lacks_is_missing(roots):
+    t = claude_turns(roots["claude"], 1)
+    sub = t.subagent("child1")
+    sub.user("hi")
+    t.write()
+    assert "has no subagent" in refused("/api/window",
+                                        f"harness=claude&session={SESSION}&agent=other")
+    body = window("claude", SESSION, "&agent=other&with_state=1")
+    assert body["state"] == "missing" and body["agent"] == "other"
+    assert body["line"] == pagehandlers.MISSING_LINE
+
+
+def test_with_state_a_compressed_rollout_is_unreadable_with_why(roots):
+    r = codex_turns(roots["codex"], 1)
+    r.path = r.path.with_name(r.path.name + ".zst")
+    r.write()
+    said = refused("/api/window", f"harness=codex&session={THREAD}")
+    body = window("codex", THREAD, "&with_state=1")
+    assert body["state"] == "unreadable" and body["line"] == said
+    assert "records" not in body
+
+
+def test_with_state_a_wrong_ask_is_still_refused(roots):
+    claude_turns(roots["claude"], 1).write()
+    assert "go with at" in refused(
+        "/api/window", f"harness=claude&session={SESSION}&kind=user&with_state=1")
+    status, _ = get("/api/window", f"harness=claude&session={SESSION}&with_state=yes")
+    assert status == 400
 
 
 def test_turns_below_one_is_refused_and_over_its_max_is_a_400(roots):
@@ -1566,6 +1617,39 @@ def test_offline_archive_says_whether_the_index_has_the_session(older, empty):
         unknown = refused("/api/window", "harness=claude&session=unknown&archived=1")
         assert "no claude session unknown was found" in unknown
         assert f"{older} isn't answering, so Moxi couldn't look there." in unknown
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_with_state_an_offline_archive_is_offline_with_the_refusals_words(older, empty):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def answer(root, **kwargs):
+        return core_archives.ArchiveAnswer(root, ok=empty, empty=empty)
+
+    query = f"harness=claude&session={t.session_id}&archived=1&with_state=1"
+    with core_archives.held_tests(stand_in=answer):
+        kept = read("/api/window", query)
+        unknown = read("/api/window", "harness=claude&session=unknown&archived=1&with_state=1")
+    assert kept["state"] == "offline" and "records" not in kept
+    assert kept["line"] == (
+        f"{older} isn't answering. The session is kept there; try again when it is back.")
+    assert unknown["state"] == "offline"
+    assert f"{older} isn't answering, so Moxi couldn't look there." in unknown["line"]
+
+
+def test_with_state_an_archived_session_is_shown_and_one_nowhere_is_missing(older):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+    with core_archives.held_tests(stand_in=_answers):
+        shown = read("/api/window", f"harness=claude&session={t.session_id}&archived=1"
+                     "&with_state=1")
+        missing = read("/api/window", "harness=claude&session=unknown&archived=1&with_state=1")
+    assert shown["state"] == "shown" and shown["archive_root"] == str(older)
+    assert _texts(shown) and "line" not in shown
+    assert missing["state"] == "missing" and missing["line"] == pagehandlers.MISSING_LINE
 
 
 def test_archived_list_passes_shared_prompt_matches(older, monkeypatch):
