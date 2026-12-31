@@ -1709,7 +1709,7 @@ def test_checks_and_shots_pass_the_desk_line_option_to_the_opener_only_on_reques
         monkeypatch.setattr(browser, "settled", Mock())
         monkeypatch.setattr(browser, "shoot_page", Mock(return_value=([], [])))
         kit._shoot(request, tmp_path_factory, object(), tmp_path, "fixture:kit", "fixture", "kit",
-                   allow_desk_line=allow_desk_line)
+                   allow_desk_line=allow_desk_line, fixed_text=False, clock_at=None)
     opened.assert_called_once_with(page, "fixture", "kit", **options)
 
 
