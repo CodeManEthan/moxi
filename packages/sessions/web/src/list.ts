@@ -972,7 +972,6 @@ export interface ListView {
   groups: GroupView[];
   empty: EmptyView | null;
   findHint: string;
-  findScope: string | null;
   notices: Notice[];
   /** The line for Codex sessions left out because their files are compressed; null when
    * there is none, or they were not counted. */
@@ -1359,15 +1358,13 @@ export function listView(state: ListState, { times, launcher = false, running = 
   }
   const count = countLine(state);
   return { count, summary: summaryOf(group, count), running: group, groups: empty === null ? groups : [], empty, notices,
-           unlisted: unlistedLine(state), findHint: state.findsTyped ? TYPED_FIND_PLACEHOLDER : FIND_PLACEHOLDER,
-           findScope: findsPrompts ? TYPED_FIND_SCOPE : null };
+           unlisted: unlistedLine(state), findHint: state.findsTyped ? TYPED_FIND_PLACEHOLDER : FIND_PLACEHOLDER };
 }
 
 // -- the find field and the filter line -----------------------------------------------------
 
 export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
 export const TYPED_FIND_PLACEHOLDER = "Find by name, id, folder or your prompts";
-export const TYPED_FIND_SCOPE = "Searches the sessions in this list, not archived ones";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
 export const RANGE_FROM = "From";

@@ -574,6 +574,10 @@ def listing(call: Any) -> dict[str, Any]:
     return out
 
 
+_PROJECTS_LATE = ("Moxi couldn't look up the projects of the older sessions in time. "
+                  "Try again in a moment.")
+
+
 def _archive_list_inputs(query: Any, started: float) -> tuple:
     keys = _archive_keys()
     filters = _filters(query)
@@ -634,8 +638,10 @@ async def archived_listing(call: Any) -> dict[str, Any]:
                 ("filter projects", dirs), keys[0].root,
                 lambda _: lookup(dirs), deadline=started + archivepool.shared.wait_s,
             ) if dirs else {}
-        except archivepool.Slow as exc:
-            raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
+        except archivepool.Slow:
+            # What ran late is the projects lookup over the sessions' working folders, not a
+            # folder of older sessions, so the sentence names none.
+            raise lb.Refused(_PROJECTS_LATE) from None
     answer, states, held = await aio.offload(_archive_rows, keys, live, filters)
     rows = answer["rows"]
     for row in rows:

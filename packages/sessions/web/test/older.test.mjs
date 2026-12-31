@@ -202,7 +202,7 @@ test("the reader asks with prompt matches, takes the answer, and an older ask's 
   const older = new OlderReader({ read, onChange: () => {} });
   const first = older.ask(NONE);
   const second = older.ask(FOUND);
-  assert.deepEqual(asked, ["api/archived?archived=1&typed=1", "api/archived?archived=1&find=chart&typed=1"]);
+  assert.deepEqual(asked, ["api/archived?archived=1", "api/archived?archived=1&find=chart"]);
   waits[1]({ status: 200, data: answer({ count: 5 }) });
   await second;
   waits[0]({ status: 200, data: answer({ count: 9 }) });
@@ -244,8 +244,8 @@ test("Show reads the next 30 and a program line's rows, each with the group's qu
   older.toggleProgram();
   await new Promise((done) => setTimeout(done, 0));
   await new Promise((done) => setTimeout(done, 0));
-  assert.deepEqual(asked.slice(1), ["api/archived?archived=1&before=p1&find=chart&typed=1",
-                                    "api/archived?archived=1&kind=program&find=chart&typed=1"]);
+  assert.deepEqual(asked.slice(1), ["api/archived?archived=1&before=p1&find=chart",
+                                    "api/archived?archived=1&kind=program&find=chart"]);
   assert.deepEqual(older.state.rows.map((one) => one.session), ["old-1", "old-2", "old-3"]);
   assert.deepEqual(older.state.program.rows.map((one) => one.session), ["worker"]);
 });

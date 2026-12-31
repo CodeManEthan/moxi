@@ -8,8 +8,9 @@
 // there is no group. An answer has no `today` or `home`: those are the list's. The page's
 // own words never call these sessions archived; the group says where they are kept.
 
+import { OLDER_GROUP } from "./address.ts";
 import { fmtCount } from "./views.ts";
-import { parseArchived, readWithTyped } from "./list-feed.ts";
+import { parseArchived } from "./list-feed.ts";
 import type { ArchivedAnswer, ListRow, OlderFolder } from "./list-feed.ts";
 import { refusedText } from "./feed.ts";
 import {
@@ -20,7 +21,7 @@ import type { LineView, ListState, ProgramView, Query, RowView } from "./list.ts
 import type { ApiResult, Times } from "/m/ui/client.js";
 
 /** The group's key: its `data-group`, and its name in the address. */
-export const OLDER = "archived";
+export const OLDER = OLDER_GROUP;
 export const OLDER_LABEL = "Older sessions";
 /** The State cell's words for a file the system marks as not on this disk. */
 export const NOT_DOWNLOADED = "not downloaded";
@@ -47,7 +48,8 @@ export function olderPath(query: Query, { kind = "main", before = null }:
   return pathOf("api/archived", keys);
 }
 
-const queryText = (query: Query): string => olderPath(query);
+/** A query as the group compares it. */
+export const queryText = (query: Query): string => olderPath(query);
 
 // -- the kept group -------------------------------------------------------------------------
 
@@ -164,7 +166,8 @@ export function toggleOlderProgram(state: OlderState): { state: OlderState; read
 // -- the reader -----------------------------------------------------------------------------
 
 export interface OlderOptions {
-  /** Reads one of sessions' routes. */
+  /** Reads one of sessions' routes; the list's own read, which asks for prompt matches
+   * as it does for the list (`readWithTyped`). */
   read: (path: string) => Promise<ApiResult>;
   /** Called after each change of what the reader holds. */
   onChange: () => void;
@@ -187,6 +190,12 @@ export class OlderReader {
   #read: (path: string) => Promise<ApiResult>;
   #onChange: () => void;
   #asks = 0;
+  /** The query of the newest ask while it runs; null when none runs. */
+  #asking: string | null = null;
+  /** The query of the last ask that finished, whatever it answered. */
+  #answered: string | null = null;
+  /** Reads past the first answer, waiting or running. */
+  #pending = 0;
   #taken = 0;
   #queue: Promise<void> = Promise.resolve();
   #closed = false;
@@ -200,16 +209,38 @@ export class OlderReader {
     this.#closed = true;
   }
 
-  /** Asks the group for `query`, the query of the list answer just taken. */
+  /** Whether a read past the first answer is waiting or running. */
+  get reading(): boolean {
+    return this.#pending > 0;
+  }
+
+  /** Whether an ask for `query` runs now. */
+  asking(query: Query): boolean {
+    return this.#asking === queryText(query);
+  }
+
+  /** Whether the group shown answers `query` and no newer ask runs: what it shows is of
+   * that query. A 404 answers every query. */
+  answers(query: Query): boolean {
+    return this.#asking === null && (this.absent || this.#answered === queryText(query));
+  }
+
+  /** Asks the group for `query`: the query of the list answer just taken, or one the
+   * user just set. An ask for the query of the ask that runs is not made twice. */
   async ask(query: Query): Promise<void> {
+    const text = queryText(query);
+    if (this.#asking === text) return;
     const asked = ++this.#asks;
+    this.#asking = text;
     let answer: ApiResult;
     try {
-      answer = await readWithTyped(this.#read, olderPath(query));
+      answer = await this.#read(olderPath(query));
     } catch {
       answer = { status: 0, data: null } as ApiResult;
     }
     if (this.#closed || asked !== this.#asks) return;
+    this.#asking = null;
+    this.#answered = text;
     this.answered = true;
     const value = answer.status === 200 ? parseArchived(answer.data) : null;
     if (value !== null) {
@@ -241,6 +272,7 @@ export class OlderReader {
   showMore(): void {
     if (this.state === null || this.state.before === null) return;
     this.#queueRead({ kind: "main", before: this.state.before, pages: 1 });
+    this.#onChange();
   }
 
   /** The program line's `Show` or `Hide`. */
@@ -257,12 +289,17 @@ export class OlderReader {
     const program = this.state?.program ?? null;
     if (program === null || !program.open || program.before === null) return;
     this.#queueRead({ kind: "program", before: program.before, pages: 1 });
+    this.#onChange();
   }
 
   #queueRead(read: OlderRead | null): void {
     if (read === null) return;
     const taken = this.#taken;
-    this.#queue = this.#queue.then(() => this.#more(read, taken));
+    this.#pending += 1;
+    this.#queue = this.#queue.then(() => this.#more(read, taken)).finally(() => {
+      this.#pending -= 1;
+      if (this.#pending === 0 && !this.#closed) this.#onChange();
+    });
   }
 
   async #more(first: OlderRead, taken: number): Promise<void> {
@@ -272,7 +309,7 @@ export class OlderReader {
       if (state === null || taken !== this.#taken) return;
       let answer: ApiResult;
       try {
-        answer = await readWithTyped(this.#read, olderPath(state.query, read));
+        answer = await this.#read(olderPath(state.query, read));
       } catch {
         return;
       }
@@ -289,6 +326,37 @@ export class OlderReader {
       this.#onChange();
     }
   }
+}
+
+// -- the depth ------------------------------------------------------------------------------
+
+/** How far the group was opened, as the address holds it: `more` counts the closed line's
+ * `Show` and each `N more` read after it (in a find, where the group stands open, the reads
+ * alone); `program` the pages of its opened program line. */
+export function olderDepth(state: OlderState | null): { more: number; program: number } {
+  if (state === null) return { more: 0, program: 0 };
+  const opened = state.query.find !== null ? 0 : state.open ? 1 : 0;
+  return {
+    more: state.query.find !== null || state.open ? opened + state.pages : 0,
+    program: state.program.open ? Math.max(1, state.program.pages) : 0,
+  };
+}
+
+/** The restore's next act toward `more` and `program` pages of the group: open it, read
+ * its next rows, open its program line or read their next. Null when it is at the depth,
+ * at its end, or has no session to show. */
+export function olderStep(state: OlderState | null, more: number, program: number)
+  : "open" | "more" | "program" | "program-more" | null {
+  if (state === null || state.folders.length === 0 || state.count + state.program.count === 0) return null;
+  const find = state.query.find !== null;
+  const depth = olderDepth(state);
+  if ((more > 0 || program > 0) && !find && !state.open) return "open";
+  if (more > depth.more && state.before !== null && state.count > 0) return "more";
+  if (program > 0 && state.program.count > 0) {
+    if (!state.program.open) return "program";
+    if (state.program.pages > 0 && state.program.pages < program && state.program.before !== null) return "program-more";
+  }
+  return null;
 }
 
 // -- the drawing ----------------------------------------------------------------------------
