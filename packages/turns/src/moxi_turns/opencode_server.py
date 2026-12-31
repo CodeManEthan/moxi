@@ -32,8 +32,9 @@ Measured on OpenCode 1.18.34, and each one a rule here:
     always closes the lifeline, also when the first process, a wrapper perhaps, has
     exited already: what it started ends with it. With `wait`, the stop returns once
     the last server and its descendants are gone, or after `GONE_WAIT`, logged: on
-    Windows once its job holds no running process, read before the job is closed, since
-    closing a job only starts its processes' ending.
+    Windows once each process its job held is gone (`moxi._win.Job.end`, which holds a
+    handle on each from before it terminates the job), and only then is the job closed,
+    since terminating or closing a job only starts its processes' ending.
 """
 
 from __future__ import annotations
@@ -77,8 +78,6 @@ DRAIN_WAIT = 2.0
 #: lifeline closed: the watchdog's TERM, its two seconds, and its KILL; on Windows, the
 #: ending of the job's processes.
 GONE_WAIT = 10.0
-#: How often a stop that waits on Windows reads whether the server's job is empty.
-_GONE_POLL_S = 0.05
 #: How long one request may take before it counts as unanswered.
 REQUEST_TIMEOUT = 10.0
 #: How long the launch's session request, the first a server takes, may take while the
@@ -267,25 +266,25 @@ def _untie(proc: subprocess.Popen, *, wait: bool) -> None:
 
 
 def _is_job(lifeline) -> bool:
-    """Whether `lifeline` is a Windows job that can be ended and asked how many of its
-    processes still run (`moxi._win.Job`), and not only closed."""
-    return all(callable(getattr(lifeline, name, None)) for name in ("running", "terminate"))
+    """Whether `lifeline` is a Windows job that can be ended and waited for until its
+    processes are gone (`moxi._win.Job`), and not only closed."""
+    return all(callable(getattr(lifeline, name, None)) for name in ("end", "terminate"))
 
 
 def _end_job(proc: subprocess.Popen, job) -> None:
-    """End `job`, the Windows job `proc` was started in, and return once it holds no
-    running process, or after `GONE_WAIT`, logged; then close it. Closing a job, or
-    terminating it, only starts its processes' ending, and a closed job can't be asked,
-    so it is asked before it is closed. Whatever goes wrong while asking, it is closed,
-    and the stop waits for `proc` alone, within what is left of `GONE_WAIT`."""
+    """End `job`, the Windows job `proc` was started in, and return once every process
+    it held is gone, or after `GONE_WAIT`, logged; then close it. Closing a job, or
+    terminating it, only starts its processes' ending, so `job.end` holds a handle on
+    each from before its terminate and waits on those. A process it may not open counts
+    as not gone. Whatever goes wrong while it ends, the job is closed, and the stop
+    waits for `proc` alone, within what is left of `GONE_WAIT`."""
     deadline = time.monotonic() + GONE_WAIT
     emptied: bool | None = None         # None: the job could not be asked
     try:
-        job.terminate()
-        emptied = not job.running()
-        while not emptied and time.monotonic() < deadline:
-            time.sleep(_GONE_POLL_S)
-            emptied = not job.running()
+        ended = job.end(GONE_WAIT)
+        if ended.error is not None:
+            raise ended.error
+        emptied = not ended.left and not ended.unopened
     except (OSError, ValueError) as exc:
         emptied = None
         log.warning("could not read whether the last opencode server (pid %s) and what "
