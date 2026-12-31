@@ -231,6 +231,11 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   message whose words are read; with neither, nothing is written. An agent's own idea
   carries `--asked`, what the agent told the person, and `--said`, the person's answer.
   The words are marked typed unless they were read from a message.
+- **A queue job or a subagent writes none.** Nobody talks to it, so `idea` refuses it,
+  a second note included, and it puts what it found in its report as a finding: a
+  session whose launch is a run of a queue job that has not ended, or whose agents list
+  is complete and shows an agent other than a shell busy. Where nothing tells, as at a
+  person's own terminal or in a session turns can't read, the idea is written.
 - **The words are enough.** `idea`, `go` and `drop --said` never refuse the words for
   want of a pointer: `--record` when given, else the moment in the session above the
   command where its id has a pointer's shape, else one act through rounds' own door,
@@ -242,9 +247,11 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
 - **Its opening asks for little.** The checklist marks and the small fixes' rule belong
   to starting work, so they are asked at the go: `go` takes `--checklist`, and
   `--broken` with `--proof`, as `open` does, and a refusal names `moxi rounds go ROUND`
-  with the missing flag. Where the project keeps small fixes on its list, the go's own
-  pointer is where the person asked to have it now, so the person's go is never refused
-  for that.
+  with the missing flag; a go takes the project's flow, so no refusal names `--flow`.
+  Where the project keeps small fixes on its list, the go's own pointer is where the
+  person asked to have it now, so the person's go is never refused for that. The small
+  fixes' fields of a round begun as an idea are its go's, which `show`, the listing and
+  a commission read.
 - **The go** records a ruling of the round with the person's words, and
   `round.started` with the project's flow and its steps as they are at that moment. It
   puts nobody on the round: its answer says so, and what comes next, from the flow's

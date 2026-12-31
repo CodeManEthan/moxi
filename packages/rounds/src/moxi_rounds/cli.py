@@ -644,6 +644,9 @@ def _declare_idea(verbs) -> None:
 def _idea(args, out) -> int:
     from . import ideas
 
+    unmet = ideas.heard_unmet(args.round)
+    if unmet is not None:
+        raise Refused([unmet])
     words = _words_of(args, f"moxi rounds idea {args.round}")
     noted = ideas.note(args.round, words_=words, by=_actor(args),
                        description=args.description, asked=args.asked,

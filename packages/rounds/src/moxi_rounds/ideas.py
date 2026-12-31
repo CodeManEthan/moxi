@@ -20,6 +20,10 @@ when they were not.
 an idea there already. An agent's own idea carries what the agent asked (`asked`) as
 well as the person's answer. A round that is no idea takes no note.
 
+**Who writes one.** A queue job or a subagent writes no idea, since nobody talks to it:
+`idea` refuses where a sign says it is one (`unheard`), and writes the idea where
+nothing tells, as at a person's own terminal or in a session turns can't read.
+
 **A drop.** `drop` keeps the person's words as a note, then drops the idea as the
 operator's drop (`dropping.drop`).
 
@@ -43,7 +47,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 from . import (acts, dropping, ending, flows, folders, heard, log, opening, pointers,
-               ruling, small_fixes, stepping, write)
+               queue_read, ruling, small_fixes, stepping, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Refused, Unmet
@@ -56,6 +60,9 @@ DOOR = "rounds"
 #: Whose idea it is: the person's own, or an agent's that the person answered.
 PERSON = "person"
 AGENT = "agent"
+#: Who calls `idea` that nobody talks to (`unheard`).
+QUEUE_JOB = "a queue job"
+SUBAGENT = "a subagent"
 
 
 @dataclass(frozen=True)
@@ -147,6 +154,45 @@ def item(state: states.State) -> Iterator[tuple[str, Mapping]]:
                   "said": note.get("said"), "so_far": note.get("so_far"),
                   "next": note.get("next"), "typed": note.get("typed") is True,
                   "at": note.get("at"), "by": note.get("actor")}
+
+
+# -- who may write one -------------------------------------------------------------------
+
+def unheard(*, launch: str | None = None, caller_: acts.Caller | None = None,
+            jobs=None) -> str | None:
+    """Who calls, where a sign says it is a caller nobody talks to, which writes no idea:
+    `QUEUE_JOB` where this session's launch (`launch`, the launcher's request stamp,
+    read when left out) is an agent run of a queue job that has not ended (`jobs`, the
+    queue's jobs, read when left out); else `SUBAGENT` where the session's agents list
+    is complete and shows an agent other than a shell busy (`caller_`'s `busy`, found
+    when left out). None where nothing tells: a person's own terminal, a session turns
+    can't read, a launch the queue didn't make, or no launcher."""
+    launch = acts.launch_id() if launch is None else launch
+    if launch is not None:
+        if jobs is None:
+            read = queue_read.read(log.stamp())
+            jobs = read.jobs if read.ok else ()
+        for job in jobs:
+            runs = queue_read.field(job, "run_ids") or ()
+            if queue_read.is_open(job) and launch in runs:
+                return QUEUE_JOB
+    caller_ = acts.caller() if caller_ is None else caller_
+    return SUBAGENT if caller_.busy else None
+
+
+def heard_unmet(name: str, *, launch: str | None = None,
+                caller_: acts.Caller | None = None, jobs=None) -> Unmet | None:
+    """Why `moxi rounds idea` writes nothing for its caller (`unheard`): a queue job or
+    a subagent, which nobody talks to; None for every other caller."""
+    who = unheard(launch=launch, caller_=caller_, jobs=jobs)
+    if who is None:
+        return None
+    fix = "put it in your report as a finding"
+    if who == SUBAGENT:
+        fix += (f"; the main loop of a session the person talks to runs moxi rounds idea "
+                f"{name} again once no agent of its session is busy")
+    return Unmet(f"{who} can't write an idea: nobody talks to it, so it has no person's "
+                 "words to write", fix)
 
 
 # -- a note ---------------------------------------------------------------------------------
@@ -303,9 +349,10 @@ def go(name: str, *, words_: Words, by: str, checklist=None, broken: str | None 
     flow = own.round_setting(settings, home.project, "flow")
     steps = flows.read(settings).get(flow)
     marked = None if checklist is None else tuple(dict.fromkeys(checklist))
+    # Marks that step the round up give it a design step, and so no need of asked.
     asked = (words_.record if steps is not None and not flows.has(steps, DESIGN)
-             and broken is None and small_fixes.is_grouped(settings, home.project)
-             else None)
+             and broken is None and not marked
+             and small_fixes.is_grouped(settings, home.project) else None)
 
     def is_an_idea(view):
         if view.state.started is not None and not states.ended(view.state.status):
@@ -327,7 +374,7 @@ def go(name: str, *, words_: Words, by: str, checklist=None, broken: str | None 
         return opening.starting_unmet(name=name, project=home.project, flow=flow,
                                       steps=steps, marked=marked, broken=broken,
                                       proof=proof, asked=asked, group=None,
-                                      settings=settings, again=again)
+                                      settings=settings, again=again, go=True)
 
     def started(view, result):
         if view.state.started is not None:
@@ -391,5 +438,6 @@ def went_lines(went: Went) -> list[str]:
     return lines
 
 
-__all__ = ["ENTRY", "DOOR", "PERSON", "AGENT", "Words", "pointer", "words", "newest",
-           "item", "Noted", "note", "drop", "Went", "go", "first_step", "went_lines"]
+__all__ = ["ENTRY", "DOOR", "PERSON", "AGENT", "QUEUE_JOB", "SUBAGENT", "Words", "pointer",
+           "words", "newest", "item", "unheard", "heard_unmet", "Noted", "note", "drop",
+           "Went", "go", "first_step", "went_lines"]

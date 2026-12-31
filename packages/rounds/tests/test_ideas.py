@@ -4,12 +4,16 @@ item of one."""
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 import page_kit
 from moxi_rounds import (acts, asking, board, errors, events, freezing, heard, ideas,
                          index, leads, listing, log, next_step, opening, pointers,
-                         ruling, showing, state, write)
+                         queue_read, ruling, showing, small_fixes, state, write)
+from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -259,6 +263,7 @@ def session(monkeypatch):
         monkeypatch.setattr(acts, "caller", lambda *a, **k: (
             acts.NO_SESSION if session_id is None
             else acts.Caller("claude", session_id, sole=True)))
+    monkeypatch.setattr(acts, "launch_id", lambda *a, **k: None)
     found(None)
     return found
 
@@ -604,3 +609,178 @@ def test_the_board_makes_no_card_of_an_idea_and_the_page_no_closed_round(
     assert "kestrel/an-idea" not in [one["name"] for one in value["closed"]]
     assert "kestrel/an-idea" not in [one["name"] for one in value["rounds"]]
     assert [one["name"] for one in value["closed"]] == [page_kit.SHUT]
+
+
+# -- who may write an idea -------------------------------------------------------------------
+
+RUN = "5f0c7b2e9a1d4c3b"
+
+
+def queue(monkeypatch, *jobs, how=queue_read.READ):
+    """The launcher's queue holds `jobs`, and this session's launch is the run `RUN`."""
+    monkeypatch.setattr(acts, "launch_id", lambda *a, **k: RUN)
+    monkeypatch.setattr(queue_read, "read", lambda *a, **k: queue_read.Read(how, jobs))
+
+
+def busy(monkeypatch, *, sole=False, is_busy=True):
+    monkeypatch.setattr(acts, "caller", lambda *a, **k: acts.Caller(
+        "claude", UUID, sole=sole, busy=is_busy))
+
+
+def test_a_queue_job_writes_no_idea_and_no_second_note(rounds, session, monkeypatch,
+                                                       capsys):
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said",
+                   SAID) == 0
+    count = len(events_of(rounds))
+    queue(monkeypatch, {"job_id": "j1", "state": "running", "run_ids": [RUN]})
+    capsys.readouterr()
+
+    assert run_cli("idea", NAME, "--said", "and a page") == 3
+    err = capsys.readouterr().err
+    assert "a queue job can't write an idea" in err
+    assert "put it in your report as a finding" in err
+    assert len(events_of(rounds)) == count
+    assert run_cli("idea", "proj-a/other", "--description", "x", "--said", SAID) == 3
+    assert not (rounds / "other").exists()
+
+
+def test_a_subagent_writes_no_idea(rounds, session, monkeypatch, capsys):
+    busy(monkeypatch)
+
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said",
+                   SAID) == 3
+    err = capsys.readouterr().err
+    assert "a subagent can't write an idea" in err
+    assert "put it in your report as a finding" in err
+    assert not (rounds / "voice-package").exists()
+
+
+@pytest.mark.parametrize("where", ["terminal", "unread", "launched", "ended", "no-queue",
+                                   "unreadable"])
+def test_where_nothing_says_a_queue_job_or_a_subagent_calls_the_idea_is_written(
+        rounds, session, monkeypatch, where):
+    if where == "unread":
+        # turns can't read the session's agents, or found none: sole is false, and
+        # nothing says a subagent calls.
+        busy(monkeypatch, is_busy=False)
+    elif where == "launched":
+        # a launched session the person talks in: its launch is no run of a queue job.
+        queue(monkeypatch, {"job_id": "j1", "state": "running", "run_ids": ["other"]})
+    elif where == "ended":
+        queue(monkeypatch, {"job_id": "j1", "state": "done", "run_ids": [RUN]})
+    elif where == "no-queue":
+        queue(monkeypatch, how=queue_read.NOT_INSTALLED)
+    elif where == "unreadable":
+        queue(monkeypatch, how=queue_read.UNREADABLE)
+
+    assert run_cli("idea", NAME, "--description", "the talk plugin", "--said",
+                   SAID) == 0
+    assert folded(rounds).status == state.IDEA
+
+
+def test_a_drop_and_a_go_keep_the_persons_words_alone(rounds, session, monkeypatch):
+    open_idea()
+    queue(monkeypatch, {"job_id": "j1", "state": "running", "run_ids": [RUN]})
+    assert run_cli("go", NAME, "--said", "yes, go") == 0
+
+
+@pytest.mark.parametrize(("entries", "complete", "is_busy"), [
+    ((), True, False),
+    ((SimpleNamespace(busy=True, kind="shell"),), True, False),
+    ((SimpleNamespace(busy=True, kind="subagent"),), True, True),
+    ((SimpleNamespace(busy=True, kind="subagent"),), False, False),
+])
+def test_busy_is_a_complete_list_with_an_agent_other_than_a_shell_busy(
+        entries, complete, is_busy):
+    assert acts.is_busy(SimpleNamespace(entries=entries, complete=complete)) is is_busy
+
+
+# -- a go's refusals name the go ---------------------------------------------------------------
+
+STEPS_NOWHERE = 'tiers = ["full", "small", "fix"]\n'
+
+
+@pytest.mark.parametrize(("config", "flags", "fix"), [
+    (CHECKLIST + 'flow = "fix"\n', (), "--checklist LIST|none"),
+    (CHECKLIST + 'flow = "fix"\n', ("--broken", "use", "--proof", "comms:12"),
+     "--checklist LIST|none --broken use --proof PTR"),
+    (STEPS_NOWHERE + CHECKLIST + 'flow = "fix"\n', ("--checklist", "public-surface"),
+     "--checklist LIST|none, with only items that step no round up, or none"),
+    ('flow = "full"\n', ("--broken", "use", "--proof", "comms:12"), ""),
+    (GROUPED + CHECKLIST.replace("[projects.proj-a]\n", "") + 'flow = "fix"\n',
+     ("--checklist", "public-surface", "--broken", "use", "--proof", "comms:12"),
+     "--broken use --proof PTR --checklist none"),
+    (GROUPED + 'flow = "fix"\n', ("--broken", "use", "--proof", "nowhere"),
+     "--broken use --proof PTR"),
+])
+def test_every_refusal_of_a_go_names_the_go_and_no_flag_it_lacks(
+        rounds, session, write_config, capsys, config, flags, fix):
+    write_config('[projects.proj-a]\n' + config if config.startswith("flow") else config)
+    open_idea()
+    capsys.readouterr()
+
+    assert run_cli("go", NAME, "--said", "yes", *flags) == 3
+    err = capsys.readouterr().err
+    assert f"moxi rounds go {NAME} --said TEXT {fix}".rstrip() in err
+    assert f"moxi rounds open {NAME}" not in err
+    assert "--flow" not in err and "--asked" not in err
+    assert folded(rounds).status == state.IDEA
+
+
+def test_a_go_whose_marks_step_it_up_in_a_grouped_project_goes_in(
+        rounds, session, write_config):
+    write_config(GROUPED + CHECKLIST.replace("[projects.proj-a]\n", "") + 'flow = "fix"\n')
+    open_idea()
+
+    assert run_cli("go", NAME, "--said", "yes", "--checklist", "public-surface") == 0
+    went = [one for one in events_of(rounds) if one["type"] == "round.started"][0]
+    assert "asked" not in went
+    assert folded(rounds).flow == "full"
+
+
+# -- the go is the opening of the small fixes' fields ------------------------------------------
+
+def stepped_down(name):
+    """The round `name` moves to a flow with no design step."""
+    ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
+
+
+def commission_of(rounds, slug):
+    return small_fixes.commission_unmet(
+        folded(rounds, slug), name=f"proj-a/{slug}", project="proj-a", repo="proj-a",
+        stage_id=None, settings=own.load())
+
+
+def test_a_commission_in_a_round_begun_as_an_idea_answers_as_in_one_opened(
+        rounds, session, write_config):
+    write_config(GROUPED + 'flow = "full"\n')
+    opening.open_round("proj-a/plain", description="a round", by="an-agent")
+    open_idea()
+    assert run_cli("go", NAME, "--said", "yes") == 0
+    for slug in ("plain", "voice-package"):
+        stepped_down(f"proj-a/{slug}")
+
+    plain, went = commission_of(rounds, "plain"), commission_of(rounds, "voice-package")
+    assert plain is not None and went == plain
+
+
+def test_show_and_the_index_show_a_gos_broken_and_asked(rounds, session, write_config,
+                                                        capsys):
+    write_config(GROUPED + 'flow = "fix"\n')
+    open_idea()
+    open_idea("proj-a/asked-for")
+    assert run_cli("go", NAME, "--said", "yes", "--broken", "data", "--proof",
+                   "comms:12") == 0
+    assert run_cli("go", "proj-a/asked-for", "--said", "yes, now") == 0
+    asked = events_of(rounds, "asked-for")[-1]["record"]
+    capsys.readouterr()
+
+    assert run_cli("show", NAME, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["broken"] == {"broken": "data",
+                                                              "proof": "comms:12"}
+    assert run_cli("show", "proj-a/asked-for", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["asked"] == asked
+    assert run_cli("list", "proj-a", "--json") == 0
+    listed = {one["name"]: one for one in json.loads(capsys.readouterr().out)["rounds"]}
+    assert listed[NAME]["broken"] == {"broken": "data", "proof": "comms:12"}
+    assert listed["proj-a/asked-for"]["asked"] == asked
