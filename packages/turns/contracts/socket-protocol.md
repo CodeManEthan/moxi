@@ -120,6 +120,7 @@ The session's capabilities:
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
 | `put-in` | no | no | no | no | no | no | no | no | no | no | `put_in` and `shown` |
+| `reply-stream` | yes | no | no | no | no | no | no | no | no | no | `watch` with `stream`: the `reply.text` and `reply.tool` notifications |
 | `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
 | `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
 | `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
@@ -131,6 +132,10 @@ The session's capabilities:
 
 `profile` means the ACP profile offers the capability only when the agent version that
 runs and the launch path provide it. The hello is authoritative for that live session.
+
+On Claude Code, `reply-stream` is offered only once the session's runner has said it can
+(turns' runner from 0.3.25 does); a session whose runner is older, or that a connection
+reaches before the runner's first report, offers it not, and a caller goes on without it.
 
 `put-in` is offered by none of these: only the terminal host (`moxi-turns-terminal-host`),
 which opens an agent tool in the person's own terminal, offers it, with `environ`. Its
@@ -460,7 +465,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
 | `ack` | `{ref}` | `{ref, removed}` |
 | `command` | `{name, if_turn_number?, timeout_ms?, stop_shells?}` | `{result}` |
-| `watch` | `{}` | `{facts}`, then notifications |
+| `watch` | `{stream?}` | `{facts, stream?, reply?}`, then notifications |
 | `stops.handle` | `{}` | `{}`, then `stop.asked` notifications |
 | `stops.answer` | `{ask, reason}` | `{taken}` |
 | `environ` | `{names}` | `{values}` |
@@ -868,6 +873,16 @@ caller hangs up or `session.gone` comes. The facts are read under the same lock 
 the notifications, so nothing falls between the snapshot and the first notification. A
 caller hangs up to stop watching.
 
+`stream: true` asks for the reply stream as well. The result then carries `stream`, true
+when the session offers `reply-stream` and this watch gets it, false when it does not, and
+the watch goes on as one without `stream`. With `stream` true it carries `reply`, the
+open main-loop turn's text streamed so far, `{turn_id, session_id, text}`, when there is
+any, and then `reply.text` and `reply.tool` notifications come on this connection: so
+nothing of the text falls between `reply` and the first `reply.text`. An endpoint that
+doesn't know `stream` ignores it and answers no `stream`, which reads as false. A watch
+that asks for no stream gets neither notification. The final text is the `turn.ended`
+and the delivery's `ended` as without the stream, and the turn ends once.
+
 ### `stops.handle` and `stops.answer`
 
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
@@ -1233,6 +1248,8 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `interaction.opened` | `interaction` |
 | `interaction.closed` | `interaction` |
 | `chat.items` | `items`, `cursor` |
+| `reply.text` | `turn_id`, `session_id`, `text` |
+| `reply.tool` | `turn_id`, `session_id`, `tool` |
 
 - `session.ready` comes at a start, resume, clear or compaction.
 - `turn.started` and `turn.ended` come for every main-loop turn, the person's and the
@@ -1258,6 +1275,13 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   `error_kind` is that error's kind and `resets_at` its stated reset (Unix seconds), each
   null when none was stated. The same three fields ride an `ended` value. An older endpoint
   sends none of them, and a caller reads them as false and null.
+- `reply.text` and `reply.tool` come only to a watch that asked for the stream, between
+  the `turn.started` and the `turn.ended` of the main-loop turn they name. `reply.text`
+  carries more of the turn's visible answer as the model writes it, following the text
+  before it, which joined is what the turn wrote, its text between tool calls included;
+  `reply.tool` names a tool call the turn started, by the tool's name. Neither carries
+  thinking, a tool's input or output, or a subagent's text. A watch that falls behind is
+  dropped as any watch is; it holds up neither the session nor another watch.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.

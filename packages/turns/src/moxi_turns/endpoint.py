@@ -113,6 +113,7 @@ from .results import HOLDS, Fired, answerable
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
+                      ReplyText, ReplyTool,
                       InteractionClosed, InteractionOpened,
                       SessionEvent, Shells, Started, StopFacts, TurnEnded, TurnStarted,
                       TurnSteered, from_wire)
@@ -212,6 +213,29 @@ def package_version() -> str:
         return version("moxi-turns")
     except Exception:  # noqa: BLE001
         return "0+unknown"
+
+
+@dataclass
+class _Stream:
+    """The open main-loop turn's reply stream (`Endpoint.reply_text`)."""
+
+    turn_id: str
+    #: The answer's text streamed so far.
+    text: str = ""
+    #: Whether the turn still waits for its tie; its events are held until it doesn't.
+    waiting: bool = False
+    #: The reply events held for the tie, in order.
+    held: list[Any] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Watched:
+    """A watch's subscription (`Endpoint.watch`): the facts as of it, whether it gets
+    the reply stream, and the open turn's text streamed before it, if any."""
+
+    facts: Facts
+    streams: bool = False
+    reply: ReplyText | None = None
 
 
 @dataclass
@@ -504,6 +528,11 @@ class Endpoint:
         self._command_accepted_at: float | None = None
         #: The connections that watch, each a `moxi.ipc.Connection`.
         self._watchers: list[Any] = []
+        #: The watchers that asked for the reply stream, a part of `_watchers`.
+        self._streamers: list[Any] = []
+        #: The open main-loop turn's stream: what was streamed of its answer so far, and
+        #: the reply events held while the turn waits for its tie (`reply_text`).
+        self._stream: _Stream | None = None
         #: The last `Ready` raised, with the time it was raised.
         self._ready: Ready | None = None
         #: Turns whose events wait for the tie, oldest first.
@@ -1887,6 +1916,7 @@ class Endpoint:
         with self._lock:
             if self._gone is not None:
                 return
+            self._stream = None                 # its stream ends with it
             turn = self.ledger.ended(outcome)
             if turn is None:
                 # Its start went to another load of the harness's plugin, or the endpoint
@@ -2784,16 +2814,97 @@ class Endpoint:
         return agents
 
     def watch(self, conn, first: Reading, live: Live | None, *,
-              live_error: str | None = None) -> Facts | None:
+              live_error: str | None = None, stream: bool = False) -> Watched | None:
         """A watch's second half, on the loop: under one hold of the lock, the facts as of
         now and `conn` among the watchers, so every notification after these facts reaches
-        it and none before them does. None when the endpoint is ending."""
+        it and none before them does. None when the endpoint is ending.
+
+        With `stream`, on a session that offers `reply-stream`, `conn` also gets the
+        reply stream, and the answer carries the open turn's text streamed so far, so
+        nothing of it falls between the two. The first streaming watch turns the
+        harness's stream on (`stream_changed`)."""
         with self._lock:
             if self._gone is not None or conn.closed:
                 return None
             facts = self._facts(first, live, live_error=live_error)
             self._watchers.append(conn)
-            return facts
+            streams = stream and "reply-stream" in self.harness.can
+            reply = None
+            if streams:
+                self._streamers.append(conn)
+                if len(self._streamers) == 1:
+                    self._call_stream_wanted()
+                held = self._stream
+                if held is not None and held.text and not held.waiting:
+                    reply = ReplyText(held.turn_id, self.ledger.session_id, held.text)
+            return Watched(facts, streams=streams, reply=reply)
+
+    def reply_text(self, turn_id: str | None, text: str) -> None:
+        """More of the running main-loop turn's answer, as the harness streams it: kept
+        as the turn's text so far and told to every watch that asked for the stream. A
+        step of a turn that is not the open one is dropped. While the open turn waits
+        for its tie (its `turn.started` has not gone out), what comes is held and goes
+        out after it, in order."""
+        if not isinstance(text, str) or not text:
+            return
+        with self._lock:
+            stream = self._stream_of(turn_id)
+            if stream is None:
+                return
+            stream.text += text
+            self._stream_out(stream, ReplyText(stream.turn_id, self.ledger.session_id,
+                                               text))
+
+    def reply_tool(self, turn_id: str | None, tool: str) -> None:
+        """The running main-loop turn started a call of `tool`: told to every watch that
+        asked for the stream, by the tool's name alone, as `reply_text` tells text."""
+        if not isinstance(tool, str) or not tool:
+            return
+        with self._lock:
+            stream = self._stream_of(turn_id)
+            if stream is None:
+                return
+            self._stream_out(stream, ReplyTool(stream.turn_id, self.ledger.session_id,
+                                               tool))
+
+    def _stream_of(self, turn_id: str | None) -> _Stream | None:
+        """Under the lock: the open turn's stream, made at its first step; None when
+        `turn_id` is not the open main-loop turn."""
+        turn = self.ledger.open
+        if turn is None or turn_id is None or turn.turn_id != turn_id:
+            return None
+        stream = self._stream
+        if stream is None or stream.turn_id != turn_id:
+            stream = self._stream = _Stream(turn_id)
+        stream.waiting = turn.held
+        return stream
+
+    def _stream_out(self, stream: _Stream, event) -> None:
+        """Under the lock: `event` to every streaming watch, after what was held for the
+        turn's tie; held itself while the tie is still owed."""
+        stream.held.append(event)
+        if stream.waiting:
+            return
+        events, stream.held = stream.held, []
+        for one in events:
+            method, params = one.METHOD, one.to_params()
+            for conn in self._streamers:
+                conn.notify_threadsafe(method, params)
+
+    @property
+    def streaming(self) -> bool:
+        """Whether a watch wants the reply stream now."""
+        with self._lock:
+            return bool(self._streamers)
+
+    def _call_stream_wanted(self) -> None:
+        """Tell the harness that `streaming` changed (its `stream_changed`), on a thread
+        of its own: the harness writes to its runner, which may block, and it reads
+        `streaming` as it writes, so the last word it sends is the state then."""
+        changed = getattr(self.harness, "stream_changed", None)
+        if changed is not None:
+            threading.Thread(target=changed, daemon=True,
+                             name="moxi-turns-stream-wanted").start()
 
     def handle_stops(self, conn) -> bool | None:
         """Make `conn` the session's stop handler. False when another connection is;
@@ -2824,6 +2935,10 @@ class Endpoint:
         with self._lock:
             with contextlib.suppress(ValueError):
                 self._watchers.remove(conn)
+            if conn in self._streamers:
+                self._streamers.remove(conn)
+                if not self._streamers:
+                    self._call_stream_wanted()
             holder = self._holder
             if holder is not None and holder.conn is conn:
                 self._holder = None

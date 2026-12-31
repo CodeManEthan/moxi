@@ -888,3 +888,59 @@ def test_refresh_reads_the_window_and_the_guards_again(make_endpoint):
     fake.held_guards = lambda: ()
     s.refresh()
     assert (s.window, s.guards) == (False, frozenset())
+
+
+# -- the reply stream -------------------------------------------------------------------
+
+def _streamed(w, until: type, *, bound_s: float = 5.0) -> list:
+    """`w`'s events up to the first `until`, read on a thread of their own."""
+    got: list = []
+    done = threading.Event()
+
+    def run():
+        for event in w:
+            got.append(event)
+            if isinstance(event, until):
+                break
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(bound_s)
+    return got
+
+
+def test_a_watch_with_stream_on_a_session_without_it_says_so_and_goes_on(make_endpoint, caplog):
+    from fake_harness import FakeHarness
+
+    ep, _ = make_endpoint(FakeHarness())
+    with turns.find(session_id="s-1") as s:
+        with caplog.at_level("INFO", logger="moxi.turns.client"):
+            w = s.watch(stream=True)
+        assert w.streams is False and w.reply is None
+        assert "does not offer reply-stream" in caplog.text
+        ep.turn_started("T1")
+        ep.reply_text("T1", "never sent")
+        ep.turn_ended("T1", "answer", answer="whole")
+        got = _streamed(w, turns.TurnEnded)
+        assert [type(e).__name__ for e in got] == ["TurnStarted", "TurnEnded"]
+        w.close()
+
+
+def test_a_watch_with_stream_gets_the_text_as_it_is_written(make_endpoint):
+    from fake_harness import FakeHarness
+
+    ep, _ = make_endpoint(FakeHarness(can=("deliver", "reply-stream")))
+    with turns.find(session_id="s-1") as s:
+        ep.turn_started("T1")
+        ep.reply_text("T1", "Hel")
+        w = s.watch(stream=True)
+        assert w.streams is True
+        assert w.reply == turns.ReplyText("T1", "s-1", "Hel")
+        ep.reply_text("T1", "lo")
+        ep.reply_tool("T1", "Bash")
+        ep.turn_ended("T1", "answer", answer="Hello")
+        got = _streamed(w, turns.TurnEnded)
+        assert got[:2] == [turns.ReplyText("T1", "s-1", "lo"),
+                           turns.ReplyTool("T1", "s-1", "Bash")]
+        assert isinstance(got[2], turns.TurnEnded) and got[2].outcome == "answer"
+        w.close()
