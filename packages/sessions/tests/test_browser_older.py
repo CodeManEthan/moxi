@@ -366,7 +366,8 @@ def kept_session(root: Path, at: float) -> None:
     for n in range(12):
         t.user(f"older turn {n}", origin="human")
         t.assistant(f"older reply {n}")
-    sub = t.subagent(KEPT_AGENT, agent_type="Explore", description="chart")
+    # No description: its words would run past the row at 390 px in a wide face.
+    sub = t.subagent(KEPT_AGENT, agent_type="Explore", description=None)
     sub.user("look")
     sub.assistant("looked at it")
     t.write()
