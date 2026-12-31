@@ -558,7 +558,10 @@ the row's pid is the harness's), keeps its own pid in the row's values as `waite
 writes the run's end to the launch log as an `ended` event (the exit status, or the
 signal on Linux and macOS, and the time). Ending the run (`moxi launcher queue remove
 --end`, or a child's end) ends the harness's tree with the core's tree ender
-(`moxi.proc.end_tree`), not the waiter, which then writes the end. `--max-budget-usd N` is
+(`moxi.proc.end_tree`), not the waiter, which then writes the end. While another process
+holds the launch log's lock, the waiter tries the end again for up to ten minutes, keeping
+the time the run ended; the run reads as running meanwhile. Past that it says in the run
+log, in one line, what it couldn't write, and the run reads lost. `--max-budget-usd N` is
 Claude's own dollar stop, offered in its headless mode only. A headless Codex launch runs
 under turns' Codex host, with no window, wherever the host can start (turns' `codex`
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
