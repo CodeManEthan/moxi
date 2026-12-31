@@ -531,8 +531,8 @@ def describe() -> dict:
     entry of `modules`. It reads every module by the full scan, so a name two distributions
     claim, or a module whose distribution is not named for it, shows as broken. Each
     module's object carries every field of its `Found` but the imported API module, under
-    the field's name (so `short_summary`, `start_line` and `shown_on` as declared, empty
-    when omitted);
+    the field's name (so `short_summary`, `start_line`, `guide` and `shown_on` as
+    declared, empty when omitted);
     `optional` is the richer list of its extras; `starts` names, for each daemon with a
     socket, what starts it now as the plan resolves it (`login` or `connection`, null
     when a switch-form `start` can't be read), beside the declared form in `daemons`.
