@@ -17,17 +17,20 @@
 // - The acts (`acts.ts`): `Shut off` in the Door's row opens its confirm in place (the
 //   address `shut`), one line per step that will run; `Shut it off` sends it, and the
 //   confirm becomes the report, a line per step as it ends. Each press is one job; the page
-//   reads everything again when it ends. No act is drawn on the phone.
+//   reads everything again when it ends. `Revoke` on a live sign-in's row opens its
+//   confirm under the row (the address `signed-in/<id>`); `Check again` on the opened
+//   Door's Checked line runs the check at once, as it only looks. No act is drawn on the
+//   phone.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { api, gateway, installed, kitStyles, navigate, setAddress, times, WaitClock } from "/m/ui/client.js";
 
 import {
-  LEAVE_IT_ON, MAYBE_DONE, reportLines, Runner, SHUT_IT_OFF, SHUT_OFF, shutConfirm, shutOffered, TERMINAL_VERB,
-  TO_REOPEN,
+  CHECK_AGAIN, checkOutcome, KEEP_IT, LEAVE_IT_ON, MAYBE_DONE, reportLines, REVOKE, revokeConfirm, revokeOutcome,
+  Runner, SHUT_IT_OFF, SHUT_OFF, shutConfirm, shutOffered, TERMINAL_VERB, TO_REOPEN,
 } from "./acts.ts";
-import type { Act, Fix, Press, ReportLine } from "./acts.ts";
+import type { Act, Fix, Outcome, Press, ReportLine } from "./acts.ts";
 
 import {
   groupState, MODULE, parseRoute, READING, Reader, READING_AFTER_MS, REFRESH_MS, resolve, routeOf, shownGroups,
@@ -38,7 +41,7 @@ import { toggled } from "./frame.ts";
 import {
   ADD_A_SIGNIN, addOffered, addWays, endedRows, foldLine, liveRows, parseSignins, SHOWN_ONCE,
 } from "./signins.ts";
-import type { AddStep, EndedRow, SigninRow, Signins } from "./signins.ts";
+import type { AddStep, EndedRow, Signin, SigninRow, Signins } from "./signins.ts";
 import {
   callRows, closedLine, dayMark, dayWords, EARLIER_DAYS, parseCalls, TODAY_FOOT,
 } from "./today.ts";
@@ -129,6 +132,8 @@ const STYLES = css`
   .report li[data-state="failed"] > .said { font-weight: 600; }
   .report moxi-ui-mark { margin-right: 6px; vertical-align: -1px; }
   .report moxi-ui-mark[state="failed"] { --moxi-text-dim: var(--moxi-danger); }
+  .heavy { font-weight: 600; }
+  [data-line="checked"] .act { margin: 4px 0 0; }
 `;
 
 export class ConnectorPage extends LitElement {
@@ -243,7 +248,8 @@ export class ConnectorPage extends LitElement {
   // -- the address -------------------------------------------------------------------------
 
   /** What the page can open now, from what it has read, with the kept days of `kind`. */
-  #openable(kind: OpenKind | null = null): { kinds: ReadonlySet<OpenKind>; days?: readonly string[] } {
+  #openable(kind: OpenKind | null = null): { kinds: ReadonlySet<OpenKind>; days?: readonly string[];
+                                            grants?: readonly string[] } {
     const kinds = new Set<OpenKind>();
     const door = this.#door?.value ?? null;
     if (door !== null && door.elsewhere === null && this.#door?.error === null) kinds.add("door");
@@ -252,6 +258,8 @@ export class ConnectorPage extends LitElement {
     }
     const signins = this.#signins?.value ?? null;
     if (signins !== null && this.#signins?.error === null && signins.ended.length > 0) kinds.add("signed-in");
+    const grants = signins !== null && this.#signins?.error === null ? signins.live.map((row) => row.id) : [];
+    if (this.#acting() && grants.length > 0) kinds.add("revoke");
     if (addOffered(door) && this.#door?.error === null) kinds.add("add");
     const calls = this.#calls?.value ?? null;
     if (calls !== null && this.#calls?.error === null && (calls.calls.length > 0 || calls.earlier.length > 0)) {
@@ -263,7 +271,7 @@ export class ConnectorPage extends LitElement {
     }
     if (offered(door) && this.#door?.error === null) kinds.add("offers");
     const days = kind === "today" ? calls?.earlier : kind === "refused" ? refused?.earlier : [];
-    return { kinds, days: days ?? [] };
+    return { kinds, days: days ?? [], grants };
   }
 
   #resolve(open: Open | null): Open | null {
@@ -271,9 +279,9 @@ export class ConnectorPage extends LitElement {
   }
 
   /** A press on what opens `kind`: it opens, and whatever else was open closes. */
-  #toggle(kind: OpenKind, day: string | null = null): void {
+  #toggle(kind: OpenKind, day: string | null = null, grant: string | null = null): void {
     this.#hasPending = false;
-    this.#setOpen(this.#resolve(toggled(this.#open, kind, day)));
+    this.#setOpen(this.#resolve(toggled(this.#open, kind, day, grant)));
   }
 
   #isOpen(kind: OpenKind): boolean {
@@ -331,7 +339,7 @@ export class ConnectorPage extends LitElement {
 
   #press(act: Act, body: Record<string, unknown> = {}): void {
     if (this.#acts?.press(act, body) == null) return;
-    if (act === "shut-off") {
+    if (act === "shut-off" || act === "revoke") {
       this.#hasPending = false;
       this.#setOpen(null);
     }
@@ -358,6 +366,41 @@ export class ConnectorPage extends LitElement {
     return html`${fixes.map((one, i) => html`<p class="fix" data-line="fix">${one.command !== null ? html`<code>${
       one.command}</code>${this.#copyButton(`${what}:${i}`, one.command)}` : nothing}${one.note !== null
       ? html`<span class="dim">${one.note}</span>` : nothing}</p>`)}`;
+  }
+
+  /** A press's outcome under its row or line: running dim, a failure heavy with its fixes,
+   * then a refusal or that it may have been done. */
+  #outcome(press: Press, outcome: Outcome | null, part: string): TemplateResult {
+    return html`<div class="act" data-part=${part} data-state=${press.state}>${outcome !== null ? html`<p
+      data-line="outcome" data-state=${outcome.state} class=${outcome.state === "running" ? "dim"
+      : outcome.state === "failed" ? "said heavy" : "said"}>${outcome.text}</p>${this.#fixes(outcome.fixes,
+      `${part}:fix`)}` : nothing}${this.#pressNotice(press)}${press.state !== "sending" && press.state !== "running"
+      ? html`<div class="buttons"><button type="button" class="moxi-button moxi-small" data-action="close-${part}"
+        @click=${() => this.#dismiss(press.act)}>${CLOSE}</button></div>` : nothing}</div>`;
+  }
+
+  /** `Check again` on the Checked line, and its outcome under it. */
+  #checkAgain(): TemplateResult | typeof nothing {
+    if (!this.#acting()) return nothing;
+    const press = this.#acts?.presses.get("check");
+    return html` <button type="button" class="moxi-button moxi-small" data-action="check-again"
+      ?disabled=${this.#acts?.busy("check") ?? false} @click=${() => this.#press("check")}>${CHECK_AGAIN}</button>
+      ${press !== undefined ? this.#outcome(press, checkOutcome(press), "check-outcome") : nothing}`;
+  }
+
+  /** Revoke's confirm, under its row. */
+  #revokeConfirm(row: Signin): TemplateResult {
+    const confirm = revokeConfirm(row, times);
+    return html`<div class="act" data-part="revoke-confirm">
+      <p class="q" data-line="question">${confirm.question}</p>
+      ${confirm.lines.map((one) => html`<p class="dim" data-line="will">${one}</p>`)}
+      <div class="buttons">
+        <button type="button" class="moxi-button warn" data-action="revoke-it"
+          @click=${() => this.#press("revoke", { grant: row.id })}>${REVOKE}</button>
+        <button type="button" class="moxi-button" data-action="keep-it"
+          @click=${() => this.#toggle("revoke", null, row.id)}>${KEEP_IT}</button>
+      </div>
+    </div>`;
   }
 
   /** Shut off's confirm, in place under the Door's row. */
@@ -605,7 +648,9 @@ export class ConnectorPage extends LitElement {
     const rows = liveRows(signins, times);
     const fold = foldLine(signins);
     const shown = this.#isOpen("signed-in");
-    return html`${rows.length ? this.#table(rows.map((row) => this.#liveRow(row)), [NAME, ABOUT, USED], "live")
+    const byId = new Map(signins.live.map((one) => [one.id, one]));
+    return html`${rows.length ? this.#table(rows.map((row) => this.#liveRow(row, byId.get(row.id))), [NAME, ABOUT,
+                                                                                               USED], "live")
         : nothing}
       ${fold !== null ? html`<p class="fold dim" data-line="fold">${fold} · <button type="button" class="moxi-link"
         data-action="show-ended" aria-expanded=${shown ? "true" : "false"}
@@ -622,12 +667,26 @@ export class ConnectorPage extends LitElement {
     </div></div>`;
   }
 
-  #liveRow(row: SigninRow): TemplateResult {
-    return html`<moxi-ui-row layout="table" name=${row.name} data-signin>
+  #liveRow(row: SigninRow, signin: Signin | undefined): TemplateResult {
+    const confirm = signin !== undefined && this.#open?.kind === "revoke" && this.#open.grant === row.id;
+    const press = this.#acts?.presses.get("revoke");
+    const mine = press !== undefined && press.grant === row.id ? press : undefined;
+    const outcome = mine === undefined ? null : revokeOutcome(mine, row.name);
+    // A revoke that took leaves the row at the next read; it says nothing more.
+    const pressed = mine !== undefined && (outcome !== null || mine.state === "maybe" || mine.state === "refused")
+      ? mine : undefined;
+    const acts = this.#acting() && signin !== undefined;
+    return html`<moxi-ui-row layout="table" name=${row.name} data-signin=${row.id} ?open=${confirm || pressed
+      !== undefined}>
       <div slot="cell" role="cell" data-label=${NAME}><span class="moxi-state"><moxi-ui-mark plain
         state=${row.mark}></moxi-ui-mark></span> <span data-line="name">${row.name}</span></div>
       <div slot="cell" role="cell" data-label=${ABOUT} data-line="about">${row.phrases.join(" · ")}</div>
-      <div slot="cell" role="cell" data-label=${USED} data-line="used">${row.fact}</div>
+      <div slot="cell" role="cell" data-label=${USED}><span data-line="used">${row.fact}</span>${acts ? html` <button
+        type="button" class="moxi-button moxi-small warn" data-action="revoke" aria-expanded=${confirm ? "true"
+        : "false"} ?disabled=${this.#acts?.busy("revoke") ?? false}
+        @click=${() => this.#toggle("revoke", null, row.id)}>${REVOKE}</button>` : nothing}</div>
+      ${confirm && signin !== undefined ? this.#revokeConfirm(signin) : nothing}
+      ${pressed !== undefined ? this.#outcome(pressed, outcome, "revoke-outcome") : nothing}
     </moxi-ui-row>`;
   }
 
@@ -684,7 +743,8 @@ export class ConnectorPage extends LitElement {
     return html`<dl class="lines" data-part="door-lines">${lines.map((one) => html`<dt data-label=${one.key}>${
       one.label}</dt><dd data-line=${one.key}>${this.#lineValue(one)}${one.copy !== null
       ? html` ${this.#copyButton(`line:${one.key}`, one.copy)}` : nothing}${one.note !== null
-      ? html` <span class="dim">${one.note}</span>` : nothing}${one.link === "services" && one.key === "server"
+      ? html` <span class="dim">${one.note}</span>` : nothing}${one.key === "checked" ? this.#checkAgain()
+      : nothing}${one.link === "services" && one.key === "server"
       ? html` <button type="button" class="moxi-link" data-action="services"
           @click=${() => navigate("services", "row/connector/server")}>${SERVICES}</button>` : nothing}</dd>`)}</dl>`;
   }

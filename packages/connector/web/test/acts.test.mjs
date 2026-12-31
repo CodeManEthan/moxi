@@ -4,7 +4,8 @@ import test from "node:test";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  ADDRESS_FAILURES, ADDRESS_GONE, ADDRESS_NONE, AGENTS_UNTOUCHED, APPS_KEEP_IT, DONE_WORDS, GRANTS_UNREADABLE,
+  ADDRESS_FAILURES, ADDRESS_GONE, ALREADY_REVOKED, CHECK_PASSED, CHECK_REFUSALS, CHECKING, checkOutcome,
+  NO_LONGER_KEPT, RETURN_KEY, RETURN_SIGNIN, revokeConfirm, revokeOutcome, STOPS_AT_NEXT_CALL, unsignedWords, ADDRESS_NONE, AGENTS_UNTOUCHED, APPS_KEEP_IT, DONE_WORDS, GRANTS_UNREADABLE,
   jobId, joined, MAYBE_DONE, parseStatus, RECORD_UNREADABLE, REMOVES_ADDRESS, reportLines, REVOKES_EVERY, Runner,
   RUNNING_WORDS, SIGN_IN_AGAIN, shutConfirm, shutOffered, STATUS_FAILS_FOR_S, SWITCH_HELD, SWITCH_SLOW_S,
   TERMINAL_VERB, TURNS_OFF, TYPED_ADDRESS,
@@ -348,4 +349,66 @@ test("each failed address step takes section 5's words and commands", () => {
     assert.deepEqual(commands(line), cmds, code);
   }
   assert.equal(failed("address", "a-new-code").text, table.raised[0]);
+});
+
+// -- Revoke and Check again --------------------------------------------------------------
+
+const ended = (act, phase, parts = {}) => ({ act, job: "j", grant: "g", state: "ended", refusal: null, seen: {},
+                                             since: {}, status: parseStatus(status(phase, [], parts).data) });
+
+test("Revoke's confirm names the sign-in, and how a sign-in or a key comes back", () => {
+  const [code, key] = signins([grant("a", { label: "laptop" }), grant("b", { kind: "key", label: null })]).live;
+  assert.deepEqual(revokeConfirm(code, UTC), { question: "Revoke laptop?", lines: [STOPS_AT_NEXT_CALL, RETURN_SIGNIN] });
+  const keyed = revokeConfirm(key, UTC);
+  assert.equal(keyed.question, "Revoke key, Nov 9?");
+  assert.deepEqual(keyed.lines, [STOPS_AT_NEXT_CALL, RETURN_KEY]);
+  assert.equal(STOPS_AT_NEXT_CALL, "It stops at its next call. The other sign-ins and the door stay.");
+});
+
+test("Revoke's outcomes: the row leaves; already; no longer kept; a failure with grants or the folder", () => {
+  assert.equal(revokeOutcome(ended("revoke", "done", { outcome: "revoked" }), "laptop"), null);
+  assert.deepEqual(revokeOutcome(ended("revoke", "done", { outcome: "already" }), "laptop"),
+                   { state: "done", text: ALREADY_REVOKED, fixes: [] });
+  assert.equal(ALREADY_REVOKED, "It was already revoked.");
+  assert.deepEqual(revokeOutcome(ended("revoke", "done", { outcome: "unknown" }), "laptop"),
+                   { state: "done", text: NO_LONGER_KEPT, fixes: [] });
+  assert.equal(NO_LONGER_KEPT, "That sign-in is no longer kept.");
+  for (const code of ["write", "raised"]) {
+    const failed = revokeOutcome(ended("revoke", "failed", { code }), "laptop");
+    assert.equal(failed.state, "failed");
+    assert.deepEqual(failed.fixes.map((one) => one.command), ["moxi connector grants"]);
+  }
+  const unreadable = revokeOutcome(ended("revoke", "failed", { code: "unreadable" }), "laptop");
+  assert.equal(unreadable.text, GRANTS_UNREADABLE);
+  assert.deepEqual(unreadable.fixes.map((one) => one.command), ["moxi paths connector"]);
+  const running = revokeOutcome({ ...ended("revoke", "running"), state: "running" }, "laptop");
+  assert.deepEqual(running, { state: "running", text: "Revoking laptop…", fixes: [] });
+  assert.equal(revokeOutcome({ ...ended("revoke", "unknown"), state: "maybe" }, "laptop"), null);
+});
+
+test("Check again's refusals, a pass, and each failed step in words", () => {
+  assert.deepEqual(checkOutcome({ ...ended("check", "running"), state: "sending" }),
+                   { state: "running", text: CHECKING, fixes: [] });
+  assert.deepEqual(Object.entries(CHECK_REFUSALS), [
+    ["off", "The connector is off."],
+    ["no-answer", "The connector's server isn't running."],
+    ["unknown", "The connector's server didn't answer in time."],
+    ["no-address", "The connector's server has no public address to check."],
+  ]);
+  for (const [refusal, words] of Object.entries(CHECK_REFUSALS)) {
+    assert.equal(checkOutcome(ended("check", "refused", { refusal })).text, words);
+  }
+  assert.deepEqual(checkOutcome(ended("check", "done", { outcome: "passed", passed: true })),
+                   { state: "done", text: CHECK_PASSED, fixes: [] });
+  const failed = (parts) => checkOutcome(ended("check", "done", { outcome: "failed", passed: false, ...parts }));
+  assert.equal(failed({ failed: "register" }).text, "The check failed: the connector's server didn't take the check.");
+  assert.equal(failed({ failed: "reach" }).text, "The check failed: the address didn't reach this connector.");
+  assert.equal(failed({ failed: "unsigned", unsigned_status: 200 }).text,
+               "The check failed: a call without a sign-in was answered, not refused.");
+  assert.equal(failed({ failed: "unsigned", unsigned_status: 500 }).text,
+               "The check failed: a call without a sign-in got status 500, not the refusal an app needs.");
+  assert.equal(failed({ failed: "unsigned", unsigned_status: null }).text,
+               "The check failed: a call without a sign-in didn't connect.");
+  assert.deepEqual(failed({ failed: "reach" }).fixes, []);
+  assert.equal(unsignedWords(204), "a call without a sign-in was answered, not refused");
 });
