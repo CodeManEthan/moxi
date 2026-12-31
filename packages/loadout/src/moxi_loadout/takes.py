@@ -276,6 +276,33 @@ MUSE_TOOLS = (
     Tool(("write_file",), ("Write",), allowed_by="write_file"),
 )
 
+#: Antigravity's tools, as a run of its CLI 1.6.7 gave them to an agent. `allowed_by` holds
+#: the names an agent file's `tools` takes and that reached the agent; any other name there
+#: fails the agent's start (`call_mcp_tool`, `list_resources`, `read_resource`, `swarm`) or
+#: is dropped (`update_steps`, `ask_question`). It adds `manage_task` and `send_message` to
+#: every agent, and the MCP tools where a server is set up. `manage_task` can type into a
+#: shell that is running.
+ANTIGRAVITY_TOOLS = (
+    Tool(("read_file",), ("Read", "Glob", "Grep"), allowed_by="read_file"),
+    Tool(("run_command",), ("Bash",), allowed_by="run_command"),
+    Tool(("manage_task",), allowed_by="manage_task"),
+    Tool(("write_file",), ("Write",), allowed_by="write_file"),
+    Tool(("edit_file",), ("Edit",), allowed_by="edit_file"),
+    Tool(("search_web",), ("WebSearch", "WebFetch"), allowed_by="search_web"),
+    Tool(("send_message",), ("SendMessage",), allowed_by="send_message"),
+    Tool(("schedule",), allowed_by="schedule"),
+    Tool(("invoke_subagent",), ("Agent",), allowed_by="invoke_subagent"),
+    Tool(("define_subagent",), allowed_by="define_subagent"),
+    Tool(("manage_subagents",), allowed_by="manage_subagents"),
+    Tool(("run_workflow",), allowed_by="run_workflow"),
+    Tool(("generate_image",), allowed_by="generate_image"),
+    Tool(("call_mcp_tool",), (MCP,)),
+    Tool(("list_resources", "read_resource"), ("ListMcpResourcesTool", "ReadMcpResourceTool")),
+    Tool(("update_steps",)),
+    Tool(("ask_question",), ("AskUserQuestion",), main_only=True),
+    Tool(("swarm",), main_only=True),
+)
+
 #: Claude tool names that Grok 1.0.116 accepted in raw agent files without lifting
 #: the allowlist, in headless turns on Linux and macOS. Named agents and MCP tools
 #: can also appear in the list. NotebookEdit broadens the allowed edit.
@@ -567,12 +594,14 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           event_values=muse_calls.EVENT_VALUES,
           borrows=_MUSE_BORROWS),
     Takes("antigravity", "hooks.json", "AGENTS.md",
-          agent=Kind(None, "loadout writes no agent files for Antigravity"),
+          agent=Kind("antigravity-markdown", own_keys=()),
           hook=Kind(None, "loadout writes no hooks for Antigravity"),
           permissions=Kind(None, "loadout writes no permission rules for Antigravity"),
           mcp=Kind(None, "loadout writes no MCP servers for Antigravity"),
-          place_dirs={"skill": "skills"},
+          place_dirs={"agent": "agents", "skill": "skills"},
+          scan_strays=True,
           presence_dirs=(".", OWN_DIR),
+          tools=ANTIGRAVITY_TOOLS,
           hide_absent_forms=True,
           borrows=_ANTIGRAVITY_BORROWS,
           kind_files={"hook": "hooks.json", "mcp": "mcp_config.json",
