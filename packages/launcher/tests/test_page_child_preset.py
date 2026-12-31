@@ -260,3 +260,124 @@ def test_the_catalog_marks_the_keys_a_fork_leaves_unused_on_the_fork_form_only()
         assert {**entry, "needs_absent": False, "note": None} == keys[name]
         assert keys[name]["needs_absent"] is False
     assert not any(entry["name"] in children.KEYS for entry in by_start["fresh"])
+
+
+# -- every key the child check takes is on Home's form ---------------------------------
+
+#: A whole child preset for each start, each accepted as it stands.
+WHOLE = {"fork": {**VALID, "start": "fork"},
+         "fresh": {**VALID, "start": "fresh", "context": "prompt"}}
+#: The words that say a key is not one the check takes at all.
+NOT_A_KEY = ("is no key a child takes", "is no key a child's report takes")
+#: The problems that say a start can't take a key.
+NOT_ON_START = ("a fork takes no", "a fork copies")
+
+
+def compared_names() -> set[str]:
+    """Every name the child check's own code compares a key with or looks a setting up
+    by: each text, or module constant holding text, in a comparison, a subscript or a
+    `.get` of `children`'s source, read without the tables the check reads."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(children))
+    found: set[str] = set()
+
+    def text(node: ast.AST) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        elif isinstance(node, ast.Name) and isinstance(getattr(children, node.id, None),
+                                                       str):
+            found.add(getattr(children, node.id))
+        elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for item in node.elts:
+                text(item)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for side in (node.left, *node.comparators):
+                text(side)
+        elif isinstance(node, ast.Subscript):
+            text(node.slice)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "get" and node.args:
+            text(node.args[0])
+    return {name for name in found if name.isidentifier() and name.islower()}
+
+
+def candidates(harness: str) -> set[str]:
+    """The names to try: those the check's code compares with, and every catalog row's."""
+    rows = {row.name for row in (*catalog.launcher(), *catalog.load(harness))}
+    return compared_names() | rows
+
+
+#: Values tried for a key: a key the check takes refuses some of them, never with the
+#: words that it is no key.
+SAMPLES = ("x", 1, True, ["x"], [18, 19], {"a": {}})
+
+
+def problems_of(values, harness):
+    return [p.problem for p in children.check_child_problems(
+        "probe", values, harness, available=lambda _m: True, conditions=lambda _c: True,
+        briefs=lambda _b: True, has_reference_kind=lambda _k: True)]
+
+
+def samples(harness: str, name: str) -> list[object]:
+    """The values tried for `name`: a row's default and values first, then `SAMPLES`."""
+    row = catalog.row(harness, name)
+    own = [] if row is None else [*(row.values or ()), row.default]
+    return [value for value in own if value not in (None, "")] + list(SAMPLES)
+
+
+def owned(harness: str, name: str) -> bool:
+    """Whether `name` is a row the launcher sets itself, which no form offers."""
+    row = catalog.row(harness, name)
+    return row is not None and row.owned
+
+
+def accepted(harness: str, start: str) -> tuple[set[str], set[str], set[str]]:
+    """The keys, report keys and rows taken as a list of the real check on a child of
+    `harness` with `start`: each tried, one at a time, on the whole preset of that start.
+    A key is taken when one value passes, or, for a name that is no catalog row, when no
+    value is refused with the words that it is no key or not on this start."""
+    base = WHOLE[start]
+    before = problems_of(base, harness)
+    keys: set[str] = set()
+    report: set[str] = set()
+    lists: set[str] = set()
+    for name in sorted(candidates(harness)):
+        if owned(harness, name):
+            continue
+        said = [[p for p in problems_of({**base, name: sample}, harness)
+                 if p not in before] for sample in samples(harness, name)]
+        if name in base or any(not new for new in said) or catalog.row(
+                harness, name) is None and not any(
+                    name in p and any(w in p for w in (*NOT_A_KEY, *NOT_ON_START))
+                    for new in said for p in new):
+            keys.add(name)
+        rsaid = problems_of({**base, "report": {name: "x"}}, harness)
+        if not any(f"report.{name} is no key" in p for p in rsaid):
+            report.add(name)
+        row = catalog.row(harness, name)
+        if row is not None and row.type != "list" and not [
+                p for p in problems_of({**base, name: [18, 19]}, harness)
+                if p not in before]:
+            lists.add(name)
+    return keys, report, lists
+
+
+@pytest.mark.parametrize("harness", [h for h in catalog.HARNESSES
+                                     if children.runs_children(h)])
+@pytest.mark.parametrize("start", sorted(WHOLE))
+def test_every_key_the_child_check_takes_is_a_field_of_homes_child_form(harness, start):
+    assert problems_of(WHOLE[start], harness) == []
+    keys, report, lists = accepted(harness, start)
+    form = pagehandlers.child_fields(harness, pagehandlers._available())
+    fields = {entry["name"] for entry in (*form["definition_fields"],
+                                          *form["rows_by_start"][start])
+              if entry.get("note") != "unused for a fork"}
+    fields |= {entry["name"] for entry in form["table_fields"]}
+    missing = sorted(keys - fields)
+    assert missing == [], " ".join(missing)
+    assert sorted(report - {e["name"] for e in form["report_fields"]}) == []
+    assert sorted(lists - {e["name"] for e in form["list_forms"]}) == []
