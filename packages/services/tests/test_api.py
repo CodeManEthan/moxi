@@ -3,6 +3,7 @@ one that is missing, being removed or a package's own unit."""
 
 from __future__ import annotations
 
+import json
 import shlex
 import sys
 from datetime import datetime
@@ -131,7 +132,7 @@ def test_a_row_of_an_older_services_keeps_its_created_and_a_new_one_comes_after(
     store.write(lambda c: c.execute(
         "INSERT INTO services (name, form, kind, argv, platform, created, changed, "
         "changed_by) VALUES ('old', 'written', 'daemon', ?, ?, '2099-01-01T00:00:00Z', "
-        "'2099-01-01T00:00:00Z', 'test')", (f'["{PY}"]', sys.platform)))
+        "'2099-01-01T00:00:00Z', 'test')", (json.dumps([PY]), sys.platform)))
     assert api.service("old").created == "2099-01-01T00:00:00Z"
     assert acts.add_written("web", [PY]).code == 0
     assert when(api.service("web").created) > when("2099-01-01T00:00:00Z")
