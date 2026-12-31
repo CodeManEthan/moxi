@@ -2,15 +2,27 @@
 
 ## Unreleased
 
-- Antigravity (`agy`) gets skills, agent files, the global text, permission rules and
-  MCP servers. Its home is `~/.gemini/config`, and its permission rules go in
+- Antigravity (`agy`) gets skills, agent files, the global text, permission rules, MCP
+  servers and hooks. Its home is `~/.gemini/config`, and its permission rules go in
   `~/.gemini/antigravity-cli/settings.json`; it is present while either folder holds
   something loadout didn't place. Agent files are made in Antigravity's form, with
   `tools` as a list of its own names, and read `partly` where it adds tools of its own.
   A rule or a server agy would ignore, or send as written, reads `blocked` and is named.
   In a project its skills and agents are copies in `.agents`; a project skill for it
   stands as the shared copy, and an agent wanted for Muse too is Antigravity's, with
-  Muse's row `off`. Hooks read `off` for Antigravity.
+  Muse's row `off`.
+- Manifest hooks reach Antigravity through the hook runner, as
+  `moxi-loadout-hook antigravity <table> <name>`, under one name of loadout's,
+  `moxi-loadout`, in `~/.gemini/config/hooks.json`. The runner gives a guard agy's call
+  in Claude's names and fields and writes agy's answer itself: before a call every limit
+  becomes agy's deny, and a changed command agy's `overwrite`; after a call a replaced
+  result and a block's reason become `overwriteResult`; added text at `SessionStart`
+  becomes one step; a block at `Stop` runs one more model call. `PreToolUse`,
+  `PostToolUse`, `SessionStart` and `Stop` read `partly`, each naming what it loses; every
+  other event reads `off`. A person's hook in that file that agy would drop, or
+  `"enabled": false` under loadout's name, makes loadout's rows `partly` and names it.
+- `hook_files.runner_command` makes the one command Muse and Antigravity start, where
+  `muse_command` made Muse's.
 - Muse's strict reader of `settings.json` is shared as `harness.StrictJson`, which reads
   each of Antigravity's files.
 - Muse hook refusals, stops and context survive extra Claude response fields.
