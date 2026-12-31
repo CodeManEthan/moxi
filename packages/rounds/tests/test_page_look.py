@@ -466,3 +466,18 @@ def test_verdict_lists_each_page_the_stage_names_that_has_no_look(opened, repo):
 
     verdicts.record(ROUND, report(opened, tip, "site", "site:about.html"), by="critic")
     assert not seen(opened).look.owed
+
+
+def test_a_report_that_misses_a_named_page_is_no_last_look(opened, repo):
+    declare(opened, pages=("site", "site:about.html"))
+    work = commission(repo)
+    tip = work.commit("notes.txt", "no page file")
+    verdicts.record(ROUND, report(opened, tip, "site", verdict="fold-first",
+                                  finding="open", name="partial"), by="critic")
+
+    found = seen(opened).look
+    assert found.owed and found.since != tip
+
+    with pytest.raises(Refused, match="these still need one: site:about.html"):
+        verdicts.record(ROUND, report(opened, tip, "site", finding="fixed", name="half"),
+                        by="critic")
