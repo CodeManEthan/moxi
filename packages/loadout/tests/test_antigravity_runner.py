@@ -10,6 +10,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
+import loadout_kit as kit
 import pytest
 
 from moxi_loadout import antigravity_calls, hook_runner
@@ -81,6 +82,29 @@ sys.stdout.buffer.write(answer.encode())
 sys.stderr.buffer.write({stderr.encode()!r})
 sys.exit(code)
 """)
+
+
+#: A guard's stderr that starts with the line Git Bash writes at times on Windows: a case
+#: with it reads the answer as on Windows, so it runs away from Windows too.
+WARNED = f"{kit.GIT_BASH_TMP_WARNING}\n"
+
+
+def _platform(stderr: str) -> str | None:
+    """The system a case reads its guard's stderr as."""
+    if not stderr.startswith(WARNED):
+        return None
+    if sys.platform == "win32":
+        pytest.skip("Git Bash may write its own warning there as well")
+    return "win32"
+
+
+def _said(text: str, stderr: str, platform: str | None, *, after: str = "",
+          empty: str | None = None) -> str:
+    """`text` with one Git Bash warning before the guard's stderr dropped on Windows; there a
+    stderr of the warning alone is empty, and reads as `empty`."""
+    nothing = not stderr.removeprefix(WARNED)
+    return kit.guard_text(text, platform=platform, after=after,
+                          alone=empty if nothing else None)
 
 
 @pytest.fixture
@@ -179,6 +203,8 @@ PRE_LIMITS = {
               "The hook deferred its decision, and Antigravity would let the call proceed"),
     "continue false": (({"continue": False, "stopReason": "stopped"}, 0, ""), "stopped"),
     "empty exit 2": (("", 2, ""), "A hook refused the call"),
+    "exit 2 after a warning": (("", 2, WARNED + "no from stderr"), "no from stderr"),
+    "empty exit 2 after a warning": (("", 2, WARNED), "A hook refused the call"),
 }
 #: Claude's fields a PreToolUse answer may carry, and one made up.
 PRE_FIELDS = {"systemMessage": "s", "suppressOutput": True, "additionalContext": "c",
@@ -199,8 +225,11 @@ def test_every_limit_before_a_call_goes_out_as_agys_one_deny(runner, case, besid
     elif beside:
         pytest.skip("an exit 2 carries no fields")
     text = json.dumps(answer) if isinstance(answer, dict) else answer
+    platform = _platform(stderr)
     proc, out, _ = start(agy_call("run_command", {"CommandLine": "rm -rf x"}, cwd), answer=text,
                          code=code, stderr=stderr)
+    if code == 2 and isinstance(out.get("reason"), str):
+        out["reason"] = _said(out["reason"], stderr, platform, empty=reason)
     assert (proc.returncode, out) == (0, {"decision": "deny", "reason": reason}), proc.stderr
 
 
@@ -270,6 +299,7 @@ POST = {
     "block": (({"decision": "block", "reason": "look again"}, 0, ""),
               "the result\n\nlook again"),
     "exit 2": (("", 2, "from stderr"), "the result\n\nfrom stderr"),
+    "exit 2 after a warning": (("", 2, WARNED + "from stderr"), "the result\n\nfrom stderr"),
     "context": (({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                          "additionalContext": "note"}}, 0, ""),
                 "the result\n\nnote"),
@@ -284,10 +314,14 @@ def test_after_a_call_agy_gets_a_replaced_result_alone(runner, case):
     start, cwd = runner
     (answer, code, stderr), result = POST[case]
     text = json.dumps(answer) if isinstance(answer, dict) else answer
+    platform = _platform(stderr)
     proc, out, [got] = start(_post(cwd), event="PostToolUse", answer=text, code=code,
                              stderr=stderr)
     assert got["tool_response"] == "the result"
     assert proc.returncode == 0, proc.stderr
+    if code == 2 and isinstance(out.get("overwriteResult"), str):
+        out["overwriteResult"] = _said(out["overwriteResult"], stderr, platform,
+                                       after="the result\n\n")
     assert out == ({} if result is None else {"overwriteResult": result})
 
 
@@ -356,6 +390,9 @@ def test_session_start_gives_added_text_as_one_system_step(runner, answer, code,
     (json.dumps({"decision": "block", "reason": "go on"}), 0, "", "go on"),
     ("", 2, "from stderr", "from stderr"),
     ("", 2, "", "A hook asked for one more turn"),
+    pytest.param("", 2, WARNED + "from stderr", "from stderr", id="exit 2 after a warning"),
+    pytest.param("", 2, WARNED, "A hook asked for one more turn",
+                 id="empty exit 2 after a warning"),
     (json.dumps({"decision": "deny", "reason": "x"}), 0, "", None),
     (json.dumps({"hookSpecificOutput": {"additionalContext": "x"}}), 0, "", None),
     (json.dumps({"decision": "block", "reason": "go on", "madeUp": 1,
@@ -363,9 +400,12 @@ def test_session_start_gives_added_text_as_one_system_step(runner, answer, code,
 ])
 def test_a_block_at_stop_goes_out_as_agys_continue(runner, answer, code, stderr, reason):
     start, cwd = runner
+    platform = _platform(stderr)
     proc, out, [got] = start(agy_call(None, None, cwd, event="Stop", continuationActive=True),
                              event="Stop", answer=answer, code=code, stderr=stderr)
     assert got["stop_hook_active"] is True and proc.returncode == 0
+    if code == 2 and isinstance(out.get("reason"), str):
+        out["reason"] = _said(out["reason"], stderr, platform, empty=reason)
     assert out == ({} if reason is None else {"decision": "continue", "reason": reason})
 
 
