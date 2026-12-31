@@ -3627,17 +3627,37 @@ own terminal. While it is on:
   `run --machine` reads the answer here, before the machine is reached.
 - An answer counts when it is a reply to the request itself that comms attributes as
   `verified`, written by the door's identity or by a name of comms' operator tier (never
-  by the agent that asked), after the request and to the agent that asked. Its first word
-  decides: `yes`, `y`, `yeah`, `yep`, `yup`, `allow`, `ok`, `okay` say yes; `no`, `n`,
-  `nope`, `nah`, `deny`, `refuse` say no, case and closing punctuation aside. A reply that
-  starts with neither is answered once: `not read as yes or no: reply starting with yes or
-  no`. A yes with a word anywhere in it that says no or wait is no answer either, and the
-  request goes on waiting: "Yeah, no, don't launch it", "Okay, no." and "ok wait" launch
-  nothing. Those words are the no words, `not`, `never`, `cannot`, any word in `n't`
-  (`don't`, and the common ones written without the apostrophe), `wait`, `waiting`,
-  `hold`, `hang`, `stop`, `cancel`, `abort`, `reject`, `decline`, `nevermind`, `later`,
-  `moment`, `minute`, `sec` and `second`. The launcher doesn't guess, so "yes, no problem"
-  isn't counted either: the reply is answered once, asking for a plain yes or a plain no.
+  by the agent that asked), after the request and to the agent that asked. Any clear yes
+  counts, such as "yes, no problem", "sure, go ahead" or "I agree"; the launcher reads a
+  reply by fixed lists, never by a guess, and what the lists don't know is asked again.
+  In this order:
+  1. Phrases that hold a no word and mean none are taken out first, as whole words, case
+     and the apostrophe's mark aside: "no problem", "no problem at all", "not a problem",
+     "no worries", "no objection", "no objections", "no concerns", "no need to wait",
+     "don't wait", "why not", "I don't mind", "don't see why not".
+  2. Opening words that say nothing are passed over: "um", "uh", "oh", "well", "hey",
+     "alright", "right", "so", "I mean", "please".
+  3. A yes is what then starts with `yes`, `y`, `yeah`, `yep`, `yup`, `allow`, `ok` or
+     `okay`, or with "sure", "absolutely", "definitely", "certainly", "approved",
+     "agreed", "fine", "go ahead", "go for it", "do it", "launch it", "start it", "of
+     course", "sounds good", "looks good", "I agree", "I approve", "I'm fine with",
+     "that's fine", "that works" or "please do", each whole: "go" or "do" alone is none.
+  4. A yes with a word anywhere in what is left that says no or wait is no answer, and the
+     request goes on waiting: "Yeah, no, don't launch it", "sure, but wait" and "go
+     ahead, not yet" launch nothing. Those words are the no words, `not`, `never`,
+     `cannot`, any word in `n't` (`don't`, and the common ones written without the
+     apostrophe), `wait`, `waiting`, `hold`, `hang`, `stop`, `cancel`, `abort`, `reject`,
+     `decline`, `nevermind`, `later`, `moment`, `minute`, `sec` and `second`.
+  5. What starts with `no`, `n`, `nope`, `nah`, `deny` or `refuse` says no.
+  6. A phrase of 1 alone, "no problem" or "why not", is asked again.
+  7. A yes that starts with one of the words or phrases of 3 past the first eight, and
+     ends in a question mark or holds "if", "unless", "once", "after", "before",
+     "until", "but" or "except", is asked again: "sure, if the tests pass", "sounds
+     good?". A yes that starts with one of the first eight is read as before.
+  A reply that is no answer is answered once, saying why and what a clear yes looks like,
+  and the agent that asked is told too: the command it runs prints it, and the queue's
+  read tells it through comms. That answer is a reply in the request's thread that keeps
+  it open, and the request goes out with no reply cap, so a later reply can still count.
   The first counting reply decides, and the answer is written once; replies that did not
   count are named with the reason. A reply sent before the request stopped waiting counts
   when read later; one sent after that doesn't. comms gives the launcher the first 8
@@ -3647,8 +3667,10 @@ own terminal. While it is on:
 - **Your chat in the Claude apps has to quote you.** comms knows that the chat sent a
   reply, not whether you or the chat's model worded it. So the request tells the chat that
   only you can answer, and its reply counts only when it starts with yes or no and gives
-  your own words in quotation marks: `yes: "Yeah, launch it."`. Quoted words that say the
-  opposite don't count, nor does a yes when anything in the reply says no or wait. A bare
+  your own words in quotation marks: `yes: "Yeah, launch it."`. Your words are read as
+  above. Quoted words that say the opposite don't count, nor does a yes when anything in
+  the reply says no or wait, or when your words are a phrase of 1 alone or a yes of 7
+  that asks or sets a condition. A bare
   yes or no is no answer: the chat is told once per request to ask you and quote you, and
   the request goes on waiting. The words kept are the quoted ones, and the log and every
   command say `relayed by the chat as the user's words`. The same holds for each name in
@@ -3714,7 +3736,8 @@ message of yours, sent after the request, that says yes and nothing else.
 - A yes you typed to the agent counts when it quotes it with
   `moxi launcher answer ID yes --said "YOUR WORDS"`, and only in a Claude session the
   launcher can read: the words have to find a message you sent in that session at or
-  after the request, and that whole message has to say a plain yes. "Yes" quoted out of
+  after the request, and that whole message has to say a clear yes, read as above ("yes,
+  no problem" is one). "Yes" quoted out of
   "Yes, but wait until I've checked" isn't counted. A prompt you typed while the agent
   worked counts by when you typed it, so a yes typed before the request doesn't count,
   nor one whose sending time the record doesn't give.
