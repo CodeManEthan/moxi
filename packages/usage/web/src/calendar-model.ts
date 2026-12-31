@@ -7,7 +7,7 @@
 
 import type { Table } from "./chart-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { addDays, dateWord, daysOf, noonIn, seconds, weekday } from "./days.ts";
+import { addDays, dateWord, daysOf, monthName, noonIn, seconds, weekday } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, Period, Periods, Report } from "./feed.ts";
 import { heatStep, heatThresholds } from "./heat-model.ts";
@@ -131,7 +131,7 @@ export function calendarModel(periods: Periods | null, daily: Report<DayRow> | n
   const thresholds = heatThresholds(shown.map((day) => sumOf(day).cost ?? 0));
   const longest = Math.max(...ordered.map((one) => one.days.length));
   const sample = ordered.find((one) => one.days.length === longest)?.days ?? [];
-  const months = ordered.map((one) => dateWord(one.days[0], clock).split(" ")[0]);
+  const months = ordered.map((one) => monthName(one.days[0].slice(0, 7), clock));
   const heads = spacedHeads(months.map((month, k) => k > 0 && month === months[k - 1] ? null : month));
   const columns = ordered.map((one, k): CalendarColumn => ({
     opened: one.period.opened,
