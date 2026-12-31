@@ -350,7 +350,7 @@ def _hooks(found, source, outcome) -> Row:
     from moxi_loadout.manifest import expand_command
 
     missing = [r for r in (outcome.rows if outcome is not None else ())
-               if r.kind in ("hook", "permissions") and r.harness in ("grok", "muse")
+               if r.kind in ("hook", "permissions") and r.harness in hook_files.RUNNERS
                and r.state == "missing"
                and r.reason.startswith((hook_files.RUNNER_MISSING, "The Loadout hook table"))]
     if missing:

@@ -600,7 +600,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           borrows=_MUSE_BORROWS),
     Takes("antigravity", "hooks.json", "AGENTS.md",
           agent=Kind("antigravity-markdown", own_keys=()),
-          hook=Kind(None, "loadout writes no hooks for Antigravity"),
+          hook=Kind("antigravity-hooks"),
           permissions=Kind("antigravity-rules", own_keys=("allow", "deny", "ask")),
           mcp=Kind("antigravity-servers"),
           place_dirs={"agent": "agents", "skill": "skills"},

@@ -1146,7 +1146,8 @@ def test_muse_keeps_rules_after_an_interrupted_settings_write(loadout, monkeypat
 def test_muse_keeps_manual_duplicate_and_its_live_table_line(loadout):
     _guard(loadout)
     name = "guard"
-    command = hook_files.muse_command(paths.script(hook_files.SCRIPT), name, windows=os.name == "nt")
+    command = hook_files.runner_command(paths.script(hook_files.SCRIPT), "muse", name,
+                                         windows=os.name == "nt")
     group = hook_files.muse_group(hook_files.hook_data("PreToolUse", "Read", "exit 2", None),
                                   command, windows=os.name == "nt")
     target = _settings({"hooks": {"PreToolUse": [group]}})
