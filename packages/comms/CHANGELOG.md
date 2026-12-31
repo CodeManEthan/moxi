@@ -21,9 +21,9 @@
   line that is a version and nothing else counts. On OpenCode 1 it asks `db path` and
   `debug config` as before. On OpenCode 2 it asks nothing more, so it no longer starts
   OpenCode's background service with `opencode debug config`, and it names the store.
-  When it can't tell the version it asks nothing more, and where moxi-cache is installed a
-  send to the session is refused with words that say comms couldn't tell which OpenCode
-  this is.
+  When it can't tell the version it asks nothing more, and where a working moxi-cache is
+  installed a send to the session is refused with words that say comms couldn't tell which
+  OpenCode this is.
 - A reply that carries the operator's words, such as one from a name in `[words] from`,
   is now handed to the module that keeps questions whoever sent it, so the module can
   mark the question it answers. Before, only a person's reply was handed over. An
