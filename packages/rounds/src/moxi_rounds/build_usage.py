@@ -534,6 +534,10 @@ def rests_on(whole, landed: int) -> str:
     if whole is None:
         return ""
     builds = whole.builds
+    if not whole.is_known and landed <= 0:
+        return (f"A usual usage is shown from {whole.needed} landed builds with every run "
+                f"counted; none is on record yet. {NOT_COUNTED.capitalize()}: rounds sends "
+                "them where no run record is kept.")
     if whole.is_known:
         said = f"Usual usage from {builds} of the last {landed} landed builds"
     else:

@@ -476,7 +476,10 @@ def test_an_open_round_shows_its_bar_and_each_builds_time_on_a_click(times_shell
         each = row.locator("[data-each-time]")
         show = each.get_by_role("button", name="Show each build's time")
         usual = row.locator(".path-usual")
-        expect(usual.locator("p")).to_have_count(plan["stuck"] + plan["running"])
+        # The builds still with their builder, then each stage not yet commissioned.
+        started = plan["landed"] + plan["stuck"] + plan["running"]
+        expect(usual.locator("p")).to_have_count(plan["stuck"] + plan["running"]
+                                                 + plan["planned"] - started)
         expect(usual).to_contain_text(re.compile(r"started 2h( \d\dm)? ago"))
         tops = [one.bounding_box()["y"] for one in (row.locator(".path-frame"), bar, usual, show)]
         assert tops == sorted(tops), tops
@@ -616,6 +619,108 @@ def test_an_open_round_keeps_its_bar_and_its_place_when_a_board_arrives(
     expect(hide).to_be_focused()
     expect(box).to_have_attribute("data-usual", "known")
     assert abs(hide.evaluate("(el) => el.getBoundingClientRect().top") - top) <= 1
+
+
+#: The usage words a page server with usage gives for the kit's repo, as usage would.
+USAGE = {"kestrel": {
+    "text": "usually 0.1 to 0.5 of the 100 points of Spare's week, if it all ran there; "
+            "usually 0.2 to 1.4 of the 100 points of Day's week, if it all ran there; "
+            "cloud checks not counted",
+    "title": "Usual usage from 40 of the last 93 landed builds; 53 left out, as not every "
+             "run of theirs was counted: builds made outside the queue are not counted, nor "
+             "are runs with no token count. Cloud checks not counted: rounds sends them "
+             "where no run record is kept."}}
+
+
+def with_usage(page, repos=USAGE, builds=None) -> None:
+    """Answer each read of the board with the page server's, with `repos` as its usual
+    usage and `builds` as the ranges saved for its open builds."""
+
+    def handle(route) -> None:
+        response = route.fetch()
+        body = response.json()
+        if isinstance(body, dict) and "rounds" in body:
+            body["usual_usage"] = repos
+            if builds is not None:
+                body["build_usage"] = builds
+        route.fulfill(response=response, json=body)
+
+    page.route("**/m/rounds/api/rounds", handle)
+
+
+#: Each usage line of the open rounds' paths that runs out of its row, and whether the page
+#: scrolls sideways.
+USAGE_FITS = """(panel) => {
+  const wide = [];
+  for (const row of panel.shadowRoot.querySelectorAll("[data-round-row][data-open]")) {
+    const frame = row.getBoundingClientRect();
+    for (const one of row.querySelectorAll(".path-usual p")) {
+      const box = one.getBoundingClientRect();
+      if (box.left < frame.left - 0.5 || box.right > frame.right + 0.5
+          || one.scrollWidth > one.clientWidth + 0.5) wide.push(one.textContent);
+    }
+  }
+  const page = document.scrollingElement;
+  return { sideways: page.scrollWidth - page.clientWidth, wide };
+}"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,height,zoom", [(1440, 900, 1), (390, 844, 1), (390, 844, 2)])
+def test_a_stage_not_yet_commissioned_shows_its_usual_time_and_usage(
+        times_shell, times_page, theme, width, height, zoom):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    with_usage(page)
+    page.emulate_media(color_scheme=theme)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    if zoom != 1:
+        # Large text: the whole page drawn twice as large.
+        page.evaluate("(zoom) => { document.documentElement.style.zoom = String(zoom); }", zoom)
+    row = panel.locator(f'[data-round-row="{SIX_BUILDS}"]')
+    planned = row.locator(".path-usual p", has_text="not commissioned yet")
+    expect(planned).to_have_count(1)
+    expect(planned).to_have_text(re.compile(
+        r"^time-six-build-6 not commissioned yet, (usual time not known yet|a guess: built in .+"
+        r"|usually built in .+) · usually 0\.1 to 0\.5 of the 100 points of Spare's week, if "
+        r"it all ran there; usually 0\.2 to 1\.4 of the 100 points of Day's week, if it all ran "
+        r"there; cloud checks not counted$"))
+    expect(planned).to_have_attribute("title", re.compile(
+        r"Usual usage from 40 of the last 93 landed builds; 53 left out"))
+    # A build with its builder keeps its own words, with no usage of today's range.
+    running = row.locator(".path-usual p", has_text="started")
+    expect(running).to_have_count(1)
+    expect(running).not_to_contain_text("points")
+    fits = panel.evaluate(USAGE_FITS)
+    # Twice as large, the page's other parts may scroll sideways; the words still wrap.
+    assert fits["wide"] == [] and (zoom != 1 or fits["sideways"] == 0), fits
+
+
+def test_a_repo_with_too_few_builds_reads_both_as_not_known_yet(times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1280, "height": 800})
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    planned = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual p',
+                            has_text="not commissioned yet")
+    expect(planned).to_have_text("time-six-build-6 not commissioned yet, usual time not known "
+                                 "yet · usual usage not known yet")
+    expect(planned).to_have_attribute("title", re.compile(
+        r"after 20 builds; it has 13\. A usual usage is shown from 20 landed builds with every "
+        r"run counted; none is on record yet\."))
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_usual_usage_of_a_stage_not_yet_commissioned_cuts_off_no_text(
+        ui_shells, ui_shell_options, ui_contexts, ui_render):
+    """The render test of a stage's usual time and usage before its commission, on the
+    path of a round with six builds, one not yet commissioned."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    with_usage(page)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    expect(panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual p',
+                         has_text="points of")).to_have_count(1)
+    ui_render(page, module="rounds", route=f"round/{SIX_BUILDS}")
 
 
 @pytest.mark.render

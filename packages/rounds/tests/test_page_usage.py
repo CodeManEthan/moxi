@@ -141,6 +141,15 @@ def test_a_range_on_too_few_builds_is_not_known_yet_and_says_how_many_it_has():
                                      "every run counted; 7 of the last 9 have it; 2 left out")
 
 
+def test_a_repo_with_no_landed_build_on_record_says_so():
+    found = page_usage.gathered(wanted(), usage=Usage()).repos["repo-a"]
+
+    assert found == {"text": "usual usage not known yet",
+                     "title": "A usual usage is shown from 20 landed builds with every run "
+                              "counted; none is on record yet. Cloud checks not counted: "
+                              "rounds sends them where no run record is kept."}
+
+
 def test_a_project_built_outside_the_queue_is_told_why_it_has_no_range():
     usage = Usage(ranges={"repo-a": Ranges(Range(None, None, builds=0), landed=12)})
 
