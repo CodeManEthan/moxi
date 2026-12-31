@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Another module can read one of your services by name through `moxi_services.api`
+  (interface 1), `service(name)`, which gives none while its removal has started, and
+  can be called before one goes, by a removal listener in the new extension group
+  `moxi.services.removals`. A removal now marks the service, calls each listener with no
+  lock held, then takes the unit and the service away; a listener that refuses, or can't
+  be loaded, leaves the service as it was, and `moxi services remove` again finishes a
+  removal that was stopped. An adopted service is now marked before it is forgotten too.
 - The Services page opened at a row's address no longer scrolls to that row once the
   person has pressed, typed or scrolled, a press still under way included, so a late
   rows read no longer moves the page under a press. With no act of theirs it scrolls to
