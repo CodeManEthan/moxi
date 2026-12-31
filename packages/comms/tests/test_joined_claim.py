@@ -8,11 +8,19 @@ a pending one, and the daemon's sweep removes one whose adapter's lock nobody ho
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
+import sys
 import threading
+import time
+
+import pytest
+from conftest import wait_until
 
 from moxi import files
 from moxi_comms import claimfile, paths
-from moxi_comms.adapters import joined, respawn
+from moxi_comms.adapters import joined, respawn, session, word
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_comms.claimhold import ClaimHolder
 from moxi_comms.membership import DEFAULT_PROC, TREE, Root
 
@@ -185,3 +193,178 @@ def test_the_handlers_lock_is_named_for_the_key_beside_the_claim_files():
     path = joined.handler_lock_path("joined-1-2")
     assert path.parent == claimfile.claim_dir()
     assert path.name == "joined-joined-1-2.lock"
+
+
+# ------------------------------------------------------------------ the late adapter
+#
+# The whole join, for real: a stand-in `claude` (a sleeping process), the rig's daemon in
+# this process and the scratch home the `env` fixture made, the adapter started as the
+# handler starts it.
+
+NAME = "joiner"
+
+
+def binding(rig, qualified=NAME):
+    with rig.daemon._lock:
+        return rig.daemon.bindings.get(qualified)
+
+
+@pytest.fixture
+def claude():
+    """A stand-in `claude`: `(pid, start)`, ended after the test."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    assert wait_until(lambda: DEFAULT_PROC.start_time(proc.pid) is not None,
+                      timeout=PROC_WAIT_S)
+    yield proc.pid, DEFAULT_PROC.start_time(proc.pid)
+    proc.kill()
+    proc.wait(PROC_WAIT_S)
+
+
+def join_now(claude, **kw):
+    pid, start = claude
+    kw.setdefault("wait_s", PROC_WAIT_S)
+    return joined.join(NAME, harness_pid=pid, harness_start=start,
+                       env=dict(os.environ), **kw)
+
+
+def all_let_go(key) -> bool:
+    """Nothing of the join is left: no claim file, no name, no adapter's lock."""
+    return (claimfile.read(key) is None and not files.lock_held(respawn.lock_path(key)))
+
+
+def test_a_join_binds_the_name_and_lists_it_and_its_claim_is_joined(rig, claude):
+    said = join_now(claude, session_id="5e55a1d0-0000-4000-8000-0000000000d1")
+    assert said == joined.Answer(joined.JOINED, NAME)
+    key = claimfile.joined_key(*claude)
+    assert binding(rig) is not None
+    record = claimfile.read(key)
+    assert claimfile.is_joined(record)
+    assert [r["pid"] for r in record["roots"]] == [claude[0]]
+    assert record["joined_with"]["work_dir"] is None or record["joined_with"]["work_dir"]
+    assert files.lock_held(respawn.lock_path(key)), "the adapter holds its lock"
+
+
+def test_the_end_of_claude_frees_the_name_and_leaves_no_file(rig):
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    try:
+        assert wait_until(lambda: DEFAULT_PROC.start_time(proc.pid), timeout=PROC_WAIT_S)
+        found = (proc.pid, DEFAULT_PROC.start_time(proc.pid))
+        assert join_now(found).state == joined.JOINED
+    finally:
+        proc.kill()
+        proc.wait(PROC_WAIT_S)
+    assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+    assert wait_until(lambda: all_let_go(claimfile.joined_key(*found)),
+                      timeout=PROC_WAIT_S)
+
+
+def test_a_refused_bind_leaves_no_file_and_no_name(rig, claude):
+    holder = rig.shim(name=NAME, global_=True)
+    first = binding(rig)
+    said = join_now(claude)
+    assert said.state == joined.REFUSED and said.reason
+    assert binding(rig) is first
+    key = claimfile.joined_key(*claude)
+    assert wait_until(lambda: all_let_go(key), timeout=PROC_WAIT_S)
+    holder.stop()
+
+
+def test_a_late_bind_leaves_no_file_and_no_name(rig, claude):
+    """The handler's wait runs out before the adapter's word: it says comms didn't
+    answer, and the adapter, finding the address closed, lets the name go."""
+    started = []
+
+    def late(spec, env):
+        timer = threading.Timer(1.0, lambda: started.append(
+            joined.start_adapter(spec, env)))
+        timer.start()
+
+    said = join_now(claude, wait_s=0.3, start=late)
+    assert said.state == joined.NO_ANSWER
+    key = claimfile.joined_key(*claude)
+    assert wait_until(lambda: started, timeout=PROC_WAIT_S)
+    assert wait_until(lambda: all_let_go(key) and binding(rig) is None,
+                      timeout=PROC_WAIT_S)
+
+
+def test_two_joins_at_once_leave_one(rig, claude):
+    said = []
+    threads = [threading.Thread(target=lambda: said.append(join_now(claude)))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(PROC_WAIT_S * 2)
+    assert sorted(s.state for s in said) == [joined.ALREADY, joined.JOINED]
+    assert binding(rig) is not None
+    assert claimfile.is_joined(claimfile.read(claimfile.joined_key(*claude)))
+
+
+def hold_lock(path):
+    """A process that holds the lock file `path` until killed, as an adapter still
+    binding does."""
+    code = ("import sys, time; from moxi import files\n"
+            "with files.lock(sys.argv[1], timeout_s=0):\n"
+            "    print('held', flush=True); time.sleep(600)\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(path)],
+                            stdout=subprocess.PIPE, text=True)
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_a_retry_while_the_first_still_binds_starts_no_second_adapter(rig, claude):
+    key = claimfile.joined_key(*claude)
+    first = hold_lock(respawn.lock_path(key))
+    starts = []
+    try:
+        said = join_now(claude, start=lambda spec, env: starts.append(spec))
+    finally:
+        first.kill()
+        first.wait(PROC_WAIT_S)
+    assert said.state == joined.AT_WORK and starts == []
+    assert claimfile.read(key) is None and binding(rig) is None
+
+
+def test_an_adapter_that_finds_its_lock_held_says_starting_and_touches_nothing(
+        rig, claude):
+    key = claimfile.joined_key(*claude)
+    first = hold_lock(respawn.lock_path(key))
+    try:
+        post = joined.WordPost(time.monotonic() + PROC_WAIT_S).open()
+        spec = {"key": key, "pid": claude[0], "start": claude[1], "word": post.address,
+                "session_id": None, "claim": {"name": NAME},
+                "joined_with": dict(WITH)}
+        joined.start_adapter(spec, dict(os.environ))
+        assert post.wait() == (word.STARTING, "")
+    finally:
+        first.kill()
+        first.wait(PROC_WAIT_S)
+    assert claimfile.read(key) is None and binding(rig) is None
+    assert not (session.sessions_dir() / key).exists()
+
+
+class KillingPost(joined.WordPost):
+    """A handler's address that kills the adapter when its word comes, before it is
+    taken."""
+
+    def _call(self, conn, method, params):
+        os.kill(conn.peer.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        return {"taken": False}
+
+
+def test_an_adapter_killed_before_its_word_was_taken_leaves_no_name(rig, claude):
+    key = claimfile.joined_key(*claude)
+    post = KillingPost(time.monotonic() + PROC_WAIT_S).open()
+    spec = {"key": key, "pid": claude[0], "start": claude[1], "word": post.address,
+            "session_id": None, "claim": {"name": NAME}, "joined_with": dict(WITH)}
+    joined.start_adapter(spec, dict(os.environ))
+    assert wait_until(lambda: claimfile.is_pending(claimfile.read(key))
+                      and not files.lock_held(respawn.lock_path(key)),
+                      timeout=PROC_WAIT_S), "it died after its claim"
+    post.close()
+    assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+    record = claimfile.read(key)
+    assert claimfile.held_identity(record) is None
+    assert key not in dict(claimfile.gone_records()), "nothing replaces it"
+    assert respawn.sweep_pending() == [key]
+    assert join_now(claude).state == joined.JOINED, "a join after it starts clean"
