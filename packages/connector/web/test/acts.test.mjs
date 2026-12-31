@@ -5,7 +5,7 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
   ADDRESS_FAILURES, ADDRESS_GONE, ALREADY_REVOKED, CHECK_PASSED, CHECK_REFUSALS, CHECKING, checkOutcome,
-  NO_LONGER_KEPT, RETURN_KEY, RETURN_SIGNIN, revokeConfirm, revokeOutcome, STOPS_AT_NEXT_CALL, unsignedWords, ADDRESS_NONE, AGENTS_UNTOUCHED, APPS_KEEP_IT, DONE_WORDS, GRANTS_UNREADABLE,
+  NO_LONGER_KEPT, outcomePlace, RETURN_KEY, RETURN_SIGNIN, revokeConfirm, revokeOutcome, STOPS_AT_NEXT_CALL, unsignedWords, ADDRESS_NONE, AGENTS_UNTOUCHED, APPS_KEEP_IT, DONE_WORDS, GRANTS_UNREADABLE,
   jobId, joined, MAYBE_DONE, parseStatus, RECORD_UNREADABLE, REMOVES_ADDRESS, reportLines, REVOKES_EVERY, Runner,
   RUNNING_WORDS, SIGN_IN_AGAIN, shutConfirm, shutOffered, STATUS_FAILS_FOR_S, SWITCH_HELD, SWITCH_SLOW_S,
   TERMINAL_VERB, TURNS_OFF, TYPED_ADDRESS,
@@ -384,6 +384,28 @@ test("Revoke's outcomes: the row leaves; already; no longer kept; a failure with
   const running = revokeOutcome({ ...ended("revoke", "running"), state: "running" }, "laptop");
   assert.deepEqual(running, { state: "running", text: "Revoking laptop…", fixes: [] });
   assert.equal(revokeOutcome({ ...ended("revoke", "unknown"), state: "maybe" }, "laptop"), null);
+});
+
+test("an outcome is drawn under its row while the row is drawn, else apart, so it outlives the row", () => {
+  const place = (press, drawn) => outcomePlace(press, revokeOutcome(press, "laptop"), drawn);
+  // Already revoked and no longer kept: the re-read drops the row, so the words go apart.
+  for (const outcome of ["already", "unknown"]) {
+    const press = ended("revoke", "done", { outcome });
+    assert.equal(place(press, true), "here");
+    assert.equal(place(press, false), "apart");
+  }
+  // A revoke that took says nothing, wherever its row is.
+  assert.equal(place(ended("revoke", "done", { outcome: "revoked" }), false), null);
+  assert.equal(place(ended("revoke", "done", { outcome: "revoked" }), true), null);
+  // A failure, a refusal and a press that may have been done stay too once the row left.
+  assert.equal(place(ended("revoke", "failed", { code: "write" }), false), "apart");
+  assert.equal(place({ ...ended("revoke", "unknown"), state: "maybe" }, false), "apart");
+  assert.equal(place({ ...ended("revoke", "running"), state: "refused", refusal: "No." }, false), "apart");
+  assert.equal(place({ ...ended("revoke", "running"), state: "running" }, true), "here");
+  // Check again's outcome likewise outlives its Checked line.
+  const check = ended("check", "refused", { refusal: "off" });
+  assert.equal(outcomePlace(check, checkOutcome(check), true), "here");
+  assert.equal(outcomePlace(check, checkOutcome(check), false), "apart");
 });
 
 test("Check again's refusals, a pass, and each failed step in words", () => {

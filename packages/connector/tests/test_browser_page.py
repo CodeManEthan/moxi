@@ -319,30 +319,51 @@ def test_an_id_that_isnt_a_live_one_opens_the_page_as_it_is(door, ui_contexts, r
 _REVOKE = textwrap.dedent('''\
     import sys, time
     from moxi_connector import grants
-    gid = sys.argv[1]
+    gid, how = sys.argv[1], sys.argv[2]
 
     def change(data):
-        data["grants"][gid]["revoked"], data["grants"][gid]["revoked_by"] = time.time(), "cli"
+        if how == "forget":
+            del data["grants"][gid]
+        else:
+            data["grants"][gid]["revoked"], data["grants"][gid]["revoked_by"] = time.time(), "cli"
 
     grants.Store().change(change)
 ''')
 
 
-def test_revoke_of_one_revoked_at_the_terminal_meanwhile_says_so(door, ui_contexts):
+@pytest.mark.parametrize(("how", "outcome", "said"), [
+    ("revoke", "already", "It was already revoked."),
+    ("forget", "unknown", "That sign-in is no longer kept."),
+], ids=["already", "unknown"])
+def test_revoke_of_one_gone_at_the_terminal_meanwhile_says_so_after_its_row_left(door, ui_contexts, how, outcome,
+                                                                                 said):
     page, root = open_page(door, ui_contexts, "signed-in/a1a1a1a1")
-    row = group(root, "signed-in").locator('moxi-ui-row[data-signin="a1a1a1a1"]')
+    signins = group(root, "signed-in")
+    row = signins.locator('moxi-ui-row[data-signin="a1a1a1a1"]')
     expect(row.locator('[data-part="revoke-confirm"]')).to_be_visible()
-    # Revoked at the terminal after the page read it.
-    subprocess.run([sys.executable, "-c", _REVOKE, "a1a1a1a1"], env=door.shell.env, cwd=door.shell.env["HOME"],
-                   check=True, timeout=60)
+    # Revoked, or taken out of the grants file, at the terminal after the page read it.
+    subprocess.run([sys.executable, "-c", _REVOKE, "a1a1a1a1", how], env=door.shell.env,
+                   cwd=door.shell.env["HOME"], check=True, timeout=60)
     posted = []
     page.on("response", lambda answer: posted.append(answer) if "/api/status" in answer.url else None)
     row.locator('[data-part="revoke-confirm"]').get_by_role("button", name="Revoke", exact=True).click()
-    # The row leaves at the read after the act, which said it was already revoked.
+    # The row leaves at the read after the act; what the act said stays in Signed in.
     expect(row).to_have_count(0)
+    told = signins.locator('[data-part="revoke-outcome"]')
+    expect(told.locator('[data-line="outcome"]')).to_have_text(said)
+    expect(told.locator('[data-line="about"]')).to_have_text("laptop")
     outcomes = [answer.json().get("outcome") for answer in posted if answer.ok]
-    assert "already" in outcomes, outcomes
-    assert stored_grants(door.shell)["a1a1a1a1"]["revoked_by"] == "cli"
+    assert outcome in outcomes, outcomes
+    # A read later still shows it, until it is closed.
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(signins.locator("moxi-ui-row[data-signin]")).to_have_count(2)
+    expect(told.locator('[data-line="outcome"]')).to_have_text(said)
+    told.get_by_role("button", name="Close", exact=True).click()
+    expect(told).to_have_count(0)
+    if how == "revoke":
+        assert stored_grants(door.shell)["a1a1a1a1"]["revoked_by"] == "cli"
+    else:
+        assert "a1a1a1a1" not in stored_grants(door.shell)
 
 
 # -- Check again --------------------------------------------------------------------------
@@ -385,6 +406,26 @@ def test_check_again_refused_while_nobody_answers(install, ui_contexts):
     checked = open_door(root)
     checked.get_by_role("button", name="Check again", exact=True).click()
     expect(checked.locator('[data-line="outcome"]')).to_have_text("The connector's server isn't running.")
+
+
+def test_check_again_refused_stays_after_a_read_takes_its_line_away(door, ui_contexts):
+    page, root = open_page(door, ui_contexts)
+    checked = open_door(root)
+    door.world.write(**door.said(elsewhere="This page server reads another Moxi home."))
+    checked.get_by_role("button", name="Check again", exact=True).click()
+    expect(checked.locator('moxi-ui-notice[data-line="refused"]')).to_have_attribute(
+        "summary", "This page server reads another Moxi home.")
+    # The next read draws the Door as elsewhere, with no Checked line: the refusal stays
+    # under the Door, until it is closed.
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(group(root, "door").locator('[data-line="elsewhere"]')).to_be_visible()
+    expect(checked).to_have_count(0)
+    told = group(root, "door").locator('[data-part="check-outcome"]')
+    expect(told.locator('moxi-ui-notice[data-line="refused"]')).to_have_attribute(
+        "summary", "This page server reads another Moxi home.")
+    expect(told.locator('[data-line="verb"] code')).to_have_text("moxi connector check")
+    told.get_by_role("button", name="Close", exact=True).click()
+    expect(told).to_have_count(0)
 
 
 def test_an_act_from_a_page_server_in_another_home_is_refused_with_the_verb(door, ui_contexts):
