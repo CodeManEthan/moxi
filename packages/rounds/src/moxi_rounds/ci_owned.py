@@ -498,7 +498,7 @@ REMOVE_LATER = "moxi rounds drop --leftovers --refs --remove tries it again"
 
 
 def _removal(build: builds.Build, mine: Owned) -> Outcome:
-    """Delete the branch `mine` names, at a commit it names, through the repo's hooks,
+    """Delete the branch `mine` names, held a commit it names, through the repo's hooks,
     with the yes read again first; record nothing."""
     try:
         entry = ci_yes.parse(mine.entry)
@@ -523,22 +523,22 @@ def _removal(build: builds.Build, mine: Owned) -> Outcome:
     there = _remote_refs(root, url)
     if isinstance(there, str):
         return _owed_outcome(mine, f"github.com/{entry.slug} couldn't be read: {there}")
-    at = there.get(f"refs/heads/{mine.name}")
-    if at is None:
+    held = there.get(f"refs/heads/{mine.name}")
+    if held is None:
         return Outcome(ok=True, name=mine.name, act=ABSENT,
                        words=f"{mine.name} is gone from github.com/{entry.slug} already")
-    if at not in mine.named:
-        return Outcome(ok=False, name=mine.name, commit=at, act=LEFT_ALONE, words=(
-            f"{mine.name} on github.com/{entry.slug} is at {at[:12]}, which Moxi didn't "
+    if held not in mine.named:
+        return Outcome(ok=False, name=mine.name, commit=held, act=LEFT_ALONE, words=(
+            f"{mine.name} on github.com/{entry.slug} is at {held[:12]}, which Moxi didn't "
             "put there, so it is left alone: remove it yourself if it is yours to "
             "remove"))
     done = gitreads.entered(root, _git(
         root, *_pinned(url), *_credential(), *_NO_TAGS, "push", "--porcelain",
-        f"--force-with-lease=refs/heads/{mine.name}:{at}", "origin",
+        f"--force-with-lease=refs/heads/{mine.name}:{held}", "origin",
         f":refs/heads/{mine.name}"))
     if not done.ok:
-        return _owed_outcome(mine, _said(done, "push"), commit=at)
-    return Outcome(ok=True, name=mine.name, commit=at, act=REMOVED,
+        return _owed_outcome(mine, _said(done, "push"), commit=held)
+    return Outcome(ok=True, name=mine.name, commit=held, act=REMOVED,
                    words=f"Removed {mine.name} from github.com/{entry.slug}")
 
 
