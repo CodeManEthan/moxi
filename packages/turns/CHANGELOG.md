@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Installed modules can register immediate slash commands at Claude Code's terminal
+  through `moxi.turns.typed_commands` (turns interface 23). A command displays its
+  answer and can add separate model context without starting a turn. A failed or
+  unanswered command ends in one line within 20 seconds. Run `moxi install turns`
+  and restart Claude Code to load runner 0.3.26.
 - **A watcher hears a Claude Code answer while it is written.** `Session.watch(stream=True)`
   gets `ReplyText` with more of the main loop's answer as the model writes it and
   `ReplyTool` by the tool's name when a tool call starts; the watch's `reply` holds what

@@ -799,6 +799,36 @@ package's, or settings that name no endpoint command it can start, with
 `moxi install turns` as the fix. A Pi run started with `--no-extensions` loads no
 extension from the folder and is unguarded unless a launch's `-e` names it.
 
+## Typed commands in Claude Code
+
+Installed modules can add slash commands to Claude Code's terminal. A command shows
+its answer in the terminal and can give the model separate context.
+Typing the command starts no turn. A command that cannot answer ends in one line
+within 20 seconds. Claude Code must identify the origin as its terminal composer.
+As with `/relaunch`, a program running as the same user can imitate this request
+through the terminal or the endpoint socket.
+
+Typed commands need turns interface 23 and Claude Code runner 0.3.26 or newer.
+Run `moxi install turns` again and restart Claude Code to load the updated runner.
+An older runner or endpoint leaves these commands out.
+
+To provide a command, use your module's name in the `moxi.turns.typed_commands`
+entry-point group.
+
+```toml
+[project.entry-points."moxi.turns.typed_commands"]
+example = "example.commands:run"
+```
+
+Define `DESCRIPTION` and `ARGUMENT_HINT` as strings in the target module. The module
+uses the standard library and the turns command types. Its handler takes a
+`moxi_turns.typed_commands.Call`, with `args` as the raw argument string and
+`session_id`, `pid`, `started_at`, `cwd` and `env` for the session. Return a
+`moxi_turns.typed_commands.Result(text, context)` with the text to display and a tuple
+of model notes. The endpoint runs the handler on its own thread, which can finish
+after the terminal's wait ends. The endpoint logs duplicate names and the runner
+logs names Claude Code refuses.
+
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. Turns ships

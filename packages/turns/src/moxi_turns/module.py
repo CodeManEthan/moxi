@@ -41,6 +41,7 @@ read-only.
 #: Interface 21 adds `PartedText`, a `start` row's plain text with a piece for each of
 #: other packages, which turns takes out once that package's line stands in the block.
 #: Interface 22 adds `Session.relaunch_ask`, the person's standing relaunch request.
+#: Interface 23 adds `moxi.turns.typed_commands` for Claude Code's terminal.
 INTERFACES = frozenset({
     2,
     3,
@@ -63,6 +64,7 @@ INTERFACES = frozenset({
     20,
     21,
     22,
+    23,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

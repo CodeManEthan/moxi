@@ -56,6 +56,120 @@ const relaunch = ($: E, kind: string, args = '') => $.command.run({
   presentation: { isFullscreen: false, columns: 80 },
 })
 
+describe('typed commands', () => {
+  const path = '/ask/typed-command'
+  const name = 'turns-proof'
+  const offer = { name, description: 'Show a result', argument_hint: 'WORD' }
+  const run = ($: E, kind = 'composer', args = 'two  words ') => $.command.run({
+    command: name, args, origin: { kind, ...(kind === 'plugin' ? { name: 'other' } : {}) },
+    presentation: { isFullscreen: false, columns: 80 },
+  })
+  const shown = (text: string) => ({ text, isTextDisplayOnly: true })
+
+  test('registers immediately and returns display text and separate context after a poll', async ($: E, on) => {
+    const w = world(on)
+    const registered: unknown[] = []
+    on('command.register', ($, e) => {
+      if (e.name === 'clear') throw new Error('name in use')
+      registered.push(e)
+      return { value: { command: e.name } }
+    })
+    let takeSessionReport: () => void = () => {}
+    w.answers['/report'] = () => new Promise(resolve => {
+      takeSessionReport = () => resolve({})
+    })
+    let takeResult: () => void = () => {}
+    let polls = 0
+    w.answers[path] = async body => {
+      if (body.request === undefined) return { request: 7 }
+      if (++polls === 1) return { pending: true }
+      return new Promise(resolve => {
+        takeResult = () => resolve({ text: 'shown', context: ['for the model'] })
+      })
+    }
+    await start($)
+    await w.hello({ typed_commands: [{ ...offer, name: 'clear' }, offer] })
+    expect(registered).toHaveLength(1)
+    expect(registered[0]).toMatchObject({ name, description: offer.description, argumentHint: 'WORD', immediate: true })
+    expect(w.logs.some(line => line.includes('/clear could not register'))).toBe(true)
+    for (const kind of ['plugin', 'bridge']) {
+      expect(await run($, kind)).toMatchObject(shown(`Type /${name} at this session's terminal.`))
+    }
+    expect(w.got.filter(item => item.path === path)).toEqual([])
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: text })
+    await $.prompt.submit({ text: '/TURNS-PROOF two  words ', origin: { kind: 'composer' },
+      command: { name: 'TURNS-PROOF', args: 'two  words ' } })
+    expect(w.got.filter(item => item.path === '/ask/context')).toEqual([])
+    expect(w.kinds()).toEqual(['session'])
+    const answer = run($)
+    await w.clock.settle()
+    expect(w.got.filter(item => item.path === path)).toEqual([])
+    takeSessionReport()
+    expect(await settled(w, answer)).toBe(false)
+    expect(polls).toBe(2)
+    takeResult()
+    expect(await answer).toMatchObject({ ...shown('shown'), context: ['for the model'] })
+    expect(w.got.filter(item => item.path === path).map(item => item.body)).toEqual([
+      { name, args: 'two  words ', origin: 'composer', session_id: 'S-1', cwd: '/work' },
+      { request: 7 },
+      { request: 7 },
+    ])
+    expect(w.kinds()).toEqual(['session'])
+    expect(w.commands).toEqual([])
+    expect((await $.command.run({ command: 'clear', args: '', origin: { kind: 'composer' } })).text).toBe('ran clear')
+  })
+
+  test('one timer bounds a pending run and a late reply starts no more polls', async ($: E, on) => {
+    const w = world(on)
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    await start($)
+    await w.hello({ typed_commands: [offer] })
+    let reply: (answer: Record<string, unknown>) => void = () => {}
+    w.answers[path] = async body => body.request === undefined ? { request: 1 } :
+      new Promise(resolve => { reply = resolve })
+    const answer = run($)
+    await w.clock.settle()
+    await w.clock.advance(19_999)
+    expect(await settled(w, answer)).toBe(false)
+    await w.clock.advance(1)
+    expect(await answer).toMatchObject(shown(`/${name} did not answer within 20 s.`))
+    reply({ pending: true })
+    await w.clock.settle()
+    expect(w.got.filter(item => item.path === path)).toHaveLength(2)
+  })
+
+  test('an error or a lost endpoint gives one display line', async ($: E, on) => {
+    const w = world(on)
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    await start($)
+    await w.hello({ typed_commands: [offer] })
+    w.answers[path] = async body => body.request === undefined ? { request: 1 } : { error: 'command failed' }
+    const failed = shown(`/${name} could not get an answer from turns.`)
+    expect(await run($)).toMatchObject(failed)
+    w.answers[path] = 'fail'
+    expect(await run($)).toMatchObject(failed)
+    await w.end()
+    expect(await run($)).toMatchObject(failed)
+    expect(w.got.filter(item => item.path === path)).toHaveLength(3)
+  })
+
+  test('an older endpoint leaves command execution and prompt hooks alone', async ($: E, on) => {
+    const w = world(on)
+    const registered: string[] = []
+    on('command.register', ($, e) => {
+      registered.push(e.name)
+      return { value: { command: e.name } }
+    })
+    await attached($, w)
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: text })
+    await $.prompt.submit({ text: `/${name} WORD`, origin: { kind: 'composer' } })
+    expect(registered).toEqual([])
+    expect(w.got.filter(item => item.path === '/ask/context')).toHaveLength(1)
+    expect((await run($)).text).toBe(`ran ${name}`)
+    expect(w.got.filter(item => item.path === path)).toEqual([])
+  })
+})
+
 describe('/relaunch', () => {
   test('only a terminal composer can ask, and it uses the absolute launcher command', async ($: E, on) => {
     const w = world(on)
@@ -614,7 +728,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.26', can: RUNNER_CAN })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -1158,7 +1272,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.26', can: RUNNER_CAN })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -1181,7 +1295,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN, transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.26', can: RUNNER_CAN, transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1250,7 +1364,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN, turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.26', can: RUNNER_CAN, turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)

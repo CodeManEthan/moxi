@@ -523,10 +523,12 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.25'
+const MOD_VERSION = '0.3.26'
 const PREVIOUS = 'previous'
 const RELAUNCH = 'relaunch'
 const RELAUNCH_PROBE_MS = 3000
+const TYPED_COMMAND_WAIT_MS = 20_000
+const TYPED_COMMAND_PATH = '/ask/typed-command'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -636,7 +638,7 @@ const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
 const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
-type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; firstReadyWaitMs: number; firstReadyAsked: boolean; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string>; moxiCommand?: string }
+type Hello = { sock: string; sessionReported: Promise<void>; stopWaitMs: number; listenWaitMs: number; firstReadyWaitMs: number; firstReadyAsked: boolean; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string>; moxiCommand?: string }
 type Json = Record<string, unknown>
 type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
@@ -723,6 +725,7 @@ const decidedP = new Promise<void>(resolve => { decided = resolve })
 let missed: ReadyFacts | null = null
 let spawned = false
 let hello: Hello | undefined
+const typedCommands = new Set<string>()
 let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
@@ -2119,7 +2122,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
       $.clock.after(CARRY_RECHECK_MS, () => { void recheckCarry($, sessionId, carried) })
     }
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
-    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), firstReadyWaitMs: num(m.first_ready_wait_ms, num(m.listen_wait_ms, 2000)), firstReadyAsked: false, promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
+    hello = { sock, sessionReported: landed, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), firstReadyWaitMs: num(m.first_ready_wait_ms, num(m.listen_wait_ms, 2000)), firstReadyAsked: false, promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
     if (typeof m.moxi_command === 'string' && absoluteCommand(m.moxi_command, onWindows($))) {
       try {
         await $.command.register({ name: RELAUNCH, description: 'Restart this session from its handoff', immediate: true })
@@ -2128,6 +2131,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
         log($, `/${RELAUNCH} could not register: ${String(err)}`)
       }
     }
+    await registerTypedCommands($, m.typed_commands)
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
@@ -3258,10 +3262,66 @@ function openList(text: string): boolean {
   return chosen?.asked === true
 }
 
-/** Turns' local commands pass through submission hooks without an endpoint prompt:
- *  /previous is turns' too, answered by its own plugin. */
+/** Turns' commands pass through submission hooks without an endpoint prompt. */
 function ownCommand(name: string | undefined): boolean {
-  return name === GATE || name === PREVIOUS || (name === RELAUNCH && hello?.moxiCommand !== undefined)
+  return name === GATE || name === PREVIOUS || (name === RELAUNCH && hello?.moxiCommand !== undefined) ||
+    (name !== undefined && typedCommands.has(name))
+}
+
+async function registerTypedCommands($: Dollar, entries: unknown): Promise<void> {
+  if (!Array.isArray(entries)) return
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue
+    const { name, description, argument_hint: argumentHint } = entry as Json
+    if (typeof name !== 'string' || typeof description !== 'string' || typeof argumentHint !== 'string') continue
+    try {
+      await $.command.register({ name, description, argumentHint, immediate: true })
+      typedCommands.add(name)
+    } catch (err) {
+      log($, `/${name} could not register: ${String(err)}`)
+    }
+  }
+}
+
+async function runTypedCommand($: Dollar, name: string, args: string, origin: string | undefined) {
+  const display = (text: string) => ({ text, isTextDisplayOnly: true as const })
+  if (origin !== 'composer') return display(`Type /${name} at this session's terminal.`)
+  const endpoint = hello
+  const failed = display(`/${name} could not get an answer from turns.`)
+  if (endpoint === undefined || ended) return failed
+
+  // The same timer bounds session lookup, the start request and every poll.
+  let open = true
+  let expire: () => void = () => {}
+  const expired = new Promise<typeof failed>(resolve => {
+    expire = () => {
+      open = false
+      resolve(display(`/${name} did not answer within 20 s.`))
+    }
+  })
+  const timer = $.clock.after(TYPED_COMMAND_WAIT_MS, expire)
+  const run = async () => {
+    const [sessionId, cwd] = await Promise.all([sessionIdOf($), callCwd($), endpoint.sessionReported])
+    if (!open || ended || !sessionId) return failed
+    const { request } = await post($, endpoint.sock, TYPED_COMMAND_PATH, { name, args, origin, session_id: sessionId, cwd })
+    if (typeof request !== 'number' || !Number.isSafeInteger(request)) return failed
+    while (open && !ended) {
+      const answer = await post($, endpoint.sock, TYPED_COMMAND_PATH, { request })
+      if (answer.pending === true) continue
+      if (typeof answer.text === 'string') return { ...display(answer.text), context: texts(answer.context) }
+      return failed
+    }
+    return failed
+  }
+  try {
+    return await Promise.race([expired, run()])
+  } catch (err) {
+    log($, `/${name} failed: ${String(err)}`)
+    return failed
+  } finally {
+    open = false
+    timer.cancel()
+  }
 }
 
 const NEW_LAUNCHER = "/relaunch needs a version of Moxi's launcher that supports this command."
@@ -3315,6 +3375,12 @@ export const register: Register = on => {
     return { text: await askRelaunch($, e.origin?.kind, e.args) }
   })
 
+  on('command.run', async ($, e, next) => {
+    const name = e.command.toLowerCase()
+    if (!typedCommands.has(name)) return next(e)
+    return runTypedCommand($, name, e.args, e.origin?.kind)
+  })
+
   on('session.start', async ($, e, next) => {
     const hook = watch()
     try {
@@ -3364,7 +3430,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       // The classic hook has the prompt text but no parsed command field.
-      const name = /^\s*\/([\w-]+)(?:[ \t]|$)/.exec(e.prompt ?? '')?.[1]?.toLowerCase()
+      const name = /^\s*\/(\S+)/.exec(e.prompt ?? '')?.[1]?.toLowerCase()
       if (e.agent_id !== undefined || hello === undefined || ended || ownCommand(name)) return behind(hook, performance.now(), await next(e))
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
@@ -3528,7 +3594,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       const submittedAt = Date.now() / 1000
-      if (ownCommand(e.command?.name)) return behind(hook, performance.now(), await next(e))
+      if (ownCommand(e.command?.name.toLowerCase())) return behind(hook, performance.now(), await next(e))
       const kind = (e.origin as { kind?: unknown } | undefined)?.kind
       if (await holdCheckedForkNotice(e.text, kind)) {
         log($, 'the notice of a checked child fork is dropped: its report is placed by the endpoint')
