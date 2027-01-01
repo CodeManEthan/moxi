@@ -65,6 +65,15 @@
 // says a person started it, the line at the session's start says it was started by hand
 // (`startedLine`). At the desk it also asks whether launcher can resume the session; where
 // it can, `Resume` in the head opens Home's box on that session.
+//
+// An older session, one that only a folder kept for older sessions holds, opens here too:
+// when the first read of its turns is refused, the view asks once more with the older
+// sessions' key, and every later read of the opening carries it (`view.ts`). Under its
+// facts one line says where it is kept and that it can't be resumed from there; it has no
+// `Resume`, no command and no message box, whatever launcher says. When its shells could
+// not all be read, a line says so in place of showing a session with none. While its turns
+// are refused (its folder isn't answering), the status line alone says why: the refused
+// subagents draw no box of their own.
 
 import { css, html, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
@@ -90,7 +99,7 @@ import { Feed } from "./feed.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
 import { folderWords, rowName, timeWords } from "./list.ts";
-import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
+import { boxResumeRoute, COPIED, COPY, COPY_ID, keptOf, openedStatus, RESUME } from "./opened.ts";
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import "./acp.ts";
@@ -112,7 +121,7 @@ import type { Asked, SwitchRow } from "./switcher.ts";
 import { CLOSE } from "./pane.ts";
 import {
   LAST_4_KB, paneTail, parseLiveTails, parseShells, runningKeys, SHELL_HARNESSES, shellEndWords, shellKey, shellMiniWords,
-  shellsPath, shellStartWords, shellStateWords, shellWhat, shownTail, tailsLive,
+  shellsPath, SHELLS_UNREAD, shellsUnread, shellStartWords, shellStateWords, shellWhat, shownTail, tailsLive,
 } from "./shells.ts";
 import type { LiveTail, Shell, Shells } from "./shells.ts";
 import { SessionView } from "./view.ts";
@@ -188,6 +197,7 @@ const STYLES = [BASE, VIEW, css`
            font-size: 13px; line-height: 18px; }
   .facts dt { color: var(--moxi-text-dim); font-size: inherit; }
   .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .kept { margin: 4px 0 0; padding: 0 2px; min-width: 0; overflow-wrap: anywhere; }
   .d { color: var(--moxi-text-dim); }
   .tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; margin-top: 4px; padding: 0 2px;
            font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
@@ -452,6 +462,8 @@ export class SessionThread extends SessionView {
   #questionReads = 0;
   /** sessions' shells for the session, and turns' live tails of its running Codex shells. */
   #shells: Kept<Shells> = null;
+  /** Whether the last read of an older session's shells left some unread. */
+  #shellsUnread = false;
   #tails: Kept<Map<string, LiveTail>> = null;
   #shellReads = 0;
   #shellReading = 0;
@@ -574,6 +586,7 @@ export class SessionThread extends SessionView {
     this.#live = this.#roster = this.#senders = null;
     this.#turn = null;
     this.#shells = this.#tails = null;
+    this.#shellsUnread = false;
     this.#shellReads += 1;
     this.#shellReading = 0;
     this.#shellsLanded = this.#tailsLanded = this.#shellReads;
@@ -592,7 +605,11 @@ export class SessionThread extends SessionView {
     this.#tintFrom = null;
     this.#drawn = { mail: false, rounds: false, kept: false };
     const path = target !== null ? headPath(target) : null;
-    if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
+    const olderPath = target !== null ? headPath(target, true) : null;
+    if (path !== null) {
+      this.#head = new Feed<SessionAnswer>(() => api("sessions", this.isOlder && olderPath !== null ? olderPath : path),
+                                           parseSession, () => this.requestUpdate());
+    }
     this.#byHand = null;
     if (path !== null && target !== null && target.harness === "claude" && installed("launcher")) {
       void this.#readLaunched(key, target.session);
@@ -601,6 +618,18 @@ export class SessionThread extends SessionView {
     if (path !== null && target !== null) void this.#readResumable(key, target.session);
     this.openSession(target);
     this.#takeLive(live, false);
+  }
+
+  /** sessions' own page reads older sessions: the view asks once more with their key. */
+  protected get asksOlder(): boolean {
+    return true;
+  }
+
+  /** The session is an older one: its facts and its shells are read again with the key. */
+  protected olderFound(): void {
+    super.olderFound();
+    void this.#head?.refresh();
+    void this.#readShells();
   }
 
   /** Whether the page still shows the session it shows now, for a read made now. */
@@ -662,10 +691,12 @@ export class SessionThread extends SessionView {
     const still = this.#still();
     this.#shellReading = read;
     try {
-      const answer = await api("sessions", shellsPath(target.harness, target.session));
+      const older = this.isOlder;
+      const answer = await api("sessions", shellsPath(target.harness, target.session, older));
       if (!still() || read <= this.#shellsLanded) return;
       this.#shellsLanded = read;
       this.#shells = answer.status === 200 ? parseShells(answer.data) : null;
+      this.#shellsUnread = older && shellsUnread(answer.status, this.#shells);
       this.requestUpdate();
       const running = runningKeys(this.#shells?.entries ?? [], this.#live);
       if (!tailsLive(this.#live) || !readsTurns() || running.size === 0) {
@@ -1011,7 +1042,7 @@ export class SessionThread extends SessionView {
   /** What the pane shows. */
   #paneBody(pane: Pane) {
     if (pane.kind === "agent") {
-      return keyed(routeOf(pane.target), html`<moxi-sessions-pane .opened=${pane.target}
+      return keyed(routeOf(pane.target), html`<moxi-sessions-pane .opened=${pane.target} .older=${this.isOlder}
         .onClose=${() => void this.#frame()?.requestClose()}></moxi-sessions-pane>`);
     }
     if (pane.kind === "shell") return this.#shellPane(pane.key);
@@ -1524,6 +1555,15 @@ export class SessionThread extends SessionView {
     }, 1500);
   }
 
+  /** The session's subagents. Their refusal is drawn only beside turns that were read:
+   * while the turns are refused, or not read yet, it is the same lookup's refusal, which
+   * the status line says in its place, and no box is drawn, as no facts, kept line or
+   * Background are. */
+  protected renderSubagents() {
+    if (this.listingRefused && this.windowFeed?.value == null) return nothing;
+    return super.renderSubagents();
+  }
+
   render() {
     const target = this.target;
     if (target === null) return nothing;
@@ -1533,10 +1573,19 @@ export class SessionThread extends SessionView {
       return html`<p class="st" data-line="gone" role="status">${status?.line ?? "sessions is no longer installed."}</p>`;
     }
     const plain = headView(target, this.#head, { times });
-    const box = this.#resumable !== null && this.#resumable.route === this.#loadedFor && this.#resumable.yes
+    // An older session is resumed by no harness from where it is kept: no `Resume`, no
+    // command and no message box, whatever launcher says. Only a session known to be an
+    // older one is drawn so: a refusal of the ask with the key is no such knowledge, since a
+    // session just started, whose transcript isn't written yet, is refused that way too.
+    const older = this.isOlder;
+    const box = !older && this.#resumable !== null && this.#resumable.route === this.#loadedFor && this.#resumable.yes
       ? { text: RESUME, route: boxResumeRoute(target.session) } : null;
     const answer = feed.value;
     const sessionAnswer = plain.mode === "lines" ? this.#head?.value ?? null : null;
+    // A session with no facts of its own (a thread another one started) says where it is
+    // kept from its turns' answer.
+    const kept = older ? keptOf(sessionAnswer, sessionAnswer?.home ?? null) ?? keptOf(answer, plain.home) : null;
+    const shellsUnread = older && target.agent === null && SHELL_HARNESSES.includes(target.harness) && this.#shellsUnread;
     const launch = this.#launch(target);
     const fields = answer === null ? null
       : plain.mode === "plain" ? headerFields(answer, times)
@@ -1589,7 +1638,7 @@ export class SessionThread extends SessionView {
           ? html` <span class="d">· ${cache.tail}</span>` : nothing}</dd>` : nothing}
         ${newest !== null ? this.#mailFrom(held) : nothing}
       </dl>`;
-      const resume = launch === null && sessionAnswer.resume !== null && sessionAnswer.resume.command !== ""
+      const resume = !older && launch === null && sessionAnswer.resume !== null && sessionAnswer.resume.command !== ""
         ? sessionAnswer.resume : null;
       const copy = (what: string, text: string, words: string) => html`<button type="button"
         data-action=${`copy-${what}`} @click=${() => void this.#copy(what, text)}>${this.#copied === what ? COPIED : words}</button>`;
@@ -1639,13 +1688,14 @@ export class SessionThread extends SessionView {
           <span class="acts"><span data-part="state"></span>${box !== null
             ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
             <button type="button" data-action="refresh" ?disabled=${feed.reading}
-              @click=${() => this.refreshSession()}>${plain.refresh}</button>${this.#questionsButton()}</span></div>
-        ${facts}${tools}${counts !== null ? this.#activityLine(counts) : nothing}
+              @click=${() => this.refreshByHand()}>${plain.refresh}</button>${this.#questionsButton()}</span></div>
+        ${facts}${kept !== null ? html`<p class="dim kept" data-line="kept">${kept}</p>` : nothing}${shellsUnread
+          ? html`<p class="dim kept" data-line="shells-unread" role="status">${SHELLS_UNREAD}</p>` : nothing}${tools}${counts !== null ? this.#activityLine(counts) : nothing}
       </div>
       <section data-part="window" data-state=${windowView(feed).state}>
         ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
           role="status">${status.line}</p>` : nothing}
-        ${target.agent === null && installed("turns")
+        ${target.agent === null && !older && installed("turns")
           ? html`<moxi-sessions-chat .session=${target.session} .harness=${target.harness}
               .deskSessions=${this.turnsSessions?.sessions}></moxi-sessions-chat>` : nothing}
         ${turns}

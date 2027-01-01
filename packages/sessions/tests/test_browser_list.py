@@ -772,4 +772,4 @@ def test_the_list_cuts_off_no_text_at_any_width(seeded, ui_shell, ui_contexts, u
     view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     expect(view.locator("section")).to_have_count(9)
-    ui_render(page, module="sessions")
+    ui_render(page, module="sessions", fixed_text=True)

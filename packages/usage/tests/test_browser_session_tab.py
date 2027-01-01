@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 
 import pytest
 from playwright.sync_api import expect
@@ -36,8 +37,18 @@ COMPARE_ROUTE = f"compare/claude/{DEAREST}/claude/{SECOND}"
 
 
 @pytest.fixture(scope="module")
-def shell(ui_shells, ui_shell_options):
-    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+def seeded_at() -> float:
+    """The time the sessions and readings are seeded from, and the render tests' shots fix
+    the page's clock at: the start of the half hour the module runs in. The dearest
+    session's calls, 24 to 20 minutes before it, then span no whole hour its curve would
+    label, and its subagents' calls fall at the same seconds of their minute in every run,
+    so the pictures draw alike."""
+    return float(int(time.time()) // 1800 * 1800)
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options, seeded_at):
+    return seed_shell(ui_shells, SESSIONS, at=seeded_at, **ui_shell_options)
 
 
 @pytest.fixture
@@ -203,12 +214,12 @@ def test_a_sides_name_opens_its_own_tab(page):
 
 # --- the render tests ------------------------------------------------------------------------
 
-def look(page, ui_render, pytestconfig, route: str) -> None:
-    """With `--ui-shots` the shots of `route`; else the clipped-text check at each width with
-    the band of pages shown and hidden, which finds nothing cut but what lies past the shown
-    edge of a box that scrolls by design."""
+def look(page, ui_render, pytestconfig, route: str, clock_at: float) -> None:
+    """With `--ui-shots` the shots of `route`, the page's clock fixed at `clock_at`; else the
+    clipped-text check at each width with the band of pages shown and hidden, which finds
+    nothing cut but what lies past the shown edge of a box that scrolls by design."""
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route=route)
+        ui_render(page, module="usage", route=route, fixed_text=True, clock_at=clock_at)
         return
     read = _browser.read_clipped(page, module="usage", route=route)
     assert len(read) == 16
@@ -217,27 +228,28 @@ def look(page, ui_render, pytestconfig, route: str) -> None:
 
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
-def test_a_sessions_tab_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig):
+def test_a_sessions_tab_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig,
+                                                      seeded_at):
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     session_tab(page)
-    look(page, ui_render, pytestconfig, SESSION_ROUTE)
+    look(page, ui_render, pytestconfig, SESSION_ROUTE, seeded_at)
 
 
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_a_sessions_tab_with_a_subagent_opened_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render,
-                                                                             pytestconfig):
+                                                                             pytestconfig, seeded_at):
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     _panel, tab = session_tab(page)
     tab.locator("[data-part=agent-map]").get_by_role("button").first.click()
     expect(tab.locator("[data-part=opened-agent]")).to_be_visible()
     route = re.search(r"/m/usage/(sessions/claude/[^?#]+)$", page.url).group(1)
-    look(page, ui_render, pytestconfig, route)
+    look(page, ui_render, pytestconfig, route, seeded_at)
 
 
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
-def test_compare_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig):
+def test_compare_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig, seeded_at):
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     compare(page)
-    look(page, ui_render, pytestconfig, COMPARE_ROUTE)
+    look(page, ui_render, pytestconfig, COMPARE_ROUTE, seeded_at)

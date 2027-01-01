@@ -198,4 +198,4 @@ def test_home_renders_with_the_right_side_closed_and_the_pinned_rounds_open(
     page = _home(full_shell, ui_contexts, right_open=False, left_open=True)
     _last(page)
     expect(page.locator("#moxi-side-left moxi-rounds-round-pin .fact")).to_have_count(4)
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", fixed_text=True)

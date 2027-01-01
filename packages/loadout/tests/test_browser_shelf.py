@@ -856,12 +856,12 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
         "in Grok's config.toml. Remove that line to let Grok run the agent.",
         exact=True)).to_be_visible()
 
-    ui_render(world.page, module="loadout")
-    ui_render(world.page, module="loadout", route="stray/grok/loose-agent")
-    ui_render(world.page, module="loadout", route="item/user/agent/site-reader")
-    ui_render(world.page, module="loadout", route="item/user/hook/guard-server")
-    ui_render(world.page, module="loadout", route="item/user/agent/agent-denier")
-    ui_render(world.page, module="loadout", route=release_reader_route)
+    ui_render(world.page, module="loadout", fixed_text=True)
+    ui_render(world.page, module="loadout", route="stray/grok/loose-agent", fixed_text=True)
+    ui_render(world.page, module="loadout", route="item/user/agent/site-reader", fixed_text=True)
+    ui_render(world.page, module="loadout", route="item/user/hook/guard-server", fixed_text=True)
+    ui_render(world.page, module="loadout", route="item/user/agent/agent-denier", fixed_text=True)
+    ui_render(world.page, module="loadout", route=release_reader_route, fixed_text=True)
     for name, word in (("guard-shell", "placed"), ("guard-edit", "holds partly")):
         route = f"item/user/hook/{name}"
         world.page.set_viewport_size({"width": 1280, "height": 900})
@@ -877,7 +877,7 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
             what = pane.locator('[data-part="what"]')
             expect(what).to_contain_text(f"python3 ~/my-loadout/hooks/guard_rm.py {name.split('-')[1]}")
             expect(what).not_to_contain_text("moxi-loadout-hook")
-        ui_render(world.page, module="loadout", route=route)
+        ui_render(world.page, module="loadout", route=route, fixed_text=True)
 
 
 @pytest.mark.render
@@ -918,8 +918,8 @@ def test_muse_agent_reasons_and_project_skill_paths(world, ui_render):
         muse = panel.locator('[slot="pane"] [data-part="opened"] .r[data-harness="muse"]')
         expect(muse.locator('[data-line="word"]')).to_have_text(word)
         expect(muse).to_contain_text(detail)
-        ui_render(world.page, module="loadout", route=route)
-    ui_render(world.page, module="loadout", route="show/muse")
+        ui_render(world.page, module="loadout", route=route, fixed_text=True)
+    ui_render(world.page, module="loadout", route="show/muse", fixed_text=True)
 
 
 @pytest.mark.render
@@ -957,7 +957,7 @@ def test_muse_guard_and_permission_coverage(world, ui_render):
                 expect(pane.get_by_role("heading", name="Hook from loadout.toml")).to_be_visible()
                 expect(pane.locator('[data-part="what"]')).to_contain_text(
                     "python3 ~/my-loadout/hooks/guard_rm.py")
-        ui_render(world.page, module="loadout", route=route)
+        ui_render(world.page, module="loadout", route=route, fixed_text=True)
         return panel
 
     look("hook", "guard-read", "placed", "/muse/settings.json")
