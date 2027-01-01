@@ -192,6 +192,27 @@ def test_an_open_first_card_keeps_inside_the_frames_rounded_top_on_a_phone(fixtu
     assert corners["card"] == corners["frame"], corners
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_an_open_last_card_keeps_inside_the_frames_rounded_bottom_at_any_width(fixture_page, width):
+    # The last card ends the frame: an open card's background, square, would paint over the
+    # frame's rounded bottom corners, with the label row drawn or not.
+    fixture_page.set_viewport_size({"width": width, "height": 800})
+    fixture_page.goto("/m/projects/")
+    last = panel_of(fixture_page).locator('[data-part="projects"] moxi-ui-row').last
+    expect(last).to_be_visible()
+    item = opened(fixture_page, last.get_attribute("data-key"))
+    corners = item.evaluate("""row => {
+        const frame = getComputedStyle(row.closest('.moxi-box'));
+        const card = getComputedStyle(row);
+        return {frame: [frame.borderBottomLeftRadius, frame.borderBottomRightRadius],
+                card: [card.borderBottomLeftRadius, card.borderBottomRightRadius],
+                last: row.nextElementSibling === null && row.parentElement.nextElementSibling === null,
+                painted: card.backgroundColor !== 'rgba(0, 0, 0, 0)'};
+    }""")
+    assert corners["last"] and corners["painted"], corners
+    assert corners["card"] == corners["frame"], corners
+
+
 #: For each labelled row of the opened project: the left of its label and of its words, its
 #: words' colour, the label's (dim), each dim phrase's text, and its words' height and line
 #: height; and the foot's acts, each with its left and colour.
