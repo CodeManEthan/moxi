@@ -757,4 +757,4 @@ def test_the_section_with_each_mix_of_resume_and_run_again_renders_whole(ui_shel
     page = ui_contexts(ui_shell).pages[0]
     page.goto("/m/ui/#launches")
     expect(_component(page).locator("[data-act='again']").first).to_be_visible()
-    ui_render(page, module="ui", route="#launches")
+    ui_render(page, module="ui", route="#launches", fixed_text=True)

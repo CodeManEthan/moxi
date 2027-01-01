@@ -932,7 +932,7 @@ def test_the_modules_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts, 
     page.goto("/m/ui/modules/fixture")
     expect(page.locator(f"{PAGE} .item[data-module=fixture] [data-line=Checks]")).to_be_visible()
     settled(page)
-    ui_render(page, module="ui", route="modules/fixture")
+    ui_render(page, module="ui", route="modules/fixture", fixed_text=True)
 
 
 # --- a problem in words, a module with no page, and what an install brings ------------------
@@ -1071,8 +1071,8 @@ def test_a_problems_words_a_module_with_no_page_and_could_add_cut_off_no_text(
     page.goto("/m/ui/modules/plain")
     expect(page.locator(f"{PAGE} .item[data-module=plain] [data-part=foot]")).to_be_visible()
     settled(page)
-    ui_render(page, module="ui", route="modules/plain")
+    ui_render(page, module="ui", route="modules/plain", fixed_text=True)
     page.goto("/m/ui/modules/add")
     expect(page.locator(f"{PAGE} [data-group=add] [data-add]").first).to_be_visible()
     settled(page)
-    ui_render(page, module="ui", route="modules/add")
+    ui_render(page, module="ui", route="modules/add", fixed_text=True)

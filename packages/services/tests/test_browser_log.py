@@ -107,8 +107,8 @@ def test_log_at_the_desk(desk, ui_render, with_lines):
     desk.get_by_role("link", name="Back to the service").click()
     expect(desk).to_have_url(re.compile(rf"/m/services/{row_route}$"))
     expect(copy_button(excerpt)).to_be_visible()
-    ui_render(desk, module="services", route=row_route)
-    ui_render(desk, module="services", route=log_route)
+    ui_render(desk, module="services", route=row_route, fixed_text=True)
+    ui_render(desk, module="services", route=log_route, fixed_text=True)
 
 
 def test_the_full_log_follows_only_when_visible_and_keeps_the_readers_place(desk):

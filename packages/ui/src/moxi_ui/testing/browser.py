@@ -1,7 +1,7 @@
 """The browser checks every module runs on its own components: the contract check, the
 360 px width check and the clipped-text check (`check_clipped`, which raises on what
 `read_clipped` finds); the shots a render test takes of its page (`shoot_page`, with
-`shot_height` and `shot_stem`); the two helpers a test uses to read back what its page
+`shot_height` and `shot_stem`, and `FixedText`, the text it writes in one form); the two helpers a test uses to read back what its page
 copied, `ready_copying` and `copied`, in any engine; `press`, the click that waits until
 no read that decides the page's layout is out (`settled`); and `tab`, the key a keyboard
 user of the page's engine and system presses to move the focus on or back.
@@ -862,6 +862,111 @@ def shot_stem(page_name: str) -> str:
     return stem
 
 
+#: The one path the run's temp folder reads as in fixed text (`FixedText`): exactly
+#: `FIXED_TEMP_CHARS` long, longer than the usual temp roots on Linux, macOS and Windows,
+#: so a path that clips at a width still clips once it reads this.
+FIXED_TEMP_CHARS = 100
+FIXED_TEMP = "/tmp/test-run-" + "0" * (FIXED_TEMP_CHARS - len("/tmp/test-run-"))
+#: The fewest digits a length's whole part has in fixed text, by its unit: each the
+#: widest the packages' formatters print. `ms` from the statusline's render time
+#: (`1234.5 ms`), `s` from sessions' request lengths under a minute (`59.9 s`), `m` and
+#: `h` from `times.duration` (`59m`, `23h`), and `d` for the days it counts on with no
+#: bound (`365d`). A longer value keeps all its digits.
+FIXED_DIGITS = {"ms": 4, "s": 2, "m": 2, "h": 2, "d": 3}
+#: The fewest digits of a spelled-out length before `ago` (`12 minutes ago`).
+FIXED_AGO_DIGITS = 2
+
+
+@dataclass(frozen=True)
+class FixedText:
+    """What `shoot_page` writes in one fixed form just before each take, so two runs of
+    one commit draw the same text (see `shoot_page`). `temp_dirs` are the run's temp
+    folders, each matched as given and resolved, with either slash, and read as
+    `FIXED_TEMP`."""
+
+    temp_dirs: tuple[str, ...] = ()
+
+    def paths(self) -> list[str]:
+        """Each form of `temp_dirs` matched on the page, the longest first: as given and
+        resolved, each with forward slashes and with backslashes, without a trailing
+        slash."""
+        found: set[str] = set()
+        for given in self.temp_dirs:
+            forms = {str(given)}
+            try:
+                forms.add(str(Path(given).resolve()))
+            except OSError:
+                pass
+            for form in forms:
+                for one in (form.replace("\\", "/"), form.replace("/", "\\")):
+                    one = one.rstrip("/\\")
+                    if one:
+                        found.add(one)
+        return sorted(found, key=lambda one: (-len(one), one))
+
+
+# Writes the fixed text into every text node and text field of the document and of each
+# open shadow root under it, once: a page that puts its own text back is left as it then
+# draws. Only well-formed text is matched: a time of day with its hour and minute in
+# range and nothing after it that makes it a stamp (`Z`, ` UTC`, an offset, a fraction),
+# not inside an ISO stamp; a length of `ms`, `s`, `m`, `h` or `d` after a number that
+# is no part of a word; a number of seconds to years before `ago`. Returns how many
+# nodes it changed.
+_JS_FIX_TEXT = r"""([paths, fixedPath, digits, agoDigits]) => {
+  const TIME = /(?<![\w:./\\+-])(\d{1,2}):(\d{2})(:\d{2})?(?:(\s?)([AP]M))?(?![\w:]|\.\d|\s?UTC\b|[+-]\d)/g;
+  const LENGTH = /(?<![\w.:,</\\-])(\d+)(?:\.(\d+))?(\s?)(ms|s|m|h|d)(?![\w%])/g;
+  const AGO = /(?<![\w.:,-])(\d+)( (?:second|minute|hour|day|week|month|year)s? ago)\b/g;
+  const zeros = (count) => "0".repeat(count);
+  const fixTime = (whole, hour, minute, seconds, gap, half) => {
+    const h = Number(hour);
+    if (Number(minute) > 59 || (seconds && Number(seconds.slice(1)) > 59)) return whole;
+    if (half ? h < 1 || h > 12 : h > 23) return whole;
+    return "00:00" + (seconds ? ":00" : "") + (half ? `${gap}AM` : "");
+  };
+  const fixLength = (whole, number, fraction, gap, unit) => {
+    if (gap && unit !== "ms" && unit !== "s") return whole;
+    const fixed = zeros(Math.max(number.length, digits[unit]));
+    return fixed + (fraction === undefined ? "" : "." + zeros(fraction.length)) + gap + unit;
+  };
+  const fix = (text) => {
+    let out = text;
+    for (const path of paths) out = out.split(path).join(fixedPath);
+    return out.replace(TIME, fixTime).replace(LENGTH, fixLength)
+      .replace(AGO, (whole, number, rest) => zeros(Math.max(number.length, agoDigits)) + rest);
+  };
+  const FIELDS = new Set(["", "text", "search", "url"]);
+  let changed = 0;
+  const roots = [document];
+  while (roots.length) {
+    const root = roots.pop();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement?.localName;
+      if (parent === "script" || parent === "style") continue;
+      const fixed = fix(node.data);
+      if (fixed !== node.data) { node.data = fixed; changed += 1; }
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+      const field = element.localName === "textarea"
+        || (element.localName === "input" && FIELDS.has(element.getAttribute("type") ?? ""));
+      if (field) {
+        const fixed = fix(element.value);
+        if (fixed !== element.value) { element.value = fixed; changed += 1; }
+      }
+    }
+  }
+  return changed;
+}"""
+
+
+def fix_text(page: Any, fixed: FixedText) -> int:
+    """Write `fixed`'s forms into `page`'s text once, through open shadow roots (see
+    `shoot_page`); returns how many text nodes and text fields it changed."""
+    return page.evaluate(_JS_FIX_TEXT, [fixed.paths(), FIXED_TEMP, FIXED_DIGITS,
+                                        FIXED_AGO_DIGITS])
+
+
 def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
     """The page, top down, in PNG tiles `width` by `height` CSS px (the last one shorter
     when the page ends inside it), at most `SHOT_TILES`; and whether the page runs past
@@ -880,7 +985,8 @@ def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
 
 def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[str, str],
                again: bool = True, require_stable: bool = False,
-               ellipsis_share: float = ELLIPSIS_SHARE) -> tuple[list[dict[str, Any]],
+               ellipsis_share: float = ELLIPSIS_SHARE,
+               fixed_text: FixedText | None = None) -> tuple[list[dict[str, Any]],
                                                                 list[dict[str, Any]]]:
     """Shoot `page`, already open on the page to shoot, at its viewport's size, into
     `shots_dir`, and read the clipped-text check at each shot.
@@ -896,6 +1002,17 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     With `require_stable`, each shot needs two consecutive takes with the same tile
     bytes. It waits for the page to settle before each take and raises after four
     takes without a match, naming the shot.
+
+    With `fixed_text`, just before each take it writes the page's text that depends on
+    when or where it was shot in one fixed form (`fix_text`), in the document and its
+    open shadow roots: a time of day reads `00:00 AM` under the 12-hour clock and `00:00`
+    under the 24-hour one (`00:00:00` with seconds); a length keeps its unit and gets
+    zeros for its digits, at least `FIXED_DIGITS` of them (`14m` reads `00m`, `3h 05m`
+    `00h 00m`, `64.8 ms` `0000.0 ms`, `12 minutes ago` `00 minutes ago`); and each of its
+    `temp_dirs` reads `FIXED_TEMP`. Only well-formed text is matched, so `NaN:NaN`, a raw
+    ISO stamp or a time with `Z` still shows. It writes once per take, so a page that
+    draws its own text again is shot as it then is. The clipped-text read runs on the
+    fixed text. Without it the page is shot as it is.
 
     `kept` maps a digest of a shot's bytes to the first file of the shot first kept with
     them, across every call for one page: a shot equal to one already kept writes no file
@@ -921,11 +1038,15 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
         if show is not None:
             _flip_band(page, show=show)
         settled(page)
+        if fixed_text is not None:
+            fix_text(page, fixed_text)
         tiles, cut = _tiles(page, width, height)
         takes = 1
         if require_stable:
             for takes in range(2, _SHOT_TAKES + 1):
                 settled(page)
+                if fixed_text is not None:
+                    fix_text(page, fixed_text)
                 next_tiles, cut = _tiles(page, width, height)
                 if tiles == next_tiles:
                     break

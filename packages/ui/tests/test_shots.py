@@ -21,16 +21,19 @@ PNG = b"\x89PNG\r\n\x1a\n"
 
 
 class Fake:
-    """A stand-in browser: `fake(browser, clock_at)` opens it. Each page it shoots is
-    fetched once, and its status kept in `statuses`; a URL in `gone` raises `PageGone`
-    and one in `broken` raises `RuntimeError`."""
+    """A stand-in browser: `fake(browser, clock_at, fixed_text=...)` opens it, and keeps
+    each `fixed_text` it was opened with in `fixed`. Each page it shoots is fetched once,
+    and its status kept in `statuses`; a URL in `gone` raises `PageGone` and one in
+    `broken` raises `RuntimeError`."""
 
     def __init__(self, *, gone=(), broken=()):
         self.urls: list[str] = []
         self.statuses: dict[str, int] = {}
+        self.fixed: list[bool] = []
         self.gone, self.broken = set(gone), set(broken)
 
-    def __call__(self, browser, clock_at):
+    def __call__(self, browser, clock_at, *, fixed_text):
+        self.fixed.append(fixed_text)
         return contextlib.nullcontext(self.shoot)
 
     def shoot(self, url, *, stem, shots_dir, widths, dark_widths):
@@ -478,7 +481,7 @@ def test_a_git_that_fails_or_is_not_there_takes_no_set_and_is_said(site, tmp_pat
 # -- exit codes ------------------------------------------------------------------------
 
 def test_no_browser_takes_no_set(site, capsys):
-    def no_browser(browser, clock_at):
+    def no_browser(browser, clock_at, *, fixed_text):
         raise shots.NoSet("chromium could not start: no such file\nInstall it with "
                           "python -m playwright install chromium")
 
@@ -521,3 +524,14 @@ def test_moxi_ui_shots_runs_the_runner(site, monkeypatch):
 
     assert cli.main(["shots", "--since", "HEAD", "--", "npm", "start"]) == 0
     assert seen == [["--since", "HEAD", "--", "npm", "start"]]
+
+
+def test_fixed_text_is_off_unless_asked_for(site):
+    plain, fixed = Fake(), Fake()
+
+    assert run(site, "--site", "site", fake=plain)[0] == 0
+    assert run(site, "--site", "site", "--fixed-text", fake=fixed,
+               out=site.parent / "fixed")[0] == 0
+
+    assert plain.fixed == [False]
+    assert fixed.fixed == [True]

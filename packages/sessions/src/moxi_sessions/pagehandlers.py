@@ -82,7 +82,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Sequence, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -654,6 +654,10 @@ def listing(call: Any) -> dict[str, Any]:
     return out
 
 
+_PROJECTS_LATE = ("Moxi couldn't look up the projects of the older sessions in time. "
+                  "Try again in a moment.")
+
+
 def _archive_list_inputs(query: Any, started: float) -> tuple:
     keys = _archive_keys()
     filters = _filters(query)
@@ -679,7 +683,8 @@ def _archive_list_inputs(query: Any, started: float) -> tuple:
 
 def _archive_rows(keys: Sequence[archived.ArchiveKey], live: Set[tuple[str, str]],
                   filters: dict[str, Any]
-                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...]]:
+                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...],
+                             Mapping[archived.ArchiveKey, int]]:
     try:
         return lists.archived_rows(keys, live=live, **filters)
     except (sqlite3.Error, StoreError) as exc:
@@ -689,11 +694,12 @@ def _archive_rows(keys: Sequence[archived.ArchiveKey], live: Set[tuple[str, str]
         raise lb.Refused(str(exc)) from None
 
 
-def _archive_progress(states: Sequence[archived.ArchiveState]) -> list[dict[str, Any]]:
+def _archive_progress(states: Sequence[archived.ArchiveState],
+                      held: Mapping[archived.ArchiveKey, int]) -> list[dict[str, Any]]:
     now = time.time()
     return [{"root": row.key.root, "harness": row.key.harness, "state": state,
              "reason": reason, "read": row.read_count, "at": row.finished_at,
-             "unreadable": row.unreadable_count}
+             "unreadable": row.unreadable_count, "count": held.get(row.key, 0)}
             for row in states for state, reason in (row.status(now),)]
 
 
@@ -712,9 +718,11 @@ async def archived_listing(call: Any) -> dict[str, Any]:
                 ("filter projects", dirs), keys[0].root,
                 lambda _: lookup(dirs), deadline=started + archivepool.shared.wait_s,
             ) if dirs else {}
-        except archivepool.Slow as exc:
-            raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
-    answer, states = await aio.offload(_archive_rows, keys, live, filters)
+        except archivepool.Slow:
+            # What ran late is the projects lookup over the sessions' working folders, not a
+            # folder of older sessions, so the sentence names none.
+            raise lb.Refused(_PROJECTS_LATE) from None
+    answer, states, held = await aio.offload(_archive_rows, keys, live, filters)
     rows = answer["rows"]
     for row in rows:
         row["project"] = project
@@ -736,7 +744,7 @@ async def archived_listing(call: Any) -> dict[str, Any]:
         else:
             for row in rows:
                 row["project"] = matched.get(row["folder"])
-    return {**answer, "folders": _archive_progress(states), **late}
+    return {**answer, "folders": _archive_progress(states, held), **late}
 
 
 def more(call: Any) -> dict[str, Any]:
