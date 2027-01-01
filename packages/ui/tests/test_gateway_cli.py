@@ -27,7 +27,7 @@ from moxi_ui import tunnel as decl
 from moxi_ui.gateway import doctor, endpoint, pairing, verbs
 from moxi_ui.gateway.address import REFUSED
 from moxi_ui.gateway.audit import Audit, read_rows
-from moxi_ui.gateway.devices import Devices
+from moxi_ui.gateway.devices import Devices, devices_path
 from moxi_ui.gateway.doctor import Facts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -248,6 +248,33 @@ def test_devices_lists_and_revoke_deletes_and_writes_its_row(clock, stamp):
     assert rows and rows[-1]["device"] == one.id
     with pytest.raises(cli.Refused, match="no paired device"):
         verbs.cmd_revoke(_ns(id="0" * 16), print)
+
+
+def test_devices_and_revoke_refuse_while_the_device_file_cant_be_read():
+    state = Layout("ui").state_dir()
+    one = _device(state, "phone")
+    path = devices_path(state)
+    good = path.read_bytes()
+    path.write_bytes(good[:-3])
+    said = []
+    with pytest.raises(cli.Refused, match="can't be read"):
+        verbs.cmd_devices(_ns(), said.append)
+    with pytest.raises(cli.Refused, match="can't be read"):
+        verbs.cmd_revoke(_ns(id=one.id), said.append)
+    assert said == [] and path.read_bytes() == good[:-3]
+    assert not [r for r in read_rows(state) if r.get("kind") == "revoke"]
+
+
+def test_a_new_address_leaves_a_device_file_that_cant_be_read_as_it_is(tmp_path, caplog):
+    state = tmp_path / "state"
+    _device(state, "phone")
+    path = devices_path(state)
+    broken = path.read_bytes()[:-3]
+    path.write_bytes(broken)
+    decl.on_change("ui/gateway", Address(), Address(host="new.example.ts.net"),
+                   state_dir=state)
+    assert path.read_bytes() == broken
+    assert any("can't be read" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.parametrize(("clock", "stamp"), [
@@ -887,6 +914,26 @@ def test_a_stale_device_is_a_warning(tmp_path):
         "The phone gateway is off, but the tunnel still has an entry for it",
         "moxi tunnel remove ui/gateway")
     assert "moxi ui gateway revoke <id>" in row.fix
+
+
+def test_a_device_file_that_cant_be_read_is_a_warning_and_counts_no_devices(tmp_path):
+    problem = f"{tmp_path}/s/gateway/devices.json can't be read (not JSON)"
+    row = doctor.gateway_row(_facts(tmp_path, devices_problem=problem))
+    assert row.state == "warn" and problem in row.detail and "0 devices" not in row.detail
+    assert row.problem == "The phone gateway can't read its list of paired devices"
+    assert row.fix_command is None
+
+
+def test_the_facts_hold_the_device_files_problem(tmp_path, monkeypatch):
+    state = Layout("ui").state_dir()
+    _device(state, "phone")
+    path = devices_path(state)
+    path.write_bytes(path.read_bytes()[:-3])
+    facts = doctor.read_facts()
+    assert facts.devices == [] and "can't be read" in facts.devices_problem
+    path.unlink()
+    facts = doctor.read_facts()
+    assert facts.devices == [] and facts.devices_problem is None
 
 
 REFUSAL = "the act /api/go reaches the gateway but its status route /api/job doesn't"

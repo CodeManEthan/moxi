@@ -972,8 +972,20 @@ sign-in page so before any tap: `POST /api/signin/begin` answers `"ended": "remo
 a request whose cookie names one of them. A session that ended another way, by its age,
 a sign-out, a changed address or a new pairing under the same name, gets `"ended": null`.
 
+A device file that is there and can't be read, for a moment while another write replaces
+it or for good because its content is broken, is never taken for an empty one. The
+shell keeps every phone's session through it for up to 10 seconds from the first look
+that failed, and looks again every 2 s; past that every session ends, and the shell's log
+says why once. Until the file can be read, a pairing and a sign-in answer 503 with
+`{"reason": "unread"}` and spend nothing, and the phone's page says
+`Moxi on <computer> can't read its list of phones right now.` over `Try again in a
+moment.`; the desk's list of phones and `devices` and `revoke` here say the file can't be
+read, and `moxi doctor` warns. A revoke in Settings still ends the device's sessions at
+once.
+
 A signed-in phone reads the name it was paired under from `GET /gw/phone`, which answers
-`{"name"}` for the device of the session that asks, and a 403 once that device is revoked.
+`{"name"}` for the device of the session that asks, a 403 once that device is revoked,
+and a 503 while the device file can't be read.
 
 When a request's session is not live (never signed in, signed out, ended, or sent without
 its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403

@@ -20,6 +20,12 @@ devices still load.
 
 The shell, the CLI and the tunnel's change listener each change the file in their own
 process; the file's lock makes them take turns.
+
+A missing file holds no device: none was ever paired. A file that is there and can't be
+read, by a refused read or by content that isn't a devices file, is never taken for an
+empty one: every question about the devices raises `Unread` for it. A read refused on
+Windows while another thread or process replaces the file is tried again for up to a
+second first (`moxi.files.windows_retry`), so each question blocks for up to that long.
 """
 
 from __future__ import annotations
@@ -36,7 +42,7 @@ from typing import Any
 from moxi import files
 
 __all__ = ["DEVICES_FILE", "GATEWAY_DIR", "LIMIT", "REMOVED_LIMIT", "Device", "Devices", "Full",
-           "Removed", "devices_path", "gateway_dir"]
+           "Removed", "Unread", "devices_path", "gateway_dir"]
 
 #: The gateway's directory under the ui's state directory.
 GATEWAY_DIR = "gateway"
@@ -50,6 +56,11 @@ _FORMAT = 1
 
 class Full(Exception):
     """The file already holds `LIMIT` devices."""
+
+
+class Unread(Exception):
+    """The file is there and can't be read: its read was refused, or its content isn't a
+    devices file. The message names the file and why; the cause is the error met."""
 
 
 @dataclass(frozen=True)
@@ -182,34 +193,48 @@ class Devices:
 
     def read(self) -> tuple[list[Device], list[Removed]]:
         """Every device and the removed list, from one read of the file; neither when the
-        file is missing or can't be read."""
+        file is missing. Raises `Unread` when it is there and can't be read. Blocking: a
+        refused read is tried again on Windows for up to a second."""
         try:
-            return _parse(self.path.read_bytes())
-        except (OSError, ValueError):
+            data = files.windows_retry(self.path.read_bytes)
+        except FileNotFoundError:
             return [], []
+        except OSError as exc:
+            raise Unread(f"{self.path} can't be read ({exc})") from exc
+        try:
+            return _parse(data)
+        except ValueError as exc:
+            raise Unread(f"{self.path} can't be read ({exc})") from exc
 
     def all(self) -> list[Device]:
-        """Every device; none when the file is missing or can't be read."""
+        """Every device; none when the file is missing. Raises `Unread` as `read` does."""
         return self.read()[0]
 
     def get(self, device_id: str) -> Device | None:
+        """The device `device_id`, or None. Raises `Unread` as `read` does."""
         return next((d for d in self.all() if d.id == device_id), None)
 
     def by_credential(self, credential: str) -> Device | None:
-        """The device whose passkey has the credential id `credential` (base64url)."""
+        """The device whose passkey has the credential id `credential` (base64url), or
+        None. Raises `Unread` as `read` does."""
         return next((d for d in self.all() if d.credential == credential), None)
 
     def _change(self, fn: Callable[[list[Device]], list[Device]], *,
                 remove: Callable[[list[Removed]], list[Removed]] | None = None) -> None:
         """Write the devices `fn` makes of the file's, with the removed list as it is, or
-        as `remove`, called after `fn`, makes it."""
+        as `remove`, called after `fn`, makes it. Raises `Unread`, and writes nothing, for
+        a file whose content isn't a devices file. A change refused on Windows is tried
+        again for up to a second, as a read is."""
         def changed(old: bytes | None) -> bytes:
-            devices, removed = _parse(old)
+            try:
+                devices, removed = _parse(old)
+            except ValueError as exc:
+                raise Unread(f"{self.path} can't be read ({exc})") from exc
             devices = fn(devices)
             return _dump(devices, removed if remove is None else remove(removed))
 
         files.private_dir(self.path.parent)
-        files.update(self.path, changed, mode=0o600)
+        files.windows_retry(lambda: files.update(self.path, changed, mode=0o600))
 
     def add(self, *, name: str, credential: str | None, public_key: str | None,
             sign_count: int, host: str, provider: str, change: str,
@@ -233,7 +258,7 @@ class Devices:
 
     def revoke(self, device_id: str) -> bool:
         """Delete the device and add it to the removed list, in one write; False when the
-        file doesn't hold it."""
+        file doesn't hold it. Raises `Unread` for a file that can't be read."""
         found: list[list[Device]] = []
         now = self.clock()
 
@@ -260,7 +285,8 @@ class Devices:
         self._change(touched)
 
     def mark_stale(self, which: Callable[[Device], bool]) -> list[str]:
-        """Mark stale every device `which` picks that isn't already; returns their ids."""
+        """Mark stale every device `which` picks that isn't already; returns their ids.
+        Raises `Unread` for a file that can't be read, and writes nothing then."""
         marked: list[str] = []
 
         def marking(devices: list[Device]) -> list[Device]:
