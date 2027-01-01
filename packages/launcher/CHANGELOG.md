@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A pick of an agent in the menu of Home's place button shows its card on top of Options:
+  whether it runs, its model, permissions, tools and skills as the launch takes them, a
+  project preset's names, what its preset sets off your usual and the helpers it starts,
+  with `Edit` and `Use no preset`; from 1100 px the pick opens Options beside the column.
+  `From last launch` moves from the line above the box into Options, under the card, and
+  the Options word counts its values (`Options · 3 from last launch`), in the warning
+  colour when one can do harm. The presets file's own faults stand on top of Options, and
+  the word stands while a preset is applied even when the launch form can't be read.
+
 - The tick's pull queues the build of a stage rounds places in the cloud as one command
   job, the command rounds names, carrying the build step, and no agent's job. A placing
   that goes back here, or a mark taken off, takes the waiting command out; one that runs
