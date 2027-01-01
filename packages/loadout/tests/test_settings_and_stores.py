@@ -32,6 +32,7 @@ def test_the_defaults_put_the_loadout_dir_in_loadouts_data_dir():
         "pi": {"skills": ".pi/skills"},
         "grok": {"skills": ".grok/skills", "agents": ".grok/agents"},
         "muse": {"skills": ".agents/skills", "agents": ".agents/agents"},
+        "antigravity": {"skills": ".agents/skills", "agents": ".agents/agents"},
     }
 
 

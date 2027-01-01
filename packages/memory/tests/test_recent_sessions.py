@@ -8,6 +8,7 @@ import asyncio
 import datetime as dt
 import os
 import time
+import types
 
 import pytest
 from moxi import modules
@@ -396,24 +397,32 @@ def test_the_lines_are_never_waited_for_past_their_end(monkeypatch, conn):
     asked = []
 
     def lines(keys, *, timeout_s):
-        asked.append(time.monotonic() + timeout_s)
+        asked.append(recent.time.monotonic() + timeout_s)
         return {}
 
-    def slow_env():
-        time.sleep(1.3)
-        return dict(os.environ)
-
     monkeypatch.setattr(listing, "read_descriptions", lines)
-    began = time.monotonic()
     assert ids(read()) == ["own"]
     assert asked[0] <= time.monotonic() + recent.DESCRIPTIONS_WAIT_S
+    # The section's clock is the test's, moved only by the slow start, so the rest of
+    # the read takes none of the time before the end however slow the machine is.
+    now = [0.0]
+    monkeypatch.setattr(recent, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    start_s = [1.3]
+
+    def slow_env():
+        now[0] += start_s[0]
+        return dict(os.environ)
+
     section = recent.Recent(API.Reading, slow_env, Gate(load=Secrets),
                             projects=lambda _identifier: None)
-    began = time.monotonic()
     assert ids(section("planner")) == ["own"]
     # The lines were asked after the slow start, and only up to its end.
     assert len(asked) == 2
-    assert began + 1.3 <= asked[1] <= began + recent.DESCRIPTIONS_END_S + 0.05
+    assert asked[1] == pytest.approx(recent.DESCRIPTIONS_END_S, abs=1e-9), asked
+    # A start that ends at the end leaves the lines unasked.
+    now[0], start_s[0] = 0.0, recent.DESCRIPTIONS_END_S
+    assert ids(section("planner")) == ["own"]
+    assert len(asked) == 2
 
 
 def _every_step_slow(monkeypatch, conn) -> float:

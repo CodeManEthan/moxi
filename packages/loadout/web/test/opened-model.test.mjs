@@ -45,7 +45,11 @@ test("every row of the opened item's table", () => {
   assert.deepEqual(words({ reason: "Grok's own line hides it" }), ["placed", "a link at ~/t", "Grok's own line hides it"]);
   assert.deepEqual(words({ state: "missing" }), ["not placed", "~/t", "Install places it here."]);
   for (const reason of ["The Loadout hook runner is missing", "The Loadout hook table is missing"]) {
-    assert.deepEqual(words({ state: "missing", harness: "muse", reason }), ["not placed", "~/t", reason]);
+    for (const harness of ["antigravity", "muse"]) {
+      assert.deepEqual(words({ state: "missing", harness, reason }), ["not placed", "~/t", reason]);
+    }
+    assert.deepEqual(words({ state: "missing", harness: "claude", reason }),
+                     ["not placed", "~/t", "Install places it here."]);
   }
   assert.deepEqual(words({ state: "modified", form: "entry" }), ["changed by hand", "an entry in ~/t",
     "Someone edited loadout's entry after loadout wrote it, so loadout leaves it alone."]);

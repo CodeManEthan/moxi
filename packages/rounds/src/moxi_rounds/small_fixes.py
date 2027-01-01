@@ -1202,21 +1202,35 @@ def check_broken(broken: str | None, proof: str | None,
 
 def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bool,
                   settings, group: Sequence[str] | None, broken: str | None,
-                  proof: str | None, asked: str | None = None) -> list[Unmet]:
+                  proof: str | None, asked: str | None = None,
+                  go: str | None = None) -> list[Unmet]:
     """What refuses an opening of the round `name` in the flow `flow` for small fixes:
     `--broken` or `--asked` for a flow with a design step, said with what is missing (a
     flow with none, or `--checklist none`), and a proof or a pointer of no known shape;
     and, where the project's setting is `grouped`, a flow with no design step
     (`design_after` false: neither the flow nor a step up at its opening has one) opened
-    by no group and with neither."""
+    by no group and with neither. `go` is the command of an idea's go, for its start:
+    its fixes name it with the flags a go takes, and never `--flow`, since a go takes
+    the project's flow."""
     unmet = []
     listed = flows.has(steps, DESIGN)
     if broken is not None or asked is not None:
         given = "--broken" if broken is not None else "--asked"
-        again = (f"moxi rounds open {name} --description TEXT "
-                 + broken_options(settings, project, broken=broken, asked=asked is not None,
-                                  flow=None if listed else flow))
-        if listed:
+        if go is not None:
+            again = (f"{go} --broken {broken or '|'.join(BROKEN_REASONS)} --proof PTR"
+                     + (" --checklist none" if marks.items(settings, project) else ""))
+        else:
+            again = (f"moxi rounds open {name} --description TEXT "
+                     + broken_options(settings, project, broken=broken,
+                                      asked=asked is not None,
+                                      flow=None if listed else flow))
+        if listed and go is not None:
+            unmet.append(Unmet(
+                f"{given} is for a round whose flow has no {DESIGN} step, and the flow "
+                f"{flow} of {project}, which a go takes, has one; leave out --broken and "
+                f"--proof, or name a flow with no {DESIGN} step as the flow of {project} "
+                f"in rounds' config, then {again}", go))
+        elif listed:
             fits = _fix_only_flow(settings)
             missing = ("no flow of the config is without one and has a build: give "
                        "rounds' config such a flow, and name it with --flow"
@@ -1271,9 +1285,19 @@ def opened_event(state: states.State) -> Mapping | None:
     return None
 
 
+def opening_fields(state: states.State) -> Mapping | None:
+    """The event that holds the small fixes' fields of the round's opening: its
+    `round.opened`, or for a round begun as an idea its go, `round.started`, which
+    records them at the start of work; None where neither is there yet."""
+    event = opened_event(state)
+    if event is not None and event.get("idea"):
+        return state.started
+    return event
+
+
 def broken_of(state: states.State) -> dict | None:
     """What the round's opening says is broken now, `{"broken", "proof"}`, or None."""
-    event = opened_event(state)
+    event = opening_fields(state)
     if event is None or not isinstance(event.get(OPENED_BROKEN), str):
         return None
     return {"broken": event[OPENED_BROKEN], "proof": event.get(OPENED_PROOF)}
@@ -1282,7 +1306,7 @@ def broken_of(state: states.State) -> dict | None:
 def asked_of(state: states.State) -> str | None:
     """The pointer to where the person asked to have the round now, as its opening
     recorded it, or None; a log from before `--asked` has none."""
-    event = opened_event(state)
+    event = opening_fields(state)
     if event is None or not isinstance(event.get(OPENED_ASKED), str):
         return None
     return event[OPENED_ASKED]
@@ -1324,8 +1348,9 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
     round follows now has no design step, its opening carries neither `--broken` nor
     `--asked`, and it is no
     group's round, or is a group's and this is not its one stage in its own project. None
-    otherwise, and with no `repo` known."""
-    event = opened_event(state)
+    otherwise, and with no `repo` known. A round begun as an idea is read by its go
+    (`opening_fields`)."""
+    event = opening_fields(state)
     if event is not None and isinstance(event.get(OPENED_GROUP), list) and _emptied(
             project, name, settings):
         return Unmet("every small fix of this group was sent back, so it has nothing to "
@@ -1671,7 +1696,7 @@ __all__ = ["SETTING", "ANY", "GROUPED", "FILES", "MOST", "LEAST", "DAYS", "ADDED
            "OFF", "FLOW", "NOTE_FILE", "Fix", "Claim", "Listing", "Changed", "Group",
            "Plan", "Made", "Making", "add", "take_off", "send_back", "read", "fold",
            "outcome", "plan", "make", "pass_due", "due_unmade", "rule_taken_off",
-           "broken_options", "opening_unmet", "opened_fields",
+           "broken_options", "opening_unmet", "opened_fields", "opening_fields",
            "commission_unmet", "broken_of", "asked_of", "broken_items", "broken_line",
            "asked_line", "tell_broken", "tell_asked", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
            "add_command", "file_of", "check_broken", "is_grouped"]

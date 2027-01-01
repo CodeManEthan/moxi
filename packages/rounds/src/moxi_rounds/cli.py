@@ -599,6 +599,99 @@ def _open(args, out) -> int:
     return codes.OK
 
 
+# -- idea and go -------------------------------------------------------------------------
+
+def _person_words(parser: argparse.ArgumentParser, what: str) -> None:
+    """Give a verb the person's words and their pointer."""
+    parser.add_argument("--said", metavar="TEXT",
+                        help=f"the person's words, as said, {what}; marked typed unless "
+                             "they were read from a message")
+    parser.add_argument("--record", metavar="PTR",
+                        help="a pointer to where the person said it, one token: "
+                             "comms:<digits>, whose message's words are read, "
+                             "<session>@<UTC time>, an https:// URL, file:<path in the "
+                             "round's folder>#<anchor>, or page:<page>/<act id>@<UTC "
+                             "time>; left out, the moment in the session above the "
+                             "command, else one act through rounds' own door")
+
+
+def _words_of(args, again: str):
+    from . import ideas
+
+    return ideas.words(said=args.said, record=args.record, again=again)
+
+
+def _declare_idea(verbs) -> None:
+    said = ("Write an idea down at its first mention, with the person's words: a round "
+            "that is open and not started, which goes on no list of open or ended "
+            "rounds; or add a note to an idea there already.")
+    parser = verbs.add_parser("idea", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND",
+                        help="the idea's name, <project>/<slug>, which its round keeps")
+    parser.add_argument("--description", metavar="TEXT",
+                        help="at its first mention, what it is in one line")
+    _person_words(parser, "required with no --record that carries them")
+    parser.add_argument("--asked", metavar="TEXT",
+                        help="for an agent's own idea, what the agent told the person; "
+                             "the person's words are the answer to it")
+    parser.add_argument("--so-far", dest="so_far", metavar="TEXT",
+                        help="how far the talk got")
+    parser.add_argument("--next", dest="next_", metavar="TEXT",
+                        help="the next thing to settle")
+    _writes(parser)
+
+
+def _idea(args, out) -> int:
+    from . import ideas
+
+    unmet = ideas.heard_unmet(args.round)
+    if unmet is not None:
+        raise Refused([unmet])
+    words = _words_of(args, f"moxi rounds idea {args.round}")
+    noted = ideas.note(args.round, words_=words, by=_actor(args),
+                       description=args.description, asked=args.asked,
+                       so_far=args.so_far, next_=args.next_)
+    first = "idea written" if noted.opened else "note added"
+    print(f"{first}: {noted.name}   record: {noted.event['record']}"
+          f"{'   typed' if noted.event.get('typed') else ''}", file=out)
+    if noted.opened:
+        print(f"when the person says go: moxi rounds go {noted.name} --said TEXT",
+              file=out)
+    return codes.OK
+
+
+def _declare_go(verbs) -> None:
+    said = ("Record the person's go for an idea: a ruling of the round with their words, "
+            "and the round under way in the project's flow. It asks for no worker, and "
+            "a second go writes nothing.")
+    parser = verbs.add_parser("go", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", help="the idea, <project>/<slug>")
+    _person_words(parser, "required with no --record that carries them")
+    parser.add_argument("--checklist", metavar="LIST|none",
+                        help="for a flow with no design step, the checklist items that "
+                             "apply, as open takes them; required when the round's "
+                             "project has a checklist")
+    parser.add_argument("--broken", metavar="use|data|landings",
+                        help="for a flow with no design step, what is broken now, as "
+                             "open takes it; given with --proof")
+    parser.add_argument("--proof", metavar="PTR",
+                        help="with --broken, a pointer to what shows it broken")
+    _writes(parser)
+
+
+def _go(args, out) -> int:
+    from . import ideas
+
+    words = _words_of(args, f"moxi rounds go {args.round}")
+    went = ideas.go(args.round, words_=words, by=_actor(args),
+                    checklist=_marked(args.checklist), broken=args.broken,
+                    proof=args.proof)
+    for line in ideas.went_lines(went):
+        print(line, file=out)
+    _warn_of(went.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _broken_lines(opened) -> list[str]:
     """What an opening with `--broken` or `--asked` prints: what is broken or where
     the person asked for it, and whether the project's lead was told."""
@@ -4122,6 +4215,10 @@ def _declare_drop(verbs) -> None:
                              "file:<path in the round's folder>#<anchor>, or "
                              "page:<page>/<act id>@<UTC time>, the operator's act on a "
                              "page; a drop without one is refused")
+    parser.add_argument("--said", metavar="TEXT",
+                        help="for an idea, the person's words: the idea is dropped as "
+                             "the operator's drop, with no --by, its pointer --record "
+                             "when given, else found as for moxi rounds idea")
     parser.add_argument("--withdraw-questions", action="store_true",
                         help="withdraw the round's open and parked questions, where "
                              "they would go to the project's list; the operator's "
@@ -4146,6 +4243,22 @@ def _declare_drop(verbs) -> None:
     _writes(parser)
 
 
+def _drop_idea(args, out) -> int:
+    from . import ideas
+
+    if args.round is None or args.stage is not None or args.by is not None \
+            or args.withdraw_questions:
+        raise BadArgument("--said drops an idea, with no stage, --by or "
+                          "--withdraw-questions",
+                          "moxi rounds drop ROUND --said TEXT [--record PTR]")
+    words = _words_of(args, f"moxi rounds drop {args.round}")
+    dropped = ideas.drop(args.round, words_=words, by=_actor(args))
+    print(f"dropped {dropped.name}   by: {dropped.by}   record: {dropped.record}",
+          file=out)
+    _warn_of(dropped.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _drop(args, out) -> int:
     from . import dropping
 
@@ -4154,6 +4267,8 @@ def _drop(args, out) -> int:
     if args.remove or args.as_json or args.refs:
         raise BadArgument("--remove, --refs and --json are for the sweep of leftover "
                           "folders", "add --leftovers, or leave them out")
+    if args.said is not None:
+        return _drop_idea(args, out)
     if args.round is None or args.by is None:
         raise BadArgument("a drop names the round and whose drop it is",
                           "moxi rounds drop ROUND [B<n>] --by lead|operator --record PTR")
@@ -5040,7 +5155,8 @@ def _declare_list(verbs) -> None:
     said = ("List rounds, or what waits on the operator. With no option: the open "
             "rounds of every project, or of the one named, each with its flow, the "
             "step it is at and how many questions it has open and parked; with "
-            "--closed, the rounds that have ended. With --waiting: what waits on you "
+            "--closed, the rounds that have ended; with --ideas, the ideas, which are "
+            "in neither. With --waiting: what waits on you "
             "first, the open questions with the rulings made since each was asked, the "
             "decisions put to you, the jobs and put-off work that needs an answer; "
             "then agents' work, the questions you "
@@ -5065,6 +5181,11 @@ def _declare_list(verbs) -> None:
                              "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
+    parser.add_argument("--ideas", action="store_true",
+                        help="list the ideas: rounds written down and not started, "
+                             "each with whose it is, the person's newest words, how far "
+                             "it got and what's next; an idea is in neither the open "
+                             "nor the ended listing")
     parser.add_argument("--lead", metavar="NAME",
                         help="keep the rounds listing to the rounds NAME leads, their own "
                              "lead or else their project's, any @scope left off")
@@ -5095,6 +5216,7 @@ def _list(args, out) -> int:
 
     kinds = [flag for flag, given in (("--waiting", args.waiting),
                                       ("--closed", args.closed),
+                                      ("--ideas", args.ideas),
                                       ("--numbers", args.numbers),
                                       ("--questions", args.questions),
                                       ("--tags", args.tags)) if given]
@@ -5132,12 +5254,13 @@ def _list(args, out) -> int:
         found = listing.numbers(args.name)
         as_text = listing.numbers_as_text
     else:
-        found = listing.rounds(args.name, ended=args.closed)
+        found = listing.rounds(args.name, ended=args.closed, ideas=args.ideas)
         if args.lead is not None:
             found = listing.led_by(found, args.lead)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
-    if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
+    if as_text is listing.rounds_as_text and not (args.closed or args.ideas
+                                                   or args.as_json):
         from . import small_fixes
 
         for one in small_fixes.due_unmade(args.name):
@@ -5201,6 +5324,8 @@ def _search(args, out) -> int:
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (
     _declare_open,
+    _declare_idea,
+    _declare_go,
     _declare_fold,
     _declare_verdict,
     _declare_commission,
@@ -5253,7 +5378,9 @@ _VERBS: dict[str, Callable] = {
     "finished": _finished,
     "fix": _fix,
     "fold": _fold,
+    "go": _go,
     "hand-in": _hand_in,
+    "idea": _idea,
     "installed": _installed,
     "land": _land,
     "later": _later,
