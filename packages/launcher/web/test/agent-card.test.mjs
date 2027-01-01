@@ -6,7 +6,7 @@ import {
 } from "../src/agent-card-model.ts";
 import { parsePresets } from "../src/panel.ts";
 import { BY_DEFAULT_COUNT, CAN_DO_HARM, FROM_LAST_COUNT, optionsLabel, optionsWord } from "../src/options-model.ts";
-import { HELD_OUTSIDE, namesLine, NO_HELD_PLACES, NOT_RUNNING, presetOff, STANDING } from "../src/preset-model.ts";
+import { HELD_OUTSIDE, namesLine, NO_HELD_PLACES, NOT_RUNNING, parseHeldPlaces, presetOff, STANDING } from "../src/preset-model.ts";
 import { parseAgentNames } from "../src/prompt-model.ts";
 
 /** A catalog field as the page server sends one. */
@@ -96,6 +96,18 @@ test("a seat's card names it, says whether it runs and draws the four rows Claud
 test("a seat comms says is held by a session this launcher did not start says so", () => {
   const card = agentCard(facts({ name: "watcher", choice: { kind: "seat", name: "watcher" }, preset: WATCHER, names }));
   assert.deepEqual([card.state.state, card.state.tail, card.state.holder], ["running", HELD_OUTSIDE, null]);
+});
+
+test("a bare name held by a live roster session is running and can open it", () => {
+  const held = parseHeldPlaces({ state: "up", rows: [
+    { qualified: "visitor", live: true, harness: "claude", session_id: "existing" },
+    { qualified: "away", live: false, harness: "claude", session_id: "ended" },
+  ] });
+  const state = cardState("visitor", null, [], null, held);
+  assert.deepEqual(state, {
+    state: "running", tail: HELD_OUTSIDE, holder: null, outsidePlace: { module: "sessions", route: "claude/existing" },
+  });
+  assert.equal(cardState("away", null, [], null, held).state, NOT_RUNNING);
 });
 
 test("each row opens its own group, and a harmful permission is marked", () => {

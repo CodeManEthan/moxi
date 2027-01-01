@@ -20,7 +20,7 @@ import { panelFields, runsIn, valueNow } from "./options-model.ts";
 import type { Mode, PanelField } from "./options-model.ts";
 import type { ChildSummary, Choice, Preset, PresetProblem } from "./panel.ts";
 import { limitTakesPermissions, LIMIT, MAIN_ROWS, PERMISSIONS, permWords, TOOLS, toolsWords } from "./perm-words-model.ts";
-import { NOT_RUNNING, nameHolders, runningWords, seatLine } from "./preset-model.ts";
+import { HELD_OUTSIDE, NOT_RUNNING, RUNNING, nameHolders, runningWords, seatLine } from "./preset-model.ts";
 import type { HeldPlaces, PresetOff } from "./preset-model.ts";
 import type { AgentNameEntry, AgentNames } from "./prompt-model.ts";
 import type { Place, RunningEntry } from "./running-model.ts";
@@ -133,7 +133,7 @@ export interface CardFacts {
 }
 
 /** The agent's state: a seat's as the seat line says it; any other name's from the launches
- * running now that hold it. */
+ * running now that hold it or the live session the roster names. */
 export function cardState(name: string, seat: Preset | null, running: readonly RunningEntry[],
                           names: AgentNames | null, held: HeldPlaces): CardState {
   if (seat !== null) {
@@ -141,7 +141,10 @@ export function cardState(name: string, seat: Preset | null, running: readonly R
     return { state: line.state, tail: line.tail, holder: line.holder, outsidePlace: line.outsidePlace };
   }
   const holder = nameHolders(name, running)[0] ?? null;
-  return { state: holder === null ? NOT_RUNNING : runningWords(holder), tail: "", holder, outsidePlace: null };
+  if (holder !== null) return { state: runningWords(holder), tail: "", holder, outsidePlace: null };
+  const outsidePlace = held.get(name) ?? null;
+  return { state: outsidePlace === null ? NOT_RUNNING : RUNNING, tail: outsidePlace === null ? "" : HELD_OUTSIDE,
+           holder, outsidePlace };
 }
 
 /** `opus · high`: the model the launch takes, then its effort where one is set; `default`

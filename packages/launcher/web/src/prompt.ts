@@ -1729,8 +1729,7 @@ export class LauncherPrompt extends LitElement {
   sheetNamesRead: SheetNames | null = null;
   /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
   agentNames: AgentNames | null = null;
-  /** Where sessions shows each session comms' roster names, for a seat a session this
-   * launcher did not start holds; none where comms' roster is not read. */
+  /** Where sessions shows each live session comms' roster names. */
   heldPlaces: HeldPlaces = NO_HELD_PLACES;
   /** A taken-name relabel waiting for a second button press; null when none is active. */
   relabel: NameRelabel | null = null;
@@ -1743,6 +1742,8 @@ export class LauncherPrompt extends LitElement {
   #saidMine = 0;
   #agentNamesAsked = 0;
   #heldAsked = 0;
+  /** The comms name the open card checks in the roster when it has no seat. */
+  #cardRosterName = "";
   #sheetNamesAsked = 0;
   /** The names read the sheet last asked for; null for none. */
   #sheetNamesPath: string | null = null;
@@ -2114,6 +2115,11 @@ export class LauncherPrompt extends LitElement {
     this.#fitTools();
     this.#launchPicked();
     this.#holdName();
+    const cardRosterName = this.panel && this.#currentForm && this.preset.kind !== "seat" ? this.#identity : "";
+    if (cardRosterName !== this.#cardRosterName) {
+      this.#cardRosterName = cardRosterName;
+      void this.#readHeldPlaces();
+    }
     const side = ["panel", "sheet", "childSheet"].some((name) => changed.has(name) && changed.get(name) !== undefined);
     if (side) this.#side(this.panel || this.sheet !== null || this.childSheet !== null ? PANEL_WIDTH_PX : 0);
     // The modes of a launch under a comms name are not those of one under none.
@@ -2652,14 +2658,13 @@ export class LauncherPrompt extends LitElement {
     void this.#readHeldPlaces();
   }
 
-  /** Reads comms' roster for the sessions that hold seats' names, while comms says a live
-   * session holds one and comms and sessions are both installed; else holds none. Only the
-   * latest read's answer is taken, and one that fails gives none. */
+  /** Reads comms' roster for a card's name or for seats that comms says are held, while
+   * comms and sessions are both installed. Only the latest answer is taken. */
   async #readHeldPlaces(): Promise<void> {
     const asked = (this.#heldAsked += 1);
     const names = this.agentNames;
-    const wanted = installed("comms") && installed("sessions") && namesShown(names) && names.checked
-      && names.seats.some((item) => item.state === RUNNING);
+    const seatHeld = namesShown(names) && names.checked && names.seats.some((item) => item.state === RUNNING);
+    const wanted = installed("comms") && installed("sessions") && (this.#cardRosterName !== "" || seatHeld);
     if (!wanted) {
       this.heldPlaces = NO_HELD_PLACES;
       return;

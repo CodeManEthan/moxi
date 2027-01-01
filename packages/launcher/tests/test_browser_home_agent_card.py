@@ -342,6 +342,18 @@ def test_options_closed_after_a_pick_stays_closed_until_another_agent_is_picked(
     expect(panel(piece)).to_be_visible()
 
 
+def test_a_bare_comms_name_opens_the_live_session_from_the_roster(page):
+    page.route("**/m/comms/api/roster", lambda route: route.fulfill(json={"state": "up", "rows": [
+        {"qualified": "visitor", "live": True, "harness": "claude", "session_id": "existing"},
+    ]}))
+    page.goto("/m/ui/box/name/visitor")
+    piece = kit.home_prompt(page)
+    side = open_options(piece)
+    region = side.get_by_role("region", name="Agent visitor")
+    expect(region.locator('[data-card="state"]')).to_have_text(
+        "running · held by a session this launcher did not start · Open")
+    expect(region.get_by_role("link", name="Open")).to_have_attribute("href", "/m/sessions/claude/existing")
+
 
 def open_options(piece):
     """Options, opened only when it is closed: a pick in the box's menu may have opened it."""
