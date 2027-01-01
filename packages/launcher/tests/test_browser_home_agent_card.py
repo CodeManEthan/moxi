@@ -558,7 +558,8 @@ RENDERS = {
 
 
 @pytest.mark.render
-def test_the_card_and_the_filled_values_render_light_and_dark(page, ui_render, monkeypatch):
+@pytest.mark.parametrize("name", list(RENDERS))
+def test_the_card_and_the_filled_values_render_light_and_dark(page, ui_render, monkeypatch, name):
     open_page = _copying._open_page
     flip_band = _copying._flip_band
 
@@ -592,5 +593,4 @@ def test_the_card_and_the_filled_values_render_light_and_dark(page, ui_render, m
 
     monkeypatch.setattr(_copying, "_open_page", open_with_card)
     monkeypatch.setattr(_copying, "_flip_band", flip_with_options)
-    for name in RENDERS:
-        ui_render(page, module="ui", route=f"#{name}")
+    ui_render(page, module="ui", route=f"#{name}")
