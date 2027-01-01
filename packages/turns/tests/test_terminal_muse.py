@@ -803,8 +803,26 @@ def test_a_system_muse_was_not_tried_on_is_refused(fake, monkeypatch):
     name = muse.SYSTEM_NAMES.get(sys.platform, sys.platform)
     assert str(caught.value) == (f"A named Muse session in its own terminal hasn't been "
                                  f"tried on {name}, so Moxi doesn't start one there. "
-                                 "Leave the name out.")
+                                 "To use Muse without agents' messages, run `muse` by "
+                                 "itself.")
     assert fake.argv_log() == []
+
+
+def test_the_exact_words_of_the_refusals():
+    assert muse.REFUSE_WINDOWS == (
+        "Muse has no session messages on Windows, so a named Muse session can't run in its "
+        "own terminal there. To use Muse without agents' messages, run `muse` by itself.")
+    assert muse.REFUSE_OLD.format(version="1.5.0") == (
+        "Muse 1.5.0 can't take agents' messages in its terminal: 1.5.1 or newer is needed. "
+        "Update Muse. To use Muse without agents' messages, run `muse` by itself.")
+    assert muse.REFUSE_NO_VERSION.format(why="no number") == (
+        "Muse's version can't be read (no number), so Moxi can't tell whether its terminal "
+        "takes agents' messages: 1.5.1 or newer is needed. Update Muse. To use Muse without "
+        "agents' messages, run `muse` by itself.")
+    assert muse.REFUSE_SYSTEM.format(system="macOS") == (
+        "A named Muse session in its own terminal hasn't been tried on macOS, so Moxi "
+        "doesn't start one there. To use Muse without agents' messages, run `muse` by "
+        "itself.")
 
 
 @posix
@@ -822,8 +840,9 @@ def test_a_muse_too_old_or_unread_is_refused(fake, monkeypatch, version, code, m
     assert not caught.value.flags
     if message is None:
         assert str(caught.value).startswith("Muse's version can't be read (")
-        assert str(caught.value).endswith("1.5.1 or newer is needed. Update Muse, or "
-                                          "leave the name out.")
+        assert str(caught.value).endswith("1.5.1 or newer is needed. Update Muse. To use "
+                                          "Muse without agents' messages, run `muse` by "
+                                          "itself.")
     else:
         assert str(caught.value) == message
     assert fake.argv_log() == [["--version"]]

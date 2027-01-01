@@ -611,7 +611,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -691,7 +691,7 @@ describe('the context asks', () => {
     expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', is_interactive: true, abandon_ms: 3000, wait_ms: 3000 })
   })
 
-  test('SessionStart gives up on the first line after 2 s, 12 s on Windows', async ($: E, on) => {
+  test('SessionStart gives up on the first line after 12 s, on every system', async ($: E, on) => {
     const w = world(on)
     await start($)
     const r = $.classic.SessionStart({ source: 'startup' })
@@ -703,14 +703,31 @@ describe('the context asks', () => {
     expect(w.got).toEqual([])
   })
 
-  test('a first line 9 s after SessionStart is taken on Windows, and not elsewhere', async ($: E, on) => {
+  for (const late of [5000, 9000]) {
+    test(`a first line ${late / 1000} s after SessionStart is taken, on every system`, async ($: E, on) => {
+      const w = world(on)
+      await start($)
+      w.answers['/ask/context'] = { context: 'ROSTER' }
+      const r = $.classic.SessionStart({ source: 'startup' })
+      await w.clock.advance(late)
+      expect(await settled(w, r)).toBe(false)
+      await w.hello()
+      expect((await r).additionalContext).toEqual(['ROSTER'])
+    })
+  }
+
+  test('an endpoint that ends before its first line ends SessionStart\'s wait at once', async ($: E, on) => {
     const w = world(on)
     await start($)
-    w.answers['/ask/context'] = { context: 'ROSTER' }
     const r = $.classic.SessionStart({ source: 'startup' })
-    await w.clock.advance(9000)
-    await w.hello()
-    expect((await r).additionalContext ?? []).toEqual(ON_WINDOWS ? ['ROSTER'] : [])
+    await w.clock.advance(1000)
+    expect(await settled(w, r)).toBe(false)
+    const t = w.clock.now()
+    await w.end()
+    expect(await settled(w, r)).toBe(true)
+    expect(w.clock.now()).toBe(t)
+    expect((await r).additionalContext ?? []).toEqual([])
+    expect(w.got).toEqual([])
   })
 
   test('the first ready waits first_ready_wait_ms + 1 s, a later one listen_wait_ms + 1 s', async ($: E, on) => {
@@ -1155,7 +1172,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -1178,7 +1195,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1247,7 +1264,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)
@@ -1999,9 +2016,8 @@ describe('the system', () => {
     }
   })
 
-  test('the first line is waited for 2 s, and 12 s on Windows', () => {
-    expect(helloWaitMs(false)).toBe(2000)
-    expect(helloWaitMs(true)).toBe(12000)
+  test('the first line is waited for 12 s, on every system', () => {
+    expect(helloWaitMs()).toBe(12000)
   })
 
   test('settlesAtEnd: on Windows for every end but clear, resume and unload; never elsewhere', () => {
