@@ -5755,9 +5755,9 @@ for it, its rows are not drawn, as the form then holds the harness's shipped val
 is wrong in the presets file as a whole stands on top of Options in the same words, with
 or without a card.
 
-A pick of an agent in the menu of the box's place button opens Options by itself where the
-window has room for it beside Home's column, from 1100 px wide, and the caret stays in the
-box; the Options word then names the agent for a screen reader (`Options, planner`). Closed
+A pick of an agent in the menu of the box's place button opens Options by itself from
+1100 px wide when the shell leaves enough room beside Home's column. The caret stays in the
+box and the Options word names the agent for a screen reader (`Options, planner`). Closed
 after a pick, Options stays closed until another agent is picked. A pick in the lists on
 the line above, an address or `Start` in All agents opens nothing: the card is there when
 you open Options. Options can be opened whenever it has something to say: with a preset

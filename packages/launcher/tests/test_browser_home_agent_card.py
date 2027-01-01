@@ -313,11 +313,19 @@ def test_a_preset_that_needs_a_fix_says_what_to_fix(page):
     expect(card(piece).get_by_role("button", name="Use no preset")).to_be_visible()
 
 
-@pytest.mark.parametrize(("width", "opens"), [(1100, True), (1099, False)])
-def test_a_pick_opens_options_from_1100_px_and_the_box_lies_clear_of_it(page, width, opens):
+@pytest.mark.parametrize(("docked", "width", "opens"), [
+    (False, 1099, False),
+    (False, 1100, True),
+    (True, 1100, False),
+    (True, 1279, False),
+    (True, 1280, True),
+])
+def test_a_pick_auto_opens_options_only_where_the_box_lies_clear_of_it(page, docked, width, opens):
     page.set_viewport_size({"width": width, "height": 900})
-    kit.close_home_left(page)
+    page.add_init_script(f"""localStorage.setItem('moxi-ui-panels',
+        JSON.stringify({{left: {{open: {json.dumps(docked)}, width: 280}}}}))""")
     piece = kit.open_home(page)
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked" if docked else "strip")
     kit.pick_in_box(piece, "planner")
     expect(piece.locator("textarea")).to_be_focused()
     if not opens:

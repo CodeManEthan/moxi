@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Home opens Options automatically only when the side panels leave room beside the box.
+  The agent card reports a failed form read for the selected preset, shows Pi's thinking
+  level, and links bare comms names to live sessions from the roster. Its Model row opens
+  the model menu in front of Options, and its other rows clear the search to show their
+  groups. `Use no preset` clears the identity supplied by the pick and keeps a typed one.
+
 - A pick of an agent in the menu of Home's place button shows its card on top of Options:
   whether it runs, its model, permissions, tools and skills as the launch takes them, a
   project preset's names, what its preset sets off your usual and the helpers it starts,

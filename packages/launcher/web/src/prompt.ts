@@ -257,8 +257,8 @@
 // starts with what is wrong in the presets file as a whole, in the file's own words with its
 // hint, then the card of the agent the box has on (agent-card.ts: its model, permissions,
 // tools and skills, with Edit, Use no preset and its helpers) and the filled values. A pick
-// of an agent in the place button's menu opens it where the window has room beside Home's
-// column (`OPENS_BESIDE_PX`), the caret staying in the box, and the word then names the
+// of an agent in the place button's menu opens it where the shell leaves room beside Home's
+// column, the caret staying in the box, and the word then names the
 // agent; closed after a pick it stays closed until another agent is picked. With a preset
 // applied or a fault in the file the word stands even with no rows to draw (the form or the
 // catalog can't be read), and the panel holds the fault and the card alone. Then it
@@ -1024,10 +1024,11 @@ import type { StartTextOffChange } from "./start-cost.ts";
 import "./start-cost.ts";
 
 const TAG = "moxi-launcher-prompt";
-/** The window width from which a pick of an agent in the box's menu opens Options by itself:
- * while the shell draws its side panels, Home moves its column aside for an open Options only
- * while 700 px of the page area remain, so from the panel's width and those 700 px up. */
-const OPENS_BESIDE_PX = PANEL_WIDTH_PX + 700;
+/** The page widths Home needs left beside Options for its regular and desk columns. */
+const CLEAR_PX = 700;
+const DESK_CLEAR_PX = 600;
+/** Auto-opening starts at this window width, including when the desk column could fit sooner. */
+const OPENS_BESIDE_PX = PANEL_WIDTH_PX + CLEAR_PX;
 /** A child's act in the preview, the line under it once one is left out, and its undo. */
 const LEAVE_OUT = "Leave out";
 const LEFT_OUT_HERE = "left out of this launch, as";
@@ -3113,6 +3114,13 @@ export class LauncherPrompt extends LitElement {
     this.#keptClosed = null;
     if (typeof window === "undefined" || window.innerWidth < OPENS_BESIDE_PX || this.#onPast || this.#cloud) return;
     if (!this.panel) {
+      const area = document.querySelector("#moxi-shell .moxi-page-area")?.getBoundingClientRect();
+      const root = this.getRootNode();
+      const desk = root instanceof ShadowRoot && root.host.matches("moxi-ui-home[desk]");
+      // The right side's width comes out of the space Options itself takes. The page's
+      // left edge moves with the left panel and its strip.
+      const room = window.innerWidth - (area?.left ?? 0) - PANEL_WIDTH_PX;
+      if (room < (desk ? DESK_CLEAR_PX : CLEAR_PX)) return;
       this.#closeSheet(false);
       this.childSheet = null;
       this.panel = true;
