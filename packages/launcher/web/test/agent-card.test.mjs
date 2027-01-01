@@ -35,7 +35,7 @@ const PI_TOOLS = field("tools", { type: "list", default: null, group: "tools", s
 
 const CLAUDE = [MODEL, EFFORT, MODE, LIMIT, LIMIT_LIST, SKILLS];
 const CODEX = [MODEL, EFFORT, APPROVAL, SANDBOX, SKILLS];
-const PI = [MODEL, LIMIT, LIMIT_LIST, PI_TOOLS];
+const PI = [MODEL, LIMIT, LIMIT_LIST, PI_TOOLS, SKILLS];
 
 /** `/api/presets`' presets holding `presets`, each `[kind, name, harness, values]`. */
 const listed = (...presets) => parsePresets({

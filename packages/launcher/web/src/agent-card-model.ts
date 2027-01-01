@@ -43,6 +43,9 @@ export const NEEDS_FIX_HEAD = "Needs a fix";
 export const MODEL_ROW = "model";
 export const EFFORT_ROW = "effort";
 export const SKILLS_ROW = "skills";
+/** The harnesses whose launches take a list of skills, as the row's own doc says: the form
+ * offers the launcher's row to every harness, the others pass it over. */
+export const SKILLS_HARNESSES: readonly string[] = ["claude", "codex"];
 
 /** One of the card's four rows: what it says, whether a value in force can do harm, and the
  * group and subgroup of Options a press on it opens; "" for the Model row, which the harness
@@ -190,7 +193,7 @@ export function cardRows(harness: string, fields: readonly PanelField[], values:
     rows.push({ key: "tools", label: TOOLS, text: tools.text, danger: false,
                 group: limit?.group ?? "access", sub: limit?.sub ?? "" });
   }
-  const skills = of(SKILLS_ROW);
+  const skills = SKILLS_HARNESSES.includes(harness) ? of(SKILLS_ROW) : undefined;
   if (skills !== undefined) {
     rows.push({ key: "skills", label: SKILLS, text: skillsText(valueNow(skills, values)), danger: false,
                 group: skills.group ?? "", sub: skills.sub ?? "" });
