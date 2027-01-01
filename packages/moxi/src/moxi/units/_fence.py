@@ -83,8 +83,13 @@ POWERSHELL = "powershell.exe"
 #: (null when it has none). The refs are parsed with
 #: `-InputObject` and enumerated by `foreach`: Windows PowerShell 5.1 emits a parsed JSON
 #: array as one object, so wrapping it in `@(...)` would give a list of one list.
+#: Importing the two modules by path avoids PowerShell's autoload search of every
+#: module on PSModulePath when the module analysis cache is cold.
 TASKS_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
+    r"Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility"
+    r"\Microsoft.PowerShell.Utility.psd1'); "
+    r"Import-Module ($PSHOME + '\Modules\ScheduledTasks\ScheduledTasks.psd1'); "
     "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
     "$refs = ConvertFrom-Json -InputObject $env:MOXI_TASK_REFS; "
     "$out = @(); "
