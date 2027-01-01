@@ -522,3 +522,60 @@ def test_merges_git_gives_no_answer_for_are_not_clean(only_git, tmp_path):
     only_git(None)
     said = checking.merges_since(tmp_path, "proj-a", "1" * 40, "2" * 40, "3" * 40)
     assert said == checking.HAND
+
+
+# -- a range is read as commits, never as a file name --------------------------------------
+
+def ranged(repo: GitRepo) -> tuple[str, str, str, str]:
+    """A history for the reads that take a range: `main` cut at `base`, a branch `side`
+    with the commit `sided` merged into `main` after `mained`, the merge `merged`."""
+    base = repo.rev()
+    repo.switch("side", new_from=base)
+    sided = repo.commit("side.txt")
+    repo.switch("main")
+    mained = repo.commit("main.txt")
+    merged = repo.merge("side")
+    return base, sided, mained, merged
+
+
+def read_ranges(git: Git, base: str, sided: str, mained: str, merged: str) -> None:
+    gitreads._MEMO.clear()
+    assert git.oldest_past(base, merged) == mained
+    assert git.between(base, merged) == [merged, mained, sided]
+    assert git.between(base, merged, first_parent=True) == [merged, mained]
+    assert git.between(base, merged, nor=[sided]) == [merged, mained]
+    assert git.holds_non_merge(base, merged)
+    assert git.bringing_merge(sided, merged) == merged
+    gitreads._MEMO.clear()
+
+
+def test_a_range_is_read_as_commits_beside_a_file_of_the_same_name(git_repo):
+    base, sided, mained, merged = ranged(git_repo)
+    for start, end in ((base, merged), (sided, merged)):
+        (git_repo.root / f"{start}..{end}").write_text("a file, not a range\n",
+                                                       encoding="utf-8")
+    read_ranges(Git(git_repo.root), base, sided, mained, merged)
+
+
+#: How long a repo's folder is made for the read in a long folder: short enough for git
+#: to work in it on Windows without long paths, long enough that the folder and a range
+#: of two full commit ids pass Windows' path limit of 260.
+LONG_ROOT_CHARS = 190
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' path limit")
+def test_a_range_is_read_where_the_root_and_the_range_pass_the_path_limit(
+        git_repo, tmp_path):
+    base, sided, mained, merged = ranged(git_repo)
+    room = LONG_ROOT_CHARS - len(str(tmp_path)) - len(os.sep) * 2 - len("repo")
+    if room < 1:
+        pytest.skip(f"the test's folder is already longer than {LONG_ROOT_CHARS}")
+    parts, left = [], room
+    while left > 0:
+        part = "d" * min(left, 60)
+        parts.append(part)
+        left -= len(part) + len(os.sep)
+    root = tmp_path.joinpath(*parts, "repo")
+    shutil.copytree(git_repo.root, root, symlinks=True)
+    assert len(str(root)) + len(os.sep) + len(f"{base}..{merged}") > 260
+    read_ranges(Git(root), base, sided, mained, merged)
