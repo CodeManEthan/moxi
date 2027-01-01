@@ -17,11 +17,12 @@ three functions of `PROVIDER`, and its optional `completed`, each taking plain d
   chat app holds past `asking.held_max` and schedules the sender (`app_holds`). A put
   whose request named its recipients checks the same count and schedules the sender
   when it writes a release.
-- `replied(reply)`, after a person's reply posts: finds the open questions the message
-  it replies to put, and with none answers nothing and asks comms nothing. Else it asks
-  comms about the reply, the person mark first (`attributed`) and the operator's words
-  second (`operator_words`), and marks the questions (`answering`) when either holds. A
-  question that was moved counts once, as the record it is now.
+- `replied(reply)`, after a reply posts that a person sent or that carries a words line,
+  whoever sent it: finds the open questions the message it replies to put, and with
+  none answers nothing and asks comms nothing. Else it asks comms about the reply, the
+  person mark first (`attributed`) and the operator's words second (`operator_words`),
+  and marks the questions (`answering`) when either holds. A question that was moved
+  counts once, as the record it is now.
 
 **A reply that marks nothing.** A reply with neither the person mark nor words that
 count marks no question and messages nobody. Its sender gets one line: the open
@@ -618,10 +619,11 @@ def _still_open(listed) -> str:
 
 
 def replied(reply: Mapping) -> dict:
-    """Mark the questions the message a person's reply answers put, when comms marks the
-    reply as the person's own or it carries words that count: answered when the message
-    put one question, replied to when it put several. See `answering`, and the module's
-    text for a reply that marks nothing."""
+    """Mark the questions put by the message a reply answers (one a person sent, or one
+    that carries a words line, whoever sent it), when comms marks the reply as the
+    person's own or it carries words that count: answered when the message put one
+    question, replied to when it put several. See `answering`, and the module's text for
+    a reply that marks nothing."""
     from . import telling
 
     reply_id, referent = reply.get("reply_id"), reply.get("referent_id")

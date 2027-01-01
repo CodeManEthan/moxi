@@ -53,6 +53,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "install.checked",
         "queue.join", "queue.urgent", "queue.left", "queue.batch", "queue.landed", "queue.ejected",
         "queue.requeued", "queue.held", "queue.released",
+        "idea.later", "idea.noted", "round.started", "go.told", "go.tried",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
         "repair",
         "round.closed", "decision.settled", "decision.raised",
@@ -83,8 +84,8 @@ def test_an_opening_with_its_required_fields_passes():
 
 
 def test_an_unknown_type_is_refused():
-    with pytest.raises(ValueError, match="'round.started' is not an event type"):
-        events.check("round.started", {})
+    with pytest.raises(ValueError, match="'round.begun' is not an event type"):
+        events.check("round.begun", {})
 
 
 def test_a_field_the_type_does_not_list_is_refused():

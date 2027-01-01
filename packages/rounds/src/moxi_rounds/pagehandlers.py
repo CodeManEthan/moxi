@@ -1000,7 +1000,9 @@ class Board:
                     unreadable.append(_row(summary.name, summary.unreadable))
                     continue
                 if summary.status != states.OPEN:
-                    closed_summaries.append((project.home, summary))
+                    # An idea is neither under way nor ended.
+                    if states.ended(summary.status):
+                        closed_summaries.append((project.home, summary))
                     continue
                 order.append(summary.name)
                 if summary.of(index.BUILD):

@@ -118,9 +118,9 @@ class Shell:
         kit.published(self.shell, "running", lambda data: data["count"] == 0)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shells(ui_shells, tmp_path_factory):
-    """`shells(plan)`: one more shell holding `plan`'s readings."""
+    """`shells(plan)`: a shell holding `plan`'s readings, with its launches ended at teardown."""
     made: list[Shell] = []
 
     def make(plan: str) -> Shell:
