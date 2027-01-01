@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -143,8 +144,8 @@ def test_a_wrapper_killed_alone_leaves_a_server_its_stop_still_ends(tmp_path):
 
 class _HeldEnd:
     """A lifeline whose end is held back, as on a busy machine: `close()` and
-    `terminate()` act only `HOLD_S` later, on a thread of their own. Everything else is
-    the lifeline's own."""
+    `terminate()` act only `HOLD_S` later, on a thread of their own, and a Windows job's
+    `end()` begins only `HOLD_S` later. Everything else is the lifeline's own."""
 
     HOLD_S = 1.0
 
@@ -170,6 +171,10 @@ class _HeldEnd:
     def terminate(self, *args) -> None:
         self._later(lambda: self._lifeline.terminate(*args))
 
+    def end(self, *args):
+        time.sleep(self.HOLD_S)
+        return self._lifeline.end(*args)
+
 
 def test_a_stop_that_waits_returns_once_a_slow_end_is_done(tmp_path):
     server = _started(tmp_path, wrapped=True)
@@ -189,19 +194,20 @@ def test_a_stop_that_waits_returns_once_a_slow_end_is_done(tmp_path):
 
 
 class _Job:
-    """A stand-in Windows job, which every act is written down by, and whose `running()`
-    reads what `runs` gives."""
+    """A stand-in Windows job, which every act is written down by, and whose `end()`
+    gives what `ends` gives (as the core's job says it: `left`, `unopened`, `error`), or
+    raises what it raises."""
 
-    def __init__(self, runs):
-        self.runs = runs
-        self.acts: list[str] = []
+    def __init__(self, ends):
+        self.ends = ends
+        self.acts: list = []
 
     def terminate(self, *args) -> None:
         self.acts.append("terminate")
 
-    def running(self) -> int:
-        self.acts.append("running")
-        return self.runs()
+    def end(self, timeout_s: float, exit_code: int = 1):
+        self.acts.append(("end", timeout_s))
+        return self.ends()
 
     def close(self) -> None:
         self.acts.append("close")
@@ -225,29 +231,105 @@ def _tied_to(job) -> opencode_server.Server:
     return server
 
 
-def _unreadable() -> int:
-    raise OSError("the job's accounting can't be read")
+def _unreadable():
+    raise OSError("the job's process list can't be read")
 
 
-def test_a_job_that_never_empties_ends_the_wait_at_the_bound_and_is_closed(monkeypatch,
-                                                                            caplog):
-    monkeypatch.setattr(opencode_server, "GONE_WAIT", 0.3)
-    job = _Job(lambda: 1)
-    started = time.monotonic()
+def _job_end(left=(), unopened=(), error=None):
+    return types.SimpleNamespace(left=tuple(left), unopened=tuple(unopened), error=error)
+
+
+def test_a_job_whose_processes_are_gone_ends_the_wait_and_is_closed(caplog):
+    job = _Job(lambda: _job_end())
     with caplog.at_level(logging.WARNING, logger=opencode_server.log.name):
         _tied_to(job).stop(wait=True)
-    assert 0.3 <= time.monotonic() - started < PROC_WAIT_S
+    assert job.acts == [("end", opencode_server.GONE_WAIT), "close"]
+    assert caplog.text == ""
+
+
+def test_a_job_whose_processes_are_not_gone_at_the_bound_is_logged_and_closed(
+        monkeypatch, caplog):
+    monkeypatch.setattr(opencode_server, "GONE_WAIT", 0.3)
+    job = _Job(lambda: _job_end(left=(4321, 4322)))
+    with caplog.at_level(logging.WARNING, logger=opencode_server.log.name):
+        _tied_to(job).stop(wait=True)
     assert "(pid 4321) or what it started was not gone within 0.3s" in caplog.text
-    assert job.acts[0] == "terminate" and job.acts.count("running") > 1
+    assert job.acts == [("end", 0.3), "close"]
+
+
+def test_a_process_of_the_job_that_may_not_be_opened_counts_as_not_gone(caplog):
+    job = _Job(lambda: _job_end(unopened=(4322,)))
+    with caplog.at_level(logging.WARNING, logger=opencode_server.log.name):
+        _tied_to(job).stop(wait=True)
+    assert "was not gone" in caplog.text
     assert job.acts[-1] == "close" and job.acts.count("close") == 1
 
 
-def test_a_job_that_cant_be_asked_is_closed_all_the_same(caplog):
-    job = _Job(_unreadable)
+@pytest.mark.parametrize("how", ["raised", "said"])
+def test_a_job_that_cant_be_asked_is_closed_all_the_same(caplog, how):
+    def said():
+        return _job_end(error=OSError("the job's process list can't be read"))
+
+    job = _Job(_unreadable if how == "raised" else said)
     with caplog.at_level(logging.WARNING, logger=opencode_server.log.name):
         _tied_to(job).stop(wait=True)
-    assert job.acts == ["terminate", "running", "close"]
+    assert job.acts == [("end", opencode_server.GONE_WAIT), "close"]
     assert "can't be read" in caplog.text and "was not gone" not in caplog.text
+
+
+class _WaitHandle:
+    """A Windows handle on process `pid` that can only wait on it, taken while it runs;
+    `ended()` looks, without waiting, whether the process has ended."""
+
+    SYNCHRONIZE = 0x00100000
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    WAIT_OBJECT_0 = 0
+
+    def __init__(self, pid: int):
+        import ctypes
+        from ctypes import wintypes
+
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel32.OpenProcess.restype = wintypes.HANDLE
+        self.kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        self.kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.kernel32.CloseHandle.restype = wintypes.BOOL
+        self.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.handle = self.kernel32.OpenProcess(
+            self.SYNCHRONIZE | self.PROCESS_QUERY_LIMITED_INFORMATION,
+            False, pid)  # noqa: FBT003 -- Win32 API arguments are positional
+        assert self.handle, f"process {pid} could not be opened"
+
+    def ended(self) -> bool:
+        return self.kernel32.WaitForSingleObject(self.handle, 0) == self.WAIT_OBJECT_0
+
+    def close(self) -> None:
+        handle, self.handle = self.handle, None
+        if handle:
+            self.kernel32.CloseHandle(handle)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows jobs")
+def test_on_windows_a_stop_that_waits_returns_with_the_server_already_gone(tmp_path):
+    """A handle on the server taken before the stop is signalled the moment the stop
+    returns: Windows ends a terminated process some milliseconds after its job stops
+    counting it, and the stop waits for the process itself. The wrapper is gone first,
+    so only the job ends the server."""
+    server = _started(tmp_path, wrapped=True)
+    pid = _said(server.last_lines, "server pid")
+    handle = _WaitHandle(pid)
+    try:
+        server.process.kill()
+        assert _until(lambda: not server.alive, PROC_WAIT_S)
+        server.stop(grace=1.0, wait=True)
+        assert handle.ended(), "the server still ran when its stop returned"
+    finally:
+        server.stop(grace=0.1)
+        found = moxi_proc.identity(pid)
+        if not handle.ended() and found is not None:
+            moxi_proc.end_tree(found, grace_s=0)
+        handle.close()
 
 
 def test_an_ordinary_stop_leaves_neither_a_server_nor_a_watchdog(tmp_path):

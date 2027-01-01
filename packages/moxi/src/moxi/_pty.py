@@ -597,6 +597,8 @@ def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_sig
     reader = threading.Thread(target=pump, name="moxi-terminal-read", daemon=True)
     reader.start()
     typing = _ConsoleKeys(console, deadline)
+    leftovers_grace_s = grace_s if end_leftovers else None
+    done = False
     try:
         pid = console.start(subprocess.list2cmdline(argv), env=env, cwd=cwd, job=job)
         try:
@@ -609,12 +611,14 @@ def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_sig
             raise
         finally:
             typing.stop()
-        _end_job(job, console, None)
+        # what the child left ends on every end, and is waited for once
+        done = True
+        _end_job(job, console, leftovers_grace_s)
         code = console.exit_code()
     finally:
         try:
-            # what the child left ends on every end, and is waited for here alone
-            _end_job(job, console, grace_s if end_leftovers else None)
+            if not done:
+                _end_job(job, console, leftovers_grace_s)
         finally:
             _close_windows(console, reader, chunks, screen, typing.thread)
             job.close()
@@ -625,15 +629,17 @@ def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_sig
 def _end_job(job, console, leftovers_grace_s: float | None) -> None:
     """End everything in the run's job and the console's process, and wait up to
     `KILL_GRACE` for that process to be gone. With `leftovers_grace_s` (`end_leftovers`),
-    wait up to that long for the job to hold no running process, as `proc.run` does."""
+    first wait up to that long for every process the job held to be gone, as `proc.run`
+    does (`moxi._win.Job.end`)."""
     try:
-        job.terminate()
+        if leftovers_grace_s is None:
+            job.terminate()
+        else:
+            proc._end_job_and_wait(job, leftovers_grace_s)
     except OSError:
         pass
     console.terminate()
     console.wait(int(proc.KILL_GRACE * 1000))
-    if leftovers_grace_s is not None:
-        proc._await_job_empty(job, leftovers_grace_s)
 
 
 def _follow_windows(console, chunks, screen: Screen, *, deadline: float, watch,

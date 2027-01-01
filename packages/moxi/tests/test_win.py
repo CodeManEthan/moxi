@@ -198,6 +198,59 @@ def test_a_watched_child_on_windows_ends_when_its_lifeline_closes():
     child.wait(timeout=30)
 
 
+# Starts a grandchild that sleeps, prints its pid and sleeps too. The interpreter itself,
+# not a venv's launcher, so the job holds no other process.
+_PARENT = [getattr(sys, "_base_executable", None) or sys.executable, "-c",
+           "import subprocess, sys, time\n"
+           "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+           "print(child.pid, flush=True)\n"
+           "time.sleep(60)\n"]
+
+
+@WINDOWS
+def test_pids_lists_the_processes_the_job_holds():
+    with _win.Job(kill_on_close=True) as job:
+        child = job.start(_PARENT, stdout=subprocess.PIPE, text=True)
+        try:
+            grandchild = int(child.stdout.readline())
+            assert {child.pid, grandchild} <= set(job.pids())
+        finally:
+            job.terminate()
+            child.wait(timeout=PROC_WAIT_S)
+            child.stdout.close()
+
+
+@WINDOWS
+def test_end_returns_once_every_process_of_the_job_is_gone():
+    handles = []
+    with _win.Job(kill_on_close=True) as job:
+        child = job.start(_PARENT, stdout=subprocess.PIPE, text=True)
+        try:
+            grandchild = int(child.stdout.readline())
+            handles = [_win.wait_handle(child.pid), _win.wait_handle(grandchild)]
+            assert None not in handles
+
+            ended = job.end(PROC_WAIT_S, 7)
+
+            # Looked at at once: a terminated process lives on for some milliseconds.
+            assert [_win.wait_process(handle, 0) for handle in handles] == [True, True]
+            assert ended.gone and ended == ((), (), None)
+            assert child.wait(timeout=PROC_WAIT_S) == 7
+        finally:
+            job.terminate()
+            child.wait(timeout=PROC_WAIT_S)
+            child.stdout.close()
+            for handle in handles:
+                if handle is not None:
+                    _win.close_handle(handle)
+
+
+@WINDOWS
+def test_end_on_an_empty_job_returns_gone():
+    with _win.Job() as job:
+        assert job.end(PROC_WAIT_S).gone
+
+
 # -- named jobs, their accounting, a suspended start and the priority class ---------------
 
 def _job_unbound():
