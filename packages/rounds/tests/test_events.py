@@ -13,6 +13,7 @@ OPENED = {"description": "a placeholder round", "flow": "fix",
 def test_the_types_are_the_ones_a_log_holds():
     assert sorted(events.TYPES) == sorted([
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
+        "round.broken",
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
@@ -202,3 +203,12 @@ def test_a_commission_may_name_its_kind_level_and_rank_and_passes_without_them()
     events.check("build.commissioned", {"stage": "B1"})
     with pytest.raises(ValueError, match="build.commissioned holds no field named colour"):
         events.check("build.commissioned", {"stage": "B1", "kind": "work", "colour": "red"})
+
+
+def test_a_later_mark_of_a_fix_for_something_broken_needs_the_reason_and_the_proof():
+    events.check("round.broken", {"broken": "use", "proof": "comms:77"})
+    for fields in ({"broken": "use"}, {"proof": "comms:77"}):
+        with pytest.raises(ValueError):
+            events.check("round.broken", fields)
+    with pytest.raises(ValueError):
+        events.check("round.broken", {"broken": "use", "proof": "comms:77", "by": "x"})

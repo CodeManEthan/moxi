@@ -73,7 +73,7 @@ lower-case letters, digits and `-`.
 
 | Command | Does |
 |---|---|
-| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--asked PTR \| --broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and, for a flow with no design step past a project's small fixes' list (see Small fixes), `--asked` where the person asked to have it now or `--broken` with `--proof` that the fix is for something broken now |
+| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--asked PTR \| --broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and, for a flow with no design step past a project's small fixes' list (see Small fixes), `--asked` where the person asked to have it now, or, on every flow with a level above it or no design step, `--broken` with `--proof` that the fix is for something broken now |
 | `moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH... --text TEXT [--see PTR] [--after ROUND:B<n>]` | put a small fix on the project's list: its name, the package it is in (or two), each file it is expected to change and what is wrong (see Small fixes) |
 | `moxi rounds fix list PROJECT [--json]` | the project's small fixes: the waiting ones by package, oldest first, each with its age, files and what holds it, then those in a group, then how many are fixed and taken off |
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
@@ -133,6 +133,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark PROJECT --park\|--release --record PTR\|--reason TEXT` | park every stage of a project, later rounds and stages included, or release the project |
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-kind KIND [--unblocks REF] [--reason TEXT] [--record PTR]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, the body of a queued builder's brief, sized now, and its kind, its guards run now; `--start-clear` takes all of it back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
+| `moxi rounds mark ROUND --broken use\|data\|landings --proof PTR` | mark the open round as a fix for something broken now, in a flow that takes the mark; it tells nobody (see Small fixes) |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
 | `moxi rounds mark ROUND C<n> --tags LIST`, `mark PROJECT S<n> --tags LIST` | set a ruling's tags from now on, `""` for none; anyone may, with no pointer, on a round that ended and on a ruling replaced or taken back too (see Tags) |
 | `moxi rounds mark ROUND B<n> --after B<m>[,...]` | make a stage wait for more stages |
@@ -722,7 +723,7 @@ have now, where `PTR` points to where they asked and has a shape `--record` take
 agent's own find goes on the list, however small. `moxi rounds open ... --flow fix
 --broken use|data|landings --proof PTR` is for a fix to something that is broken in use,
 that loses messages or data, or that stops other builds from landing now. With a flow
-that has a design step either is refused, and the refusal gives the options that open
+that has a design step `--asked` is refused, and the refusal gives the options that open
 the round. What was given is recorded, shown by `show` (`asked for now, record PTR`, or
 `broken: use, proof PTR`) and `list` (`asked`, the pointer or null, and `broken`,
 `{"broken", "proof"}` or null, in `show --json`'s head and the list's JSON row), and
@@ -730,6 +731,31 @@ told to the project's lead at once. A message comms couldn't take
 yet, as from inside a session, is tried again by the notice timer's pass, or with
 `notices.timer` off by each lander pass. `--broken` never speaks for something that may
 break later; that goes on the list.
+
+**Marking a fix for something broken.** `--broken` is not only a way past the list: it
+marks a round as fixing something that got past everything the project's flow does. So
+`moxi rounds open ... --broken use|data|landings --proof PTR` is taken in any project, on
+every flow that has a level above it, and on every flow with no design step. The flow
+judged is the one the round follows once it is open, after any step up its checklist
+marks made. The next level after a flow is the first flow after it in `tiers` that a
+move from it is a step up to; the last flow of `tiers`, a flow `tiers` does not list,
+and one no later flow is a step up from have none. With the shipped flows `track`, `fix`
+and `small` take the mark and `full` does not, and neither does `fix` with marks that
+step it up to `full`. A flow that takes no mark says so, and the refusal names a flow to
+give; every other refusal names the round's own flow, and leaves `--checklist none` out
+for a flow with a design step. An opening with a design step went past no list, so
+nobody is told of it: it prints the `broken:` line alone.
+
+`moxi rounds mark ROUND --broken use|data|landings --proof PTR` makes the mark after the
+opening, while the round is open, as the event `round.broken` (`broken`, `proof`). It is
+refused without `--proof`, on a flow that takes no mark (read from the flow the round
+follows now), on a small-fix group's round, on a round opened with `--asked`, on a round
+marked already, at its opening or later, and on a round that has ended. It sends no
+message to anyone, and `show` and `list` read it as they read the one from the opening.
+It opens no way past the list either: that is decided at the opening and the
+commission, which go on reading the opening alone. A rounds from before the event reads
+a log that holds it as before, with the event in the round's history, shown by its
+type's name in words, and no `broken:` line.
 
 Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
 having it `"grouped"` with `small_fixes_least` 1 or `small_fixes_days` 0, which gives

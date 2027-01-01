@@ -430,3 +430,31 @@ def test_a_step_up_stopped_after_its_append_has_moved_the_round(rounds, monkeypa
         "full"]
     found = stepping.current(folded(path))
     assert (found.name, list(found.steps)) == ("full", flows.BUILT_IN["full"])
+
+
+# -- the next level ----------------------------------------------------------------------
+
+@pytest.mark.parametrize(("flow", "above"), [
+    ("track", "fix"), ("fix", "small"), ("small", "full"), ("full", None),
+    ("own", None), ("none-such", None)])
+def test_the_next_level_is_the_next_flow_of_the_tiers_a_step_up_reaches(
+        write_config, flow, above):
+    write_config(flow_text("own", "design", "build", "finish"))
+    assert stepping.next_level(flow, own.load()) == above
+
+
+def test_the_next_level_passes_over_a_flow_that_is_no_step_up(write_config):
+    write_config('tiers = ["fix", "quick", "small"]\n'
+                 + flow_text("quick", "build", "finish"))
+    assert stepping.next_level("fix", own.load()) == "small"
+
+
+def test_a_flow_no_later_flow_is_a_step_up_from_has_no_next_level(write_config):
+    write_config('tiers = ["fix", "quick"]\n' + flow_text("quick", "build", "finish"))
+    assert stepping.next_level("fix", own.load()) is None
+
+
+def test_the_next_level_reads_the_steps_given(write_config):
+    write_config("")
+    steps = flows.BUILT_IN["fix"] + [{"step": "extra", "by": "helper"}]
+    assert stepping.next_level("fix", own.load(), steps) is None
