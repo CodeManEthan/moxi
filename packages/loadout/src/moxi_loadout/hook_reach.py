@@ -56,9 +56,13 @@ def reach(harness: str, hook: Mapping, *, platform: str = sys.platform,
     if event not in row.events:
         if harness == "muse" and event in (off := takes.muse_calls.OFF_EVENTS):
             return Reach(off=off[event])
+        if harness == "antigravity" and event in (off := takes.antigravity_calls.OFF_EVENTS):
+            return Reach(off=off[event])
         return Reach(off=f"{harness} starts no hook on {event}")
     if harness == "muse":
         return _muse(row, event, matcher, platform)
+    if harness == "antigravity":
+        return _antigravity(event, matcher, platform)
     if row.tools is takes.GROK_TOOLS:
         return _grok(row, event, matcher, platform,
                      runner=platform != "win32" if runner is None else runner)
@@ -239,6 +243,51 @@ def _muse(row: takes.Takes, event: str, matcher: str, platform: str) -> Reach:
     gaps.extend(call.gap for own, call in tools if call.gap
                 and (own != "monitor" or not means("Bash")))
     return Reach(partly=_reason(gaps, "Muse"))
+
+
+def _antigravity(event: str, matcher: str, platform: str) -> Reach:
+    """What agy delivers once the runner has put it in Claude's terms."""
+    from moxi_loadout import antigravity_calls as calls
+
+    harness = "Antigravity"
+    gaps = [calls.EVENTS[event]]
+    if platform == "win32":
+        gaps.append(f"Antigravity's hooks have been shown only with {calls.SHOWN}")
+    if event in hook_calls.NO_MATCHER:
+        return Reach(partly=_reason(gaps, harness))
+    if event not in TOOL_EVENTS:
+        if matcher not in ("", "*"):
+            return Reach(off=f"Antigravity's {event} input names no source, so a matcher there "
+                             "finds nothing")
+        return Reach(partly=_reason(gaps, harness))
+    try:
+        means = matchers.meaning(matcher)
+    except patterns.Unreadable:
+        return Reach(off=f"Antigravity can't read the matcher {matcher}")
+    except patterns.Unsure:
+        return Reach(partly=_reason([
+            f"The runner refuses every Antigravity call on {event} because it can't translate "
+            f"{matcher}",
+            "Write the matcher as a list of names",
+        ], harness))
+    windows = platform == "win32"
+    tools = [(own, call) for own, call in calls.CALLS.items()
+             if call.names and call.matching(own, means, windows=windows)]
+    own_names = [own for own, call in calls.CALLS.items() if not call.names and means(own)]
+    mcp = matchers.means_mcp(matcher)
+    if not tools and not own_names and not mcp:
+        return Reach(off=f"No known Antigravity call matches {matcher}")
+    if means("Bash"):
+        gaps.insert(0, f"Text typed through {calls.TASK_TOOL} into a running command doesn't "
+                       "reach it")
+        if windows:
+            gaps.insert(0, "Antigravity sends PowerShell commands to the hook")
+    if mcp:
+        gaps.append("The runner can't give Claude's mcp_server field")
+    gaps.extend(call.gap for _, call in tools if call.gap)
+    if means("Bash"):   # the two that weigh most on a guard of commands
+        return Reach(partly=". ".join(dict.fromkeys(gaps[:2])))
+    return Reach(partly=_reason(gaps, harness))
 
 
 def _grok_values(row: takes.Takes, event: str, matcher: str,

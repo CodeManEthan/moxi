@@ -607,6 +607,7 @@ FILL = {
     ("[[switch]]", "id"): '"N1"', ("[[switch]]", "key"): '"rounds:notices.timer"',
     ("[[switch]]", "what"): '""', ("[[switch]]", "how"): '"turn the timer on"',
     ("[[switch]]", "needs"): '"operator"', ("[[switch]]", "pick"): '"off"',
+    ("[[look]]", "page"): '"site:about.html"', ("[[look]]", "saw"): '"the heading is whole"',
 }
 
 

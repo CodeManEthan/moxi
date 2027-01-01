@@ -456,7 +456,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
                                       "opencode": "OpenCode", "grok": "Grok Build",
                                       "copilot": "Copilot CLI", "pi": "Pi",
-                                      "muse": "Muse Code"}
+                                      "muse": "Muse Code", "antigravity": "Antigravity"}
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")
@@ -491,7 +491,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert body["global"]["chosen"] and body["global"]["files"]
     assert body["item_notes"] == []
     assert body["note"] == read("/api/drift")["note"] is None
-    assert body["harnesses"] == [*place.harnesses()[0], "pi", "muse"]
+    assert body["harnesses"] == [*place.harnesses()[0], "pi", "muse", "antigravity"]
     assert "claude" in body["harnesses"]
     assert body["home"] == str(paths.home())
     assert body["folder"] == str(lo)
@@ -1054,7 +1054,7 @@ def test_view_names_the_harnesses_on_this_machine_by_their_homes(lo, monkeypatch
     assert harness.present(table) == [h for h in table if h == "claude"]
     codex.mkdir()
     body = read("/api/view")
-    assert body["harnesses"] == [*table, "pi", "grok", "muse"]
+    assert body["harnesses"] == [*table, "pi", "grok", "muse", "antigravity"]
     assert body["present"] == [h for h in table if h in ("claude", "codex")]
     assert harness.present(["kestrel", "codex"]) == ["kestrel", "codex"]
 

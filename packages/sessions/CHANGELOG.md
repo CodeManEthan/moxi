@@ -14,8 +14,8 @@
   `line`; without it they stay 422s.
 - The `window` block's `agent` opens a subagent where its harness keeps it, as the
   session itself for a harness whose subagents are sessions of their own, and its new
-  `archived` attribute looks in archive folders too, with `?archived=1` on `Open in
-  Sessions` when the answer came from one.
+  `archived` attribute looks in archive folders too; `Open in Sessions` links the
+  usual address, also when the answer came from one.
 - When an older session's file is marked as not downloaded and cannot be read, the
   Sessions page and `moxi sessions read` say how to make it available offline.
 - Serve older sessions from configured archive folders on opted-in Sessions page
