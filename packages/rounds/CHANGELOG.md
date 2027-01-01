@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Identify pull-request jobs in `ci look` when their conditions read a bracketed event
+  number, a workflow environment value, or a needed job output tied to pull requests.
+
 - Report unknown required checks when GitHub returns a malformed branch protection
   checks list.
 

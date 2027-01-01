@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from moxi_rounds import ci_look
 from moxi_rounds import ci_workflows as wf
 
 FLOW = ".github/workflows/test.yml"
@@ -317,6 +318,9 @@ def test_filters_alike_compares_on_whole():
 @pytest.mark.parametrize(("condition", "speaks"), [
     ("github.event_name == 'pull_request'", True),
     ("github.event.pull_request.draft == false", True),
+    ("github['event']['number'] != 0", True),
+    ("github.event['number'] != 0", True),
+    ("github['event'].number != 0", True),
     ("github.head_ref != ''", True),
     ("startsWith(github.base_ref, 'rel')", True),
     ("github.event_name == 'workflow_dispatch'", True),
@@ -326,6 +330,44 @@ def test_filters_alike_compares_on_whole():
 def test_a_job_meant_for_the_pull_request_is_told_by_its_if(condition, speaks):
     text = f"on: [push, pull_request]\njobs:\n  one:\n    if: {condition}\n    runs-on: x\n"
     assert wf.speaks_of_pull_request(flow(text).job("one")) is speaks
+
+
+@pytest.mark.parametrize(("condition", "meant_for_pull_request"), [
+    ("needs.gate.outputs.is_pr == 'true'", True),
+    ("needs['gate']['outputs']['is_pr'] == 'true'", True),
+    ("env.IS_PR == 'true'", True),
+    ("env['IS_PR'] == 'true'", True),
+    ("needs.gate.outputs.ready == 'true'", False),
+    ("needs.gate.result == 'success'", False),
+    ("env.READY == 'true'", False),
+    ("vars.READY == 'true'", False),
+    ("contains('env.IS_PR', vars.READY)", False),
+])
+def test_the_look_follows_only_the_condition_s_references(condition, meant_for_pull_request):
+    text = """\
+on: [push, pull_request]
+env:
+  IS_PR: ${{ github.event_name == 'pull_request' }}
+  READY: 'true'
+jobs:
+  gate:
+    runs-on: x
+    outputs:
+      is_pr: ${{ github.event_name == 'pull_request' }}
+      ready: 'true'
+    steps:
+      - run: echo ${{ github.event_name }}
+  preview:
+    needs: gate
+    if: "CONDITION"
+    runs-on: x
+    steps:
+      - run: echo ${{ github.event_name }}
+"""
+    parsed = flow(text.replace("CONDITION", condition))
+    excused, meant = ci_look._excused(parsed, "main", pull_only=False)
+    assert [job.key for job in excused] == ([] if meant_for_pull_request else ["preview"])
+    assert [job.key for job in meant] == (["preview"] if meant_for_pull_request else [])
 
 
 # -- a filter that can't be read is not known, with the changed files given or not --------

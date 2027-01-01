@@ -42,9 +42,10 @@ any other field outside `ALLOWED_EVENT_FIELDS`, and a read it can't tell apart
 (`toJSON(github)`, `toJSON(github.event)`, an index that is not a plain name in quotes).
 It reads the job's `if:`, each job that `if:` reads with every job that one needs, and
 the file's top-level `env`, in any letter case. Such a job is never `alike` and never
-`skippable`. `speaks_of_pull_request(job)` says whether a job's `if:` may mean it for pull
-requests: it names them, or reads the run's event in any way but the one that shows a
-push alone. `skippable` gives the jobs an `if:` of their own may skip and that may be
+`skippable`. `speaks_of_pull_request` reads a job's `if:` and any workflow `env` values or
+needed job outputs it names. It finds conditions that name pull requests or read the
+run's event in any way but the one that shows a push alone. `skippable` gives the jobs
+an `if:` of their own may skip and that may be
 excused for it, and `skipped_with` the jobs with no `if:` of their own that need one of
 them, all the way down. A job whose `if:` reads one that calls a workflow, anywhere down
 what it needs, decides nothing here. `github.*` and `github[*]` read the whole of
@@ -99,8 +100,7 @@ _EVENT_READ = re.compile(r"\bgithub\s*(?:\.\s*event_name\b|\[\s*['\"]event_name[
                          r"|(?:\.\s*event\b|\[\s*['\"]event['\"]\s*\])\s*(?:\.\s*\*|\[\s*\*\s*\])"
                          r"|\[\s*[^'\"\s]|\.\s*\*|(?![\w.\[\s-]))", re.IGNORECASE)
 _PULL_WORDS = re.compile(r"pull_request|refs/pull/|\bgithub\s*(?:\.\s*(?:head_ref|base_ref)\b|"
-                         r"\[\s*['\"](?:head_ref|base_ref)['\"]\s*\]|"
-                         r"\.\s*event\s*\.\s*number\b)", re.IGNORECASE)
+                         r"\[\s*['\"](?:head_ref|base_ref)['\"]\s*\])", re.IGNORECASE)
 #: The one `if:` read of the event that shows a job is not meant for a pull request:
 #: the run's event is a push, with nothing else in the condition that could undo it.
 #: The fields of `github.event` an `if:` that decides a skipped job may read and still be
@@ -625,6 +625,11 @@ def event_fields(text: str) -> tuple[tuple[str | None, ...], ...]:
     "message")`. `*` stands for `.*` and `[*]`, and None ends a read at an index that is
     not a plain name in quotes. Text in quotes is left out, and so is a name that follows
     a `.`."""
+    return _context_fields(text, "github")
+
+
+def _context_fields(text: str, context: str) -> tuple[tuple[str | None, ...], ...]:
+    """The fields an expression reads from a named context."""
     found: list[tuple[str | None, ...]] = []
     position = 0
     while position < len(text):
@@ -646,7 +651,7 @@ def event_fields(text: str) -> tuple[tuple[str | None, ...], ...]:
             continue
         before = text[:position].rstrip()
         position = word.end()
-        if word[0].casefold() != "github" or before.endswith("."):
+        if word[0].casefold() != context or before.endswith("."):
             continue
         names, position = _names_after(text, position)
         found.append(names)
@@ -824,19 +829,54 @@ def filters_alike(tip: Workflow, target: Workflow | None) -> bool:
         target.raw.get("on"), sort_keys=True)
 
 
-def speaks_of_pull_request(job: Job) -> bool:
+def speaks_of_pull_request(job: Job, *, flow: Workflow | None = None) -> bool:
     """Whether `job`'s `if:` may mean it for pull requests: it names `pull_request`,
     `refs/pull/`, `github.head_ref`, `github.base_ref` or `github.event.number`, or it reads
     the run's event in any way (`github.event_name` in either spelling, `github.event` or
     `github` whole) other than the one shown not to: a condition that is the event being a
-    push, joined by `&&` alone to parts that read no event. Names are read in any case."""
+    push, joined by `&&` alone to parts that read no event. Given its workflow, also
+    read the expressions in any top-level `env` values and needed job outputs named
+    by the condition. Names are read in any case."""
     if job.condition is None:
         return False
-    if _PULL_WORDS.search(job.condition):
+    if _pull_expression(job.condition):
         return True
-    if not _EVENT_READ.search(job.condition):
-        return False
-    return not _push_only(job.condition)
+    return flow is not None and any(
+        _pull_expression(expression) for expression in _condition_values(flow, job))
+
+
+def _pull_expression(text: str) -> bool:
+    return (bool(_PULL_WORDS.search(text)) or ("event", "number") in event_fields(text)
+            or (bool(_EVENT_READ.search(text)) and not _push_only(text)))
+
+
+def _condition_values(flow: Workflow, job: Job) -> Iterable[str]:
+    """Expressions in the named values a job's condition reads from the workflow."""
+    condition = job.condition or ""
+    for names in _context_fields(condition, "env"):
+        if len(names) == 1 and names[0] is not None:
+            value = _named_value(flow.raw.get("env"), names[0])
+            if isinstance(value, str):
+                yield from _expressions(value, whole=False)
+    needed = {name.casefold() for name in job.needs}
+    for names in _context_fields(condition, "needs"):
+        if len(names) != 3:
+            continue
+        need, field, output = names
+        if need not in needed or field != "outputs" or output is None:
+            continue
+        value = _named_value(flow.raw.get("jobs"), need, "outputs", output)
+        if isinstance(value, str):
+            yield from _expressions(value, whole=False)
+
+
+def _named_value(value: object, *names: str) -> object:
+    """Read a YAML value by lower-case field names."""
+    for name in names:
+        if not isinstance(value, dict):
+            return None
+        value = next((item for key, item in value.items() if key.casefold() == name), None)
+    return value
 
 
 def _push_only(condition: str) -> bool:
