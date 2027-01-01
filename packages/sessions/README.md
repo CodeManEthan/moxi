@@ -926,8 +926,14 @@ OpenCode has no archive key: its records are one database the harness keeps. Non
 configured by default.
 
 **sessions never writes, creates, moves, renames, deletes or locks anything in an archive
-folder, and never changes a mode there.** It opens files there read only. Claude Code
-can't resume a session from an archive folder, and nothing cleans one but you.
+folder, and never changes a mode there.** It opens files there read only.
+
+To resume an older session, copy its file and any same-named directory beside it
+back to the corresponding folder in the harness's own root. The next listing picks
+up the live copy. Claude Code clears old transcripts, so it can clear a transcript
+you copied back with its old date. If the archive folder is another account's own
+root, you can add that account to the core `accounts` list to see and resume its
+sessions as ordinary sessions.
 
 **Offline is not gone.** A folder answers when it can be listed within `archives.answer_wait_s`
 (5 seconds by default; raise it for a slow link). Before a call asks archive folders,
@@ -949,9 +955,15 @@ Only a caller that asks pays that wait:
   since=None, heads=True)` lists every folder of a harness, the live roots and then each
   archive folder, one `Listing` each, for a caller that walks
   them all.
-- Every other reader (the sessions page, the list, other modules' own lookups) reads the
-  non-archive roots only. A session only in an archive folder is refused by the page, which names
-  the root it asked.
+- The Sessions page server's older-session routes require `archived=1`.
+  `/api/archived` filters and pages a local index of the configured folders. It starts a
+  detached walk for each folder due for a refresh. If a folder goes offline, its last
+  indexed rows stay visible in the response. The ordinary list uses the live roots.
+- An opted-in session request tries the live roots first. If it needs an archive
+  folder, the thread, earlier turns, subagents and background shells use separate
+  readers. Up to four older reads can run at once. A request waits up to ten seconds,
+  including any wait for a reader. The shell view uses the transcript and output
+  tails Sessions already kept.
 
 What the API says of a folder: a probe of one that doesn't answer is `unreadable: <why>`,
 never `miss`; `Found.unknown` is true when no folder asked holds the session and one
@@ -980,6 +992,10 @@ with the same path, size and modification time. On Windows and macOS, the walk l
 files that the operating system marks as not downloaded using file metadata alone.
 On Linux it reads the head and tail of each new transcript. An archive folder that stops
 answering keeps its last known entries.
+
+Opening a marked older session on the page or with `moxi sessions read` tries to read
+the file. If the read returns no data or fails, download the file or make it available
+offline in your file sync app, then try again.
 
 The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
 the local index. They show whether the index is readable and report each folder's saved
@@ -2011,9 +2027,43 @@ The page server runs in the shell's environment, so the roots it reads are the o
 environment and sessions' settings name, which can differ from your terminal's.
 
 Other modules' pages can place the one-session view with the shell's `place()`, as the
-`window` block, with the attributes `harness` (`claude`, `codex` or `opencode`), `session`
-and, for a Claude Code or Muse Code subagent, `agent`. It links to the page at the session's address. A
-subagent chosen in the block opens in the block, with Back to return.
+`window` block, with the attributes `harness` (any harness sessions reads), `session`
+and, for a subagent, `agent`. A Claude Code, Muse Code or Copilot CLI subagent opens
+under its session; for every other harness a subagent is a session of its own, so the
+block opens the `agent` id as the session. `archived="true"` looks in archive folders too
+when no live folder has the session, for each read the block makes. It links to the page
+at the address of the session or subagent it shows, with `?archived=1` when the answer
+came from an archive folder. A subagent chosen in the block opens in the block, with Back
+to return.
+
+With `at`, a moment in epoch seconds, and optionally `kind` (`user`, `assistant`, `tool`
+or `result`), the block shows the records around the moment instead of the last turns,
+counted as records: 30 on either side at first. The record nearest the moment, the first
+of `kind` among several as near, has a border and a tint and reads `The moment you opened`
+to a screen reader, and the block scrolls to it once; a later page or a refresh leaves
+the reader where they are. `Show earlier` and `Show later` each read 60 more records on
+their side, up to 480; a side with more past that says `Open in Sessions for the rest`. A
+session none of whose records has a time shows its last turns. Without `at` the block
+reads and pages as it always has.
+
+The block tells the page that placed it whether the transcript can be shown: after each
+read that changes it, it sends `moxi-window-state`, which bubbles out of the block, with
+`{state, line}`. `state` is `shown` (line null), `missing` (every folder asked answered
+and none has the session: `This session's transcript isn't in any folder Sessions
+reads.`), `offline` (an archive folder that has the session, or may have it, isn't
+answering, or the lookup is slow, in sessions' words) or `unreadable` (anything else,
+a live folder that couldn't be read among them, with sessions' reason); the block draws
+the same line.
+
+`/api/window` answers both. With `at=` (and `kind=`, `earlier=` and `later=`, each up to
+480) it reads forward from the session's start and returns the records around the
+moment, with `here`, the place of the nearest record in `records`, and `has_earlier` and
+`has_later`; it leaves out `turns`, `before` and `ended`. It reads on until 481 records
+past the nearest so far, so the same record is `here` for every `earlier` and `later`.
+`at` with `turns` or `before` is refused, and so are `kind`, `earlier` and `later` without
+`at`. With `with_state=1` a transcript that can't be shown is a 200 with `state` and
+`line` and no records, and one that can carries `state` `shown`; without it each of those
+is the 422 it always was.
 
 **On the Projects page.** With the `projects` extra too, and projects' page in the shell,
 sessions places a `project-facts` component on the Projects page. A project's row gets
@@ -2270,7 +2320,7 @@ id or text read.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.14/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -2452,4 +2502,4 @@ counts as part of it. It changes text, so a caller that redacts runs it as
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/sessions/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.14/packages/sessions/LICENSE).

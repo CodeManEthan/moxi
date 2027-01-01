@@ -513,8 +513,8 @@ from pathlib import Path
 from moxi import files
 from moxi import times
 
-from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
-               critical_hold, drift, finish_gates, finish_lock, finishing, folders, gh_auth,
+from . import (bookkeeping, build_usage, builds, check_line, check_wait, checking, ci,
+               claiming, critical_hold, drift, finish_gates, finish_lock, finishing, folders, gh_auth,
                index_lock, kind_guards, landed, leads, levels, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
                removal, retesting, small_fixes,
                queue_view, step_workers, telling, workers, write)
@@ -1851,9 +1851,12 @@ class _Pass:
 
     def guard_read_cancel(self, read: queue_ci.Read, *, batch: str | None = None,
                           head: str | None = None) -> queue_ci.Read:
-        """Leave a lander-cancelled gating job out of the read that caused its cancel. A
-        run read at a later attempt than its cancel's was run again by hand, and is read
-        as itself."""
+        """Leave a lander-cancelled gating job out of the read that caused its cancel, so
+        a red job beside it still reads red. A run read at a later attempt than its
+        cancel's was run again by hand, and is read as itself. A gating job the lander
+        cancelled gave no verdict, so it never counts as green, whether the run's attempt
+        is known or not: a read that would be green only with it left out stays
+        cancelled."""
         records = self.read_cancel_records(batch=batch, head=head, read=read)
         accepted = {
             str(run)
@@ -1873,7 +1876,10 @@ class _Pass:
         own = (accepted - preserved).intersection(read.runs)
         if read.word != queue_ci.CANCELLED or not own:
             return read
-        return dataclasses.replace(read, word=queue_ci.without_cancelled(read, own))
+        word = queue_ci.without_cancelled(read, own)
+        if word == ci.GREEN:
+            return read
+        return dataclasses.replace(read, word=word)
 
     def cancel_running_read(self, read: queue_ci.Read, *, batch: str,
                             start: bool = False) -> bool:
@@ -2926,7 +2932,8 @@ class _Pass:
         return f"{batch}:{name}:{stage}:{tip}"
 
     def retry_owed_finishes(self) -> None:
-        """Finish landed members whose batches already ended, under the finish lock."""
+        """Finish landed members whose batches already ended, under the finish lock, and
+        with it let go close each one's build in usage (`build_usage.after_landing`)."""
         queue = queue_file.read(self.repo, self.env)
         newest: dict[str, dict] = {}
         for event in queue.events:
@@ -2950,6 +2957,8 @@ class _Pass:
                 self.finish_owed(record)
             finally:
                 finish_lock.release(taken)
+            build_usage.after_landing(str(record.get(write.ROUND)),
+                                      str(record.get("stage")), settings=self.settings)
 
     def finish_owed(self, record: dict) -> bool:
         """Try one recorded landed member's round writes and notices; whether done. A
@@ -6533,6 +6542,8 @@ class _Pass:
                     self.finish_owed(latest)
         finally:
             finish_lock.release(taken)
+        for name, stage, _tip in batch.members:
+            build_usage.after_landing(name, stage, settings=self.settings)
         self.end_batch(batch, LANDED_WHY, extra={"keeps_members": True})
         self.say(f"lander of {self.repo}: batch {batch.id} landed at "
                  f"{landing_commit[:12]}")

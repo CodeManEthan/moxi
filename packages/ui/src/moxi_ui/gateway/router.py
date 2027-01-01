@@ -53,6 +53,7 @@ from . import access as _access
 from .acts import PATHS as ACT_PATHS
 from .acts import Acts
 from .audit import Audit
+from .devices import Unread
 from .mount import Mount
 from .shapes import BODY_LIMIT, redact, refusals, route_of
 from .shapes import table as gateway_table
@@ -382,10 +383,14 @@ class GatewayRouter:
         await _send(send, answer)
 
     def _phone(self, id_hash: str | None) -> Static:
-        """The name of the device whose session is `id_hash`, or a 403 when the session or
-        its device is gone. Blocking: it reads the device file."""
+        """The name of the device whose session is `id_hash`, a 403 when the session or
+        its device is gone, or a 503 while the device file can't be read. Blocking: it
+        reads the device file."""
         device_id = self.phone.device_of(id_hash)
-        device = self.phone.devices.get(device_id) if device_id is not None else None
+        try:
+            device = self.phone.devices.get(device_id) if device_id is not None else None
+        except Unread:
+            return _empty(503)
         if device is None:
             return _empty(403)
         return _json(200, {"name": device.name})

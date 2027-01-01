@@ -21,7 +21,7 @@ import pytest
 from moxi import config, modules
 from moxi.paths import HOME_ENV, Layout, home
 
-from moxi_cloud import block, cli, notestree, script, settings
+from moxi_cloud import block, cli, notestree, repos, script, settings
 
 FROM = "git+https://github.com/acme/moxi@main"
 
@@ -998,9 +998,12 @@ def test_a_sessions_repo_installs_sessions_with_secrets_and_carries_the_row(load
     assert not any(line.startswith("moxi install sessions ") for line in plain.splitlines())
     config.change_table("cloud", "repos.acme/api", "set",
                         '{ sessions_repo = "acme/api-sessions", sessions_folders = '
-                        '["/home/you/api", "C:\\\\Users\\\\you\\\\api"], sessions_days = 30 }',
-                        by="test")
-    text = script.make(made="2026-12-08T10:00:00Z").text
+                        '["/home/you/api", "C:\\\\Users\\\\you\\\\api"], sessions_most = 30, '
+                        'sessions_days = 14 }', by="test")
+    made = script.make(made="2026-12-08T10:00:00Z")
+    # The key sessions_most took the place of is said once and left out of the row.
+    assert made.told == (repos.replaced_line(repos.find("acme/api")),)
+    text = made.text
     [install] = [line for line in text.splitlines()
                  if line.startswith("moxi install sessions ")]
     assert "--with secrets" in install and "#subdirectory=packages/sessions'" in install
@@ -1009,7 +1012,7 @@ def test_a_sessions_repo_installs_sessions_with_secrets_and_carries_the_row(load
     value = shlex.split(row_line)[5]
     assert tomllib.loads(f"row = {value}")["row"] == {
         "sessions_repo": "acme/api-sessions",
-        "sessions_folders": ["/home/you/api", "C:\\Users\\you\\api"], "sessions_days": 30}
+        "sessions_folders": ["/home/you/api", "C:\\Users\\you\\api"], "sessions_most": 30}
 
 
 def test_sessions_comes_once_with_the_configured_extras(loadout_clone):

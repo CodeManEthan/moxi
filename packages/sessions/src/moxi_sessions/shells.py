@@ -725,7 +725,7 @@ class ShellCatalog:
             self._kept.popitem(last=False)
         return scan
 
-    def _claude_entries(self, scan: _ClaudeScan, source: Source) -> list[dict[str, Any]]:
+    def _claude_entries(self, scan: _ClaudeScan, source: Source, *, record_only: bool) -> list[dict[str, Any]]:
         out = []
         for shell in scan.shells:
             ended = shell.queued or shell.delivered
@@ -742,7 +742,7 @@ class ShellCatalog:
             if ended is not None:
                 tail = self.store.find(CLAUDE, source.session_id or "", source.agent_id,
                                        shell.shell_id, ended_at)
-            if tail is None:
+            if tail is None and not record_only:
                 read = _read_output(shell.output_path, shell.shell_id)
                 if read is not None:
                     tail = {"tail": read[0], "tail_cut": read[1], "tail_at": read[2]}
@@ -787,8 +787,8 @@ class ShellCatalog:
             })
         return out
 
-    def read_session(self, source: Source) -> ShellRead:
-        """The shells in `source` and every subagent or spawned thread below it."""
+    def read_session(self, source: Source, *, record_only: bool = False) -> ShellRead:
+        """The shells below `source`. With `record_only`, use only transcripts and kept tails."""
         if source.harness == OPENCODE:
             return ShellRead((), complete=True)
         with self._lock:
@@ -807,7 +807,7 @@ class ShellCatalog:
                     complete = False
                     continue
                 if item.harness == CLAUDE:
-                    entries.extend(self._claude_entries(scan, item))
+                    entries.extend(self._claude_entries(scan, item, record_only=record_only))
                 else:
                     entries.extend(self._codex_entries(scan, item))
                 listing = finding.subagents(item)

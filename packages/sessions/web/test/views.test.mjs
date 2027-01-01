@@ -5,10 +5,13 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
+  askMore, isMomentKind, MOMENT_MAX, momentSides, openRoute, subagentTarget, UNDER_PARENT,
+} from "../src/views.ts";
+import {
   AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
-  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
+  stateSaid, textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
 } from "../src/views.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
@@ -89,6 +92,109 @@ test("the window's query names the session, the agent and before only when given
   assert.equal(windowPath({ harness: "opencode", session: "ses 1", agent: null }, "msg_&1"),
                "api/window?harness=opencode&session=ses+1&before=msg_%261");
   assert.equal(subagentsPath({ harness: "codex", session: "t1", agent: null }), "api/subagents?harness=codex&session=t1");
+});
+
+test("the window's query asks for its state only when asked", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, {}), "api/window?harness=claude&session=s1");
+  assert.equal(windowPath(target, null, { withState: false }), "api/window?harness=claude&session=s1");
+  assert.equal(windowPath(target, "4096", { withState: true }),
+               "api/window?harness=claude&session=s1&before=4096&with_state=1");
+});
+
+test("a window that can't be shown is drawn in its state with sessions' line", () => {
+  const line = "This session's transcript isn't in any folder Sessions reads.";
+  const missing = { ...WINDOW, records: [], state: "missing", line };
+  assert.deepEqual(windowView(state({ value: missing })), { state: "missing", answer: null, line });
+  const offline = { ...missing, state: "offline", line: "/older isn't answering." };
+  assert.deepEqual(windowView(state({ value: offline })), { state: "offline", answer: null, line: "/older isn't answering." });
+  const shown = { ...WINDOW, state: "shown" };
+  assert.deepEqual(windowView(state({ value: shown })), { state: "up", answer: shown, line: null });
+  const failure = { status: 0, why: "no answer from the shell" };
+  assert.deepEqual(windowView(state({ value: missing, failure })), { state: "failed", answer: null, line: failure.why });
+});
+
+test("a moment's query names at, its kind and each side only when given", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { at: 1793354400.5 }), "api/window?harness=claude&session=s1&at=1793354400.5");
+  assert.equal(windowPath(target, null, { at: 0, kind: "tool", earlier: 90, later: 30, withState: true }),
+               "api/window?harness=claude&session=s1&at=0&kind=tool&earlier=90&later=30&with_state=1");
+  // Without at, kind and the sides ask nothing.
+  assert.equal(windowPath(target, null, { at: null, kind: "user", earlier: 90 }), "api/window?harness=claude&session=s1");
+  assert.ok(isMomentKind("result") && !isMomentKind("thinking") && !isMomentKind(null));
+});
+
+test("each side of a moment offers more up to 480, then the rest in Sessions", () => {
+  const moment = { ...WINDOW, before: null, here: 1, has_earlier: true, has_later: true };
+  assert.deepEqual(momentSides(moment, { at: 1 }), { earlier: "more", later: "more" });
+  assert.deepEqual(momentSides({ ...moment, has_earlier: false, has_later: false }, { at: 1 }), { earlier: null, later: null });
+  assert.deepEqual(momentSides(moment, { at: 1, earlier: MOMENT_MAX, later: 420 }), { earlier: "rest", later: "more" });
+  assert.deepEqual(askMore({ at: 1 }, "earlier"), { at: 1, earlier: 90 });
+  assert.deepEqual(askMore({ at: 1, later: 450 }, "later"), { at: 1, later: MOMENT_MAX });
+  let ask = { at: 1 };
+  const steps = [];
+  while (momentSides(moment, ask).earlier === "more") {
+    ask = askMore(ask, "earlier");
+    steps.push(ask.earlier);
+  }
+  assert.deepEqual(steps, [90, 150, 210, 270, 330, 390, 450, 480]);
+});
+
+test("the record of the moment is the answer's here, and none for other reads", () => {
+  const moment = { ...WINDOW, before: null, here: 1, has_earlier: false, has_later: false };
+  assert.equal(pages(moment, []).here, 1);
+  assert.equal(pages(moment, []).hasEarlier, false);
+  assert.equal(pages(moment, []).startLine, START_LINE);
+  assert.equal(pages(WINDOW, []).here, null);
+  assert.equal(pages({ ...moment, has_earlier: true }, []).hasEarlier, false);
+});
+
+test("a subagent opens where its harness keeps it, for every harness", () => {
+  const under = [];
+  for (const harness of HARNESSES) {
+    const target = subagentTarget(harness, "s1", "a1");
+    if (UNDER_PARENT.includes(harness)) {
+      under.push(harness);
+      assert.deepEqual(target, { harness, session: "s1", agent: "a1" });
+    } else {
+      assert.deepEqual(target, { harness, session: "a1", agent: null });
+    }
+  }
+  assert.deepEqual(under.sort(), ["claude", "copilot", "muse"]);
+});
+
+test("archived goes with each read of the window and the subagents when asked", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { archived: true, withState: true }),
+               "api/window?harness=claude&session=s1&archived=1&with_state=1");
+  assert.equal(windowPath({ ...target, agent: "a1" }, "4096", { archived: true }),
+               "api/window?harness=claude&session=s1&agent=a1&before=4096&archived=1");
+  assert.equal(windowPath(target, null, { archived: false }), "api/window?harness=claude&session=s1");
+  assert.equal(subagentsPath(target, { archived: true, at: 5 }), "api/subagents?harness=claude&session=s1&archived=1");
+  assert.equal(subagentsPath(target, {}), "api/subagents?harness=claude&session=s1");
+});
+
+test("Open in Sessions names the session or subagent shown, and the archive it came from", () => {
+  const target = { harness: "claude", session: "s1", agent: "a1" };
+  assert.equal(openRoute(target, WINDOW), "claude/s1/a1");
+  assert.equal(openRoute(target, null), "claude/s1/a1");
+  assert.equal(openRoute(target, { ...WINDOW, archive_root: "/older" }), "claude/s1/a1?archived=1");
+  assert.equal(openRoute({ harness: "codex", session: "t 2", agent: null }, { ...WINDOW, archive_root: "/older" }),
+               "codex/t%202?archived=1");
+});
+
+test("the state the block tells its page", () => {
+  assert.equal(stateSaid(state({ loading: true })), null);
+  assert.equal(stateSaid(state({ gone: true })), null);
+  assert.deepEqual(stateSaid(state({ value: WINDOW })), { state: "shown", line: null });
+  assert.deepEqual(stateSaid(state({ value: { ...WINDOW, state: "shown" } })), { state: "shown", line: null });
+  assert.deepEqual(stateSaid(state({ value: { ...WINDOW, records: [], state: "unreadable", line: "zstd" } })),
+                   { state: "unreadable", line: "zstd" });
+  assert.deepEqual(stateSaid(state({ refused: "at reads the records around a moment" })),
+                   { state: "unreadable", line: "at reads the records around a moment" });
+  const failure = { status: 0, why: "no answer from the shell" };
+  assert.deepEqual(stateSaid(state({ failure })), { state: "unreadable", line: failure.why });
+  assert.deepEqual(stateSaid(state({ value: WINDOW, failure })), { state: "shown", line: null });
 });
 
 // -- formats ------------------------------------------------------------------------------------

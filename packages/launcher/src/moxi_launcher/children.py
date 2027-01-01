@@ -36,8 +36,10 @@ on. A child that reports to its caller runs only through `launch_child`, so
 over the saved preset. Named in a preset's nested table or with `--child`, it is refused
 (`child-no-caller`).
 
-**The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general; a child
-preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
+**The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general, each a
+`KeySpec` that the check, the page's form and the catalog's text all read; the tables a
+child holds are `TABLES` and the rows it takes in a form of its own (`slot` as a list)
+`ROW_FORMS`. A child preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
 the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
 (`child-fork-row`). A fresh child takes any row. A fork leaves the context keys
 (`FORK_UNUSED`) unused: setting one on a fork is refused (`child-key`).
@@ -137,13 +139,18 @@ _CONTEXT_HOLDS_TEXT = frozenset({"prompt", "recent-turns"})
 #: The prefix `--leave-out` takes a child out by.
 LEAVE_OUT_PREFIX = "child."
 #: The value types a key spec names.
-_ENUM, _INT, _STR, _LIST, _BOOL = "enum", "int", "string", "list", "bool"
+_ENUM, _INT, _STR, _LIST, _BOOL, _TABLE = "enum", "int", "string", "list", "bool", "table"
 
 
 @dataclass(frozen=True)
 class KeySpec:
-    """One key a child preset takes: its type, default, the values an enum takes or a
-    list's items may be, an int's bounds, and the form text that presents it."""
+    """One key a preset takes: its type, default, the values an enum takes or a list's
+    items may be, an int's bounds, the form text that presents it, and `check`, the
+    function that says why a value is refused (None when it is taken) where the type,
+    the values and the bounds don't say it all. A table's `keys` are the keys it holds,
+    when it holds keys of its own. `examples` are values given only as suggestions, where
+    the check takes others too, and `look_up` the command that lists the values this
+    computer has."""
 
     kind: str
     default: object
@@ -154,6 +161,36 @@ class KeySpec:
     label: str | None = None
     group: str | None = None
     items: str | None = None
+    check: Callable[[object], str | None] | None = None
+    keys: Mapping[str, KeySpec] | None = None
+    examples: tuple[str, ...] = ()
+    look_up: str | None = None
+
+
+def _status_problem(value: object) -> str | None:
+    """Why a `status` value is refused, or None: it takes `parent-tools`."""
+    return None if value == STATUS_PARENT_TOOLS else f"must be {STATUS_PARENT_TOOLS!r}"
+
+
+def _status_label_problem(value: object) -> str | None:
+    """Why a `status_label` value is refused, or None: it takes a few plain words."""
+    return None if isinstance(value, str) and _STATUS_LABEL.fullmatch(value) else \
+        "must be at most six words of letters, digits, - and _"
+
+
+def _status_tags_problem(value: object) -> str | None:
+    """Why a `status_tags` value is refused, or None: it takes a list of plain words."""
+    if isinstance(value, list) and all(isinstance(v, str) and _STATUS_TAG.fullmatch(v)
+                                       for v in value):
+        return None
+    return "must be a list of single words of letters, digits, - and _"
+
+
+def _slot_list_problem(value: object) -> str | None:
+    """Why a `slot` list is refused, or None: it holds slot numbers (1-999)."""
+    if isinstance(value, list) and _slot_list(value) is not None:
+        return None
+    return "as a list must hold slot numbers (1-999)"
 
 
 KEYS: Mapping[str, KeySpec] = MappingProxyType({
@@ -222,6 +259,15 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                                "this child is on, each command:<words> or tool:<name>.",
                                label="Parent refusals"),
     "requires": KeySpec(_LIST, [], doc="Modules this child needs.", items="module"),
+    STATUS: KeySpec(_STR, "", doc="Show the child on a line after each of its parent's "
+                    "tool results while it runs; unset shows none.", label="Status line",
+                    values=(STATUS_PARENT_TOOLS,), check=_status_problem),
+    STATUS_LABEL: KeySpec(_STR, "", doc="The child's name on the status line, at most six "
+                          "words of letters, digits, - and _; the child's name when "
+                          "unset.", label="Status label", check=_status_label_problem),
+    STATUS_TAGS: KeySpec(_LIST, [], doc="The words of the fire text's head the status "
+                         "line may show, each a single word of letters, digits, - and _.",
+                         label="Status tags", items="word", check=_status_tags_problem),
 })
 REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "to": KeySpec(_ENUM, "none", ("parent", "caller", "none"),
@@ -252,6 +298,22 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "at_limit": KeySpec(_ENUM, "checked", ("checked", "as-is"),
                         doc="How the final report is accepted at the run limit.",
                         group="Report", label="At run limit"),
+})
+#: The tables a child preset holds beside its keys: its report, whose keys are
+#: `REPORT_KEYS`, and its own children, each a child preset of `KEYS`.
+TABLES: Mapping[str, KeySpec] = MappingProxyType({
+    "report": KeySpec(_TABLE, None, doc="Where and how the child reports.",
+                      group="Report", keys=REPORT_KEYS),
+    TABLE: KeySpec(_TABLE, None, doc="Children turned on for each launch of this child, "
+                   "one table each; their own children are refused.",
+                   label="Its own children", items="child preset", keys=KEYS),
+})
+#: The catalog rows a child takes in a form a launch doesn't: `slot` as a list of slot
+#: numbers, the first free one of which the child runs in.
+ROW_FORMS: Mapping[str, KeySpec] = MappingProxyType({
+    SLOT: KeySpec(_LIST, [], doc="Slot numbers tried in order; the child runs in the "
+                  "first of them that is free when it fires.", label="Slots",
+                  items="slot number", check=_slot_list_problem),
 })
 #: The catalog rows a fork takes though their `fork` class is not `own`: the tool and
 #: run limits, which the child may make narrower than the copied parent rows.
@@ -548,6 +610,8 @@ def merge(under: Mapping[str, object], over: Mapping[str, object]) -> dict[str, 
 # -- checking ----------------------------------------------------------------------------
 
 def _type_problem(spec: KeySpec, value: object) -> str | None:
+    if spec.check is not None:
+        return spec.check(value)
     if spec.kind == _BOOL:
         return None if isinstance(value, bool) else "must be true or false"
     if spec.kind == _INT:
@@ -626,24 +690,16 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                     f"write each as [child.{name}.child.NAME]"))
                 refused.add(TABLE)
             continue
-        if key in (STATUS, STATUS_LABEL, STATUS_TAGS):
-            why = _status_problem(key, value)
+        form = ROW_FORMS.get(key)
+        if form is not None and isinstance(value, list):
+            why = _type_problem(form, value)
             if why is not None:
-                problems.append(ChildRefused("child-key", name, f"{key} {why}",
-                                             f"fix {key} in child.{name}"))
-                refused.add(key)
-            else:
-                settings[key] = _copy(value)
-            continue
-        if key == SLOT and isinstance(value, list):
-            numbers = _slot_list(value)
-            if numbers is None:
                 problems.append(ChildRefused(
-                    "child-key", name, "slot as a list must hold slot numbers (1-999)",
-                    f"write it as slot = [18, 19] in child.{name}"))
+                    "child-key", name, f"{key} {why}",
+                    f"write it as {key} = [18, 19] in child.{name}"))
                 refused.add(key)
             else:
-                rows[key] = numbers
+                rows[key] = _slot_list(value)
             continue
         spec = KEYS.get(key)
         if spec is not None:
@@ -682,21 +738,6 @@ def _nested_problem(value: object) -> bool:
     return not isinstance(value, Mapping) or not all(
         isinstance(k, str) and _PRESET_NAME.fullmatch(k) and isinstance(v, Mapping)
         for k, v in value.items())
-
-
-def _status_problem(key: str, value: object) -> str | None:
-    """Why a status key's value is refused, or None: `status` takes `parent-tools`,
-    `status_label` a few plain words, `status_tags` a list of plain words."""
-    if key == STATUS:
-        return None if value == STATUS_PARENT_TOOLS else \
-            f"must be {STATUS_PARENT_TOOLS!r}"
-    if key == STATUS_LABEL:
-        return None if isinstance(value, str) and _STATUS_LABEL.fullmatch(value) else \
-            "must be at most six words of letters, digits, - and _"
-    if isinstance(value, list) and all(isinstance(v, str) and _STATUS_TAG.fullmatch(v)
-                                       for v in value):
-        return None
-    return "must be a list of single words of letters, digits, - and _"
 
 
 def _slot_list(value: list) -> list[str] | None:
@@ -1688,6 +1729,7 @@ __all__ = [
     "NOT_YET",
     "NO_CHILDREN",
     "REPORT_KEYS",
+    "ROW_FORMS",
     "SLOT",
     "STATUS",
     "STATUS_LABEL",
@@ -1695,6 +1737,7 @@ __all__ = [
     "STATUS_TAGS",
     "Saved",
     "TABLE",
+    "TABLES",
     "USER",
     "brief_bound_s",
     "build_brief",

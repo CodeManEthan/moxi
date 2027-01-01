@@ -22,7 +22,7 @@ from moxi_ui.loopback.api import Field, Out, Refused, Route
 
 from ..session import admitted
 from . import audit, pairing
-from .devices import Device, Devices
+from .devices import Device, Devices, Unread
 
 __all__ = ["DEVICES_SHAPE", "DEVICE_ROW", "LOG_SHAPE", "ROUTES", "STATE_SHAPE", "device_row",
            "devices", "log", "pair", "revoke", "state", "state_of"]
@@ -133,22 +133,34 @@ async def pair(call: Any) -> dict[str, Any]:
     return {"url": url, "until": minted + pairing.PAIR_TTL}
 
 
+#: What the desk is told while the device file can't be read.
+UNREAD = "the list of paired phones can't be read right now; try again in a moment"
+
+
 async def devices(call: Any) -> dict[str, Any]:
-    """Every paired device."""
-    found = await asyncio.to_thread(_devices(_shell()).all)
+    """Every paired device. Refused while the device file can't be read."""
+    try:
+        found = await asyncio.to_thread(_devices(_shell()).all)
+    except Unread as exc:
+        raise Refused(f"{UNREAD} ({exc})") from None
     return {"devices": [device_row(d) for d in found]}
 
 
 async def revoke(call: Any) -> dict[str, Any]:
     """Delete a device. Its sessions end at once in this shell. Revoking doesn't delete the
-    passkey from the phone; the phone's own settings do that."""
+    passkey from the phone; the phone's own settings do that. Refused while the device file
+    can't be read: the device stays in it, and this shell's sessions of it end all the
+    same."""
     shell = _shell()
     device_id = call.body["id"]
     phone = getattr(shell, "phone", None)
-    if phone is not None:
-        done = await asyncio.to_thread(phone.revoke, device_id)
-    else:
-        done = await asyncio.to_thread(_devices(shell).revoke, device_id)
+    try:
+        if phone is not None:
+            done = await asyncio.to_thread(phone.revoke, device_id)
+        else:
+            done = await asyncio.to_thread(_devices(shell).revoke, device_id)
+    except (OSError, Unread) as exc:
+        raise Refused(f"{UNREAD} ({exc})") from None
     if not done:
         raise Refused(f"no device {device_id}")
     return {"ok": True}

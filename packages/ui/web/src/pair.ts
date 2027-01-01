@@ -90,7 +90,7 @@ async function start(): Promise<void> {
       ended(said("This browser keeps no data for this page, so it can't stay signed in."));
       return;
     }
-    const refused = pairRefusal("finish", answer.status, host);
+    const refused = pairRefusal("finish", answer.status, host, answer.data?.reason);
     if (refused.ends) {
       ended(refused.lines);
       return;
@@ -109,7 +109,7 @@ async function start(): Promise<void> {
     show(line, []);
     const answer = await post("/api/pair/begin", { code, name: chosen });
     if (answer.status !== 200 || typeof answer.data?.pairing !== "string") {
-      const refused = pairRefusal("begin", answer.status, host);
+      const refused = pairRefusal("begin", answer.status, host, answer.data?.reason);
       if (refused.ends) {
         ended(refused.lines);
         return;

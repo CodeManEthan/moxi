@@ -125,6 +125,10 @@ def _past_sessions(args) -> int:
             return exc.code
         print(f"{PROG} past-sessions: {text}", file=sys.stderr)
         return exc.code
+    # A key another took the place of in the project's row is said once, on stderr.
+    replaced = (done.found if args.ids or args.all else found).replaced
+    if replaced:
+        print(f"{PROG} past-sessions: {replaced}", file=sys.stderr, flush=True)
     if args.ids or args.all:
         if args.json:
             _write(_json.dumps(past_sessions.pull_json(done), indent=1) + "\n")
@@ -306,9 +310,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
         "past-sessions", help="list and pull this project's past sessions (run inside the "
                               "session)",
         description="Inside a Claude Code cloud session: list this project's past "
-                    "sessions from the repo its repos row names in sessions_repo, those "
-                    "started in one of its sessions_folders and younger than "
-                    "sessions_days, newest first; with IDs, pull those sessions whole, "
+                    "sessions from the repo its repos row names in sessions_repo: the "
+                    "newest of those started in one of its sessions_folders, at most "
+                    "sessions_most sessions (default 1000), newest first; with IDs, pull "
+                    "those sessions whole, "
                     "with their subagents and tool results, so moxi sessions read opens "
                     "them; with --all, every listed one. The command works in a clone of its "
                     "own in cloud's state folder, never in one made by anyone else. When "

@@ -18,6 +18,10 @@ repo. Each takes the project's own table first, then `defaults`, except `brief`,
 to the lines every build carries, it doesn't replace them. `role_brief` adds the same
 way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
+A round opened with no flow named reads `new_round_flow`: the project's own `flow`, else
+`track` for a project in `tracked_projects` (`is_tracked`), else `defaults.flow`. `track`
+and `untrack` put a project's key in that list and take it out, the one write of rounds'
+config file here.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
@@ -188,6 +192,8 @@ def check(settings):
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
     for key, least in DRIVE_COUNTS.items():
         _check_small_fixes_count(settings.file, key, settings[key], least)
+    for key, least in HELD_COUNTS.items():
+        _check_small_fixes_count(settings.file, key, settings[key], least)
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
@@ -287,6 +293,9 @@ SMALL_FIXES_COUNTS = {"small_fixes_files": 1, "small_fixes_most": 1,
 DRIVE_COUNTS = {"defaults.drive_fix_passes": 0,
                 "drive.per_tick": 1,
                 "drive.sweep_minutes": 0}
+#: The counts that let a chat app's questions go, and the least each may be.
+HELD_COUNTS = {"asking.held_max": 0,
+               "notices.chat_quiet_minutes": 0}
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_build", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
@@ -360,6 +369,17 @@ PLACE_CLOUD = "cloud"
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
                     "full_wait_s": 1800, "remote": "origin", "packages_max": 0,
                     "not_packages": (), "start": "", "at_once": 2, "push_env": {}}
+#: The key of `cloud_check` beside `CLOUD_CHECK_KEYS` that reads as nothing when left out
+#: (`cloud_split`): a table that has a check whose pick holds every package of its `with`
+#: run in two parts, each by a session of the cloud task its `start` names.
+CLOUD_SPLIT = "split"
+#: The keys of `cloud_check.split`, each required: how many parts a check is run in
+#: (`parts`, `CLOUD_SPLIT_PARTS` alone), the packages a build's pick must all hold for its
+#: check to be split (`with`, at least one), and the cloud task that runs one part
+#: (`start`).
+CLOUD_SPLIT_KEYS = ("parts", "with", "start")
+#: The one number of parts `cloud_check.split` takes.
+CLOUD_SPLIT_PARTS = 2
 #: The keys of a project's `cloud_build` table, each with what it reads when left out:
 #: `start`, the cloud task (of the cloud module's `tasks`) a build is sent to, empty for no
 #: build to go to the cloud by itself; `at_once`, how many cloud places the project's
@@ -441,12 +461,62 @@ GENERATED_TIMEOUT_S = 300
 SETTLED_TIMEOUT_S = 60
 
 
+#: The setting that lists the projects tracked with rounds.
+TRACKED = "tracked_projects"
+#: The flow a new round of a tracked project opens with.
+TRACK = "track"
+
+
 def round_setting(settings, project: str, key: str):
     """The value of `key`, one of `ROUND_KEYS`, for a round whose home is `project`: the
     project's own, else the `defaults` value."""
     if key not in ROUND_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a round")
     return _setting(settings, project, key)
+
+
+def is_tracked(settings, project: str) -> bool:
+    """Whether `project` is in `tracked_projects`, its key matched in any case."""
+    wanted = project.casefold()
+    return any(isinstance(one, str) and one.casefold() == wanted
+               for one in settings[TRACKED])
+
+
+def new_round_flow(settings, project: str) -> str:
+    """The flow a round of `project` opens with when its opening names none: the
+    project's own `flow`, else `TRACK` while the project is in `tracked_projects`, else
+    `defaults.flow`."""
+    own_table = project_table(settings, project)
+    if "flow" in own_table:
+        return own_table["flow"]
+    if is_tracked(settings, project):
+        return TRACK
+    return settings["defaults.flow"]
+
+
+def track(project: str, *, by: str) -> bool:
+    """Put `project` in `tracked_projects` unless the list holds it in some case; gives
+    whether it was put. Raises `ConfigError`, or `UnfencedTest` under a test whose
+    rounds config directory no Moxi variable places."""
+    from moxi import config
+
+    if is_tracked(load(), project):
+        return False
+    config.add_item(MODULE, TRACKED, project, by=by)
+    return True
+
+
+def untrack(project: str, *, by: str) -> list[str]:
+    """Take every spelling of `project` out of `tracked_projects`; gives the items taken
+    out. Raises as `track` does."""
+    from moxi import config
+
+    wanted = project.casefold()
+    found = [one for one in load()[TRACKED]
+             if isinstance(one, str) and one.casefold() == wanted]
+    for one in dict.fromkeys(found):
+        config.remove_item(MODULE, TRACKED, one, by=by)
+    return found
 
 
 def build_setting(settings, repo: str, key: str):
@@ -1092,10 +1162,10 @@ def _check_cloud_check(file, where, value) -> None:
                           'give it as a table: cloud_check = { branch = "claude/cloud-check-'
                           '{slug}-{stage}-{tip8}", wait_s = 4500 }')
     for other in value:
-        if other not in CLOUD_CHECK_KEYS:
+        if other not in CLOUD_CHECK_KEYS and other != CLOUD_SPLIT:
             raise ConfigError(file, f"{where}.{other}", "is not a key of cloud_check",
                               "remove it; cloud_check takes "
-                              + ", ".join(CLOUD_CHECK_KEYS))
+                              + ", ".join([*CLOUD_CHECK_KEYS, CLOUD_SPLIT]))
     if "branch" in value:
         _check_cloud_branch(file, f"{where}.branch", value["branch"])
     if "wait_s" in value:
@@ -1133,6 +1203,54 @@ def _check_cloud_check(file, where, value) -> None:
                               "may have going at once")
     if "push_env" in value:
         _check_push_env(file, f"{where}.push_env", value["push_env"])
+    if CLOUD_SPLIT in value:
+        _check_cloud_split(file, f"{where}.{CLOUD_SPLIT}", value[CLOUD_SPLIT])
+
+
+def _check_cloud_split(file, where, value) -> None:
+    """`cloud_check.split`: a table of `CLOUD_SPLIT_KEYS`, each given, `parts` being
+    `CLOUD_SPLIT_PARTS`, `with` a list of at least one package's name and `start` a cloud
+    task's name. An empty table splits nothing."""
+    example = (f'split = {{ parts = {CLOUD_SPLIT_PARTS}, with = ["launcher", "ui"], '
+               'start = "check-part" }')
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, "is not a table", f"give it as a table: {example}")
+    if not value:
+        return
+    for other in value:
+        if other not in CLOUD_SPLIT_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of cloud_check.split",
+                              "remove it; split takes " + ", ".join(CLOUD_SPLIT_KEYS))
+    for key in CLOUD_SPLIT_KEYS:
+        if key not in value:
+            raise ConfigError(file, f"{where}.{key}", "is missing, and split needs "
+                              + ", ".join(CLOUD_SPLIT_KEYS), f"give all three: {example}")
+    parts = value["parts"]
+    if (isinstance(parts, bool) or not isinstance(parts, int)
+            or parts != CLOUD_SPLIT_PARTS):
+        raise ConfigError(file, f"{where}.parts", f"is {parts!r}, and a check is split in "
+                          f"{CLOUD_SPLIT_PARTS} parts alone",
+                          f"give parts = {CLOUD_SPLIT_PARTS}, or remove split")
+    named = value["with"]
+    if not isinstance(named, list) or not all(
+            isinstance(one, str) and one.strip() for one in named):
+        raise ConfigError(file, f"{where}.with", "is not a list of packages' names",
+                          'name each as check.pick prints it: with = ["launcher", "ui"]')
+    if not named:
+        raise ConfigError(file, f"{where}.with", "is empty, so it would split every check",
+                          "name the packages a build's pick must all hold for its check "
+                          'to be split: with = ["launcher", "ui"]')
+    start = value["start"]
+    if not isinstance(start, str) or not start.strip():
+        raise ConfigError(file, f"{where}.start", f"is {start!r}, not a cloud task's name",
+                          "name the cloud module's task that runs one part of a check")
+
+
+def cloud_split(settings, repo: str) -> dict | None:
+    """The repo's `cloud_check.split` table, None where it sets none or an empty one."""
+    table = build_setting(settings, repo, "cloud_check")
+    found = table.get(CLOUD_SPLIT) if isinstance(table, Mapping) else None
+    return dict(found) if isinstance(found, Mapping) and found else None
 
 
 def _check_push_env(file, where, value) -> None:
@@ -3069,6 +3187,9 @@ __all__ = [
     "CLOUD_BUILD_KEYS",
     "CLOUD_CHECK_FIELDS",
     "CLOUD_CHECK_KEYS",
+    "CLOUD_SPLIT",
+    "CLOUD_SPLIT_KEYS",
+    "CLOUD_SPLIT_PARTS",
     "COMMAND",
     "DEFAULT_FINISH",
     "DRIFT_MERGE_ALWAYS",
@@ -3112,6 +3233,7 @@ __all__ = [
     "check_text",
     "cloud_build",
     "cloud_check",
+    "cloud_split",
     "core_pressure_max",
     "fill_figures",
     "fill_memory",

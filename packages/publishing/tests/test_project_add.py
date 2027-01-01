@@ -124,11 +124,16 @@ def test_the_questions_fit_projects_contract(repo):
     assert [q.key for q in put] == ["clean_history", "push_approval", "approval_branches"]
 
 
+def mine(asked: list[str]) -> list[str]:
+    """The lines of `asked` that are publishing's: another installed module may ask too."""
+    return [one for one in asked if one.startswith("publishing asks: ")]
+
+
 def test_a_project_add_names_the_commands_without_answers_and_applies_a_yes_setting(
         repo, names, tmp_path):
     acts = pytest.importorskip("moxi_projects.acts")
     added = acts.add("proj-a", root=str(repo))
-    assert added.asked == [
+    assert mine(added.asked) == [
         "publishing asks: Keep this repo's history publishable (clean commit messages, no "
         f"private text)? (suggested: yes); to set it later: moxi publishing clean-history "
         f"enable {repo}",
@@ -143,7 +148,7 @@ def test_a_project_add_names_the_commands_without_answers_and_applies_a_yes_sett
 
     shutil.copytree(repo, other, symlinks=True)
     added = acts.add("proj-b", root=str(other))
-    assert added.asked == [] and added.warnings == []
+    assert mine(added.asked) == [] and added.warnings == []
     assert flag.is_clean(str(other))
     assert flag.piece_settings(str(other), approval.PIECE_ID)[approval.BRANCH] == ["main"]
 
@@ -191,7 +196,7 @@ def test_yes_presets_skip_a_left_out_repo_and_act_in_an_unmarked_one(repo, names
     shutil.copytree(repo, other, symlinks=True)
     link.leave_out(str(repo))
     added = acts.add("proj-a", root=str(repo))
-    assert added.asked == [] and added.warnings == []
+    assert mine(added.asked) == [] and added.warnings == []
     assert not flag.is_clean(str(repo))
     assert flag.piece_settings(str(repo), approval.PIECE_ID) is None
     said = [note for note in added.notes if note.startswith("publishing: ")]
@@ -199,7 +204,7 @@ def test_yes_presets_skip_a_left_out_repo_and_act_in_an_unmarked_one(repo, names
         "publishing: clean history", "publishing: push approval"]
     assert all(f"is left out of project add ({flag.LEFT_OUT})" in n for n in said)
     added = acts.add("proj-b", root=str(other))
-    assert added.asked == [] and added.warnings == []
+    assert mine(added.asked) == [] and added.warnings == []
     assert flag.is_clean(str(other))
     assert flag.piece_settings(str(other), approval.PIECE_ID)[approval.BRANCH] == ["*"]
 

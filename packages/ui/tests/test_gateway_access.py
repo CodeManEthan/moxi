@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import pathlib
 import re
 import stat
 import subprocess
@@ -23,15 +24,36 @@ pytest.importorskip("cryptography")
 from gateway_kit import HOST, KEPT, Authenticator, Clock, Phone, b64, unb64  # noqa: E402
 from moxi_ui.gateway import pairing  # noqa: E402
 from moxi_ui.gateway.access import (COOKIE, ENDED_LIMIT, IDLE, LIMIT, MAX_AGE,  # noqa: E402
-                                    PER_DEVICE, signin_redirect)
+                                    PER_DEVICE, UNREAD_KEEP_S, signin_redirect)
 from moxi_ui.gateway.address import Kept  # noqa: E402
 from moxi_ui.gateway.devices import LIMIT as DEVICE_LIMIT  # noqa: E402
-from moxi_ui.gateway.devices import REMOVED_LIMIT, Devices, Removed, devices_path  # noqa: E402
+from moxi_ui.gateway.devices import (REMOVED_LIMIT, Devices, Removed, Unread,  # noqa: E402
+                                     devices_path)
 
 
 @pytest.fixture
 def phone(tmp_path):
     return Phone(tmp_path)
+
+
+@pytest.fixture
+def refuse(monkeypatch):
+    """`refuse(path, times)`: the next `times` reads of `path` raise `PermissionError`, as
+    Windows refuses a read of a file another thread or process is replacing."""
+    left: dict[pathlib.Path, int] = {}
+    real = pathlib.Path.read_bytes
+
+    def read_bytes(self):
+        if left.get(self, 0) > 0:
+            left[self] -= 1
+            raise PermissionError(13, "the file is being replaced", str(self))
+        return real(self)
+
+    def refused(path, times):
+        left[pathlib.Path(path)] = times
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    return refused
 
 
 # --- pairing ----------------------------------------------------------------------------
@@ -403,10 +425,10 @@ def test_every_other_refused_sign_in_has_no_body(phone):
     replaced = phone.sign_in(authenticator)
     assert replaced.status == 403 and replaced.body == b""
     assert phone.audit.codes()[-1] == "credential"
-    # A file that can't be read says nothing either.
+    # A file that can't be read is no refusal: the sign-in can be tried again.
     devices_path(phone.state_dir).write_text("not json")
     unreadable = phone.sign_in(again)
-    assert unreadable.status == 403 and unreadable.body == b""
+    assert unreadable.status == 503 and unreadable.json() == {"reason": "unread"}
     assert phone.audit.codes()[-1] == "credential"
 
 
@@ -545,8 +567,127 @@ def test_begin_says_nothing_when_the_device_file_cant_be_read(phone):
     data["removed"] = [{"device": device.id, "credential": None, "at": phone.clock.now}]
     path.write_text(json.dumps(data)[:-1])
     phone.access.tick()
+    phone.clock.now += UNREAD_KEEP_S
+    phone.access.tick()
     assert phone.request("GET", "/m/fixture/api/read").status == 403
     assert _ended(phone) is None
+
+
+def _read(phone):
+    return phone.request("GET", "/m/fixture/api/read").status
+
+
+#: The reads of the device file in one look of the tick: the stale marks', and its own.
+LOOK = 2
+
+
+def test_a_device_file_read_refused_once_keeps_the_sessions(phone, refuse):
+    phone.pair(None)
+    refuse(devices_path(phone.state_dir), LOOK)
+    phone.access.tick()
+    assert _read(phone) == 200
+    phone.clock.now += 2
+    phone.access.tick()
+    assert _read(phone) == 200 and phone.access.store.live() == 1
+
+
+def test_a_read_refused_through_several_looks_keeps_the_sessions_and_a_revoke_ends_its_own(
+        phone, refuse):
+    phone.pair(None, name="kept")
+    kept = (phone.cookie, phone.key)
+    phone.pair(None, name="gone")
+    gone = next(d for d in Devices.of(phone.state_dir).all() if d.name == "gone")
+    path = devices_path(phone.state_dir)
+    refuse(path, 3 * LOOK)
+    for _ in range(3):
+        phone.access.tick()
+        phone.clock.now += 2
+    assert phone.access.store.live() == 2
+    assert phone.access.revoke(gone.id)
+    assert _read(phone) == 403 and _ended(phone) == "removed"
+    refuse(path, 2 * LOOK)
+    for _ in range(3):
+        phone.access.tick()
+        phone.clock.now += 2
+    assert _ended(phone) == "removed"
+    phone.cookie, phone.key = kept
+    assert _read(phone) == 200 and phone.access.store.live() == 1
+
+
+def test_a_broken_device_file_keeps_the_sessions_until_the_bound_and_says_so_once(
+        phone, caplog):
+    caplog.set_level(logging.WARNING, logger="moxi.ui.gateway")
+    phone.pair(None)
+    path = devices_path(phone.state_dir)
+    good = path.read_bytes()
+
+    def spell():
+        path.write_bytes(good[:-3])
+        phone.access.tick()
+        phone.clock.now += UNREAD_KEEP_S - 1
+        phone.access.tick()
+        assert _read(phone) == 200
+        phone.clock.now += 1
+        phone.access.tick()
+        assert _read(phone) == 403 and _ended(phone) is None
+        phone.clock.now += 2
+        phone.access.tick()
+
+    spell()
+    told = [r for r in caplog.records if "can't be read" in r.getMessage()]
+    assert len(told) == 1 and str(path) in told[0].getMessage()
+    # The file is read again, a phone signs in, and a second spell is told once more.
+    path.write_bytes(good)
+    phone.access.tick()
+    phone.pair(None, name="again")
+    spell()
+    told = [r for r in caplog.records if "can't be read" in r.getMessage()]
+    assert len(told) == 2
+
+
+@pytest.mark.parametrize("how", ["refused", "broken"])
+def test_no_pairing_or_sign_in_is_accepted_on_an_unread_device_file(phone, refuse, how):
+    authenticator = Authenticator()
+    assert phone.pair(authenticator, keep=False).status == 200
+    path = devices_path(phone.state_dir)
+    good = path.read_bytes()
+    audited = len(phone.audit.rows)
+
+    def unread():
+        if how == "refused":
+            refuse(path, 10 ** 6)
+        else:
+            path.write_bytes(good[:-3])
+
+    def readable():
+        refuse(path, 0)
+        path.write_bytes(good)
+
+    unread()
+    code = phone.mint()
+    begun = phone.request("POST", "/api/pair/begin", {"code": code, "name": "Second"})
+    assert (begun.status, begun.json()) == (503, {"reason": "unread"})
+    readable()
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": True}
+    begun = phone.request("POST", "/api/pair/begin", {"code": code, "name": "Second"})
+    assert begun.status == 200
+    unread()
+    done = phone.request("POST", "/api/pair/finish",
+                         {"pairing": begun.json()["pairing"], "credential": None})
+    assert (done.status, done.json()) == (503, {"reason": "unread"})
+    started = phone.request("POST", "/api/signin/begin", {})
+    assert started.status == 200
+    assertion = authenticator.get(started.json()["options"])
+    done = phone.request("POST", "/api/signin/finish", {"credential": assertion})
+    assert (done.status, done.json()) == (503, {"reason": "unread"})
+    assert phone.access.store.live() == 1 and len(phone.audit.rows) == audited
+    readable()
+    assert path.read_bytes() == good
+    assert phone.request("POST", "/api/signin/finish", {"credential": assertion}).status == 200
+    done = phone.request("POST", "/api/pair/finish",
+                         {"pairing": begun.json()["pairing"], "credential": None})
+    assert done.status == 200
+    assert [d.name for d in Devices.of(phone.state_dir).all()] == ["Pixel", "Second"]
 
 
 def test_begin_says_nothing_for_a_cookie_no_session_ever_had(phone):
@@ -895,23 +1036,38 @@ def test_a_file_written_without_the_removed_list_loads_and_gains_it(tmp_path):
     assert [entry.credential for entry in devices.read()[1]] == ["cred-a"]
 
 
-def test_a_file_that_is_missing_or_cant_be_read_gives_no_devices_and_no_list(tmp_path):
+def test_a_missing_file_gives_no_devices_and_one_that_cant_be_read_raises(tmp_path, refuse):
     devices = Devices.of(tmp_path)
     assert devices.read() == ([], []) and not devices.revoke("0" * 16)
-    device = _add(devices)
+    device = _add(devices, credential="cred-a")
     assert devices.revoke(device.id) and devices.read()[1]
-    devices_path(tmp_path).write_text("not json")
-    assert devices.read() == ([], []) and devices.all() == []
+    for broken in (b"not json", b'{"format": 1}', b'{"format": 9, "devices": []}', b"\xff"):
+        devices_path(tmp_path).write_bytes(broken)
+        for ask in (devices.read, devices.all, lambda: devices.get(device.id),
+                    lambda: devices.by_credential("cred-a")):
+            with pytest.raises(Unread, match="can't be read"):
+                ask()
+    devices_path(tmp_path).unlink()
+    device = _add(devices)
+    # Refused for as long as Windows reads it again, so that it raises on every system.
+    refuse(devices_path(tmp_path), 10 ** 6)
+    with pytest.raises(Unread, match="can't be read") as raised:
+        devices.all()
+    assert isinstance(raised.value.__cause__, PermissionError)
+    refuse(devices_path(tmp_path), 0)
+    assert devices.all() == [device]
 
 
 def test_a_device_file_that_cant_be_read_is_never_written_over(tmp_path):
     path = devices_path(tmp_path)
     path.parent.mkdir(parents=True)
     path.write_text("not json")
-    with pytest.raises(ValueError):
+    with pytest.raises(Unread):
         Devices(path).add(name="a", credential=None, public_key=None, sign_count=0,
                           host=HOST, provider="cloudflare", change="1")
-    assert path.read_text() == "not json" and Devices(path).all() == []
+    assert path.read_text() == "not json"
+    with pytest.raises(Unread):
+        Devices(path).all()
 
 
 def test_nothing_imports_webauthn_until_a_passkey_is_checked():

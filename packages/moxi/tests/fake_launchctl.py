@@ -53,7 +53,10 @@ class SharedLaunchctl:
         self.state.write_text(json.dumps(data))
 
     def read(self) -> dict:
-        return json.loads(self.state.read_text())
+        from moxi import files
+
+        # On Windows a read while another process replaces the file is refused a moment.
+        return json.loads(files.windows_retry(self.state.read_text))
 
     def change(self, **fields) -> None:
         _edit(self.state, lambda data: data.update(fields))
@@ -145,7 +148,9 @@ def answer(state: Path, cmd: list[str]) -> tuple[int, str, str]:
             out["r"] = (64, "", f"fake launchctl: no verb {verb}")
 
     if verb == "bootstrap":
-        hold = json.loads(state.read_text()).get("hold")
+        from moxi import files
+
+        hold = json.loads(files.windows_retry(state.read_text)).get("hold")
         if hold:
             _edit(state, lambda d: d.update(holding=True))
             deadline = time.monotonic() + HOLD_S

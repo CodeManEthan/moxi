@@ -24,6 +24,12 @@ program may have answered under it.
 Interface 2 is interface 1 plus `NotReady`, `Address.form`, `Address.retired` and the
 reading of declarations in `moxi.tunnel.targets`.
 
+`add` and `remove(forget=True)` are the person's alone: for a run that isn't the person's
+own at their own terminal (`moxi.terminal.person()`) they change nothing and raise
+`Refused` with the command for the person to run. `remove` without `forget` is open to
+every caller, so a module takes its own address off, on a press or for safety, with no
+person there.
+
 `add` and `remove` fail as the CLI does. An act that completed while a part of it failed
 (the cloudflared unit did not follow a remove, a forget or a switch) exits 1 at the CLI,
 and raises `ApplyError` here, its reason holding the lines the CLI prints: the record
@@ -127,24 +133,40 @@ def add(module: str, name: str, *, provider: str | None = None, port: int | None
         hostname: str | None = None, replace: bool = False,
         confirm: Callable[[list[str]], bool]) -> Address:
     """Turn target `<module>/<name>` on, after `confirm(lines)` says yes to the warning
-    lines, and return its address. A target already on is returned as it is. Raises
+    lines, and return its address. Only the person's own run may: for any other it is
+    `Refused`, changing nothing, with the command for them to run. A target already on is returned as it is. Raises
     `moxi_tunnel.errors.TunnelError` (its `exit_code` says which) or the core's
     `moxi.files.LockTimeout`; `ApplyError` too for a switch that completed while the
     cloudflared unit did not follow."""
-    from . import acts
+    from . import acts, asking
 
-    return _done(acts.add(f"{module}/{name}", provider_name=provider, port=port,
+    key = f"{module}/{name}"
+    _person(asking.command("add", key, provider=provider, port=port, hostname=hostname,
+                           replace=replace))
+    return _done(acts.add(key, provider_name=provider, port=port,
                           hostname=hostname, replace_=replace, ask=confirm)).address
 
 
 def remove(module: str, name: str, *, confirm: Callable[[list[str]], bool],
            forget: bool = False) -> None:
     """Turn target `<module>/<name>` off, or with `forget` drop it from the record and
-    leave its live config alone. Raises as `add` does, and `ApplyError` when the entry is
+    leave its live config alone. Any caller may take an address off; `forget`, which
+    leaves it on, is for the person's own run alone, as `add` is. Raises as `add` does, and `ApplyError` when the entry is
     gone while the cloudflared unit did not follow."""
-    from . import acts
+    from . import acts, asking
 
-    _done(acts.remove(f"{module}/{name}", ask=confirm, forget=forget))
+    key = f"{module}/{name}"
+    if forget:
+        _person(asking.command("remove", key, forget=True))
+    _done(acts.remove(key, ask=confirm, forget=forget))
+
+
+def _person(words) -> None:
+    """Refuse, changing nothing, unless this run is the person's own."""
+    from . import asking
+
+    if not asking.is_person():
+        raise asking.theirs(words)
 
 
 def _done(outcome):

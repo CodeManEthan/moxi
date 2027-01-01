@@ -241,8 +241,9 @@ def mac(site, tmp_path, monkeypatch):
     # Nothing listens on a port here unless a test says so: the plan's connect never
     # reaches this machine's own listeners.
     monkeypatch.setattr(units._plan, "answers", lambda address, port, timeout=0.5: False)
-    # A label launchd keeps listed is waited for this long, not the real bound.
-    monkeypatch.setattr(_load_again, "UNLOADED_WAIT_S", 0.3)
+    # A label launchd keeps listed for some looks is waited for as long as it is shipped
+    # to be, which a slow runner needs; a test of a label that never goes takes
+    # `never_goes`, whose bound its lines name.
     monkeypatch.setattr(_load_again, "POLL_S", 0.01)
 
     def script(name):
@@ -2218,7 +2219,16 @@ def declared(mac) -> dict:
     return {r.name: r for r in mac.backend.marked("demo")}
 
 
+#: The bound a label that never goes is waited for in a test that takes `never_goes`.
+NEVER_GOES_WAIT_S = 0.3
 LINGER = f"{RELAY} was still loaded 0.3 s after its bootout; launchd may still be ending it"
+
+
+@pytest.fixture
+def never_goes(monkeypatch):
+    """A label launchd keeps listed is waited for `NEVER_GOES_WAIT_S`, not the real
+    bound: the test's label never goes."""
+    monkeypatch.setattr(_load_again, "UNLOADED_WAIT_S", NEVER_GOES_WAIT_S)
 
 
 def test_a_changed_unit_waits_for_its_old_job_to_go_before_its_bootstrap(mac):
@@ -2260,7 +2270,7 @@ def test_an_uninstall_then_an_install_at_once_loads_the_new_unit(mac):
     assert mac.ctl.loaded[RELAY][0]
 
 
-def test_a_label_that_never_goes_fails_the_change_with_its_plist_written(mac):
+def test_a_label_that_never_goes_fails_the_change_with_its_plist_written(mac, never_goes):
     declared(mac)
     mac.ctl.lingers[RELAY] = -1
     mac.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'args': ['-v']}}")
@@ -2280,7 +2290,7 @@ def test_a_label_that_never_goes_fails_the_change_with_its_plist_written(mac):
     assert kept.ok and kept.change.action == "keep" and mac.ctl.loaded[RELAY][0]
 
 
-def test_a_label_that_never_goes_fails_a_stop_a_disable_and_a_remove(mac):
+def test_a_label_that_never_goes_fails_a_stop_a_disable_and_a_remove(mac, never_goes):
     ref = installed(mac)["relay"]
     mac.ctl.lingers[RELAY] = -1
     stopped = act(mac, "stop", ref)
@@ -2348,7 +2358,8 @@ def test_an_enable_and_a_start_id_of_a_running_daemon_answer_at_once(mac, monkey
     assert [c[0] for c in mac.ctl.calls] == ["bootstrap", "print", "print"]
 
 
-def test_a_label_still_ending_at_the_bound_fails_the_start_with_its_words(mac):
+def test_a_label_still_ending_at_the_bound_fails_the_start_with_its_words(mac,
+                                                                          never_goes):
     ref = installed(mac)["relay"]
     mac.ctl.ending[RELAY] = -1
     started = act(mac, "start", ref)
@@ -2362,7 +2373,7 @@ def test_a_label_still_ending_at_the_bound_fails_the_start_with_its_words(mac):
 
 @pytest.mark.parametrize("state, said", [("frozen", "the state 'frozen'"),
                                          (None, "no state")])
-def test_a_state_moxi_cant_read_fails_at_the_bound_never_ok(mac, state, said):
+def test_a_state_moxi_cant_read_fails_at_the_bound_never_ok(mac, never_goes, state, said):
     """A later macOS that words it otherwise is loud: the job stays listed, and the
     start fails with what it read."""
     ref = installed(mac)["relay"]

@@ -447,8 +447,9 @@ def test_a_passkey_pairs_and_signs_in_again_after_a_restart(
         shell.stop()
         shell.start()
         wait_hold(shell, shell.gateway_port)
-        page.goto("/m/ui/")
-        expect(page).to_have_title("Sign in - Moxi")
+        # When push reconnects, the restarted shell refuses the old session and the
+        # open tab goes to sign-in on its own. Allow for push's reconnect backoff.
+        expect(page).to_have_title("Sign in - Moxi", timeout=35_000)
         page.get_by_role("button", name="Sign in with a passkey").click()
         page.wait_for_url(ORIGIN + "/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
@@ -704,7 +705,7 @@ def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are
     # The top line names the place the line sends the phone to.
     expect(page.locator("#moxi-pages-button")).to_have_text(re.compile(r"^Home\s*▾$"))
 
-def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_hidden(
+def test_on_the_phone_tab_from_the_bands_sign_out_closes_it_where_settings_is_hidden(
         gw, phones):
     shell, bridge = gw
     page = pair_page(phones(bridge), shell)
@@ -722,8 +723,11 @@ def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_h
     tab(page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_visible()
-    # From the last name the band closes and Tab goes on into the page: Home's first row.
+    # From the last name Tab goes to the foot's Sign out, the band's last stop; from it the
+    # band closes and Tab goes on into the page: Home's first row.
     names.last.focus()
+    tab(page)
+    expect(band.get_by_role("button", name="Sign out")).to_be_focused()
     tab(page)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")

@@ -60,10 +60,12 @@ DOCTOR = "moxi_ui.doctor:rows"
 PAGE = "moxi_ui.page:PAGE"
 #: The ui panel (Home, the Modules page and the settings), the page servers' block, shown
 #: under ui's Components on the Modules page, and Home's Health row, which the shell shows last among the rows that need nothing.
+#: The page's `phone_needs` is empty: a paired phone reads Home and the Modules page, whose
+#: reads are the gateway's.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Modules",
              "doc": "Every installed module, its checks, and the modules you could add",
-             "contract": 1, "place": "page"},
+             "contract": 1, "place": "page", "phone_needs": []},
     "servers": {"script": "servers.js", "title": "Page servers",
                 "doc": "Each module's page server and its state",
                 "contract": 1, "place": "block", "home": True},
