@@ -6,8 +6,9 @@
                       last day (`acts`), the builds last acted on and the closed
                       rounds, how long building usually takes in each repo
                       (`usual`), how much a build usually uses in each repo and
-                      the range saved for each open build, for people only and in
-                      this route alone (`usual_usage`, `build_usage`), what each
+                      the range saved for each open build and how each landed build
+                      held against its own, for people only and in this route alone
+                      (`usual_usage`, `build_usage`, `landed_usage`), what each
                       session and lead works on (`work`),
                       what each started build and unfinished design is doing (`doing`),
                       with the server's `now` and the board's `mark`; `behind` true
@@ -364,9 +365,10 @@ USAGE = lb.Out("table", items={"text": TEXT, "title": TEXT})
 #: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
 #: repo's usual building time by its key, `usual_parts` a build's and its parts' by
 #: project and for all together, `usual_usage` each repo's usual usage as it stands
-#: today by its key, and `build_usage` the range saved for each open build by its group
-#: (`<round>:<stage>`); `counted`, `work` and `doing` are empty, and the two usages too,
-#: in state `error`.
+#: today by its key, `build_usage` the range saved for each open build by its group
+#: (`<round>:<stage>`), and `landed_usage` how each landed build among the `recent` ones
+#: held against the range saved for it, by `<round>:<stage>:<line>`, `line` its `build`;
+#: `counted`, `work` and `doing` are empty, and the three usages too, in state `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
@@ -380,6 +382,7 @@ BOARD = {
         "all": USUAL_PARTS, "by_project": lb.Out("table", items=USUAL_PARTS)}),
     "usual_usage": lb.Out("table", items=USAGE),
     "build_usage": lb.Out("table", items=USAGE),
+    "landed_usage": lb.Out("table", items=USAGE),
 }
 
 #: How far the first reading is: the open rounds read and how many there are.

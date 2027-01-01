@@ -1201,11 +1201,18 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
 def strip_entries(part_: Part) -> list[tuple[tuple[str, int], dict, str | None]]:
     """Each build of the round `part_` with its act as the strip shows it, but for its
     workers: `(when, the entry, the build's id)`, `when` being what the strip sorts
-    by."""
+    by. The entry also holds, under `landed`, a landed build's repo and commission time,
+    which `strip_of` leaves out."""
     made = []
+    commissioned = {one.get("n"): one.get("at") for one in part_.state.history
+                    if one.get("type") == "build.commissioned"}
     for act in acts(part_):
         build, event = act["build"], act["event"]
         stage_steps = [step for step in part_.every if step.stage == build.stage]
+        # What the page asks usage of a landed build (`page_usage.landed_of`); the strip
+        # itself never gives it.
+        landed = ({"repo": build.repo, "commissioned_at": commissioned.get(build.n)}
+                  if build.ended == builds.FINISHED else None)
         made.append(((event.get("at") or "", event.get("n", 0)), {
             "round": part_.name, "project": part_.found.project,
             "stage": build.stage, "build": build.n,
@@ -1215,7 +1222,8 @@ def strip_entries(part_: Part) -> list[tuple[tuple[str, int], dict, str | None]]
             "builder": step_workers.build_worker(part_.state, build).builder,
             "branch": build.branch,
             "steps": [step.step for step in stage_steps],
-            "cells": [cell(part_, step, Items()) for step in stage_steps]},
+            "cells": [cell(part_, step, Items()) for step in stage_steps],
+            "landed": landed},
             workers.build_id(part_.state, build)))
     return made
 
