@@ -531,7 +531,7 @@ def opened_after_presets(page, path: str):
     page.route(f"**{CATALOG}", hold)
     page.goto(path)
     piece = kit.home_prompt(page)
-    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_be_visible()
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_be_visible()
     wait_for(lambda: page.wait_for_timeout(20) or len(held) >= 1, PROC_WAIT_S, what="the catalog read")
     expect(piece.locator("aside.panel")).to_have_count(0)
     for route in held:
@@ -555,7 +555,7 @@ def test_an_edit_address_opens_that_presets_sheet_with_its_values(page, seats, a
     else:
         expect(sheet.locator('[data-row="project"] [data-control="project"]')).to_have_value("billing-export")
     # The box beside the sheet applies no preset.
-    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_contain_text("none")
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_contain_text("none")
     expect(piece.locator("[data-line=seat]")).to_have_count(0)
     sheet.get_by_role("button", name="Close").click()
     expect(sheet).to_have_count(0)

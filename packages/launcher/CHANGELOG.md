@@ -88,6 +88,17 @@
   lines. The instructions are read at launch, relaunch and resume, no longer at every
   start and clear. `presets check` no longer warns such a seat at 4,500 characters.
   With `lead_fleet` on, a Codex seat gets fleet's whole text the same way.
+- Home's place menu uses singular labels such as `1 more project` when one row remains.
+- Where a launch from Home's box works is a button in the box, after the harness and
+  model chip, naming the place and the agent on it, as `planner in kestrel`. Its menu is
+  one list under headings in place of the four tabs: Agents, Projects, Topics, Inbox and
+  Neither, each cut with a row that shows the rest, and one search over all of them. An
+  agent picked puts on what All agents' Start would, a seat or a project preset with its
+  place, each preset under a name its own row; a running agent has `Open`, also to a
+  session the launcher did not start where comms names it. Pick an agent known only from
+  the launch log to open the card for its newest launch that can run again. The arrow
+  keys, Enter, Shift+Enter and Esc work it with no mouse. The line above the box keeps
+  `From last launch` and the preset lists.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.

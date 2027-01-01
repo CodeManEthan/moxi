@@ -5410,40 +5410,64 @@ relaunch or recycle still under way, no brief for a `go` launch that isn't `plai
 back at once.
 
 **The box on Home.** The shell's home opens on a box that starts a session. Type what the
-agent should do and press the button. The line above the
-box says where the session starts, a project, a folder or `Scratch`, a throwaway folder
-the launcher makes: it opens on the place you last launched in (after a launch in
-`Scratch`, which is not kept as a place, on the place before it), and its menu takes a
-typed folder path, lists your recent places, offers `Scratch` and, with projects
-installed, every projects row. The menu sorts them into tabs by kind: `One-offs`
-(`Scratch`; with notes, `+ New inbox folder` and the kept inbox folders, each with when it
-last changed; the folders launched in that are no project's; a typed path starting with
-`~`, `/` or a drive letter), `Projects` (rows of every kind but `topic` and `agent`),
-`Topics` (rows of kind `topic`, with notes) and `Agents` (agent homes, rows of kind
-`agent`; a seat is a preset and stays in the Seat preset palette). Each tab lists the rows
-launched in first, newest first, then the rest by key. Without projects the menu is
-One-offs' list alone, with no tabs. It opens on the tab of the place on the line. Tab and
-Shift+Tab, or the left and right arrows on an empty search, change tabs; the up and down
-arrows move, Enter picks and Esc closes. Typing searches the open tab by key, folder or
-slug, case folded, each tab's label counts the rows that match, and a search with no match
-names the tabs that have one. An empty Projects, Topics or Agents tab names the `moxi
-projects add` command that adds one. On a phone the menu fills the screen, titled `Where this launch
-goes`, with `Close`. The line's word follows the kind: `Project kestrel`, `Topic <key>`,
-`Agent <key>`, `One-off inbox/<slug>`, `Folder <path>` or `Scratch`. A topic or an agent
-home is picked as a project is: the launch names its key and starts in its folder. Picking
-an agent home sets no seat. When a running launch holds an agent home's key as its name,
-its row reads `running` with `Open`, matched by name as the Seat palette matches a seat;
-picked, the button stays a launch and a line under the box says it runs, with `Open`.
-`+ New inbox folder` sets the `inbox` row to a slug made from the box: today's date, then
-the first three words typed, lower-cased, each run of other characters one `-`, cut to
-notes' slug rule (an empty box gives the date alone; a slug already kept takes `-2`, `-3`
-and on), and a line under the box, `Inbox · notes makes inbox/<slug> at launch`, follows
-it as you type. The menu reads `GET /api/places` each time it opens: the places launched
-in, and, with projects, `listed`, every projects row as `{key, kind, root}`; with notes,
+agent should do and press the button. A button in the box, after the harness and model
+chip, says where the session works, with the agent on it beside, as `planner in kestrel`:
+a project, a folder, `inbox/<slug>`, or `Scratch`, a throwaway folder the launcher makes.
+The launch starts under the name beside the place, including when the last launch or the
+project's lead filled it in.
+A long folder is written with its dim middle shortened; the whole path is the button's
+title, and a screen reader hears `Where it works: Project kestrel, agent planner`. It opens
+on the place you last launched in (after a launch in `Scratch`, which is not kept as a
+place, on the place before it), or, on a Home that never launched, on the one project, on
+`Agent or project` with several, where the launch button stays off until one is picked,
+else on the home folder. Its menu is one list under headings, with a find field on top:
+`Agents` (the names `GET /api/agents` lists, in All agents' order; a name several presets
+start has a row per preset, saying which, as `seat preset planner-codex` or `project
+preset kestrel in kestrel`; an agent home, a projects row of kind `agent`, is reached
+through its agent, and one no agent holds stands by itself), `Projects` (rows of every kind
+but `topic` and `agent`), `Topics` (rows of kind `topic`, with notes), `Inbox` (with notes,
+`New inbox folder` and the kept inbox folders, each with when it last changed) and
+`Neither` (`Scratch`, the folders launched in that are no project's, and `Another folder`,
+which asks for a folder path in the find field). A group that can't be filled is left out:
+without projects there is no Projects or Topics, without notes no Topics or Inbox. Agents
+shows its first four names and every other group its first three rows, then a row such as
+`6 more projects` that shows the rest; the rows of one name are never parted, and the row
+in force, which has the tick, is shown past the cut too. Where the answer left older names
+out, Agents ends with `Older ones are in All agents`. Each group of places lists the rows
+launched in first, newest first, then the rest by key. Typing searches every group at once
+by name, key, folder, slug or preset, case folded, and shows every match; a typed path
+starting with `~`, `/` or a drive letter is offered first, under Neither, and a search with
+no match says to type a folder path. The up and down arrows move over every group, Enter
+picks, Shift+Enter opens a running agent's session and Esc closes, giving the focus back
+to the button; Tab goes on to the next control. On a phone the menu fills the screen,
+titled `Where this launch goes`, with `Close`. A pick starts nothing; only the launch
+button does. An agent picked puts into the box what All agents' Start would: a seat with
+its place, a project preset with its place under the row's name, an agent home's folder
+with its name, or, for a name only the launch log knows, its newest launch that can run
+again; it takes another agent's seat or preset off. A place picked keeps a seat on and
+takes a project preset off. A row whose preset has an error says `needs a fix`; one whose
+folder is gone says `folder missing` and can't be picked. A running agent says `running`
+with `Open`, which goes to the launcher's launch that holds the name, or, for a seat a
+session the launcher did not start holds, to that session in sessions where comms' roster
+names it, as the Seat palette's `Open` does; with neither known it has no `Open`. An empty
+Projects or Topics group names the `moxi projects add` command that adds one, and a read
+that failed says so in its group, the rest of the menu still usable. The button's wrapper
+keeps the place's word: `Project`, `Topic`, `Agent`, `One-off`, `Folder` or `Scratch`. A
+topic or an agent home is picked as a project is: the launch names its key and starts in
+its folder. When a running launch holds an agent home's key as its name, picked, the
+button stays a launch and a line under the box says it runs, with `Open`. `New inbox
+folder` sets the `inbox` row to a slug made from the box: today's date, then the first
+three words typed, lower-cased, each run of other characters one `-`, cut to notes' slug
+rule (an empty box gives the date alone; a slug already kept takes `-2`, `-3` and on), and
+the button says `inbox/<slug>`, following it as you type. The menu reads `GET /api/places`,
+the launches running now and `GET /api/agents` each time it opens: the places launched in,
+and, with projects, `listed`, every projects row as `{key, kind, root}`; with notes,
 `inbox`, the kept inbox folders as `{slug, path, modified}`; and `unread`, null, or why
 either list could not be read, that list then empty. Each `root` and `path` is marked a
-path, as a place's `cwd` is. A launch names only the place the line shows. With any preset
-set up, two triggers on the same line apply one: `Project preset` beside the place lists
+path, as a place's `cwd` is. A launch names only the place the button shows. The line
+above the box holds `From last launch` and the preset lists, and is not drawn while none
+of them is. With any preset
+set up, two triggers on that line apply one: `Project preset` at its left lists
 the project presets, by project and then by name, case folded, those that name no project
 last; `Seat preset` at the line's right end lists the seats by name. A trigger shows while
 its kind has a preset, one of its kind is applied, or the presets file has a problem of its
@@ -5496,7 +5520,7 @@ a palette fills the screen, with `Close`. While a seat is applied a line under t
 names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
 session the launcher did not start holds its name (with `Open` to that session where the
 roster names it), or `not running`. A project preset applies only when it is picked, and
-picking a project on the line takes off one picked before. A project on the line fills the
+picking a project in the place menu takes off one picked before. A project picked fills the
 comms name from its last launch, or with its lead's name when no launch there bound one.
 When that name is a seat's, the box applies that seat, as the name's own address does,
 whether the project was just picked or Home opened on the one used last: the seat shows on
@@ -5541,8 +5565,8 @@ a preset, the handoff shows again and goes. A handoff from the `+` stays when yo
 preset or copy a command, and goes after the launch that sent it, as a brief file does.
 An empty box with no handoff starts a session with no first turn. The `+` beside the chip
 takes a brief from a file instead, which turns the box off while it is set, takes a
-handoff from a file, and offers to continue your last session in the place on the line;
-with `Scratch` on the line there is none to continue. A continue sends the box's text as
+handoff from a file, and offers to continue your last session in the place the button
+names; with `Scratch` picked there is none to continue. A continue sends the box's text as
 the resume's brief, or the brief file while one is set, and the box empties once the
 resume starts, as after a launch. An empty box sends no brief and resumes the session
 with no first turn, a `go` session too, as a `plain` resume. A
@@ -5560,14 +5584,14 @@ the name an earlier project of the same key last launched under, and takes the p
 name you typed in Options or one the page's address gave, since that name was for what the
 line held before; a project added with no lead leaves such a name. What you typed in the
 box stays, and so does every other row you set. A lead that has a seat gets its seat, as
-any project on the line does. A box open on a session to resume or on an earlier launch
+any project picked does. A box open on a session to resume or on an earlier launch
 stays as it is. The box listens for the event projects' add form sends
 (`moxi-projects-added`) and imports nothing of projects; an event it can't read is passed
 over, and where projects is not installed none arrives.
 
 An address opens the same box on one thing and applies no preset, unless it names a
 seat's comms name, a preset, or a project that fills a seat's comms name, as a project
-picked on the line does. It sends nothing: only a press of the button does.
+picked in the place menu does. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5641,9 +5665,9 @@ A press of the button, or another preview, takes it away.
 
 **Cloud.** With cloud installed, the caret offers `Cloud` after headless: a Claude Code
 session on claude.ai, started from a link. The button then reads `Launch in the cloud`,
-and a press sends only the place on the line and the text in the box to cloud's start,
+and a press sends only the place picked and the text in the box to cloud's start,
 always for a link, never waiting on a session it starts itself. The row is dim, with the
-reason, while `Scratch` is on the line (a cloud session needs a project or a folder in a
+reason, while `Scratch` is picked (a cloud session needs a project or a folder in a
 git checkout) or a brief file is set (it starts from the box's text); picked before
 either, the button falls back to the default and comes back to `Cloud` once it's gone. Any
 other place is sent, and cloud refuses one it can't take. While `Cloud` is picked the
@@ -5656,7 +5680,7 @@ text, and nothing goes in the launch log, `Run again` or `Sessions`: the session
 claude.ai once you open the link and send the task.
 
 Where cloud can take a notes pick, a `Notes` line under the box opens cloud's choices for
-the project or folder on the line: its own notes first and picked, each one cloud can't
+the project or folder picked: its own notes first and picked, each one cloud can't
 give dim with its reason, and the button waits until they are read. A press sends only
 what you changed from cloud's default; the picks start there each time the box is drawn,
 and a move to another place picks its own notes again and keeps the other picks it can
@@ -5706,7 +5730,7 @@ the box's row is too narrow for everything on one line, the Tools chip leaves fi
 session, and both are off while `Cloud` is picked.
 
 Rows the form leaves at their shipped defaults are filled from the last launch of the
-seat, else the project, else the folder on the line; `From last launch` on the line
+seat, else the project, else the folder picked; `From last launch` on the line above the box
 names them, each with `Clear`. The comms identity filled is the one the newest launch
 there of the harness the form is drawn for bound (a project's include those made through
 its seats), even one comms now reports retired, whatever harness the last launch
@@ -6372,8 +6396,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm`, `recycle_on_expiry` and `handoff_before_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | the three rows are unavailable; no session reads as kept warm |
-| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu; a project added on the page shown in Home's box with its lead | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
-| notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
+| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects and Topics groups of Home's place menu and its agent homes; a project added on the page shown in Home's box with its lead | `cwd` paths and scratch launches only; the place menu holds Agents and Neither alone |
+| notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with the Inbox group of Home's place menu, `New inbox folder` and the kept inbox folders, and its Topics group | the launcher's own handoff folder; no `inbox` row, Inbox or Topics group |
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |
 | ui | Home's box, tool boxes, Sessions row, Queue row and Launches section, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |

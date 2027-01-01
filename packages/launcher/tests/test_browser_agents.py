@@ -1085,7 +1085,8 @@ def test_a_pinned_name_past_the_first_read_is_read_once_more_and_stands_first(fa
     page.goto("/m/ui/")
     _expect_tiles(page, [FAR[0], FAR[-1]])
     page.wait_for_timeout(1500)
-    limits = [re.search(r"limit=(\d+)", url).group(1) for url in reads]
+    # The box's place menu reads the agents too, with no limit: only the row's reads carry one.
+    limits = [found.group(1) for found in (re.search(r"limit=(\d+)", url) for url in reads) if found is not None]
     assert limits[0] == "200" and limits.count(str(len(FAR) + 1)) == 1, limits
     assert all(limit in ("200", str(len(FAR) + 1)) for limit in limits), limits
     # The wider limit is kept: All agents lists every name, with no Show more.
@@ -1508,28 +1509,22 @@ def test_at_390_px_every_act_can_be_pressed_and_nothing_scrolls_sideways_or_is_c
     page.set_viewport_size({"width": 390, "height": 844})
     place = kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))
     expect(place).to_contain_text(LONG_PLACE)
-    layouts = place.evaluate(
+    scroll_width, client_width, name_lines = place.evaluate(
         """(button, name) => {
-            const text = [...button.childNodes].find(node => node.nodeType === Node.TEXT_NODE &&
-                node.textContent.includes(name));
-            const start = text.textContent.indexOf(name);
-            const range = document.createRange();
-            range.setStart(text, start);
-            range.setEnd(text, start + name.length);
-            const measure = () => [button.scrollWidth, button.clientWidth, range.getClientRects().length];
-            const usual = measure();
-            // The place line's base rule keeps text on one line.
-            const row = button.closest('.where');
-            row.style.whiteSpace = 'nowrap';
-            row.style.overflowWrap = 'normal';
-            const nowrap = measure();
-            row.style.removeProperty('white-space');
-            row.style.removeProperty('overflow-wrap');
-            return {usual, nowrap};
+            const nodes = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+            for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+                const start = node.textContent.indexOf(name);
+                if (start === -1) continue;
+                const range = document.createRange();
+                range.setStart(node, start);
+                range.setEnd(node, start + name.length);
+                const lines = new Set(Array.from(range.getClientRects(), rect => rect.top));
+                return [button.scrollWidth, button.clientWidth, lines.size];
+            }
+            throw new Error(`Place name text not found: ${name}`);
         }""", LONG_PLACE)
-    for context, (scroll_width, client_width, name_lines) in layouts.items():
-        assert scroll_width <= client_width, (context, scroll_width, client_width)
-        assert name_lines > 1, (context, name_lines)
+    assert scroll_width <= client_width, (scroll_width, client_width)
+    assert name_lines > 1, name_lines
     wide = _agent_row(view, WIDE)
     expect(wide.locator(".name")).to_have_text(WIDE)
     expect(wide.locator("[data-twin]")).to_have_text(

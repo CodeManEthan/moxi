@@ -310,6 +310,55 @@ export function whereFace(pick: Pick, home: string, known: Known = NOTHING_KNOWN
   return { word: "Folder", ...folderFace(pick.path, home) };
 }
 
+/** The face of the button in the box that says where a launch works: ui's icon for it
+ * (`project` for a projects row, `session` for an agent, `home` for any other place), the
+ * words it shows, its name for a screen reader, and its `title`, the whole path. */
+export interface PlaceButton {
+  icon: "project" | "home" | "session";
+  /** `planner in ` before the place while an agent is on away from its own folder, else "". */
+  lead: string;
+  dim: string;
+  name: string;
+  label: string;
+  title: string;
+}
+
+/** What the button says while several projects are there and none is picked. */
+export const AGENT_OR_PROJECT = "Agent or project";
+
+/**
+ * The button's face for `pick` with `agent` on (a seat's or a name's, or null): the place,
+ * `moxi`; with an agent, `planner in moxi`, or the agent's name alone in its own folder (an
+ * agent's projects row with its key); `Agent or project` for `choose`; a new inbox folder as
+ * `inbox/<slug>`. A folder's face shortens the dim middle as `folderFace` does; its title
+ * and its name for a screen reader give the whole path: `Where it works: Project moxi,
+ * agent planner`.
+ */
+export function placeButton(pick: Pick, agent: string | null, home: string, known: Known = NOTHING_KNOWN,
+                            slug = ""): PlaceButton {
+  if (pick.kind === "choose") {
+    return { icon: "project", lead: "", dim: "", name: AGENT_OR_PROJECT, label: `Where it works: ${AGENT_OR_PROJECT}`, title: "" };
+  }
+  const face = whereFace(pick, home, known);
+  let whole = pick.kind === "folder" ? tilde(pick.path, home) : `${face.dim}${face.name}`;
+  let dim = face.dim;
+  let name = face.name;
+  if (pick.kind === "inbox") {
+    whole = `${INBOX_DIM}${slug}`;
+    name = slug;
+  }
+  if (pick.kind === "scratch") {
+    whole = SCRATCH_SAYS;
+    name = SCRATCH;
+  }
+  const word = face.word;
+  const own = agent !== null && pick.kind === "project" && face.word === "Agent" && pick.key === agent;
+  const icon = agent !== null ? "session" : pick.kind === "project" ? "project" : "home";
+  const said = `Where it works: ${word} ${whole}`;
+  if (agent === null || own) return { icon, lead: "", dim, name, label: own ? `${said}, agent ${agent}` : said, title: whole };
+  return { icon, lead: `${agent} in `, dim, name, label: `${said}, agent ${agent}`, title: whole };
+}
+
 function pickKey(pick: Pick, home: string): string {
   return pick.kind === "project" ? `project ${pick.key}`
     : pick.kind === "folder" ? `folder ${tilde(pick.path, home)}`
@@ -998,7 +1047,7 @@ export function refusalWords(found: { code?: string; problem: string; hint: stri
 }
 
 /** Home's line for a preset row's `Launch` while the line above the box names no place yet. */
-export const NO_PLACE = "Choose where the agent starts on the line above the box, then launch.";
+export const NO_PLACE = "Choose where the agent starts in the box, then launch.";
 
 /** Home's line for a preset row's `Launch` when the launch form for the preset could not be
  * read; `why` is what the read met, "" when it said nothing. */
