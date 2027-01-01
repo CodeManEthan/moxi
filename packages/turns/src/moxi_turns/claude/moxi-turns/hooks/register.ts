@@ -42,6 +42,11 @@
 //   floors   {op, rows}    every after-tool row's floor, at each change, including
 //            WAKE_FLOOR_ROW at 0 while hidden wake items wait and OLD_CODE_FLOOR_ROW
 //            at 0 while the old-code line is owed; replaces the map
+//   cancel   {op, request, turn_id}   end the running main-loop turn turn_id and no
+//            other with $.turn.abort; sent only to a runner whose session report names
+//            `cancel` (cancelTurn)
+//   stream   {op, on}   whether a watch wants the reply stream (below); sent only to a
+//            runner whose session report names `reply-stream`
 //   failed   {op, leg, error}   the endpoint could not start: its only line
 //   submit   {op, delivery, kind, text, nonce, note?}
 //            opens the submit's window and calls $.prompt.submit with the line
@@ -65,9 +70,10 @@
 // Runner to endpoint: HTTP POST with a JSON body to `mod_sock`, answered with a JSON object.
 //   /report  {seq, kind, ...} through one ordered queue, each sent once the one before it
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
-//              session        {session_id, mod_version, transcript_path?, turn_id?}
+//              session        {session_id, mod_version, transcript_path?, turn_id?, can}
 //                             first, once the hello came; `transcript_path` and `turn_id`
-//                             from the session record (below)
+//                             from the session record (below); `can` what the runner does
+//                             beyond its leg (`RUNNER_CAN`)
 //              turn.start     {turn_id, prompted}  prompted: the prompt the turn's list
 //                             took is one this runner's UserPromptSubmit asked about
 //              turn.uncarried {turn_id}  the turn the session report carried is not open:
@@ -100,6 +106,9 @@
 //              asks           {asks: [{ask, kind, title, detail: {kind, rawInput},
 //                             agent_id, opened_at}]}  the whole set of open asks, each
 //                             time it changes (the asks, below)
+//              cancel.done    {request, state: cancelled|refused, reason}  a cancel
+//                             line settled; refused: the turn is not the one held open,
+//                             or $.turn.abort refused it (words)
 //              relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
 //                             the terminal's /relaunch request after the launcher permits it.
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
@@ -126,6 +135,8 @@
 //                tool_response?, tool_io_dropped?}, rows: [id]}
 //                -> {context: string | null}   after a call ran (after-tool, below)
 //   /report/usage {usage}                                   -> {}  outside the queue (below)
+//   /report/step {turn_id, text} | {turn_id, tool}          -> {}  outside the queue, in
+//                order: the reply stream (below)
 //   /hook-times  {samples: [{event, ms}]}                   -> {}  at most once a minute
 //   /run-limit/refused {session_id}                         -> {}  the run-limit stand-in
 //                refused a call after a table came, once a session; the endpoint marks
@@ -133,6 +144,13 @@
 //   The gate asks on the same socket: /gate/entry {nonce, draft, agents} and
 //   /gate/command {request, agents, draft} -> {verdict: pass} | {verdict: drop, reason,
 //   text}; `draft` and `agents` are the gate's readings.
+//
+// The reply stream: `turn.step` is heard for every model request; each step's chunks pass
+// on unchanged. While the endpoint's last `stream` line said on, a main-loop step of the
+// open turn posts `/report/step`: its `text` chunks gathered for at most STEP_EVERY_MS,
+// and, for each `tool` chunk, the text before it and then the tool's name. Thinking, a
+// tool's input and a subagent's steps are never posted. The posts go one after another,
+// each bounded as a report is, and one that fails is logged and the next still goes.
 //
 // Hook times: each hook handler times its own work, from entry to return less the time
 // spent in `next` (the hooks behind it, and a tool's own run), and the samples go to
@@ -505,7 +523,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.24'
+const MOD_VERSION = '0.3.25'
 const PREVIOUS = 'previous'
 const RELAUNCH = 'relaunch'
 const RELAUNCH_PROBE_MS = 3000
@@ -536,6 +554,10 @@ const QUEUE_MAX = 1000
 const GATE_DROP = /^moxi-turns-gate: .*\(([a-z-]+)\)$/
 const NONCE_LINE = 'moxi-turns-window: '
 const LEG = 6
+/** What this runner does beyond its leg, named in its session report (`can`). */
+const RUNNER_CAN = ['cancel', 'reply-stream']
+/** The longest the reply stream gathers a step's text before it posts it. */
+const STEP_EVERY_MS = 100
 const PLUGIN = 'moxi-turns'
 /** A fork's first round: one word, then its task comes as the first resumed round. */
 export const WARM_UP = 'Answer with only the word READY. Your real task comes in the next message.'
@@ -705,6 +727,10 @@ let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
 let turnOpen: string | null = null
+/** Whether a watch wants the reply stream: the endpoint's last `stream` line. */
+let streamOn = false
+/** The reply stream's posts, one after another, so the endpoint gets them in order. */
+let stepPosts: Promise<void> = Promise.resolve()
 /** The StopFailure kept for the open main turn: its error kind and one-line details. */
 let stopFailure: { kind: string | null; details: string | null } | null = null
 /** The opening prompt text of the current (or just-ended) main turn, for `replyFromMessages`. */
@@ -2084,7 +2110,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
     // The session report goes first, ahead of anything queued before the line came.
     let land: () => void = () => {}
     const landed = new Promise<void>(resolve => { land = resolve })
-    const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
+    const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION, can: RUNNER_CAN }
     if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
     const carried = turnOpen === null && typeof kept?.turn_id === 'string' && kept.turn_id !== '' ? kept.turn_id : null
     if (carried !== null) {
@@ -2116,6 +2142,10 @@ async function onLine($: Dollar, line: string): Promise<void> {
   }
   if (op === 'floors') {
     takeFloors($, m.rows)
+    return
+  }
+  if (op === 'stream') {
+    streamOn = m.on === true
     return
   }
   const delivery = str(m.delivery)
@@ -2158,6 +2188,8 @@ async function onLine($: Dollar, line: string): Promise<void> {
     await recentTurns($, m.ask, num(m.count, 0))
   } else if (op === 'reply') {
     await replyText($, m.ask)
+  } else if (op === 'cancel' && str(m.request) !== undefined) {
+    await cancelTurn($, m.request as string, str(m.turn_id))
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -3108,6 +3140,82 @@ function postUsage($: Dollar, reading: Json): void {
   void ask($, '/report/usage', { usage: usageOf(reading) }, REPORT_WAIT_MS)
 }
 
+// -- cancel --------------------------------------------------------------------------------
+
+/** End the running main-loop turn `turnId` and no other: `$.turn.abort` when it is the turn
+ *  held open, and `cancel.done` says how it went. A turn that ended, or another one, is
+ *  refused with nothing aborted. */
+export async function cancelTurn($: Dollar, request: string, turnId: string | undefined): Promise<void> {
+  if (turnId === undefined || turnOpen !== turnId) {
+    const reason = turnOpen === null ? 'no turn is running' : `turn ${String(turnId)} is not the running turn`
+    void report($, 'cancel.done', { request, state: 'refused', reason })
+    return
+  }
+  try {
+    await $.turn.abort({ turnId })
+    void report($, 'cancel.done', { request, state: 'cancelled', reason: null })
+  } catch (err) {
+    void report($, 'cancel.done', { request, state: 'refused', reason: String(err) })
+  }
+}
+
+// -- the reply stream ------------------------------------------------------------------------
+
+/** What a main-loop step's stream tells the endpoint: its text, gathered for at most
+ *  `STEP_EVERY_MS`, and each tool call's start by the tool's name. Thinking and a tool's
+ *  input are never sent. `flush` posts the text gathered so far. */
+export type StepTap = { see: (chunk: unknown) => void; flush: () => void }
+
+export function stepTap($: Dollar, turnId: string): StepTap {
+  let text = ''
+  let timer: { cancel: () => void } | null = null
+  const send = (fields: Json): void => {
+    const body = { turn_id: turnId, ...fields }
+    stepPosts = stepPosts.then(async () => { await ask($, '/report/step', body, REPORT_WAIT_MS) })
+  }
+  const flush = (): void => {
+    timer?.cancel()
+    timer = null
+    if (text === '') return
+    send({ text })
+    text = ''
+  }
+  return {
+    see: chunk => {
+      if (!streamOn || ended || chunk === null || typeof chunk !== 'object') return
+      const c = chunk as Json
+      if (c.kind === 'text' && typeof c.text === 'string' && c.text !== '') {
+        text += c.text
+        if (timer === null) timer = $.clock.after(STEP_EVERY_MS, flush)
+      } else if (c.kind === 'tool' && typeof c.name === 'string' && c.name !== '') {
+        flush()
+        send({ tool: c.name })
+      }
+    },
+    flush,
+  }
+}
+
+/** `chain`'s chunks, each passed on unchanged after `see` saw it, and its result. A stop
+ *  from the consumer stops `chain` too. */
+export async function* tapped<T, R>(chain: AsyncIterable<T>, see: (chunk: T) => void): AsyncGenerator<T, R> {
+  const it = chain[Symbol.asyncIterator]() as AsyncIterator<T, R>
+  let done = false
+  try {
+    for (;;) {
+      const r = await it.next()
+      if (r.done === true) {
+        done = true
+        return r.value
+      }
+      see(r.value)
+      yield r.value
+    }
+  } finally {
+    if (!done) await it.return?.()
+  }
+}
+
 // -- the prompt list -----------------------------------------------------------------------
 
 /** A prompt leaves the waiting set (once its turn has started, or it entered none). */
@@ -3570,6 +3678,19 @@ export const register: Register = on => {
       await settleAtEnd($, e.reason, Number.isFinite(left) ? left : SESSION_END_WAIT_MS)
     }
     return next(e)
+  })
+
+  // The reply stream: every step passes on unchanged. While a watch wants the stream, a
+  // main-loop step's text and its tools' starts go to the endpoint as they come.
+  on('turn.step', async function* ($, e, next) {
+    const chain = next(e)
+    if (e.agentId !== undefined || ended || turnOpen !== e.turnId) return yield* chain
+    const tap = stepTap($, e.turnId)
+    try {
+      return yield* tapped(chain, chunk => tap.see(chunk))
+    } finally {
+      tap.flush()
+    }
   })
 
   // A turn's abort stops its running tools: the main loop's calls leave the count, so a

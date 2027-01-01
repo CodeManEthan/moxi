@@ -63,9 +63,17 @@ out of the harness. This package is turns' whole public API, the announcement's
 
     r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout_s=None,
                   stop_shells=False)              # Ran(new_session_id, shells) | Refused | Failed
-    w = s.watch()             # w.facts, then iterate Ready | TurnStarted | TurnSteered |
-                              # TurnEnded | InteractionOpened | InteractionClosed |
-                              # ChatItems, and one Gone; w.close()
+    w = s.watch(*, stream=False)   # w.facts, then iterate Ready | TurnStarted |
+                              # TurnSteered | TurnEnded | InteractionOpened |
+                              # InteractionClosed | ChatItems, and one Gone; w.close().
+                              # stream=True on a session with reply-stream adds
+                              # ReplyText(turn_id, session_id, text) as the answer is
+                              # written and ReplyTool(turn_id, session_id, tool) as a
+                              # tool starts; w.streams says whether it streams (False:
+                              # the session can't, and the watch goes on without),
+                              # w.reply the open turn's text so far (ReplyText | None)
+    r = s.cancel()            # "sent" | "refused" (capability cancel): the running turn
+                              # alone ends, aborted; refused when none runs
     h = s.handle_stops(on_stop)   # one stop handler per session; h.close()
     s.close()                 # or `with turns.find(...) as s:`
     adds = turns.launch_additions(harness, *, cwd, env, session_id=None, commands=(),
@@ -302,6 +310,8 @@ _RESULT_EXPORTS = (
     "Ran",
     "Ready",
     "Refused",
+    "ReplyText",
+    "ReplyTool",
     "SessionEvent",
     "Shells",
     "Started",

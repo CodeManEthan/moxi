@@ -119,6 +119,18 @@ origin's kind and `opens` (no main-loop turn was open in the runner), which go o
 `prompt` event. A prompt with no origin asked while a window's prompt is admitted is that
 window's delivery, whose `by` and `senders` the event carries.
 
+Cancel: a runner whose `session` report names `cancel` makes the session offer it.
+`cancel()` hands the runner the open main-loop turn's id (a `cancel` line), and the runner
+ends that turn alone through Claude Code's `$.turn.abort`; a turn that ended first is
+refused. The turn ends `aborted` with its own `turn.complete`, so its deliveries read
+`Ended` `aborted`, never an empty answer, and the session takes the next prompt as usual.
+
+The reply stream: a runner whose `session` report names `reply-stream` (`runner_can`)
+makes the session offer it. While a watch wants it the runner is told so (a `stream`
+line, `stream_changed`), and it posts `/report/step` with the main loop's answer text as
+the model writes it and each tool call's start; the endpoint tells the streaming watches.
+An older runner names nothing, and the session offers no stream.
+
 A steer reads `Started`, and its turn names it, once the runner reports `append.done`
 (`$.session.append` resolved without a deny); `append.failed` refuses it `idle`. A steer
 the runner reports `append.held` (its turn ended before any request carried the note, and
@@ -242,6 +254,9 @@ CARRY_QUIET_S = 600.0
 CARRY_SETTLE_S = 5.0
 #: How often the endpoint looks at a carried turn while one is open.
 CARRY_TICK_S = 1.0
+#: How long `cancel()` waits for the runner's `cancel.done`, below the library's read
+#: bound for `cancel`. Past it the cancel reads `sent`: the line went to the runner.
+CANCEL_WAIT_S = 1.5
 #: How long `live()` waits for the runner's `/live` answer. Past it the live facts are
 #: unreadable: a start that asked for the draft or subagent refusal refuses, and a
 #: command refuses `draft` (an unreadable box holds).
@@ -324,6 +339,9 @@ class ClaudeHarness(Harness):
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
                      "reply-text", "interactions",
                      "environ", "fork", "keep", "stale-agents"})
+    #: What a runner adds to `can` when its `session` report names it (`leg.RUNNER_CAN`):
+    #: an older runner does none of it, so a session it runs doesn't offer it.
+    runner_can = frozenset(leg.RUNNER_CAN)
     live_wait_s = LIVE_WAIT_S
     stop_ceiling_s = STOP_CEILING_S
     guards_read_restarts = True
@@ -356,6 +374,12 @@ class ClaudeHarness(Harness):
         #: The session id the lookup last looked for, so it looks once per id.
         self._looked_for: str | None = None
         self.mod_version: str | None = None
+        #: The cancels the runner was handed and has not settled, by request id: the
+        #: event its `cancel.done` sets, and its state then.
+        self._cancels: dict[str, list] = {}
+        #: Whether the runner was last told that a watch wants the reply stream.
+        self._stream_told = False
+        self._stream_lock = threading.Lock()
         self._lines = leg.LineWriter(out, on_broken=on_end)
         self._lock = threading.RLock()
         self._window: _Window | None = None
@@ -473,6 +497,16 @@ class ClaudeHarness(Harness):
             if not isinstance(usage, dict):
                 raise leg.BadRequest('needs "usage", an object')
             self.endpoint.usage(usage)
+            return {}
+        if path == leg.PATH_STEP:
+            turn_id, text, tool = (_opt_str(body, "turn_id"), _opt_str(body, "text"),
+                                   _opt_str(body, "tool"))
+            if text is not None:
+                self.endpoint.reply_text(turn_id, text)
+            elif tool is not None:
+                self.endpoint.reply_tool(turn_id, tool)
+            else:
+                raise leg.BadRequest('a step needs "text" or "tool", a string')
             return {}
         if path == leg.PATH_GATE_ENTRY:
             return self._gate_entry(body)
@@ -686,6 +720,39 @@ class ClaudeHarness(Harness):
                                   "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
+    def cancel(self) -> str:
+        """End the running main-loop turn and no other: `sent` once the runner aborted
+        it, or when its word did not come within `CANCEL_WAIT_S` (the line went to it);
+        `refused` when no turn is open, or the runner found that turn no longer running.
+        The turn ends with its own `turn.complete`, `aborted`."""
+        turn_id = self.endpoint.open_turn_id()
+        if turn_id is None:
+            return "refused"
+        request = secrets.token_hex(8)
+        slot: list = [threading.Event(), None]
+        with self._lock:
+            self._cancels[request] = slot
+        try:
+            if not self._lines.write({"op": leg.LINE_CANCEL, "request": request,
+                                      "turn_id": turn_id}):
+                return "refused"
+            slot[0].wait(CANCEL_WAIT_S)
+        finally:
+            with self._lock:
+                self._cancels.pop(request, None)
+        return "refused" if slot[1] == "refused" else "sent"
+
+    def stream_changed(self) -> None:
+        """Tell the runner whether a watch wants the reply stream, when that changed
+        since it was last told. Read and written under one lock, so the last line says
+        the state as it is now."""
+        with self._stream_lock:
+            on = self.endpoint.streaming
+            if on == self._stream_told or "reply-stream" not in self.can:
+                return
+            if self._lines.write({"op": leg.LINE_STREAM, "on": on}):
+                self._stream_told = on
+
     def command(self, request: CommandRequest) -> None:
         with self._lock:
             self._commands[request.id] = request
@@ -807,6 +874,15 @@ class ClaudeHarness(Harness):
             version = body.get("mod_version")
             if isinstance(version, str):
                 self.mod_version = version
+            runner_can = body.get("can")
+            if isinstance(runner_can, list):
+                self.can = type(self).can | (self.runner_can & set(runner_can))
+            # Each load of the runner starts with its stream off: one loaded again is
+            # told afresh whether a watch wants it.
+            with self._stream_lock:
+                self._stream_told = False
+            threading.Thread(target=self.stream_changed, daemon=True,
+                             name="moxi-turns-stream-told").start()
             # A runner loaded again in a running session sends the path its last ready
             # named; one never loaded again, or an older one, sends none.
             record_path = _opt_str(body, "transcript_path")
@@ -880,6 +956,14 @@ class ClaudeHarness(Harness):
                 ep.on_steer_held(delivery)
         elif kind == leg.R_COMMAND_DONE:
             self._command_done(body)
+        elif kind == leg.R_CANCEL_DONE:
+            slot = self._cancels.get(_opt_str(body, "request") or "")
+            state = body.get("state")
+            if slot is not None and state in leg.CANCEL_STATES:
+                slot[1] = state
+                slot[0].set()
+            if state == "refused":
+                log.info("the runner refused a cancel: %s", _opt_str(body, "reason"))
         elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
                       leg.R_FORK_LOST):
             return self._fork_report(kind, body)
@@ -1721,7 +1805,8 @@ class GuardsOnly:
             return {"context": None}
         if path == leg.PATH_STOP:
             return {"reason": None}
-        if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+        if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT,
+                    leg.PATH_STEP):
             return {}
         if path == leg.PATH_SESSION_END:
             return {"settled": True}

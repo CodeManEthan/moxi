@@ -151,6 +151,18 @@ Then, in any order:
     {"op": "reply", "ask": n}
         Read the main loop's visible assistant text in the current turn so far from
         `$.session.messages({as: "api"})` and answer on `/reply`.
+    {"op": "stream", "on": bool}
+        Whether a watch wants the reply stream; sent only to a runner whose `session`
+        report names `reply-stream`, each time it changes. While on, the runner posts
+        `/report/step` (below) as the main loop's answer is written; off, or before the
+        first such line, it posts none.
+    {"op": "cancel", "request": id, "turn_id": "…"}
+        End the running main-loop turn `turn_id` and no other, with Claude Code's
+        `$.turn.abort({turnId})`; sent only to a runner whose `session` report names
+        `cancel`. The runner reports `cancel.done`: `cancelled` once the abort resolved,
+        `refused` with why when `turn_id` is not the turn it holds open (it ended, or
+        another one runs) or the abort was refused (the turn is already ending). The
+        turn's own `turn.complete` follows, `is_aborted`.
     {"op": "guards", "table": [<entry>, ...], "guards_ok": bool, "stand_in": [...]}
         The guard table again, read at a `ready` (start, resume, clear, compaction), with
         `guards_ok` and `stand_in` as on the first line; it replaces the one the runner
@@ -220,7 +232,7 @@ Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 `/report` — one report from the runner's ordered queue. Each carries `seq`, the queue's
 own count from 1 for this load, and `kind`:
 
-    session        {session_id, mod_version, transcript_path?, turn_id?}
+    session        {session_id, mod_version, transcript_path?, turn_id?, can?}
                                                     the runner's `$.session.id()`; a
                                                     runner loaded again in a running
                                                     session adds the `transcript_path` of
@@ -228,7 +240,10 @@ own count from 1 for this load, and `kind`:
                                                     record, when that ready's session id is
                                                     this one, and `turn_id`, the main-loop
                                                     turn the record held open (a carried
-                                                    turn, which the runner takes as open)
+                                                    turn, which the runner takes as open).
+                                                    `can` names what of `RUNNER_CAN` the
+                                                    runner does; an older runner sends
+                                                    none, and the endpoint offers none
     turn.start     {turn_id, prompted}              a main-loop `turn.start`; `prompted`
                                                     is true when the prompt that opened it
                                                     is one whose `prompt` ask the runner
@@ -294,6 +309,9 @@ own count from 1 for this load, and `kind`:
                                                     each time it changes: the endpoint
                                                     opens an interaction for each id that
                                                     is new and closes each one gone
+    cancel.done    {request, state, reason}         a `cancel` line settled: `state`
+                                                    is `cancelled` or `refused`, with
+                                                    `reason` the words of a refusal
     relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
                                                     a typed /relaunch, at epoch seconds,
                                                     runs only for the composer origin.
@@ -339,6 +357,13 @@ answer)` pairs read from `$.session.messages({as: "api"})`. Answer `{"ok": true}
 `/reply` — `{ask, text}`, the answer to a `reply` line: the main loop's visible assistant
 text in the current turn so far, read from `$.session.messages({as: "api"})`, or null
 when there is none. Answer `{"ok": true}`.
+
+`/report/step` — `{turn_id, text}` or `{turn_id, tool}`, outside the report queue, while
+the stream is on: `text` is more of the main-loop turn's visible answer, the `text`
+chunks of its `turn.step` streams in order, gathered for at most `STEP_EVERY_MS`; `tool`
+names a tool call the turn started, its `tool` chunk, after the text before it. Thinking,
+a tool's input and a subagent's steps are never posted. The endpoint tells the streaming
+watches (`Endpoint.reply_text`, `Endpoint.reply_tool`). Answer `{"ok": true}`.
 
 `/ask/stop` — `{turn_id, session_id, stop_hook_active, task_types, crons}` at a main-loop
 `classic.Stop`. Answer `{"ok": true, "reason": "<text>" | null}`: a reason holds the turn
@@ -532,6 +557,8 @@ LINE_AGENTS, LINE_GUARDS, LINE_FLOORS = "agents", "guards", "floors"
 LINE_FORK, LINE_FORK_CONTINUE, LINE_FORK_CANCEL = "fork", "fork.continue", "fork.cancel"
 LINE_RECENT = "recent"
 LINE_REPLY = "reply"
+LINE_STREAM = "stream"
+LINE_CANCEL = "cancel"
 
 #: The request paths on `mod.sock`.
 PATH_REPORT = "/report"
@@ -544,6 +571,7 @@ PATH_CONTEXT = "/ask/context"
 PATH_GUARD = "/ask/guard"
 PATH_AFTER_TOOL = "/ask/after-tool"
 PATH_USAGE = "/report/usage"
+PATH_STEP = "/report/step"
 PATH_GATE_ENTRY = "/gate/entry"
 PATH_GATE_COMMAND = "/gate/command"
 PATH_HOOK_TIMES = "/hook-times"
@@ -559,7 +587,11 @@ PATH_PREVIOUS = "/ask/previous"
 PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
          PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
          PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
-         PATH_HOLD_RELEASE, PATH_SESSION_END, PATH_PREVIOUS)
+         PATH_HOLD_RELEASE, PATH_SESSION_END, PATH_PREVIOUS, PATH_STEP)
+
+#: What a runner may say it can do in its `session` report (`can`), beyond what its leg
+#: holds; the endpoint offers each such capability only for a runner that names it.
+RUNNER_CAN = ("cancel", "reply-stream")
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -571,9 +603,13 @@ R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
 R_ASKS = "asks"
 R_RELAUNCH_ASKED = "relaunch.asked"
+R_CANCEL_DONE = "cancel.done"
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
            R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
-           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS)
+           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS,
+           R_CANCEL_DONE)
+#: How a runner's cancel settled (`cancel.done`'s `state`).
+CANCEL_STATES = ("cancelled", "refused")
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"

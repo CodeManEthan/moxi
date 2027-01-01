@@ -11,6 +11,9 @@ import { absoluteCommand, helloWaitMs, noteReached, noteStands, replyFromMessage
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
 
+/** What the runner names in its session report beyond its leg. */
+const RUNNER_CAN = ['cancel', 'reply-stream']
+
 const start = ($: E) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
 const turnStart = ($: E, turnId: string) => $.turn.start({ text: '', turnId })
 const turnEnd = ($: E, turnId: string, reason = 'answer', answer = '') =>
@@ -611,7 +614,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -1155,7 +1158,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -1178,7 +1181,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN, transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1247,7 +1250,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.25', can: RUNNER_CAN, turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)
@@ -2120,5 +2123,122 @@ describe('the system', () => {
     await w.end()
     await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
     expect(ends(w)).toEqual([])
+  })
+})
+
+describe('the reply stream', () => {
+  /** One model request of turn `turnId`, read to its end: the chunks that came out. */
+  async function step($: E, turnId: string, agentId?: string): Promise<unknown[]> {
+    const out: unknown[] = []
+    for await (const chunk of $.turn.step({ turnId, index: 0, model: 'model-a', messageCount: 1, ...(agentId === undefined ? {} : { agentId }) })) out.push(chunk)
+    return out
+  }
+  const posted = (w: World) => w.got.filter(g => g.path === '/report/step').map(g => g.body)
+  const CHUNKS = [
+    { kind: 'thinking', index: 0, text: 'let me see' },
+    { kind: 'text', index: 1, text: 'Hello, ' },
+    { kind: 'text', index: 1, text: 'there.' },
+    { kind: 'tool', index: 2, id: 'tu_1', name: 'Read' },
+    { kind: 'input', index: 2, json: '{"file_path":"/secret"}' },
+    { kind: 'text', index: 3, text: 'Done.' },
+    { kind: 'stop', stopReason: 'end_turn', usage: null },
+  ]
+
+  test('posts nothing before a watch wants the stream, and every chunk passes on unchanged', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await turnStart($, 't1')
+    w.steps = CHUNKS
+    expect(await step($, 't1')).toEqual(CHUNKS)
+    await w.clock.settle()
+    expect(posted(w)).toEqual([])
+  })
+
+  test('while on: the text in order, a tool by its name after the text before it, and no thinking or input', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await w.line({ op: 'stream', on: true })
+    await turnStart($, 't1')
+    w.steps = CHUNKS
+    expect(await step($, 't1')).toEqual(CHUNKS)
+    await w.clock.settle()
+    expect(posted(w)).toEqual([
+      { turn_id: 't1', text: 'Hello, there.' },
+      { turn_id: 't1', tool: 'Read' },
+      { turn_id: 't1', text: 'Done.' },
+    ])
+    expect(JSON.stringify(posted(w))).not.toContain('let me see')
+    expect(JSON.stringify(posted(w))).not.toContain('secret')
+  })
+
+  test("a subagent's step, and one of a turn that isn't open, post nothing", async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await w.line({ op: 'stream', on: true })
+    await turnStart($, 't1')
+    w.steps = CHUNKS
+    expect(await step($, 't1', 'agent-1')).toEqual(CHUNKS)
+    expect(await step($, 't0')).toEqual(CHUNKS)
+    await w.clock.settle()
+    expect(posted(w)).toEqual([])
+  })
+
+  test('off again, nothing more goes', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await w.line({ op: 'stream', on: true })
+    await w.line({ op: 'stream', on: false })
+    await turnStart($, 't1')
+    w.steps = CHUNKS
+    await step($, 't1')
+    await w.clock.settle()
+    expect(posted(w)).toEqual([])
+  })
+})
+
+describe('cancel', () => {
+  const done = (w: World) => w.reports().filter(r => r.kind === 'cancel.done')
+
+  test('the running turn is aborted, and cancel.done says so', async ($: E, on) => {
+    const w = world(on)
+    const aborted: unknown[] = []
+    // A call on $ is answered with a value; a hook that gives none is skipped.
+    on('turn.abort', async ($2, e) => { aborted.push(e.turnId); return { value: undefined } as never })
+    await attached($, w)
+    await turnStart($, 't1')
+    await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
+    await w.clock.settle()
+    expect(aborted).toEqual(['t1'])
+    expect(done(w)).toEqual([expect.objectContaining({ request: 'c1', state: 'cancelled', reason: null })])
+  })
+
+  test('a turn that ended, or another one, is refused and nothing is aborted', async ($: E, on) => {
+    const w = world(on)
+    const aborted: unknown[] = []
+    on('turn.abort', async ($2, e) => { aborted.push(e.turnId) })
+    await attached($, w)
+    await turnStart($, 't1')
+    await turnEnd($, 't1')
+    await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
+    await turnStart($, 't2')
+    await w.line({ op: 'cancel', request: 'c2', turn_id: 't1' })
+    await w.clock.settle()
+    expect(aborted).toEqual([])
+    expect(done(w)).toEqual([
+      expect.objectContaining({ request: 'c1', state: 'refused', reason: 'no turn is running' }),
+      expect.objectContaining({ request: 'c2', state: 'refused', reason: 'turn t1 is not the running turn' }),
+    ])
+  })
+
+  test('an abort Claude Code refuses reads refused with its words', async ($: E, on) => {
+    // Nothing beneath the runner answers turn.abort, so the call on $ rejects with Claude
+    // Code's own words, as an abort it refuses does: they reach cancel.done unchanged.
+    const w = world(on)
+    await attached($, w)
+    await turnStart($, 't1')
+    await w.line({ op: 'cancel', request: 'c1', turn_id: 't1' })
+    await w.clock.settle()
+    expect(done(w)).toEqual([expect.objectContaining({ request: 'c1', state: 'refused',
+      reason: expect.stringContaining('no implementation for turn.abort') })])
   })
 })

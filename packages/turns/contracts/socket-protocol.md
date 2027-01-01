@@ -104,7 +104,7 @@ The session's capabilities:
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
 | `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
-| `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
+| `cancel` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
 | `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
 | `clear` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
@@ -120,6 +120,7 @@ The session's capabilities:
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
 | `put-in` | no | no | no | no | no | no | no | no | no | no | `put_in` and `shown` |
+| `reply-stream` | yes | no | no | no | no | no | no | no | no | no | `watch` with `stream`: the `reply.text` and `reply.tool` notifications |
 | `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
 | `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
 | `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
@@ -131,6 +132,11 @@ The session's capabilities:
 
 `profile` means the ACP profile offers the capability only when the agent version that
 runs and the launch path provide it. The hello is authoritative for that live session.
+
+On Claude Code, `cancel` and `reply-stream` are offered only once the session's runner
+has said it can (turns' runner from 0.3.25 does); a session whose runner is older, or that
+a connection reaches before the runner's first report, offers neither, and a caller goes
+on without them.
 
 `put-in` is offered by none of these: only the terminal host (`moxi-turns-terminal-host`),
 which opens an agent tool in the person's own terminal, offers it, with `environ`. Its
@@ -327,8 +333,8 @@ A shell left over does not make the command a failure: the command ran.
 
 - `outcome` is one of `answer`, `aborted` (Esc), `error`, `refusal`.
 - `answer` on `ended` is the final text of the turn that took the delivery: on Claude
-  Code the assistant's final visible text; on a Codex host the turn's last agent message
-  on the main thread. It is null, never "", when the turn had no text, on both harnesses
+  Code the assistant's final visible text, the text after the turn's last tool call if
+  it made one; on a Codex host the turn's last agent message on the main thread. It is null, never "", when the turn had no text, on both harnesses
   (a Claude Code turn with no visible text, a Codex turn with no agent message or an
   empty one), and where the harness gives none (an OpenCode host). Every delivery the
   turn took, steers included, ends with the same `answer`. On Claude Code a steer can go
@@ -460,7 +466,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
 | `ack` | `{ref}` | `{ref, removed}` |
 | `command` | `{name, if_turn_number?, timeout_ms?, stop_shells?}` | `{result}` |
-| `watch` | `{}` | `{facts}`, then notifications |
+| `watch` | `{stream?}` | `{facts, stream?, reply?}`, then notifications |
 | `stops.handle` | `{}` | `{}`, then `stop.asked` notifications |
 | `stops.answer` | `{ask, reason}` | `{taken}` |
 | `environ` | `{names}` | `{values}` |
@@ -868,6 +874,24 @@ caller hangs up or `session.gone` comes. The facts are read under the same lock 
 the notifications, so nothing falls between the snapshot and the first notification. A
 caller hangs up to stop watching.
 
+`stream: true` asks for the reply stream as well. The result then carries `stream`, true
+when the session offers `reply-stream` and this watch gets it, false when it does not, and
+the watch goes on as one without `stream`. With `stream` true it carries `reply`, the
+open main-loop turn's text streamed so far, `{turn_id, session_id, text}`, when there is
+any, and then `reply.text` and `reply.tool` notifications come on this connection: so
+nothing streamed falls between `reply` and the first `reply.text`. The harness streams
+only while a watch asks for it: the stream starts when the first such watch does, and
+the text a turn wrote before then isn't given: it comes in neither `reply` nor a
+`reply.text`, and `turn.ended` carries no text. A first such watch that comes mid-turn
+gets no `reply`. An endpoint that doesn't know `stream` ignores it and answers no
+`stream`, which reads as false. A watch that asks for no stream gets neither
+notification. The `turn.ended` and the delivery's `ended` are as without the stream, and
+the turn ends once. The stream carries the whole turn's text, while the `answer` on
+`ended` holds only its last part, the text after the turn's last tool call; text before
+and after a tool call joins with no space, so a reader puts the break at the
+`reply.tool` itself. The last tenth of a second of a cancelled turn's text can be
+missing from the stream: Claude Code aborts the runner's last post with the turn.
+
 ### `stops.handle` and `stops.answer`
 
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
@@ -1168,9 +1192,18 @@ offers it.
 
 ### `cancel` and `turn.end`
 
-`cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
-command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
-or `refused` when no turn is open. The turn ends when the agent's prompt ends. On a turn
+`cancel {}` ends the running turn and no other, at once, outside the delivery queue and
+the command slot. It answers `{result}`: `sent`, or `refused` when no turn is open. A
+cancel that comes after the turn's end is refused and changes nothing; the turn ends
+`aborted`, so each delivery it took reads `ended` with outcome `aborted`, never an empty
+answer, and the session takes what comes next as usual.
+
+On an ACP session it sends ACP's `session/cancel`, then answers open interactions
+`cancelled`; the turn ends when the agent's prompt ends. On Claude Code the runner ends
+the turn the endpoint holds open with Claude Code's own abort, and the answer waits for
+the runner's word, up to 1.5 s: `refused` when the runner found that turn no longer
+running (it ended first), and `sent` once the runner aborted it or when its word did not
+come in that time. On a turn
 the agent began that the harness's cancel can't stop (OpenCode 2), its work may go on: the
 first `cancel` of that turn adds a `moxi` chat item `goes-on` saying so and that a release
 ends the turn.
@@ -1233,6 +1266,8 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `interaction.opened` | `interaction` |
 | `interaction.closed` | `interaction` |
 | `chat.items` | `items`, `cursor` |
+| `reply.text` | `turn_id`, `session_id`, `text` |
+| `reply.tool` | `turn_id`, `session_id`, `tool` |
 
 - `session.ready` comes at a start, resume, clear or compaction.
 - `turn.started` and `turn.ended` come for every main-loop turn, the person's and the
@@ -1258,6 +1293,14 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   `error_kind` is that error's kind and `resets_at` its stated reset (Unix seconds), each
   null when none was stated. The same three fields ride an `ended` value. An older endpoint
   sends none of them, and a caller reads them as false and null.
+- `reply.text` and `reply.tool` come only to a watch that asked for the stream, between
+  the `turn.started` and the `turn.ended` of the main-loop turn they name. `reply.text`
+  carries more of the turn's visible answer as the model writes it, following the text
+  before it, which joined is what the turn wrote since the stream started (`watch`), its
+  text between tool calls included; `reply.tool` names a tool call the turn started, by
+  the tool's name. Neither carries thinking, a tool's input or output, or a subagent's
+  text. A watch that falls behind is dropped as any watch is; it holds up neither the
+  session nor another watch.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.

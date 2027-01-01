@@ -20,7 +20,7 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
 from moxi_turns import claude_leg as leg
-from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask, results
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
@@ -2689,3 +2689,281 @@ def test_an_ask_record_is_cut_and_an_ask_that_is_none_is_left_out(claude):
     status, answer = post(runner.mod_sock, leg.PATH_REPORT,
                           {"seq": 99, "kind": leg.R_ASKS, "asks": "none"})
     assert status == 400
+
+
+# -- the reply stream ---------------------------------------------------------------------
+
+
+def _streaming(claude, *, can=("reply-stream",)):
+    """An endpoint whose runner's session report names `can`, and its session."""
+    ep, runner = claude(session=None)
+    runner.report(leg.R_SESSION, session_id="s-1", mod_version="0.3.25", can=list(can))
+    ep.open()
+    return ep, runner, turns.find(session_id="s-1")
+
+
+def _stream_watch(s):
+    w = s.watch(stream=True)
+    events: queue.Queue = queue.Queue()
+
+    def run():
+        for ev in w:
+            events.put(ev)
+
+    threading.Thread(target=run, daemon=True).start()
+    return w, events
+
+
+def test_an_older_runner_offers_no_stream_and_a_watch_that_asks_goes_on_as_before(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    assert "reply-stream" not in s.capabilities
+    w, events = _stream_watch(s)
+    assert w.streams is False and w.reply is None
+    assert runner.no_line()                       # the runner is told nothing
+    runner.turn_start("T1")
+    runner.turn_complete("T1", answer="hi back")
+    got = drain(events)
+    assert [type(e).__name__ for e in got] == ["TurnStarted", "TurnEnded"]
+    assert got[1].outcome == "answer"
+    w.close()
+
+
+def test_a_runner_that_names_it_offers_the_stream_and_hears_when_a_watch_wants_it(claude):
+    ep, runner, s = _streaming(claude)
+    assert "reply-stream" in s.capabilities
+    plain = s.watch()
+    assert plain.streams is False
+    assert runner.no_line()                       # a plain watch wants no stream
+    w, _ = _stream_watch(s)
+    assert w.streams is True
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    w.close()
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": False}
+    plain.close()
+
+
+def test_a_streaming_watch_gets_the_text_and_tools_in_order_and_the_end_once(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    plain = watcher(s)
+    assert runner.next_line()["op"] == leg.LINE_STREAM
+    runner.turn_start("T1")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "tool": "Read"})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
+    runner.post(leg.PATH_STEP, {"turn_id": "T0", "text": "another turn's"})
+    runner.turn_complete("T1", answer="Hello, there.")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "after its end"})
+    got = drain(events)
+    assert [type(e).__name__ for e in got] == ["TurnStarted", "ReplyText", "ReplyTool",
+                                               "ReplyText", "TurnEnded"]
+    assert [got[1].text, got[2].tool, got[3].text] == ["Hello, ", "Read", "there."]
+    assert {got[1].turn_id, got[2].turn_id, got[3].turn_id} == {"T1"}
+    assert got[4].outcome == "answer"
+    # A watch that didn't ask gets the turn as it always has.
+    assert [type(e).__name__ for e in drain(plain)] == ["TurnStarted", "TurnEnded"]
+    w.close()
+
+
+def test_a_late_watch_gets_the_text_so_far_and_then_the_rest(claude):
+    ep, runner, s = _streaming(claude)
+    first, first_events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    runner.turn_start("T1")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})
+    w, events = _stream_watch(s)
+    assert w.reply is not None and (w.reply.turn_id, w.reply.text) == ("T1", "Hello, ")
+    assert runner.no_line()                       # the stream is on already
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
+    got = drain(events)
+    assert [(type(e).__name__, getattr(e, "text", None)) for e in got] == [
+        ("ReplyText", "there.")]
+    assert [getattr(e, "text", None) for e in drain(first_events)] == [
+        None, "Hello, ", "there."]
+    w.close()
+    first.close()
+
+
+def test_a_first_watch_mid_turn_gets_the_stream_from_then_and_no_reply(claude):
+    ep, runner, s = _streaming(claude)
+    runner.turn_start("T1")                       # the runner posts nothing: off
+    w, events = _stream_watch(s)
+    assert w.streams is True and w.reply is None
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "the rest"})
+    assert [(type(e).__name__, e.text) for e in drain(events)] == [("ReplyText", "the rest")]
+    # Once nobody streams, the runner posts no more, and what was streamed is no longer
+    # the text so far: the next watch to ask gets no reply.
+    w.close()
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": False}
+    again, _ = _stream_watch(s)
+    assert again.reply is None
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    again.close()
+
+
+def test_a_runner_loaded_again_is_told_the_stream_is_on_and_the_watch_goes_on(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    # The runner is loaded again: its stream starts off, and its session report says so.
+    runner.report(leg.R_SESSION, session_id="s-1", mod_version="0.3.25",
+                  can=["reply-stream"])
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    runner.turn_start("T1")
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "still here"})
+    runner.turn_complete("T1", answer="still here")
+    got = drain(events)
+    assert [type(e).__name__ for e in got] == ["TurnStarted", "ReplyText", "TurnEnded"]
+    assert got[1].text == "still here"
+    w.close()
+
+
+def _delivered_and_held(runner, s):
+    """A delivery whose turn has started and waits for its tie."""
+    d = s.deliver("work")
+    line = runner.next_line()
+    assert line["op"] == leg.LINE_SUBMIT
+    runner.enter(line["nonce"], draft=False, agents=None)
+    runner.turn_start("T1")
+    return d
+
+
+def _held_steps(runner):
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "Hello, "})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "tool": "Read"})
+    runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": "there."})
+
+
+def _streamed(got):
+    return [(type(e).__name__, getattr(e, "text", None) or getattr(e, "tool", None))
+            for e in got]
+
+
+STREAMED_HELD = [("TurnStarted", None), ("ReplyText", "Hello, "), ("ReplyTool", "Read"),
+                 ("ReplyText", "there."), ("TurnEnded", None)]
+
+
+def test_a_delivered_turn_whose_tie_comes_after_its_last_step_streams_it_all(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    d = _delivered_and_held(runner, s)
+    _held_steps(runner)
+    assert drain(events) == []                    # held for the tie, in order
+    late, late_events = _stream_watch(s)          # a late watch during the hold
+    assert late.reply is None
+    runner.close(d.id, leg.END_RESOLVE)
+    assert bare(d.wait_started(2)) == turns.Started("T1")
+    runner.turn_complete("T1", answer="Hello, there.")
+    assert _streamed(drain(events)) == STREAMED_HELD
+    assert _streamed(drain(late_events)) == STREAMED_HELD
+    w.close()
+    late.close()
+
+
+def test_a_delivered_turn_whose_tie_comes_with_its_end_streams_it_all(claude):
+    ep, runner, s = _streaming(claude)
+    w, events = _stream_watch(s)
+    assert runner.next_line() == {"op": leg.LINE_STREAM, "on": True}
+    d = _delivered_and_held(runner, s)
+    _held_steps(runner)
+    runner.turn_complete("T1", answer="Hello, there.")
+    assert drain(events) == []                    # the end waits with the start
+    runner.close(d.id, leg.END_RESOLVE)
+    assert bare(d.wait_ended(2)) == turns.Ended("T1", "answer", answer="Hello, there.")
+    assert _streamed(drain(events)) == STREAMED_HELD
+    w.close()
+
+
+def test_a_watch_that_goes_away_holds_up_neither_the_session_nor_another(claude):
+    ep, runner, s = _streaming(claude)
+    gone, _ = _stream_watch(s)
+    w, events = _stream_watch(s)
+    gone.close()
+    runner.turn_start("T1")
+    for n in range(50):
+        runner.post(leg.PATH_STEP, {"turn_id": "T1", "text": f"{n} "})
+    runner.turn_complete("T1", answer="done")
+    got = drain(events)
+    texts = "".join(e.text for e in got if isinstance(e, turns.ReplyText))
+    assert texts == "".join(f"{n} " for n in range(50))
+    assert isinstance(got[-1], turns.TurnEnded)
+    w.close()
+
+
+def test_a_step_needs_text_or_a_tool(claude):
+    ep, runner, s = _streaming(claude)
+    status, _ = post(runner.mod_sock, leg.PATH_STEP, {"turn_id": "T1"})
+    assert status == 400
+
+
+# -- cancel -------------------------------------------------------------------------------
+
+
+def _cancel_in_thread(s):
+    """`s.cancel()` on a thread of its own; the future of its answer."""
+    import concurrent.futures
+
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    future = pool.submit(s.cancel)
+    pool.shutdown(wait=False)
+    return future
+
+
+def test_an_older_runner_offers_no_cancel(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    assert "cancel" not in s.capabilities
+    with pytest.raises(turns.TurnsError) as caught:
+        s.cancel()
+    assert caught.value.code == results.ERROR_CAPABILITY
+
+
+def test_a_cancel_with_no_turn_running_is_refused_and_hands_the_runner_nothing(claude):
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    assert "cancel" in s.capabilities and "reply-stream" not in s.capabilities
+    assert s.cancel() == "refused"
+    assert runner.no_line()
+
+
+def test_a_cancel_ends_the_running_turn_as_aborted_and_the_next_goes_on(claude):
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    d = s.deliver("work")
+    line = runner.next_line()
+    runner.enter(line["nonce"], draft=False, agents=None)
+    runner.turn_start("T1")
+    runner.close(d.id, leg.END_RESOLVE)
+    assert bare(d.wait_started(2)) == turns.Started("T1")
+    answer = _cancel_in_thread(s)
+    cancel = runner.next_line()
+    assert cancel == {"op": leg.LINE_CANCEL, "request": cancel["request"], "turn_id": "T1"}
+    runner.report(leg.R_CANCEL_DONE, request=cancel["request"], state="cancelled",
+                  reason=None)
+    assert answer.result(5) == "sent"
+    runner.turn_complete("T1", reason="aborted", is_aborted=True, answer="")
+    ended = bare(d.wait_ended(2))
+    assert ended == turns.Ended("T1", "aborted", answer=None)
+    # The next turn is the person's own, as usual: the cancel ended T1 alone.
+    runner.turn_start("T2")
+    runner.turn_complete("T2", answer="fine")
+    assert s.facts().turn_number == 2 and not s.facts().turn_open
+
+
+def test_a_cancel_the_runner_refuses_reads_refused(claude):
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    runner.turn_start("T1")
+    answer = _cancel_in_thread(s)
+    cancel = runner.next_line()
+    runner.report(leg.R_CANCEL_DONE, request=cancel["request"], state="refused",
+                  reason="no turn is running")
+    assert answer.result(5) == "refused"
+
+
+def test_a_cancel_the_runner_never_answers_reads_sent(claude, monkeypatch):
+    monkeypatch.setattr(claude_endpoint, "CANCEL_WAIT_S", 0.2)
+    ep, runner, s = _streaming(claude, can=("cancel",))
+    runner.turn_start("T1")
+    assert s.cancel() == "sent"
+    assert runner.next_line()["op"] == leg.LINE_CANCEL

@@ -117,6 +117,8 @@ NOTIFICATIONS = {
     "interaction.opened": ("interaction",),
     "interaction.closed": ("interaction",),
     "chat.items": ("items", "cursor"),
+    "reply.text": ("turn_id", "session_id", "text"),
+    "reply.tool": ("turn_id", "session_id", "tool"),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -138,7 +140,7 @@ CAPABILITIES = {
     # keep-sorted start
     "after-tool": (True, True, False),
     "agents": (True, True, True),
-    "cancel": (False, False, False),
+    "cancel": (True, False, False),
     "chat": (False, False, False),
     "clear": (True, True, True),
     "compact": (True, True, True),
@@ -154,6 +156,7 @@ CAPABILITIES = {
     "only-if-idle": (True, True, True),
     "options": (False, False, False),
     "put-in": (False, False, False),
+    "reply-stream": (True, False, False),
     "reply-text": (True, True, False),
     "shells": (False, True, False),
     "stale-agents": (True, False, False),
@@ -345,7 +348,10 @@ def test_each_adapter_offers_its_column_of_the_capability_table():
 
     for column, adapter in enumerate((ClaudeHarness, CodexHarness, OpenCodeHarness)):
         offered = {name for name, cells in CAPABILITIES.items() if cells[column]}
-        assert set(adapter.can) == offered, adapter.__name__
+        # What a runner adds when it names it: a newer one offers its column whole.
+        runner_can = getattr(adapter, "runner_can", frozenset())
+        assert set(adapter.can) | runner_can == offered, adapter.__name__
+        assert not set(adapter.can) & runner_can, adapter.__name__
 
 
 #: Each capability's ACP columns, in document order: ACP Claude, ACP Codex,
@@ -370,6 +376,7 @@ ACP_CAPABILITIES = {
     "only-if-idle": ("yes",) * 7,
     "options": ("yes",) * 7,
     "put-in": ("no",) * 7,
+    "reply-stream": ("no",) * 7,
     "reply-text": ("no",) * 7,
     "shells": ("no",) * 7,
     "stale-agents": ("no",) * 7,
@@ -560,6 +567,7 @@ def _code(client, method, params=None) -> ipc.RpcError:
 
 #: Requests whose params break the contract: each is answered invalid params.
 INVALID_PARAMS = [
+    ("watch", {"stream": 5}),
     ("deliver", {}),
     ("deliver", {"text": ""}),
     ("deliver", {"text": 5}),
@@ -725,6 +733,25 @@ def test_the_result_shapes_of_the_reads(connect):
     first = watch.call("watch", {}, timeout_s=5)
     assert set(first) == METHODS["watch"][1]
     assert isinstance(results.from_wire(first["facts"]), results.Facts)
+
+
+@_POSIX
+@pytest.mark.parametrize("offered", [True, False])
+def test_a_watch_that_asks_for_the_stream_says_whether_it_streams(connect, offered):
+    can = [name for name in results.CAPABILITIES if offered or name != "reply-stream"]
+    client, ep = connect(can=can)
+    first = client.call("watch", {"stream": True}, timeout_s=5)
+    assert set(first) == {"facts", "stream"}
+    assert first["stream"] is offered
+    ep.turn_started("T1")
+    ep.reply_text("T1", "so far")
+    late, _ = connect(ep=ep)
+    second = late.call("watch", {"stream": True}, timeout_s=5)
+    if offered:
+        assert second["reply"] == {"turn_id": "T1", "session_id": ep.ledger.session_id,
+                                   "text": "so far"}
+    else:
+        assert "reply" not in second
 
 
 @_POSIX
