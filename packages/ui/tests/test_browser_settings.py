@@ -1701,7 +1701,7 @@ def test_settled_choices_use_save_and_only_the_open_choice_is_counted(
     expect(watch.get_by_role("button", name="Confirm")).to_be_visible()
     expect(block.get_by_role("button", name="Confirm")).to_have_count(1)
     settled(page, wait_ms=_FIRST_PAGE_MS)
-    ui_render(page, module="ui", route="settings/fixture")
+    ui_render(page, module="ui", route="settings/fixture", fixed_text=True)
 
     switch.click()
     expect(switch).to_have_attribute("aria-checked", "false")
@@ -1733,7 +1733,7 @@ def test_the_removal_guard_settled_off_still_suggests_on(ui_shells, ui_contexts,
     expect(guard.get_by_role("button", name="Confirm")).to_have_count(0)
     expect(guard.get_by_text("Not answered yet", exact=False)).to_have_count(0)
     settled(page, wait_ms=_FIRST_PAGE_MS)
-    ui_render(page, module="ui", route="settings/turns")
+    ui_render(page, module="ui", route="settings/turns", fixed_text=True)
 
 
 def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
@@ -2309,7 +2309,7 @@ def test_the_settings_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts,
     # Its sub-heads and More's rows are shown, the changed row edged.
     expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     expect(_row(view, "harnesses")).to_have_attribute("data-changed", "")
-    ui_render(page, module="ui", route="settings/moxi/more")
+    ui_render(page, module="ui", route="settings/moxi/more", fixed_text=True)
     # A held change, read where it is: opening the page again would ask to leave it.
     view.locator("input[data-control='time.zone']").fill("Europe/London")
     expect(_save_line(view).locator("[data-line=save]")).to_have_text("1 not saved · Time zone")

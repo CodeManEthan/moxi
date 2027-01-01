@@ -98,7 +98,7 @@ def test_uploaded_chats_show_the_title_app_and_filter(chat_shell, ui_contexts, u
         expect(chat_row.locator(".name")).to_have_text(title)
         app = chat_row.get_by_text(f"{APP} · uploaded", exact=True)
         expect(app).to_be_visible()
-    ui_render(page, module="sessions", route=LIST_ROUTE)
+    ui_render(page, module="sessions", route=LIST_ROUTE, fixed_text=True)
 
 
 def test_an_opened_chat_shows_both_messages_and_their_blocks(chat_shell, ui_contexts, ui_render):
@@ -119,4 +119,4 @@ def test_an_opened_chat_shows_both_messages_and_their_blocks(chat_shell, ui_cont
     expect(thread.get_by_text(THOUGHT, exact=True)).to_be_visible()
     expect(thread.get_by_text(re.compile(r"^check_tray\("))).to_be_visible()
     expect(thread.get_by_text("Result: 9 B", exact=True)).to_be_visible()
-    ui_render(page, module="sessions", route=CHAT_ROUTE)
+    ui_render(page, module="sessions", route=CHAT_ROUTE, fixed_text=True)

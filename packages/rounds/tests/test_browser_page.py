@@ -859,12 +859,12 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install, install_
         for route in routes:
             label = f"rounds:{route}" if route else "rounds"
             if not selected or label in selected:
-                ui_render(page, module="rounds", route=route)
+                ui_render(page, module="rounds", route=route, fixed_text=True)
     else:
         route = f"round/{SIX_BUILDS}"
         page.goto(f"/m/rounds/{route}")
         if install == "small":
-            ui_render(page, module="rounds", route=route)
+            ui_render(page, module="rounds", route=route, fixed_text=True)
         else:
             ui_clip_check(page, module="rounds", route=route)
     assert panel.evaluate(ELLIPSES) == []
@@ -1158,7 +1158,7 @@ def test_a_rounds_header_line_ends_in_pin_which_pins_and_leaves_the_row_as_it_is
     for key in (BUSY, page_kit.FRESH):
         expect(side.locator(".moxi-pinned-row").filter(
             has=again.locator(f'moxi-rounds-round-pin[key="{key}"]'))).to_be_visible()
-    ui_render(page, module="rounds", route=f"round/{BUSY}")
+    ui_render(page, module="rounds", route=f"round/{BUSY}", fixed_text=True)
 
 
 @pytest.mark.parametrize("width", [1440, 390])

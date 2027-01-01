@@ -1321,4 +1321,4 @@ def test_a_saved_seat_sheet_with_its_start_renders_whole(page, shell, preset_fil
 
     monkeypatch.setattr(browser, "_open_page", open_sheet_page)
     monkeypatch.setattr(browser, "_flip_band", flip_band_beside_sheet)
-    ui_render(page, module="ui", route="box/edit-seat/planner")
+    ui_render(page, module="ui", route="box/edit-seat/planner", fixed_text=True)

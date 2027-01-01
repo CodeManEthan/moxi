@@ -445,7 +445,7 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
     page.set_viewport_size({"width": 1280, "height": 900})
     # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
     # `--ui-shots`, the page shot for the judge.
-    ui_render(page, module="comms")
+    ui_render(page, module="comms", fixed_text=True)
 
 
 #: A row's cells that carry a label and show something: each one's label, and what its
