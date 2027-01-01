@@ -85,6 +85,20 @@
   one whose ends read alike as one figure (`usually 0.3`), and the range of a repo whose
   landed builds have none counted whole as `usual usage not known yet: builds made outside
   the queue are not counted`.
+- `is_tracked_lead(env)` in `tracked_leads.py` says whether a session's agent is the
+  lead of a project in `tracked_projects`, by its comms name alone with any `@scope`
+  left off on both sides; no without comms, a name, projects or a lead.
+- rounds' link with projects is at interface 3. A project's add asks "Keep track of
+  this project's work with rounds?", yes suggested: yes puts its key in
+  `tracked_projects`, no takes it out, and an add with nobody to ask turns nothing on
+  and names the command. A removed project's key goes from the list; its own
+  `[projects.<key>]` table stays. The remove refusal is unchanged. Where a no
+  can't read or write the list, the reply names `moxi config set rounds
+  tracked_projects --remove KEY`; a yes that can't still names `--add KEY`.
+- A new setting, `tracked_projects`, lists the projects tracked with rounds, empty as
+  shipped: `moxi config set rounds tracked_projects --add KEY` adds one. A round opened
+  with no `--flow` takes the project's own `flow`, else `track` while the project is in
+  the list, else `defaults.flow`.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with

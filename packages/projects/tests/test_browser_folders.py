@@ -94,7 +94,7 @@ def fixture_page(fixture_shell, ui_contexts, ui_times):
 
 
 def test_a_place_worked_in_is_one_line_under_the_list_and_its_add_makes_it_a_project(
-        fixture_shell, fixture_page, ui_times):
+        fixture_shell, fixture_page, ui_times, ui_press):
     # The page's clock stands at noon in the root's zone, so the loose folder, two days
     # before, is worded by its weekday and its time there, in the root's clock.
     now = kit.noon(ui_times.zone)
@@ -132,7 +132,7 @@ def test_a_place_worked_in_is_one_line_under_the_list_and_its_add_makes_it_a_pro
     expect(aside.get_by_label("Folder", exact=True)).to_have_value("~/code/finch-scripts")
     expect(aside.locator('[data-line="folder"]')).to_have_text("The folder exists.")
     expect(aside.get_by_label("Name", exact=True)).to_have_value("finch-scripts")
-    aside.get_by_role("button", name="Add project").click()
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "done")
     expect(said).to_have_text("Added finch-scripts at ~/code/finch-scripts.")

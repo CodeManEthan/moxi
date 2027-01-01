@@ -427,6 +427,43 @@ that only has it with `build`: a move to a flow of your own whose `build` entry 
 out `ratify` is not refused as a move that loses a step, though that round's decisions
 are then no longer put to the operator.
 
+**A project tracked with rounds.** `tracked_projects` lists the keys of the projects
+whose work rounds keeps track of, matched in any case; it ships empty. A round opened
+with no `--flow` takes the project's own `flow` if its `[projects.<key>]` table sets one,
+else `track` while the project is in the list, else `defaults.flow`. So a project steps
+up by setting its own `flow`, and nothing has to be taken off the list. A round whose
+opening names its flow keeps it. Add or take off a project with:
+
+```
+moxi config set rounds tracked_projects --add KEY
+moxi config set rounds tracked_projects --remove KEY
+```
+
+**At a project's add** rounds puts one question through projects: "Keep track of this
+project's work with rounds?", yes or no, yes suggested. Home's new-project form draws it
+as a tick box, ticked; a terminal add and the Projects page ask it too. Yes puts the key
+in the list, and no takes it out if it was there. An add with nobody to ask turns nothing
+on and prints the line with `moxi config set rounds tracked_projects --add KEY`. The
+question is not put at a set. When a project is removed, its key goes from the list too,
+so a new project of that name starts untracked; its own `[projects.<key>]` table is
+yours and stays. Where the list can't be changed, the remove stands and its answer names
+the command that takes the key off. Without projects, nothing asks.
+
+**The lead of a tracked project.** `is_tracked_lead(env)` in `tracked_leads.py` says
+whether a session's agent is the lead of a project in `tracked_projects`, for what a
+session's start tells that lead. It asks about the agent's name alone, never about the
+session's folder: the name is the session's comms name, read as the start lines read it,
+and the answer is yes when a tracked project's `lead` in projects' registry is that name.
+Any `@scope` is left off on both sides, so a lead recorded as `name@scope` is yes, and
+the two names are then compared as written. A lead working in another folder is still
+yes. It is no without comms or a comms name, without projects, for a project off the
+list and for a tracked project with no lead. It writes nothing.
+
+`track` has no design step, so in a project whose `small_fixes` is `"grouped"` its
+rounds meet what one at `fix` meets (see Small fixes): an opening is refused unless a
+group makes it, or `--broken` and `--proof` open it, and one whose checklist marks step
+it up opens at the flow with a design.
+
 A round that builds nothing follows a flow of your own with no `build` step:
 
 ```toml
@@ -5160,7 +5197,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | Key | Default | What it does |
 |---|---|---|
 | `defaults.dir` | `"rounds"` | a project's rounds folder: absolute, or relative to the project's notes folder |
-| `defaults.flow` | `"full"` | the flow a round opens with when `--flow` names none |
+| `defaults.flow` | `"full"` | the flow a round opens with when `--flow` names none, the project's table sets no `flow` and `tracked_projects` doesn't hold it |
+| `tracked_projects` | `[]` | the keys of the projects tracked with rounds, matched in any case: a round opened in one with no `--flow` follows `track` unless the project sets its own `flow` (see Flows and steps) |
 | `flows` | `{}` | your own flows by name, each a list of steps; one named like a built-in flow replaces it |
 | `tiers` | `["track", "fix", "small", "full"]` | the flows from lightest to heaviest; each must be a flow |
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
