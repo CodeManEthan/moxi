@@ -80,6 +80,9 @@ class Target:
     upstream: str | None = None
     #: `"<python module>:<callable>"` giving the module's copy of retired origins, or None.
     retired: str | None = None
+    #: The loopback port of a target that has no setting for it, an agent's own server
+    #: (`moxi_tunnel.own`), else None.
+    port: int | None = None
 
     @property
     def key(self) -> str:
@@ -217,7 +220,10 @@ def _int_key(module: str, setting: str) -> str | None:
 
 def loopback_port(target: Target) -> int:
     """The target's loopback port, read from its setting now. Raises `Refused` (exit 3)
-    when the setting can't be read or holds no port from 1 to 65535."""
+    when the setting can't be read or holds no port from 1 to 65535. A target with its
+    own `port` gives that."""
+    if target.port is not None:
+        return target.port
     try:
         port = config.load(target.module, _schema(target.module))[target.port_setting]
     except config.ConfigError as exc:
@@ -248,7 +254,7 @@ def upstream(target: Target) -> tuple[str, int | str]:
     """What `target` forwards to now, as the record's `(form, target)`: `("unix", path)` or
     `("http", port)`. A target with no `upstream` reads its port setting. Raises `NotReady`
     with the callable's text, or `Refused` (exit 3) for a value tunnel can't apply."""
-    if target.upstream is None:
+    if target.upstream is None or target.port is not None:
         return "http", loopback_port(target)
     value = _call(target, "upstream", target.upstream)
     if isinstance(value, str):

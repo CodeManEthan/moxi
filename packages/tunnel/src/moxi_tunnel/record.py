@@ -40,6 +40,12 @@ one function, `commit`, so a reader without a lock always sees one whole version
   removes, counts or reports Tailscale entries counts it too, since the old Funnel or
   Serve entry may still be live. `displaced` the final name of the copy a `--replace` wrote; `detail` a provider's
   stderr while a failure leaves an entry `applying` or `removing`.
+- An agent's own server's entry, `services/<name>`, also holds `service_created`, the time
+  its service was added as services gives it, so an address made for one service is never
+  read as another's of that name. An entry an add is moving to another loopback port holds
+  `next_target` beside `target` until the new config is read back: every read of whether a
+  live config is Moxi's takes either port then. Both sit among the keys an older tunnel
+  doesn't know, which it keeps.
 - `warned_ct` lists the hosts whose certificate-log warning the user has confirmed. It
   lives here, not in the event log, so it never ages out.
 - `cloudflared_started` is the digest of the `cloudflared.yml` text the unit last started
@@ -82,7 +88,7 @@ import re
 import secrets
 import sys
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
@@ -162,6 +168,10 @@ def displaced_dir() -> Path:
 #: An entry's keys this version knows, in the order it writes them.
 ENTRY_KEYS = ("reach", "provider", "form", "host", "port", "target", "state", "generation",
               "from", "displaced", "detail", "applied_at")
+#: An agent's own server's entry key: when its service was added (`Entry.service_created`).
+SERVICE_CREATED = "service_created"
+#: An entry key while an add moves it to another loopback port (`Entry.next_target`).
+NEXT_TARGET = "next_target"
 #: The record's top-level keys this version knows, in the order it writes them.
 RECORD_KEYS = ("format", "id", "last_generation", "warned_ct", "cloudflared_started",
                "retired", "entries")
@@ -194,6 +204,34 @@ class Entry:
         is and every act refuses it, as for any entry a newer tunnel wrote."""
         return (self.form in FORMS and self.state in _STATES
                 and not _unreadable_tailscale_from(self))
+
+    @property
+    def service_created(self) -> str | None:
+        """For an agent's own server (`services/<name>`), when its service was added, as
+        services gives it; None for every other entry. It is kept among `extra`, so a
+        tunnel that doesn't know it keeps it."""
+        value = self.extra.get(SERVICE_CREATED)
+        return value if isinstance(value, str) else None
+
+    @property
+    def next_target(self) -> int | None:
+        """The loopback port an add is moving the entry to, None when it moves none. Until
+        the new config is read back the entry holds both ports. Kept among `extra`."""
+        value = self.extra.get(NEXT_TARGET)
+        return value if _is_int(value) and 0 < value < 65536 else None
+
+    @property
+    def targets(self) -> tuple[int | str, ...]:
+        """Every target the entry's live config may forward to: its `target`, and its
+        `next_target` while it has one."""
+        nxt = self.next_target
+        return (self.target,) if nxt is None or nxt == self.target else (self.target, nxt)
+
+    def with_extra(self, **values) -> Entry:
+        """This entry with `values` set among `extra`; a value of None takes the key out."""
+        extra = {k: v for k, v in self.extra.items() if k not in values}
+        extra.update({k: v for k, v in values.items() if v is not None})
+        return replace(self, extra=MappingProxyType(extra))
 
     @property
     def exposure(self) -> str:

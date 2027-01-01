@@ -48,7 +48,7 @@ from typing import NoReturn
 
 from moxi import exit as codes
 
-from . import api, changes, cloudflare as cf_, confirm as warn, declare, locks, ports
+from . import api, changes, cloudflare as cf_, confirm as warn, declare, locks, own, ports
 from . import provider, record
 from . import tailscale as ts_
 from .cloudflare import StepFailed
@@ -95,6 +95,12 @@ def _writable(rec: Record) -> Record:
                       f"{rec.format!r}, which this version doesn't write",
                       "upgrade moxi-tunnel")
     return rec
+
+
+def _declared(rec: Record) -> declare.Declarations:
+    """Every target declared now, with each recorded agent's own server as its own
+    declaration (`own.declared`)."""
+    return own.declared(rec, declare.read())
 
 
 def _bad_keys(decls: declare.Declarations) -> dict[str, declare.Bad]:
@@ -252,7 +258,7 @@ def check(module: str | None = None, name: str | None = None, *,
     if module is None and name is not None:
         raise UsageError(f"check of {name!r} needs its module too")
     rec = record.read()
-    decls = declare.read()
+    decls = _declared(rec)
     keys = list(rec.entries)
     if module is not None:
         keys = [k for k in keys if (k == f"{module}/{name}" if name is not None
@@ -269,6 +275,18 @@ class _Plan:
     core: bool = False
     done: Outcome | None = None
     data: dict = field(default_factory=dict)
+    #: What the person's yes is bound to beside the lines: an agent's own server's
+    #: service `created` time.
+    bind: tuple = ()
+    #: Lines for the caller alone, printed beside the question and in neither its words
+    #: nor its digest.
+    aside: list[str] = field(default_factory=list)
+
+
+def _bind(ask: Confirm, bind: tuple) -> None:
+    """Tell a confirm that binds its yes (the CLI's) what the yes is bound to."""
+    if hasattr(ask, "bind"):
+        ask.bind = tuple(bind)
 
 
 class _Act:
@@ -307,6 +325,9 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
     first = plan()
     if first.done is not None:
         return first.done
+    aside = getattr(ask, "aside", None)
+    if first.aside and callable(aside):
+        aside(list(first.aside))
     asked = None
     changed = 0
     core = first.core
@@ -314,6 +335,7 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
     while True:
         if asked != current.signature:
             locks.none_held()
+            _bind(ask, current.bind)
             if not ask(list(current.lines)):
                 raise Refused("not confirmed; nothing was changed",
                               "run it again and answer y")
@@ -337,6 +359,7 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
                     continue
                 take = getattr(ask, "take", None)
                 if take is not None:
+                    _bind(ask, again.bind)
                     take(list(again.lines))
                 act = _Act(again.data["rec"])
                 return do(again, act)
@@ -395,9 +418,25 @@ def _resolve_declared(text: str, decls: declare.Declarations) -> str:
 
 
 def add(text: str, *, provider_name: str | None = None, port: int | None = None,
-        hostname: str | None = None, replace_: bool = False, ask: Confirm) -> Outcome:
-    """Turn target `text` on, or report that it is on. Raises `Refused` (exit 3),
-    `ApplyError` (exit 1), `UsageError` (exit 2), `Busy` or `LockTimeout` (exit 75)."""
+        hostname: str | None = None, replace_: bool = False, loopback_port: int | None = None,
+        ask: Confirm) -> Outcome:
+    """Turn target `text` on, or report that it is on. An agent's own server,
+    `services/<name>`, takes its port from `loopback_port`, and is checked and asked for
+    as `own` says. Raises `Refused` (exit 3), `ApplyError` (exit 1), `UsageError` (exit 2),
+    `Busy` or `LockTimeout` (exit 75)."""
+    is_own = own.is_own(text)
+    if is_own:
+        own.target_key(text)
+        if provider_name == "cloudflare":
+            raise Refused(own.NO_INTERNET, f"moxi tunnel add {text} --loopback-port PORT "
+                                           "gives it an address on your own devices")
+        if loopback_port is None:
+            raise UsageError(f"{text} needs --loopback-port, the port your server listens "
+                             "on")
+    elif loopback_port is not None:
+        raise UsageError("--loopback-port is for your own server, services/NAME; a "
+                         "package's target takes its port from its setting")
+    probed: list[bool] = []
     if provider_name == "cloudflare" and replace_:
         raise UsageError("--replace is for Tailscale ports only")
     if hostname is not None and provider_name != "cloudflare":
@@ -407,12 +446,21 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
 
     def plan() -> _Plan:
         rec = _writable(record.read())
-        decls = declare.read()
-        key = _resolve_declared(text, decls)
-        target = decls.targets[key]
+        decls = _declared(rec)
+        found = None
+        if is_own:
+            key = text
+            found = own.service(key)
+            target = own.target(key, loopback_port)
+        else:
+            key = _resolve_declared(text, decls)
+            target = decls.targets[key]
         old = rec.entries.get(key)
         if old is not None and not old.known:
             raise Refused(f"the entry for {key} was {NEWER}", "upgrade moxi-tunnel")
+        if is_own and old is not None and old.service_created != found.created:
+            raise Refused(f"the address of {key} was made for an earlier service of that "
+                          "name", f"moxi tunnel remove {key}")
         if record.names_pending(old):
             raise Refused(f"{key} has a replace that has not settled",
                           f"moxi tunnel repair finishes it; moxi tunnel remove {key} "
@@ -423,7 +471,11 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
         if form == "unix" and name == "tailscale" and target.reach == "public":
             raise Refused(f"{key} is public and its upstream is a Unix socket, which Funnel "
                           "doesn't forward to", "use --provider cloudflare")
-        if form == "http":
+        if is_own:
+            taken = own.port_taken(loop, key, rec, decls)
+            if taken is not None:
+                raise taken
+        elif form == "http":
             others = {k: p for k, p in _ports_now(rec, decls).items() if k != key}
             same = declare.same_port(loop, others, exclude=key)
             if same:
@@ -438,6 +490,8 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
             return _plan_cloudflare(rec, key, target, old, prov, place, hostname)
         problems = prov.ready(target.reach)
         if problems:
+            if is_own:
+                raise own.not_ready(problems)
             _refuse_problems(problems, "Tailscale")
         host = prov.host()
         serve = prov.serve_config()
@@ -448,9 +502,10 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
                     raise Refused(f"{key} is already on port {old.port}",
                                   f"moxi tunnel remove {key}, then add it with --port "
                                   f"{port}")
+                url = api.url(old.host, old.port)
                 return _Plan(done=Outcome(api.from_entry(rec, key),
-                                          [f"{key} is already on: "
-                                           f"{api.url(old.host, old.port)}"]))
+                                          [url] if is_own else
+                                          [f"{key} is already on: {url}"]))
             raise Refused(f"{key} is recorded but not ok as it is",
                           f"moxi tunnel repair, or moxi tunnel remove {key}")
         moxi = ports.moxi_ports(rec, exclude=key)
@@ -462,14 +517,30 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
         entry = Entry(reach=target.reach, provider=name, host=host, port=choice.port,
                       target=loop, state=State.APPLYING, form=form)
         url = api.url(host, choice.port)
-        lines = [warn.add_question(key, url, entry.exposure),
-                 f"{key}: {ts_.verb(target.reach)} {url} to {ts_.proxy(loop)} "
-                 f"({entry.exposure})", *choice.lines, *place.lines(host, choice.port,
-                                                                    replaced=choice.replace)]
-        more, ct = warn.add_lines(provider=name, host=host, url=url, module=target.module,
-                                  reach=target.reach, exposure=entry.exposure,
-                                  warned=rec.warned_ct)
-        lines += more
+        aside: list[str] = []
+        if is_own:
+            entry = own.stamped(entry, found.created)
+            if not probed:
+                me = prov.status().get("Self") or {}
+                own.probe_server(key, loop, host=host, outside=choice.port,
+                                 tailscale_ips=me.get("TailscaleIPs") or (),
+                                 serves_port=str(loop) in (serve.get("TCP") or {}))
+                probed.append(True)
+            lines = [*own.request_lines(key, found, url, loop), *choice.lines]
+            ct = host not in rec.warned_ct
+            if ct:
+                lines.append(warn.ct_line(host))
+            if not found.is_on:
+                aside.append(own.off_line(key))
+        else:
+            lines = [warn.add_question(key, url, entry.exposure),
+                     f"{key}: {ts_.verb(target.reach)} {url} to {ts_.proxy(loop)} "
+                     f"({entry.exposure})", *choice.lines,
+                     *place.lines(host, choice.port, replaced=choice.replace)]
+            more, ct = warn.add_lines(provider=name, host=host, url=url,
+                                      module=target.module, reach=target.reach,
+                                      exposure=entry.exposure, warned=rec.warned_ct)
+            lines += more
         copy = None
         retire = place.retire(entry)
         if choice.replace:
@@ -479,7 +550,8 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
             retire += _foreign_origins(copy)
         signature = ("add", key, json.dumps(entry.to_json(), sort_keys=True),
                      json.dumps(copy, sort_keys=True), tuple(lines), tuple(retire))
-        return _Plan(lines, signature, core=False,
+        return _Plan(lines, signature, core=is_own, aside=aside,
+                     bind=(found.created,) if is_own else (),
                      data=dict(rec=rec, key=key, entry=entry, ct=ct, copy=copy, ts=prov,
                                serve=serve, kind="tailscale", retire=retire))
 
@@ -617,6 +689,8 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
     after = act.commit({key: replace(entry, state=State.ON, detail=None)})
     record.event("add", key, provider=ts.name, port=entry.port, new_host=entry.host)
     address = api.from_entry(after, key)
+    if own.is_own(key):
+        return Outcome(address, [address.url, *notes])
     return Outcome(address, [f"{key}: {address.url} ({address.exposure})", *notes])
 
 
@@ -885,7 +959,7 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
 
     def plan() -> _Plan:
         rec = _writable(record.read())
-        decls = declare.read()
+        decls = _declared(rec)
         key = declare.resolve(text, set(decls.targets) | set(rec.entries)
                               | set(_bad_keys(decls)))
         old = rec.entries.get(key)
@@ -1167,7 +1241,7 @@ def repair(*, ask: Confirm) -> Outcome:
 
     def plan() -> _Plan:
         rec = _writable(record.read())
-        decls = declare.read()
+        decls = _declared(rec)
         live = _Live()
         states = _states(rec, decls, list(rec.entries), live)
         pending = [d for d in record.listing() if d.pending]
@@ -1289,7 +1363,7 @@ def _do_repair(plan: _Plan, act: _Act) -> Outcome:
                             "remove <target> undoes the replace; moxi tunnel add <target> "
                             "--replace then asks again)")
     rec = record.read()
-    decls = declare.read()
+    decls = _declared(rec)
     now = _now(rec, decls)
     clash = declare.clashes(_ports(now))
     if ts is not None:
@@ -1621,7 +1695,7 @@ def status(*, live: bool = False) -> dict:
     """Every declared or recorded target, then the copies in `displaced/`. With `live`,
     each recorded target also gets its check state."""
     rec = record.read()
-    decls = declare.read()
+    decls = _declared(rec)
     checks = {}
     if live:
         checks = {s.target: s for s in _states(rec, decls, list(rec.entries), _Live())}

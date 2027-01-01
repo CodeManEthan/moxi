@@ -19,8 +19,15 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: System :: Networking",
 ]
-# The core with the daemon switch and the uninstall listeners tunnel relies on.
-dependencies = ["moxi>=0.1.16,<0.2"]
+# The core with the daemon switch and the uninstall listeners tunnel relies on, and psutil,
+# which lists this computer's addresses for the check of an agent's own server.
+dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9"]
+
+[project.optional-dependencies]
+# An agent's own server, services/NAME: its service is read through services' read API,
+# and its address is taken off when the service is removed. tunnel reaches services only
+# through moxi.modules.load; without it every other target works.
+services = ["moxi-services>=0.1.4,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

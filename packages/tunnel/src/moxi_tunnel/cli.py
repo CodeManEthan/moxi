@@ -90,6 +90,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--hostname", metavar="H", help="the hostname (Cloudflare only)")
     p.add_argument("--replace", action="store_true",
                    help="take over the port from config Moxi did not apply; a copy is kept")
+    p.add_argument("--loopback-port", type=_port, metavar="PORT",
+                   help="for your own server, services/NAME: the port it listens on, on "
+                        "127.0.0.1")
     p.add_argument("--yes", action="store_true", help=_YES)
     p.add_argument("--request", metavar="ID", help=_REQUEST)
     p.add_argument("--json", action="store_true", help="print JSON")
@@ -121,7 +124,9 @@ def _command(args) -> tuple[str, ...]:
                           port=getattr(args, "port", None),
                           hostname=getattr(args, "hostname", None),
                           replace=getattr(args, "replace", False),
-                          forget=getattr(args, "forget", False), program=args.program)
+                          forget=getattr(args, "forget", False),
+                          loopback_port=getattr(args, "loopback_port", None),
+                          program=args.program)
 
 
 def _asker(args):
@@ -171,7 +176,7 @@ def _show(outcome: acts.Outcome, args, out) -> int:
 def _add(args, out) -> int:
     return _show(acts.add(args.target, provider_name=args.provider, port=args.port,
                           hostname=args.hostname, replace_=args.replace,
-                          ask=_asker(args)), args, out)
+                          loopback_port=args.loopback_port, ask=_asker(args)), args, out)
 
 
 def _remove(args, out) -> int:
