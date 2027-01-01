@@ -3987,7 +3987,16 @@ its round, stage, step and brief digest, so an edited brief queues a new job and
 one is never queued twice. A row with a `command` and no brief (a step rounds runs as a
 command) is matched by its tip too: it adds a command job in the step's worktree, carrying
 the round step and notifying the round's lead, and a new tip queues a new one. A row whose
-tip can't be read, or whose command is empty, adds nothing. While a job of the same
+tip can't be read, or whose command is empty, adds nothing. A build row rounds places in
+the cloud (`place` `cloud`, with the `command` that sends it) adds that command as a
+command job in the same way, carrying the build step, and no agent's job: its brief goes
+to the cloud session, not to the job. It is matched by its placing too, so a placing that
+goes back here takes the waiting command out and queues the agent's job, and the other
+way round; one whose command is empty adds nothing. A build row with no `place`, which
+is how rounds gives a build placed here or a rounds that places nothing, is an agent's
+job as before. The command leaves the queue's command count at its first wait
+(`queue.run_waits_max`), so a cloud build that waits for its session holds no place in
+the count another command needs. While a job of the same
 round, stage and step is launching, running or continuing, no second one is added, even
 at a new tip. A job the pull made that has never run is removed once its row leaves the
 list, and queued again if it comes back. One that waits after a run is removed only when
@@ -4018,6 +4027,15 @@ doesn't offer `drive_due`, the notices go to the lead at the next tick, with the
 With rounds' drive switches off, a round job's notice still waits for the next tick, and
 its round gets a `drive.ended` record; a job with no round step is told at once, as
 before.
+
+A cloud build's command ends as any job carrying a build step: exit 0 is `done`, handed
+in by rounds' drive, and the stage's check follows as below; exit 75 queues the same job
+again by the re-queue rule, telling nobody; any other exit is `failed`, which the drive
+records, clearing the build's claim, and which is told to the job's notify name once.
+Where the command's run log holds the line it prints when its project's cloud takes no
+more builds (the line with `moxi rounds place PROJECT --cloud-open --record PTR`), the
+job's notify name is told that line as printed, in a notice of its own, at a `done` end
+rounds needs nobody for too.
 
 A job whose round step is a stage's `build`, `verify-build` or `check` step (any role,
 queued by you, the pull or a chain) and that ends `done` is read at the next tick, and so

@@ -4202,9 +4202,7 @@ def background_stopped(harness: object, request_id: object,
     pattern = catalog.load(str(harness)).background_stop_line
     if pattern is None:
         return None
-    from . import brief
-
-    lines = brief._log_lines(str(request_id), env)  # noqa: SLF001 -- the one tail read
+    lines = _log_tail(str(request_id), env)
     return next((line for line in reversed(lines) if pattern.search(line)), None)
 
 
@@ -4790,6 +4788,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                            f"{len(made)} commits, where {expected} is expected{oids}.",
                 f"commits:{job.seq}", needs=queue_store.NEEDS_TENDER,
                 extra={queue_store.KEEPS_CLASS: True})
+    if state in ("done", "failed") and (
+            shut := round_pull.cloud_shut(job, _log_tail(request_id, env))):
+        # The send's command shut its project's cloud: told to the notify name whatever
+        # the end's own notice needs, in the words the command printed.
+        events += notices(
+            conn, job, f"queue: {job.chain}: {job.job_id}: " + "\n".join(shut),
+            f"cloud-shut:{job.seq}:{request_id}", needs=queue_store.NEEDS_LEAD,
+            extra={queue_store.KEEPS_CLASS: True})
     left_paths = run.get("uncommitted") or {}
     if state == "done" and not job.is_command and left_paths.get("count"):
         events += notices(
@@ -5888,6 +5894,15 @@ def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: s
 
 def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
     return str(targets.run_log(request_id or "", env))
+
+
+def _log_tail(request_id: str | None, env: Mapping[str, str] | None) -> list[str]:
+    """The non-empty lines of the tail of a run's log; none without a request id."""
+    if not request_id:
+        return []
+    from . import brief
+
+    return brief._log_lines(str(request_id), env)  # noqa: SLF001 -- the one tail read
 
 
 def _past_size(exc: BaseException) -> bool:

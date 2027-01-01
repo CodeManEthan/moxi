@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The tick's pull queues the build of a stage rounds places in the cloud as one command
+  job, the command rounds names, carrying the build step, and no agent's job. A placing
+  that goes back here, or a mark taken off, takes the waiting command out; one that runs
+  is left alone. Its end is any build job's: 0 is handed in and its check follows, 75 is
+  queued again, any other exit is a failed build told to its notify name. Where the
+  command printed that its project's cloud takes no more builds, that line is told to the
+  notify name as printed, a `done` end included.
+
 - Held requests also accept "looks good to me", "sounds good to me" and
   "yes, no worries at all" as clear yeses.
 

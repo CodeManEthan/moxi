@@ -18,12 +18,18 @@ With rounds installed and offering its read API at interface 2, each tick reads
   removed itself: a new brief queues a new job, the same one is never queued twice, and a
   job the pull removed is queued again when its row comes back. While a job of the row's
   step launches, runs or goes on, no second one is added;
-- a command row (a `finish` marked with no brief) has `command`, the project's landing
-  command, and `tip`, the build's tip, in place of a brief. Its key carries the tip as a
-  fifth part, so a new tip queues a new job. It is added as a command job carrying the
-  round step and its key, run in the step's folder (the build's worktree) and told to the
-  round's lead. With no tip read or an empty command it adds nothing and removes no job
-  of its step.
+- a command row is added as a command job carrying the round step and its key, run in
+  the step's folder (the build's worktree) and told to the round's lead. It is one of two:
+  - a `finish` marked with no brief has `command`, the project's landing command, and
+    `tip`, the build's tip, in place of a brief. Its key carries the tip as a fifth part,
+    so a new tip queues a new job. With no tip read or an empty command it adds nothing
+    and removes no job of its step;
+  - a `build` whose placing stands in the cloud has `place` `cloud` and `command`, the
+    command that sends it, beside its brief, which the job does not take. Its key carries
+    `cloud` as a fifth part, so a placing that goes back here takes the waiting command
+    out and queues the agent's job, and a placing in the cloud again takes that one out.
+    With an empty command it adds nothing and removes no job of its step. A row of an
+    older rounds, with no `place`, is an agent's as before.
 
 A row that add refuses queues nothing and changes nothing in rounds: the step stays
 queued there. The refusal is written as a `pull-refused` event of no job, keyed by the
@@ -35,6 +41,14 @@ was marked with is refused `brief-changed`.
 
 Without rounds, or when its list can't be read, the pull does nothing that tick: it
 neither adds nor removes.
+
+The end of a job that carries a build step, a cloud build's command among them, is the
+end of any round job: 0 is `done`, which the driver hands in and after which the check
+follows (`queued_check`); 75 queues the same job again (`requeue`), telling nobody; any
+other exit is `failed`, which the driver records, clearing the claim, and tells the
+notify name once. Where the command printed that its project's cloud now takes no build
+(`cloud_shut`), the notify name is told those lines as printed, whatever the end's own
+notice needs, a `done` end included.
 """
 
 from __future__ import annotations
@@ -44,7 +58,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import catalog, queue, queue_store, round_step
+from . import catalog, queue, queue_store, queued_check, round_step
 
 #: The `removed` reason of a job the pull took out; the pull queues its step again.
 PULL_REMOVED = "pull-removed"
@@ -57,17 +71,46 @@ StepKey = tuple[str | None, ...]
 
 #: The states of a job that is taking its step now: no second one is added beside it.
 RUNNING = ("launching", "running", "continuing")
+#: The `place` of a `build` row placed in the cloud, and the fifth part of its key.
+CLOUD = "cloud"
+#: The word of the line in which a cloud build's command says that its project's cloud
+#: takes no build: the flag of the command it prints to open it again.
+CLOUD_OPEN = "--cloud-open"
 
 
 def step_key(row: Mapping[str, Any]) -> StepKey:
-    """The key a `queue_work()` row is matched to its job by: a command row's carries its
-    tip as a fifth part."""
+    """The key a `queue_work()` row is matched to its job by: a landing's carries its tip
+    as a fifth part, and a build placed in the cloud carries `CLOUD`."""
     key = (row.get("round"), row.get("stage"), row.get("step"), row.get("brief_sha256"))
+    if _is_cloud_build(row):
+        return (*key, CLOUD)
     return (*key, row.get("tip")) if _is_command(row) else key
 
 
+def _is_cloud_build(row: Mapping[str, Any]) -> bool:
+    return "command" in row and row.get("place") == CLOUD
+
+
 def _is_command(row: Mapping[str, Any]) -> bool:
-    return "command" in row and not row.get("brief")
+    return "command" in row and (not row.get("brief") or _is_cloud_build(row))
+
+
+def _unread(row: Mapping[str, Any]) -> bool:
+    """Whether a command row lacks what its job needs: its command, and a landing's tip."""
+    if _is_cloud_build(row):
+        return not row.get("command")
+    return _is_command(row) and not (row.get("tip") and row.get("command"))
+
+
+def cloud_shut(job: queue_store.Job, lines: Sequence[str]) -> list[str]:
+    """The lines of a run's log tail, `lines`, in which the command of a job carrying a
+    stage's build step said that its project's cloud takes no build and how to open it
+    again, as it printed them; none for any other job."""
+    mark = job.settings.get(round_step.ROUND_STEP)
+    if not job.is_command or not isinstance(mark, Mapping) \
+            or mark.get("step") != queued_check.BUILD:
+        return []
+    return [line for line in lines if CLOUD_OPEN in line.split()]
 
 
 def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
@@ -86,7 +129,7 @@ def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
     unread: set[StepKey] = set()
     for row in rows:
         key = step_key(row)
-        if _is_command(row) and not (row.get("tip") and row.get("command")):
+        if _unread(row):
             unread.add(key[:3])
         else:
             listed.add(key)
@@ -228,4 +271,5 @@ def _step_words(key: Sequence[str | None]) -> str:
     return f"{name} {step}" + (f" {stage}" if stage else "")
 
 
-__all__ = ["BRIEF_CHANGED", "BY", "PULL_REMOVED", "RUNNING", "pull", "step_key"]
+__all__ = ["BRIEF_CHANGED", "BY", "CLOUD", "CLOUD_OPEN", "PULL_REMOVED", "RUNNING",
+           "cloud_shut", "pull", "step_key"]
