@@ -8,7 +8,9 @@ import { repeat } from "lit/directives/repeat.js";
 import type { Times } from "/m/ui/client.js";
 
 import type { Board } from "./feed.ts";
-import { headingWorker, plannedWords, savedUsage, sessionRoute, usualWords, type Lengths } from "./model.ts";
+import {
+  headingWorker, landedWords, plannedWords, savedUsage, sessionRoute, stageLanded, usualWords, type Lengths,
+} from "./model.ts";
 import { buildName, buildStep, designSettled, layoutPath, pathState, START } from "./path-model.ts";
 import { splitRound, type Round } from "./row-model.ts";
 
@@ -132,6 +134,11 @@ export function roundPath(round: Round, board: Board, hands: PathHands): Templat
     .filter(({ build: { line }, saved }) => line.building && (line.building.handed_over_at === null || saved))
     .map(({ build, saved }) => usualWords({ ...build.line, stage: buildName(build) }, board.usual, board.columns,
                                           hands.lengths, saved)).filter((one) => one !== null);
+  // A build whose newest build landed: how it held against the range saved for it.
+  const landed = builds.filter((build) => !build.line.building).map((build) => {
+    const words = stageLanded(board, round.name, build.line.stage);
+    return words ? landedWords(buildName(build), words) : null;
+  }).filter((one) => one !== null);
   const planned = builds.map((build) => plannedWords({ ...build.line, stage: buildName(build) }, board.usual,
     board.usual_usage, board.columns, hands.lengths)).filter((one) => one !== null);
 
@@ -155,7 +162,7 @@ export function roundPath(round: Round, board: Board, hands: PathHands): Templat
       ${loops.map(() => html`<div class="path-loop" aria-hidden="true"></div>`)}
     </div>
   </div>
-  ${usual.length || planned.length ? html`<div class="path-usual">${[...usual, ...planned].map((one) => html`<p class="usual"
+  ${usual.length || landed.length || planned.length ? html`<div class="path-usual">${[...usual, ...landed, ...planned].map((one) => html`<p class="usual"
     title=${one.title || nothing}>${one.text}</p>`)}</div>` : nothing}`;
 }
 

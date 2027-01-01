@@ -763,6 +763,154 @@ def test_the_range_saved_for_a_commissioned_build_cuts_off_no_text(
     ui_render(page, module="rounds", route=f"round/{SIX_BUILDS}")
 
 
+#: The words of the six-build round's landed builds, by stage: one judged, with a cloud
+#: check and an account whose rate is not steady; one whose runs weren't all counted; one
+#: with no saved guess.
+LANDED = {
+    "B1": {"text": "inside its usual range: about 0.3 of the 100 points of Spare's week, if "
+                   "it had all run there (usual: 0.1 to 0.5); Day: rate not steady yet; cloud "
+                   "checks not counted",
+           "title": "Judged by its size against the usual range saved at its commission, "
+                    "from 30 of the last 31 landed builds."},
+    "B2": {"text": "not known: at least 0.2 of the 100 points of Spare's week, if it had all "
+                   "run there (usual: 0.1 to 0.5)",
+           "title": "A lower bound: 2 of its 6 runs were not counted, so its figure is at "
+                    "least what is shown."},
+    "B3": {"text": "about 0.4 of the 100 points of Spare's week, if it had all run there; no "
+                   "guess was saved",
+           "title": "No usual range was saved at its commission, so it is not judged."},
+}
+
+
+#: More words for the six-build round's three landed builds, so that each way a landed
+#: build reads is drawn once: above on two accounts, below, above with runs not counted
+#: and a cloud check; a guess with no range, no steady rate, and inside with a lower
+#: figure on two accounts.
+MORE_LANDED = {
+    "B1": {"text": "above its usual range: about 0.9 of the 100 points of Spare's week, if it "
+                   "had all run there (usual: 0.1 to 0.5); about 1.8 of the 100 points of "
+                   "Day's week, if it had all run there (usual: 0.2 to 1.0)",
+           "title": "Judged by its size against the usual range saved at its commission, "
+                    "from 30 of the last 31 landed builds. Each figure is in points of that "
+                    "account's week at today's typical rate, the range saved for it too, as "
+                    "if the whole build had run there; a build that ran on several accounts "
+                    "used part of each, and the parts are never added."},
+    "B2": {"text": "below its usual range: under 0.1 of the 100 points of Spare's week, if it "
+                   "had all run there (usual: 0.1 to 0.5)", "title": ""},
+    "B3": {"text": "above its usual range: at least 0.7 of the 100 points of Spare's week, if "
+                   "it had all run there (usual: 0.1 to 0.5); cloud checks not counted",
+           "title": "A lower bound: 1 of its 5 runs was not counted, so its figure is at least "
+                    "what is shown. Cloud checks not counted: rounds sent 1 check to the "
+                    "cloud, where no run record is kept."},
+}
+LAST_LANDED = {
+    "B1": {"text": "about 0.2 of the 100 points of Spare's week, if it had all run there; no "
+                   "usual range was known yet",
+           "title": "The usual range saved at its commission needed 20 landed builds with "
+                    "every run counted and had 7, so it is not judged."},
+    "B2": {"text": "inside its usual range; Day: rate not steady yet", "title": ""},
+    "B3": {"text": "inside its usual range: under 0.1 of the 100 points of Spare's week, if "
+                   "it had all run there (usual: under 0.1 to 0.2); about 0.1 of the 100 "
+                   "points of Day's week, if it had all run there (usual: under 0.1 to 0.3)",
+           "title": ""},
+}
+
+
+def with_landed(page, landed=LANDED, builds=None) -> None:
+    """Answer each read of the board with the page server's, with `landed`'s words for
+    the six-build round's landed builds among its recent ones, by their stage, and
+    `builds` as the ranges saved for its open builds."""
+
+    def handle(route) -> None:
+        response = route.fetch()
+        body = response.json()
+        if isinstance(body, dict) and "rounds" in body:
+            body["usual_usage"] = USAGE
+            if builds is not None:
+                body["build_usage"] = builds
+            body["landed_usage"] = {
+                f"{one['round']}:{one['stage']}:{one['build']}": landed[one["stage"]]
+                for one in body.get("recent", ())
+                if one["round"] == SIX_BUILDS and one["stage"] in landed}
+        route.fulfill(response=response, json=body)
+
+    page.route("**/m/rounds/api/rounds", handle)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,height,zoom", [(1440, 900, 1), (390, 844, 1), (390, 844, 2)])
+def test_a_landed_build_says_how_it_held_against_the_range_saved_for_it(
+        times_shell, times_page, theme, width, height, zoom):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    with_landed(page, builds=SAVED)
+    page.emulate_media(color_scheme=theme)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    if zoom != 1:
+        page.evaluate("(zoom) => { document.documentElement.style.zoom = String(zoom); }", zoom)
+    usual = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual')
+    for n, words in enumerate(LANDED.values(), start=1):
+        said = usual.locator("p", has_text=f"time-six-build-{n} landed:")
+        expect(said).to_have_text(f"time-six-build-{n} landed: {words['text']}")
+        expect(said).to_have_attribute("title", words["title"])
+    # The open builds keep the range saved for them, and no landed build shows a range
+    # saved or today's.
+    expect(usual.locator("p", has_text="landed:")).to_have_count(3)
+    expect(usual.locator("p", has_text="no start recorded")).to_contain_text(
+        "usually 0.2 to 0.8 of the 100 points of Spare's week")
+    expect(usual.locator("p", has_text="landed").filter(has_text="usually")).to_have_count(0)
+    fits = panel.evaluate(USAGE_FITS)
+    # Twice as large, the page's other parts may scroll sideways; the words still wrap.
+    assert fits["wide"] == [] and (zoom != 1 or fits["sideways"] == 0), fits
+
+
+def test_a_landed_build_of_an_older_server_or_with_no_usage_says_nothing_of_usage(
+        times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1280, "height": 800})
+    # The real server with no usage words for a landed build: none are drawn.
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    usual = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual')
+    expect(usual.locator("p", has_text="not commissioned yet")).to_have_count(1)
+    expect(usual.locator("p", has_text="landed")).to_have_count(0)
+
+
+def test_a_landed_builds_strip_card_gives_its_words_on_hover(times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1440, "height": 900})
+    with_landed(page)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    cards = panel.locator(".strip .card", has_text="time-six")
+    landed = cards.filter(has=page.locator(".on", has_text="landed"))
+    expect(landed).to_have_count(3)
+    titles = {one.get_attribute("title") for one in landed.all()}
+    assert {f"{one['text']}. {one['title']}" for one in LANDED.values()} >= titles - {None}
+    assert titles - {None}
+    # A card of a build not landed has no title.
+    for one in cards.all():
+        if "landed" not in (one.locator(".on").text_content() or ""):
+            assert one.get_attribute("title") is None
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+@pytest.mark.parametrize("landed", [LANDED, MORE_LANDED, LAST_LANDED],
+                         ids=["inside-not-known-no-guess", "above-below-above-at-least",
+                              "no-range-not-steady-inside"])
+def test_the_words_of_a_landed_build_cut_off_no_text(
+        ui_shells, ui_shell_options, ui_contexts, ui_render, landed):
+    """The render test of a round's landed builds' usage, each way it reads in one of the
+    three cases: inside, above on two accounts, below, above and not known with runs not
+    counted, no saved guess, a guess with no range and no steady rate; a cloud check on
+    two; beside the open builds' saved ranges."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    with_landed(page, landed=landed, builds=SAVED)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    expect(panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual p',
+                         has_text="landed:")).to_have_count(3)
+    ui_render(page, module="rounds", route=f"round/{SIX_BUILDS}")
+
+
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_the_usual_usage_of_a_stage_not_yet_commissioned_cuts_off_no_text(

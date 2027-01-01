@@ -53,7 +53,7 @@ import type { Board, Cell, Doing, Line, Recent, RecordRead, RecordValue, Round }
 import {
   addressRoute, arrange, AT_DESK, CANT_READ, cardView, CLOSED_FOLD,
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, footWords, holdLines, holdOf, isOpenNow,
-  itemAddress, itemsOf, itemView,
+  itemAddress, itemsOf, itemView, landedUsage,
   markAttributes, markKey, noLongerOpen,
   parseAddress, parseMarkKey, PASSAGE_LINES, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
@@ -1125,8 +1125,11 @@ export class RoundsPage extends LitElement {
           const key = stripKey(entry);
           const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
           const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
+          // A landed build's usage words show on hover; the round's own page draws them.
+          const landed = landedUsage(value, entry);
           return html`<button type="button" class="card" data-card=${key} aria-expanded=${open === key ? "true" : "false"}
-              aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
+              aria-label=${card.label} title=${landed ? [landed.text, landed.title].filter(Boolean).join(". ") : nothing}
+              @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
               <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
             <span class="bottom">${smallRail(entry.cells, card.label, { lengths, motion, position: motionPosition })}<span class="on">${card.on}</span></span>

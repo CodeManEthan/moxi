@@ -376,6 +376,30 @@ export function savedUsage(board: Pick<Board, "build_usage">, round: string, sta
   return stage === null ? null : board.build_usage?.[`${round}:${stage}`] ?? null;
 }
 
+/** The usage words of a landed build of the strip (`entry`): how it held against the
+ * range saved for it, by its key (`<round>:<stage>:<build>`); null where the board gives
+ * none or the build has not landed. */
+export function landedUsage(board: Pick<Board, "landed_usage">, entry: Recent): UsageWords | null {
+  if (entry.on?.step !== "landed") return null;
+  return board.landed_usage?.[`${entry.round}:${entry.stage}:${entry.build}`] ?? null;
+}
+
+/** The usage words of the newest build of `round`'s `stage` among the board's recent
+ * builds, where that build landed; null where it did not or the board gives none. */
+export function stageLanded(board: Pick<Board, "recent" | "landed_usage">, round: string,
+                            stage: string | null): UsageWords | null {
+  if (stage === null) return null;
+  const newest = board.recent.filter((one) => one.round === round && one.stage === stage)
+    .reduce<Recent | null>((found, one) => found === null || one.build > found.build ? one : found, null);
+  return newest === null ? null : landedUsage(board, newest);
+}
+
+/** What the line of a landed build says of its usage (`B2 landed: inside its usual
+ * range: …`), from the board's words for it, and their longer form. */
+export function landedWords(stage: string | null, landed: UsageWords): UsualWords {
+  return { text: `${stage ?? "The build"} landed: ${landed.text}`, title: landed.title };
+}
+
 /** How long building usually takes in `repo`, and its title: `usually built in`, the
  * guess for a small project with too few builds (`a guess: built in`), or `usual time not
  * known yet`. */

@@ -54,6 +54,18 @@ test("parseBoard keeps the usage words it can read, and reads an older board's n
   assert.deepEqual([wrong.usual_usage, wrong.build_usage], [undefined, undefined]);
 });
 
+test("parseBoard keeps a landed build's usage words, and an older board's none is left out", () => {
+  const words = { text: "inside its usual range: about 0.3 of the 100 points of Acct A's week, if it had all run there",
+                  title: "Judged by its size." };
+  assert.equal(parseBoard(BOARD).landed_usage, undefined);
+  const read = parseBoard({ ...BOARD, landed_usage: { "kestrel/a:B1:3": { ...words, size: 12 }, "kestrel/a:B2:9": 4,
+                                                      "kestrel/a:B3:11": { text: "", title: "" } } });
+  assert.deepEqual(read.landed_usage, { "kestrel/a:B1:3": words });
+  assert.equal(parseBoard({ ...BOARD, landed_usage: [words] }).landed_usage, undefined);
+  // A newer board's key an older page does not know is read past; the rest reads as before.
+  assert.deepEqual(parseBoard({ ...BOARD, landed_usage: { "kestrel/a:B1:3": words } }).rounds, parseBoard(BOARD).rounds);
+});
+
 test("parseBoard keeps each repo's usual time it can read, and reads an older board's none as empty", () => {
   const { usual, ...older } = BOARD;
   assert.deepEqual(parseBoard(older).usual, {});

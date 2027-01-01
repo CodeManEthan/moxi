@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A landed build on its round's page says how it held against the range of usage saved
+  at its commission, in place of that range: `B2 landed: inside its usual range: about
+  0.3 of the 100 points of acct-a's week, if it had all run there (usual: 0.1 to 0.5)`,
+  or `above` or `below`, one part per account and never added, with no figures where an
+  account's rate is not steady; a build whose runs weren't all counted reads `above its
+  usual range` or `not known: at least ...`, its title saying it is a lower bound and how
+  many runs weren't counted; a build with no saved guess gives its figure and `no guess
+  was saved`; and `cloud checks not counted` ends the words where rounds sent one. The
+  same words show on the strip card's hover. Only for the landed builds among the builds
+  last acted on, with usage installed, in the page's route alone (`landed_usage`), never
+  in usage's own size; usage's openings of a repo are read once for its open and landed
+  builds together.
 - `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
   workflow, directly or through the jobs it needs; names as skipped with a skipped job only
   the jobs with no condition of their own, and never one that needs a job meant for a pull

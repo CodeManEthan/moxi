@@ -184,6 +184,7 @@ export class RoundsRound extends LitElement {
     return {
       unfolded: this.#unfolded, many: false, now: this.#feed?.now() ?? null, duration, usual: value.usual,
       usage: value.usual_usage, saved: value.build_usage,
+      landed: { recent: value.recent, landed_usage: value.landed_usage },
       flip: (key) => {
         if (this.#unfolded.has(key)) this.#unfolded.delete(key);
         else this.#unfolded.add(key);
