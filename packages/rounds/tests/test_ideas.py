@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 import page_kit
-from moxi_rounds import (acts, asking, board, errors, events, freezing, heard, ideas,
-                         index, leads, listing, log, next_step, opening, pointers,
+from moxi_rounds import (acts, asking, board, errors, events, folders, freezing, heard,
+                         ideas, index, leads, listing, log, next_step, opening, pointers,
                          queue_read, ruling, showing, small_fixes, state, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -199,15 +199,58 @@ def test_a_verb_that_names_its_types_runs_its_act_when_they_are_an_ideas(rounds)
     assert [one["type"] for one in log.read(where.round_log)][-1] == "lead.changed"
 
 
-def test_a_question_on_an_idea_is_refused_with_its_own_words(rounds):
+def test_a_question_on_an_idea_is_accepted_and_stands_on_the_persons_list(
+        rounds, capsys):
+    from moxi_rounds import export, later, needs, reaching
+
     open_idea()
+    asked = asking.ask(NAME, "Does it need a page of its own?", by="an-agent",
+                       origin=POINTER)
+    assert asked.id == "Q1"
+
+    # Stands on the person's list via export.waiting and list --waiting.
+    waiting = export.waiting(folders.home("proj-a"))
+    assert [(one.holder, one.id, one.state) for one in waiting.entries] == [
+        (NAME, "Q1", "open")]
+    capsys.readouterr()
+    assert run_cli("list", "--waiting", "--json") == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert any(one["holder"] == NAME and one["id"] == "Q1" for one in listed["open"])
+
+    # reaching.read: wait on the idea, its build, its installed build, and its question
+    # are all WAITING, never NEVER or "ended without ruling".
+    round_reach = reaching.read(f"round:{NAME}")
+    assert round_reach.answer == reaching.WAITING
+    assert round_reach.reason == f"{NAME} is an idea, not begun"
+
+    stage_reach = reaching.read(f"{NAME}:B1")
+    assert stage_reach.answer == reaching.WAITING
+    assert stage_reach.reason == f"{NAME} is an idea, not begun"
+
+    installed_reach = reaching.read(f"installed:{NAME}:B1")
+    assert installed_reach.answer == reaching.WAITING
+    assert installed_reach.reason == f"{NAME} is an idea, not begun"
+
+    question_reach = reaching.read(f"{NAME}:Q1")
+    assert question_reach.answer == reaching.WAITING
+    assert "ended without ruling" not in question_reach.reason
+
+    # needs.read: a need on an idea's stage is WAITING, never GONE.
+    assert needs.read(f"{NAME}:B1") == needs.WAITING
+
+    # later.add naming a stage of an idea refuses with "is an idea; say go first",
+    # never "has ended".
     with pytest.raises(Refused) as refused:
-        asking.ask(NAME, "Does it need a page of its own?", by="an-agent",
-                   origin=POINTER)
+        later.add("proj-a", f"{NAME}:B1", until=["2028-01-15"], by="planner")
     reasons = [one.reason for one in refused.value.unmet]
-    assert any("put it in the idea's next thing to settle, or say go first" in one
-               for one in reasons)
-    assert len(log.read(log.round_log(rounds / "voice-package"))) == 2
+    assert any(f"{NAME} is an idea; say go first" in one for one in reasons)
+    assert not any("has ended" in one for one in reasons)
+
+    # Once the idea is dropped, waits on it and its stage read as ended/gone again.
+    ideas.drop(NAME, words_=ideas.Words("drop it", POINTER, typed=True), by="an-agent")
+    assert reaching.read(f"round:{NAME}").answer == reaching.NEVER
+    assert reaching.read(f"{NAME}:B1").answer == reaching.NEVER
+    assert needs.read(f"{NAME}:B1") == needs.GONE
 
 
 def test_an_idea_never_closes_itself(rounds):

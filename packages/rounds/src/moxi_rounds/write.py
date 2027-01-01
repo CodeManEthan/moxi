@@ -52,9 +52,8 @@ an idea, by event type: `ON_IDEA`. The gate runs with the verb's own gates, befo
 act, from the types the verb says it writes (`writes`); a verb with an act that says
 nothing of its types is refused there, so no act runs on an idea for a write that would
 then be refused. The entries themselves are held to `ON_IDEA` too before they are
-appended. A question on an idea is refused with words of its own (`IDEA_QUESTION`),
-every other write with the command that gives the go. A verb that opens a round is left
-to its own gate, which names the go.
+appended. Every other write on an idea is refused with the command that gives the go.
+A verb that opens a round is left to its own gate, which names the go.
 
 A verb stopped between its act and its append is simply run again, so an act must be safe
 to repeat or leave something a rerun finds.
@@ -87,8 +86,8 @@ ROUND = "round"
 PROJECT = "project"
 
 #: The event types a write may append to a round that is an idea: its notes, a put-off,
-#: its go and what the go writes beside it, a ruling and its tags, its lead, its
-#: finished line and its drop.
+#: taking in another idea, its go and what the go writes beside it, its questions, a
+#: ruling and its tags, its lead, its finished line and its drop.
 ON_IDEA = frozenset({
     # keep-sorted start
     "finished.line",
@@ -97,6 +96,11 @@ ON_IDEA = frozenset({
     "idea.noted",
     "idea.taken_in",
     "lead.changed",
+    "question.answered",
+    "question.asked",
+    "question.changed",
+    "question.put",
+    "question.replied",
     "round.dropped",
     "round.started",
     "ruling.recorded",
@@ -106,8 +110,6 @@ ON_IDEA = frozenset({
 #: The event type of an idea's go: what a write appends after it is held to no idea's
 #: set.
 GO = "round.started"
-#: The event type of a question, refused on an idea with words of its own.
-IDEA_QUESTION = "question.asked"
 
 #: The folder of the locks folder that holds each project's folder of round locks.
 ROUND_LOCKS_DIR = "rounds"
@@ -498,12 +500,7 @@ def _on_idea(view: View, types: Iterable[str] | None, *,
     else:
         wanted = set(types)
     unmet = []
-    if IDEA_QUESTION in wanted:
-        unmet.append(Unmet(f"{name} is an idea, and a question on it would stand where "
-                           "nobody reads it: put it in the idea's next thing to settle, "
-                           "or say go first",
-                           f"moxi rounds idea {name} --said TEXT --next TEXT"))
-    if wanted - ON_IDEA - {IDEA_QUESTION}:
+    if wanted - ON_IDEA:
         unmet.append(Unmet(f"{name} is an idea, and this write waits for its go: say go "
                            f"first: moxi rounds go {name}",
                            f"moxi rounds go {name} --said TEXT"))
@@ -594,7 +591,7 @@ def _append(view: View, entries: list[Entry], result: object, *, by: str,
     return done
 
 
-__all__ = ["ON_IDEA", "GO", "IDEA_QUESTION", "WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
+__all__ = ["ON_IDEA", "GO", "WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
            "ROUND_RENDER_LOCKS_DIR", "PROJECT_RENDER_LOCKS_DIR", "ON_APPEND",
            "round_lock", "project_lock", "round_render_lock", "project_render_lock",
            "Where", "Entry", "View", "Written", "Gate", "record", "look", "watching"]

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Find, doubles, put-off ideas, and questions on ideas: `moxi rounds find` searches
+  ideas, open and ended rounds, put-off items, waiting small fixes and open questions
+  across all projects or one (`--project`), matching any word with most matches first,
+  up to eight rows and a count, each showing where it stands, from a new searchable
+  words table in rounds' index (`index.DERIVED` raised); `moxi rounds search`'s help
+  now begins with "rulings only". `moxi rounds idea` refuses a new entry that shares
+  more than half of its content words with a standing entry of the same project
+  (`--new` bypasses), and `list --ideas` marks doubles written before. `idea` now
+  supports `--for ROUND` (tells the round's lead once and makes it the parent at `go`),
+  `--taken-into ROUND|IDEA --record PTR` (lists it as taken in, not built, while the
+  source stays readable), and `--later DATE` (stands as `later` until its date and
+  comes back as an idea by itself; `index.wait_rounds` reads status `idea`). Questions
+  on an idea are now accepted by the write gate and appear on the person's list, and
+  waits or needs on an idea, its stage or its question stay waiting and never read as
+  ended or gone.
 - Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
   open and not started, with the person's words, which are required; `list --ideas`
   lists the ideas, which are in neither the open nor the ended listing; `show` prints an
