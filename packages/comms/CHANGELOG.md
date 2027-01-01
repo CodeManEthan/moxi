@@ -7,6 +7,7 @@
   comms' named pipe, so the agent could send nothing. `danger-full-access` still sends
   from the shell. Where comms' daemon serves no tools, the launch says the agent can't
   send.
+
 ## 0.3.5 (2026-12-30)
 
 - **Mail to an OpenCode 2 session goes in, with comms' `cache` extra installed.** Before,
