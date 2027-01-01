@@ -5281,19 +5281,42 @@ def _list_questions(args, out) -> int:
     return codes.OK
 
 
-# -- search ------------------------------------------------------------------------------
+# -- search and find ---------------------------------------------------------------------
+
+def _declare_find(verbs) -> None:
+    said = ("Find ideas, open rounds, ended rounds, put-off items, waiting small fixes "
+            "and open questions together, in all projects or one. Matches any of the "
+            "words, best first, at most eight rows and a count, each with where it "
+            "stands. Reads rounds' index and writes no log.")
+    parser = verbs.add_parser("find", help=said, description=said)
+    parser.add_argument("words", metavar="WORDS", nargs="*",
+                        help="words to find across names, descriptions, notes, "
+                             "questions and rulings; left out, lists the newest ideas")
+    parser.add_argument("--project", metavar="KEY",
+                        help="keep the look to one project, by its key")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the matches as data")
+
+
+def _find(args, out) -> int:
+    from . import finding
+
+    found = finding.find(args.words, project=args.project)
+    out.write(finding.as_json(found) if args.as_json else finding.as_text(found))
+    return codes.OK
+
 
 def _declare_search(verbs) -> None:
-    said = ("Find the rulings of substance of a project, in its register and every "
-            "round of it, open, closed or dropped, by words, by tags, or the ones with "
-            "no tags. Each word starts a word of a ruling's sentence, its tags or the "
-            "sentence of the question it answers, case and accents folded, and a "
-            "ruling matches when every word does; --tags matches a ruling carrying any "
-            "of them, and given both, a ruling matching either is found. Only rulings "
-            "that stand are found: a replaced one as the ruling that stands in its "
-            "place, and one taken back not at all, unless --all. Hits are in log "
-            "order, the register first, then the rounds by when they opened, and "
-            "nothing is ranked. Nothing is recorded.")
+    said = ("rulings only: find the rulings of substance of a project, in its register "
+            "and every round of it, open, closed or dropped, by words, by tags, or the "
+            "ones with no tags. Each word starts a word of a ruling's sentence, its "
+            "tags or the sentence of the question it answers, case and accents folded, "
+            "and a ruling matches when every word does; --tags matches a ruling "
+            "carrying any of them, and given both, a ruling matching either is found. "
+            "Only rulings that stand are found: a replaced one as the ruling that "
+            "stands in its place, and one taken back not at all, unless --all. Hits "
+            "are in log order, the register first, then the rounds by when they "
+            "opened, and nothing is ranked. Nothing is recorded.")
     parser = verbs.add_parser("search", help=said, description=said)
     parser.add_argument("project", metavar="PROJECT", help="the project's key")
     parser.add_argument("words", metavar="WORDS", nargs="*",
@@ -5359,6 +5382,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_serve,
     _declare_show,
     _declare_list,
+    _declare_find,
     _declare_search,
 )
 
@@ -5374,6 +5398,7 @@ _VERBS: dict[str, Callable] = {
     "commission": _commission,
     "drive": _drive,
     "drop": _drop,
+    "find": _find,
     "finish": _finish,
     "finished": _finished,
     "fix": _fix,

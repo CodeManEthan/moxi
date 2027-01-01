@@ -1312,6 +1312,27 @@ def asked_of(state: states.State) -> str | None:
     return event[OPENED_ASKED]
 
 
+def items(folded: states.State) -> Iterable[tuple[str, Mapping]]:
+    """The index's rows for a project's own log: `(name, body)` for each small fix
+    not taken off, with its state as the project's log alone knows it (`WAITING` or
+    `IN_GROUP`, with its group's round name)."""
+    if folded.status is not None:
+        return
+    listed = fold(folded.history, lambda _name: OPEN)
+    for one in listed.fixes:
+        if one.state == OFF:
+            continue
+        body: dict[str, object] = {
+            "name": one.name, "packages": list(one.packages),
+            "files": list(one.files), "text": one.text,
+            "state": one.state, "added_at": one.added_at}
+        if one.round_name is not None:
+            body["round"] = one.round_name
+        if one.reason is not None:
+            body["reason"] = one.reason
+        yield one.name, body
+
+
 def broken_items(state: states.State) -> Iterable[tuple[str, Mapping]]:
     """The index's item of a round opened with `--broken`, under `opening`, or with
     `--asked`, under `asked`."""
@@ -1697,6 +1718,6 @@ __all__ = ["SETTING", "ANY", "GROUPED", "FILES", "MOST", "LEAST", "DAYS", "ADDED
            "Plan", "Made", "Making", "add", "take_off", "send_back", "read", "fold",
            "outcome", "plan", "make", "pass_due", "due_unmade", "rule_taken_off",
            "broken_options", "opening_unmet", "opened_fields", "opening_fields",
-           "commission_unmet", "broken_of", "asked_of", "broken_items", "broken_line",
+           "commission_unmet", "broken_of", "asked_of", "items", "broken_items", "broken_line",
            "asked_line", "tell_broken", "tell_asked", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
            "add_command", "file_of", "check_broken", "is_grouped"]

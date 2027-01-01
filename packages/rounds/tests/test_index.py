@@ -129,7 +129,7 @@ def test_a_write_leaves_the_rounds_dir_status_and_flow_and_its_logs_digest(home)
     assert found["logs"] == [("proj-a", "a-round", str(at.round_log), len(data),
                               hashlib.sha256(data).hexdigest(), 1, index.DERIVED, None)]
     assert found["rounds"] == [("proj-a", "a-round", str(home.rounds_dir / "a-round"), "open",
-                                "small", None, None)]
+                                "small", None, None, "a placeholder round")]
     assert found["items"] == []
 
 
@@ -311,7 +311,8 @@ def test_a_rebuild_drops_the_rows_of_a_project_it_was_not_given(home, tmp_path):
 def test_a_round_is_read_from_its_rows(home):
     at = open_round(home, flow="small")
     assert index.read("proj-a", home.rounds_dir, "a-round") == index.Summary(
-        "proj-a", "a-round", home.rounds_dir / "a-round", status="open", flow="small")
+        "proj-a", "a-round", home.rounds_dir / "a-round", status="open", flow="small",
+        description="a placeholder round")
     # The answer is the row's, not the log's: a row made to differ shows through.
     conn = sqlite3.connect(paths.index_file())
     conn.execute("UPDATE rounds SET flow = 'from-the-row'")
@@ -771,7 +772,7 @@ def test_a_rounds_row_keeps_its_own_lead(home):
                  event=lambda view, result: write.Entry(
                      "lead.changed", {"lead": "atlas-lead", "was": None}))
 
-    assert rows()["rounds"][0][-1] == "atlas-lead"
+    assert rows()["rounds"][0][-2] == "atlas-lead"
     assert index.read("proj-a", home.rounds_dir, "a-round").lead == "atlas-lead"
     assert index.rounds("proj-a", home.rounds_dir)[0].lead == "atlas-lead"
 
