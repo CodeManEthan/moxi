@@ -554,7 +554,7 @@ def test_overview_and_windows_cut_off_no_text_at_any_width(shell, ui_contexts, u
     panel = open_tab(page, route)
     expect(view_of(panel)).to_have_attribute("data-tab", route or "overview")
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route=route)
+        ui_render(page, module="usage", route=route, fixed_text=True)
         return
     read = read_clipped(page, module="usage", route=route)
     assert len(read) == 16
@@ -580,7 +580,7 @@ def test_overview_with_an_idle_claude_answer_at_any_width(
     expect(head.locator("[data-part=say]")).to_have_count(0)
     expect(panel.get_by_text("Claude reports no such window for this account now")).to_be_visible()
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route=route)
+        ui_render(page, module="usage", route=route, fixed_text=True)
         return
     read = read_clipped(page)
     assert len(read) == 16

@@ -529,10 +529,10 @@ def test_waiting_rows_fit_the_list_column_and_picker(full_shell, ui_contexts, ui
     page.goto("/m/sessions/")
     words = {"one": "asks: Verify the release", "several": "has several requests", "long": f"asks: {_LONG}"}[ask_case]
     expect(running(page).first.get_by_text(re.compile(re.escape(words)))).to_be_visible()
-    ui_render(page, module="sessions", route=f"#requests-{ask_case}")
+    ui_render(page, module="sessions", route=f"#requests-{ask_case}", fixed_text=True)
     open_session(page, sid(2))
     expect(switcher(page).get_by_text(re.compile(re.escape(words)))).to_be_visible()
-    ui_render(page, module="sessions", route=f"claude/{sid(2)}#requests-{ask_case}")
+    ui_render(page, module="sessions", route=f"claude/{sid(2)}#requests-{ask_case}", fixed_text=True)
     page.set_viewport_size(_PHONE)
     pick = picker(page)
     pick.get_by_text(re.compile(r"^Session.*kestrel")).click()
@@ -550,10 +550,10 @@ def test_window_requests_fit_the_list_and_session_page(full_shell, ui_contexts, 
     place = " · slot 3 · atlas" if ask_case == "window" else ""
     expect(card.get_by_text(f"Answer it in its window{place}", exact=True)).to_be_visible()
     expect(waiting.get_by_role("button", name="Allow once")).to_be_visible()
-    ui_render(page, module="sessions", route=f"#{ask_case}")
+    ui_render(page, module="sessions", route=f"#{ask_case}", fixed_text=True)
     open_session(page, sid(2))
     expect(card.get_by_text(f"Answer it in its window{place}", exact=True)).to_be_visible()
-    ui_render(page, module="sessions", route=f"claude/{sid(2)}#{ask_case}")
+    ui_render(page, module="sessions", route=f"claude/{sid(2)}#{ask_case}", fixed_text=True)
     ui_width_check(page, width=_PHONE["width"])
 
 

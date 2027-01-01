@@ -199,4 +199,4 @@ def test_the_sessions_block_with_a_session_asked_for_its_handoff_renders_whole(
     expect(lines(waiting).locator("li").nth(3)).to_have_text("handoff before expiry on")
     expect(lines(plain).locator("li")).to_have_count(3)
     expect(lines(plain)).not_to_contain_text("handoff")
-    ui_render(page, module="ui", route="modules/launcher/components")
+    ui_render(page, module="ui", route="modules/launcher/components", fixed_text=True)

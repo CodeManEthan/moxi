@@ -12,6 +12,11 @@
 // reason. A tool result that failed and a message its harness wrote for a failed request
 // each start with a word that says so, in the heavier weight.
 //
+// Only sessions' page reads an older session, one that only a folder kept for older
+// sessions holds (`asksOlder`, `OlderAsk`): when its first read of the turns is refused it
+// asks once more with `archived` set in its `Ask`, and once that answers every later read
+// of the opening carries it through the `Ask`. The window block and every other place ask as always.
+//
 // Read around a moment (`Ask.at`), the records are counted, not turned: the record of the
 // moment carries `data-here` and the words `The moment you opened` for a screen reader, and
 // what each side offers past the records is the component's (`momentLine`).
@@ -27,8 +32,8 @@ import { api, times } from "/m/ui/client.js";
 import { Feed, failureWhy, parseListing, parseWindow, refusedText } from "./feed.ts";
 import type { Listing, Row, WindowAnswer } from "./feed.ts";
 import {
-  HERE_LINE, headerFields, headingOf, keepEarlier, listingView, pages, parentOf, routeOf, subagentsPath, textView,
-  unknownLine, windowPath, windowView,
+  HERE_LINE, headerFields, headingOf, keepEarlier, listingView, OlderAsk, pages, parentOf, routeOf, subagentsPath,
+  textView, unknownLine, windowPath, windowView,
 } from "./views.ts";
 import type { Ask, EntryView, Field, Item, Pages, Target } from "./views.ts";
 
@@ -37,6 +42,8 @@ export abstract class SessionView extends LitElement {
   #ask: Ask = {};
   #window: Feed<WindowAnswer> | null = null;
   #listing: Feed<Listing> | null = null;
+  /** The opening's ask for an older session; null where the view never asks for one. */
+  #older: OlderAsk | null = null;
   /** The newest window the earlier pages were read before. */
   #latest: WindowAnswer | null = null;
   /** Pages read by "Earlier", oldest first. */
@@ -69,24 +76,58 @@ export abstract class SessionView extends LitElement {
     return this.#target;
   }
 
+  /** Whether this view reads a session that only a folder kept for older sessions holds:
+   * sessions' own page does, the window block never. */
+  protected get asksOlder(): boolean {
+    return false;
+  }
+
+  /** Whether the open session's reads carry `archived`: it was opened with it, or the
+   * page's ask once more found it among the older sessions. */
+  protected get isOlder(): boolean {
+    return this.#ask.archived === true;
+  }
+
+  /** The open session was found among the older ones: the reads made without the key are
+   * made again with it. The turns' own read already answered. */
+  protected olderFound(): void {
+    void this.#listing?.refresh();
+    this.requestUpdate();
+  }
+
   /** What the open session's reads ask besides the session. */
   protected get ask(): Ask {
     return this.#ask;
   }
 
   /** Shows `target`, read afresh with what `ask` asks (`archived` among it, which each
-   * read of the window and the subagents then sends); null shows none. */
+   * read of the window and the subagents then sends); null shows none. Where the view
+   * asks for older sessions (`asksOlder`), an opening without `archived` asks once more
+   * with it when its turns are refused; one with it is an older session from the start,
+   * as the page's pane is under an older session's page. */
   protected openSession(target: Target | null, ask: Ask = {}): void {
     this.#close();
     this.#target = target;
     this.#ask = { ...ask };
+    this.#older = null;
+    if (target !== null && this.asksOlder) {
+      // A later opening's reads are not this one's: a find that comes late changes nothing.
+      const older: OlderAsk = new OlderAsk(() => {
+        if (this.#older !== older) return;
+        this.#ask = { ...this.#ask, archived: true };
+        this.olderFound();
+      }, { kept: ask.archived === true });
+      this.#older = older;
+    }
     this.#latest = null;
     this.#earlier = [];
     this.#pagingLine = null;
     this.#expanded = new Set();
     if (target !== null) {
-      this.#window = new Feed<WindowAnswer>(() => api("sessions", windowPath(target, null, this.#ask)), parseWindow,
-                                            () => this.#windowRead());
+      const older = this.#older;
+      const send = (asked: Ask) => api("sessions", windowPath(target, null, asked));
+      this.#window = new Feed<WindowAnswer>(() => (older !== null ? older.read(this.#ask, send) : send(this.#ask)),
+                                            parseWindow, () => this.#windowRead());
       // A Claude Code subagent's listing would be its parent's; it lists none of its own.
       if (target.agent === null) {
         this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target, this.#ask)), parseListing,
@@ -97,11 +138,19 @@ export abstract class SessionView extends LitElement {
     this.requestUpdate();
   }
 
+  /** A press on `Refresh`: an opening of its own, which may ask once more for an older
+   * session; then the session's routes are read again. */
+  protected refreshByHand(): void {
+    this.#older?.again();
+    this.refreshSession();
+  }
+
   /** Reads the open session's records again with `ask` in place of what was asked; the
-  * records read so far stay drawn until the new ones come. */
+  * records read so far stay drawn until the new ones come. An older session's reads keep
+  * `archived`. */
   protected askAgain(ask: Ask): void {
     if (this.#target === null) return;
-    this.#ask = { ...ask };
+    this.#ask = this.isOlder ? { ...ask, archived: true } : { ...ask };
     void this.#window?.refresh();
   }
 
@@ -187,6 +236,11 @@ export abstract class SessionView extends LitElement {
     return this.#listing?.value ?? null;
   }
 
+  /** Whether the page server refused the last read of the open session's subagents. */
+  protected get listingRefused(): boolean {
+    return this.#listing !== null && this.#listing.refused !== null;
+  }
+
   /** The records read so far, oldest first: the earlier pages' and the newest window's. */
   protected get loadedRows(): Row[] {
     const latest = this.#window?.value ?? null;
@@ -210,7 +264,7 @@ export abstract class SessionView extends LitElement {
       <div class="bar">
         <h2>${headingOf(answer, target)}</h2>
         ${actions}
-        <button type="button" data-action="refresh" ?disabled=${feed.reading} @click=${() => this.refreshSession()}>Refresh</button>
+        <button type="button" data-action="refresh" ?disabled=${feed.reading} @click=${() => this.refreshByHand()}>Refresh</button>
       </div>
       ${view.state === "loading" ? html`<div class="placeholder"></div>` : nothing}
       ${view.line !== null ? html`<p class="problem" data-line=${view.state} role="status">${view.line}</p>` : nothing}

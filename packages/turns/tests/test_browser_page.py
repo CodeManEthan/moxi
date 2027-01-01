@@ -672,4 +672,4 @@ def test_a_row_in_every_group_cuts_off_no_text_at_any_width(own_panel, make_endp
         expect(root.locator(".grp")).to_have_count(4)
         expect(root.locator('[data-line="summary"]')).to_have_text("1 problem · 2 waiting · 1 idle · 1 working")
         expect(cell(row(root, key_of(claude)), "news")).to_have_text("has several requests")
-        ui_render(page, module="turns")
+        ui_render(page, module="turns", fixed_text=True)

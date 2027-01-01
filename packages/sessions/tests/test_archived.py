@@ -67,13 +67,15 @@ def test_first_root_wins_even_offline_and_live_ids_win_over_all_archives():
     snapshot = archived.read_snapshot((FIRST, SECOND, CODEX), live=live)
     assert tuple(row.key for row in snapshot.rows) == (CODEX,)
     assert not snapshot.compressed
-    rows, states = lists.archived_rows((FIRST, SECOND, CODEX))
+    rows, states, held = lists.archived_rows((FIRST, SECOND, CODEX))
+    assert held == {FIRST: 1, CODEX: 1}
     assert [(row["harness"], row["name"], row["subagents"]) for row in rows["rows"]] == [
         ("codex", None, 1), ("claude", "First", None)]
     assert states == snapshot.archives
     assert rows["compressed"] == 1
     assert lists.archived_rows((FIRST, SECOND), find="second")[0]["rows"] == []
-    rows, _ = lists.archived_rows((FIRST, SECOND, CODEX), live=live)
+    rows, _, held = lists.archived_rows((FIRST, SECOND, CODEX), live=live)
+    assert held == {CODEX: 1}
     assert [row["harness"] for row in rows["rows"]] == ["codex"]
     assert rows["compressed"] == 0
     assert archived.sync_archives((SECOND, FIRST, CODEX))
@@ -138,6 +140,10 @@ def test_older_rows_find_filter_and_page_from_the_store(monkeypatch):
     assert rows(since=100, until=101)["count"] == 1
     assert rows(work_dir="/work/chart/")["count"] == 32
     assert rows(work_dir="/other/old-dir")["count"] == 0
+    # Each folder counts the sessions of both kinds the filters leave, the program's too.
+    assert lists.archived_rows((FIRST, CODEX))[2] == {FIRST: 33, CODEX: 1}
+    assert lists.archived_rows((FIRST, CODEX), harness="codex")[2] == {CODEX: 1}
+    assert lists.archived_rows((FIRST, CODEX), find="nothing-matches")[2] == {}
     assert rows(project="chart", projects={"/work/chart": "chart"})["count"] == 32
     assert rows(kind="program")["rows"][0]["session"] == "worker"
     assert rows(find="old-dir")["count"] == 1

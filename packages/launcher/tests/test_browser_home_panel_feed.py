@@ -127,7 +127,7 @@ def test_home_renders_launcher_activity_beside_rounds_and_comms(ui_shells, ui_co
     for name in ("Checkout replay ended", "Verify receipts waiting",
                  "checkout-retry B1 handed in", "release-planner asks you"):
         expect(side.get_by_role("link", name=re.compile(re.escape(name)))).to_be_visible()
-    ui_render(page, module="ui", route="#moxi-side-right")
+    ui_render(page, module="ui", route="#moxi-side-right", fixed_text=True)
 
 
 def _near(got: float, want: float, what: str) -> None:
