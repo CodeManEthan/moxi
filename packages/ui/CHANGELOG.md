@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- For module authors: every test shell puts a `gh` signed in nowhere among its stand-ins,
+  so no page server under it runs the machine's own `gh` or reaches GitHub; a test's own
+  `gh` first on the PATH still wins. `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms
+  are left out of a test shell's environment, also when a test's `env` names them.
 - The phone gateway no longer takes a devices file it can't read for an empty one. On
   Windows a read meets the file while a pairing, sign-in or revoke replaces it, and the
   2 s look then signed every phone out; the read is now tried again, the sessions are

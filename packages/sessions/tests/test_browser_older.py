@@ -642,11 +642,11 @@ def test_the_window_block_placed_for_older_sessions_opens_one_on_the_sessions_pa
     view = block.locator('section[data-part="window"]')
     expect(view).to_have_attribute("data-state", "up")
     expect(block.locator('li.msg[data-role="user"] [data-line="text"]').last).to_have_text("older turn 11")
-    # The answer came from a folder kept for older sessions, so the link says so.
     link = block.get_by_role("link", name="Open in Sessions", exact=True)
-    expect(link).to_have_attribute("href", f"/m/sessions/claude/{KEPT_SID}?archived=1")
+    route = f"/m/sessions/claude/{KEPT_SID}"
+    expect(link).to_have_attribute("href", route)
     link.click()
-    expect(page).to_have_url(re.compile(re.escape(f"/m/sessions/claude/{KEPT_SID}?archived=1") + "$"))
+    expect(page).to_have_url(re.compile(re.escape(route) + "$"))
     panel = page.locator(PANEL)
     head = panel.locator('[data-part="head"]')
     expect(head.locator('[data-line="kept"]')).to_have_text(kept_words(kept_shell))

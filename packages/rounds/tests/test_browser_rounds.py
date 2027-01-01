@@ -576,6 +576,59 @@ def test_the_box_of_usual_times_opens_and_closes_by_keyboard_alone(times_shell, 
     expect(link).to_be_focused()
 
 
+#: The parts under an open round's door, in the order the document holds them, with the
+#: top each is drawn at; and for the element holding the focus, the part it is in.
+DOOR_PARTS = """(row) => [...row.querySelector('.door').children]
+  .filter((one) => one.getClientRects().length)
+  .map((one) => ({ part: one.className, top: one.getBoundingClientRect().top }))"""
+FOCUSED_PART = """(row) => {
+  let focused = row.getRootNode().activeElement;
+  while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) {
+    focused = focused.shadowRoot.activeElement;
+  }
+  const door = row.querySelector('.door');
+  if (!focused || !door.contains(focused)) return null;
+  let part = focused;
+  while (part.parentElement !== door) part = part.parentElement;
+  return part.className;
+}"""
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844)])
+def test_an_open_round_s_parts_are_met_by_keyboard_and_reader_in_the_drawn_order(
+        times_shell, times_page, width, height):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    row = panel.locator(f'[data-round-row="{SIX_BUILDS}"]')
+    expect(row.locator("[data-round-time]")).to_be_visible()
+    row.get_by_role("button", name="Show each build's time").click()
+    expect(row.locator("[data-each-time] .trow").first).to_be_visible()
+
+    # A screen reader meets the parts in the document's order: the door's head, the path,
+    # the round's bar, the builds still with their builder, each build's time.
+    parts = row.evaluate(DOOR_PARTS)
+    names = [one["part"] for one in parts]
+    assert names == ["doorhead span", "path-frame", "tround", "path-usual", "teach"], parts
+    tops = [one["top"] for one in parts]
+    assert tops == sorted(tops), parts
+
+    # Tab from the row's button meets each part that takes the focus in the same order.
+    row.locator("[data-round-btn]").focus()
+    met = []
+    for _press in range(60):
+        page.keyboard.press("Tab")
+        part = row.evaluate(FOCUSED_PART)
+        if part is None:
+            if met:
+                break
+            continue
+        if not met or met[-1] != part:
+            met.append(part)
+    drawn = [name for name in names if name in met]
+    assert met == drawn, (met, names)
+    assert met[0] == "doorhead span" and met[-1] == "teach", met
+
+
 def test_a_project_usual_times_address_selects_the_project(times_shell, times_page):
     panel = time_panel(times_page(times_shell), "usual/osprey")
     expect(panel.get_by_text("Too few builds have finished to say.", exact=True)).to_be_visible()

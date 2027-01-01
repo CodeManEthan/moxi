@@ -8,8 +8,11 @@ beside the shell's home first, then stand-ins for every harness program the core
 then the rest of the given path. `without` names harness programs the shell must not find:
 their stand-ins are left out, along with every given PATH directory that holds one. Thus a
 test's fake harness still runs unless it is left out, but neither the shell, its page
-servers nor a command they start can reach a real harness program. They also keep every
-file under `home`, and this process's own environment never reaches them.
+servers nor a command they start can reach a real harness program. The same stand-in
+directory holds a `gh` signed in nowhere, so no page server reaches the machine's own `gh`
+or GitHub unless a test puts a `gh` of its own first, and a GitHub token a test's `env`
+names (`GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms) is taken out. They also keep
+every file under `home`, and this process's own environment never reaches them.
 `MOXI_TEST_RUN_PID`, the test kit's name for its pytest run, is passed on from this
 process when set, so the core's agent test stops its process walk at the test run, as it
 does in the test process. `MOXI_ANCHOR_HOME`, the test kits' stand-in for the
@@ -103,6 +106,11 @@ _OWNED = frozenset({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"
 _LOCATOR = re.compile(r"MOXI_(?:HOME|[A-Z0-9_]+_(?:HOME|RUNTIME_DIR))")
 #: The tunnel providers added to the harness stand-ins in gateway mode.
 _GATEWAY_STAND_INS = ("tailscale", "cloudflared")
+#: What the stand-in `gh` says, as a `gh` signed in nowhere does, with its exit code.
+_GH_SIGNED_OUT = "To get started with GitHub CLI, please run:  gh auth login"
+_GH_SIGNED_OUT_CODE = 4
+#: The variables a `gh` takes a GitHub token from; a test shell's environment holds none.
+_GH_TOKENS = ("GH_ENTERPRISE_TOKEN", "GH_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITHUB_TOKEN")
 _BROWSER = (("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"),
             ("Sec-Fetch-Dest", "empty"))
 
@@ -122,7 +130,7 @@ def shell_env(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (),
     `XDG_RUNTIME_DIR`, `MOXI_HOME`, the temp directories, `PYTHONPATH` and their Windows
     forms, and `MOXI_ANCHOR_HOME`), or a name or value that isn't a string. With
     `gateway`, the gateway mode's environment (see the module doc), which also refuses any
-    Moxi locator variable. With `anchor_at_home`, `MOXI_ANCHOR_HOME` is under `home`
+    Moxi locator variable. A GitHub token variable in `extra` is left out. With `anchor_at_home`, `MOXI_ANCHOR_HOME` is under `home`
     whatever this process has. `without` names built-in harness programs the shell must
     not find; any other name raises `ValueError`.
     """
@@ -161,6 +169,8 @@ def shell_env(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (),
     if site:
         env["PYTHONPATH"] = os.pathsep.join(str(Path(path)) for path in site)
     env.update(extra)
+    for key in _GH_TOKENS:
+        env.pop(key, None)
     left_out = _without_names(without)
     env["PATH"] = _stand_in_path(home, env.get("PATH", ""), left_out,
                                  pathext=env.get("PATHEXT", ""))
@@ -242,7 +252,8 @@ def write_stand_ins(home: str | os.PathLike, *, gateway: bool = False,
                     without: Sequence[str] = (), pathext: str | None = None) -> Path:
     """Write the shell's harness stand-ins into `<home>/bin`, plus tunnel-provider
     stand-ins in gateway mode. No stand-in is written for a harness program in `without`.
-    Each says what it stands in for on stderr and exits 1."""
+    Each says what it stands in for on stderr and exits 1. A `gh` signed in nowhere is
+    written too: it says so on stderr, as `gh` does, and exits 4."""
     from moxi import files
 
     where = Path(home) / "bin"
@@ -261,6 +272,12 @@ def write_stand_ins(home: str | os.PathLike, *, gateway: bool = False,
         else:
             files.atomic_write(where / name, f"#!/bin/sh\necho '{said}' >&2\nexit 1\n",
                                mode=0o700)
+    if sys.platform == "win32":
+        files.atomic_write(where / "gh.cmd", f"@echo {_GH_SIGNED_OUT} 1>&2\r\n"
+                                             f"@exit /b {_GH_SIGNED_OUT_CODE}\r\n")
+    else:
+        files.atomic_write(where / "gh", f"#!/bin/sh\necho '{_GH_SIGNED_OUT}' >&2\n"
+                                         f"exit {_GH_SIGNED_OUT_CODE}\n", mode=0o700)
     return where
 
 

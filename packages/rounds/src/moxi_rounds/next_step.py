@@ -143,7 +143,7 @@ from datetime import datetime, timezone
 from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
+               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds, ideas,
                later, leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
                queue_view, render_step, rendering, report_block, showing, sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
@@ -1238,6 +1238,11 @@ def read(name: str, *, settings=None, run_trial: bool = True,
         return {**said, "unreadable": {"file": str(error.file), "line": error.line,
                                        "problem": error.problem, "reason": error.reason,
                                        "fix": error.fix}}
+    if found.state.status == states.IDEA:
+        return {**said, "status": found.state.status, "flow": found.state.flow,
+                "groups": [], "close": None, "warnings": [], "stalls": [],
+                "later": [], "later_waiting": [],
+                "idea": idea_line(found.name, found.state)}
     if seen is None:
         seen = checking.seen_of(found.state, found.name, settings=settings,
                                 run_trial=run_trial)
@@ -1328,6 +1333,8 @@ def next_line(name: str, stage: str | None = None, *, settings=None,
         raise found.unreadable
     state = found.state
     said = {"line": "", "step": None, "state": None, "needs": NEEDS_LEAD, "driver": False}
+    if state.status == states.IDEA:
+        return {**said, "line": f"next: {idea_line(found.name, state)}"}
     if state.status != states.OPEN:
         return {**said, "line": "next: the round is closed"}
     if stage is not None:
@@ -1606,6 +1613,19 @@ def _close_lines(close: Mapping) -> list[str]:
     return lines
 
 
+def idea_line(name: str, state: states.State) -> str:
+    """What comes next for an idea: nobody works on it, the next thing to settle, and
+    the go."""
+    settle = ideas.newest(state).get("next")
+    if settle:
+        settle = settle.strip()
+        settle = f" Next to settle: {settle}{'' if settle[-1] in '.?!' else '.'}"
+    else:
+        settle = ""
+    return (f"an idea, nobody works on it.{settle} When the person says build it: "
+            f"moxi rounds go {name}")
+
+
 def as_text(said: dict) -> str:
     """What `read` gave, as lines, ending in a line break."""
     if "unreadable" in said:
@@ -1613,6 +1633,8 @@ def as_text(said: dict) -> str:
                  said["unreadable"]["reason"]]
         if said["unreadable"]["fix"]:
             lines.append(f"  fix: {said['unreadable']['fix']}")
+    elif said.get("idea") is not None:
+        lines = [f"round {said['round']}   {said['idea']}"]
     elif not said["groups"]:
         if said["status"] == states.OPEN:
             rest = "step none: every step of the flow is done or skipped"
@@ -1652,7 +1674,7 @@ def as_json(said: dict) -> str:
     return json.dumps(said, indent=2, ensure_ascii=False) + "\n"
 
 
-__all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
+__all__ = ["ANSWER", "idea_line", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
            "groups", "groups_of", "lead_steps", "next_line", "read", "stage_lines",
            "switch_command",
            "switch_group", "switch_steps",

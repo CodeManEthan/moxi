@@ -54,6 +54,11 @@ lacked join that verdict's lists, at the verdict's place in the log. `with_rerea
 gives the history with each verdict's event as its rereads left it, for every reader
 of a verdict's lists.
 
+A round opened as an idea (`round.opened` with `idea`) is `IDEA` until its go,
+`round.started`, makes it `OPEN` with the flow and steps the go recorded. Its notes,
+`idea.noted`, are kept oldest first (`notes`), and the go's event is `started`. `ended`
+says whether a status is over: an idea is not.
+
 A round that was dropped is `DROPPED` from that event on, and the event is the whole of
 the drop in the round's log: it says who dropped the round, and where each question
 that was open or parked went, which the fold applies to the question as a change. A
@@ -75,6 +80,15 @@ OPEN = "open"
 DROPPED = "dropped"
 #: The status of a round whose work is done: it closed itself.
 CLOSED = "closed"
+#: The status of a round opened as an idea that has had no go yet: neither under way
+#: nor ended.
+IDEA = "idea"
+
+
+def ended(status: str | None) -> bool:
+    """Whether a round of `status` is over: closed or dropped. An idea is not, and
+    neither is an open round."""
+    return status in (CLOSED, DROPPED)
 
 #: Where a drop says a question went when it was withdrawn with its round. A question
 #: that went to the project's list has its id there in this place.
@@ -532,8 +546,15 @@ class State:
     #: Whether its opening holds its design to the ruling search (`tracing.check`);
     #: false for a round opened before openings said so.
     ruling_search: bool = False
-    #: `OPEN`, `CLOSED` or `DROPPED`, or None for a log that opened no round.
+    #: `OPEN`, `IDEA`, `CLOSED` or `DROPPED`, or None for a log that opened no round.
     status: str | None = None
+    #: Whose idea the round was opened as, `person` or `agent`; None for a round not
+    #: opened as an idea.
+    idea: str | None = None
+    #: Each `idea.noted` event of an idea, oldest first: the newest is what stands.
+    notes: list[dict] = field(default_factory=list)
+    #: The go of a round opened as an idea, its `round.started` event, or None.
+    started: dict | None = None
     #: How the round ended, or None while it has not.
     ended: Ended | None = None
     #: The rulings the log recorded, oldest first. A project's are its register.
@@ -594,7 +615,30 @@ def _round_opened(state: State, event: dict) -> None:
     state.marked = ([str(one) for one in marked] if isinstance(marked, list) else None)
     state.lead = event["lead"] if isinstance(event.get("lead"), str) else None
     state.ruling_search = event.get("ruling_search") is True
+    if event.get("idea") is True:
+        state.status = IDEA
+        state.idea = event["whose"] if isinstance(event.get("whose"), str) else "person"
+    else:
+        state.status = OPEN
+
+
+def _idea_noted(state: State, event: dict) -> None:
+    """One more note of the idea, kept as written."""
+    state.notes.append(copy.deepcopy(event))
+
+
+def _round_started(state: State, event: dict) -> None:
+    """The idea's go: the round is open from then on and follows the flow and steps the
+    go recorded. A go on a round that is no idea, and a second one, change nothing."""
+    if state.status != IDEA:
+        return
     state.status = OPEN
+    state.started = copy.deepcopy(event)
+    if isinstance(event.get("flow"), str) and isinstance(event.get("steps"), list):
+        state.flow = event["flow"]
+        state.steps = copy.deepcopy(event["steps"])
+    if isinstance(event.get("marked"), list):
+        state.marked = [str(one) for one in event["marked"]]
 
 
 def _lead_changed(state: State, event: dict) -> None:
@@ -1371,6 +1415,11 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "thread.decided": _thread_decided,
     "repair": _repair,
     "round.closed": _round_closed,
+    "idea.noted": _idea_noted,
+    "idea.later": _kept,
+    "round.started": _round_started,
+    "go.tried": _kept,
+    "go.told": _kept,
     "queue.join": _kept,
     "queue.urgent": _kept,
     "queue.left": _kept,
@@ -1382,7 +1431,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "queue.released": _kept,
 }
 
-__all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
+__all__ = ["OPEN", "DROPPED", "CLOSED", "IDEA", "ended", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
            "Ended", "Ruling", "Mark", "Change", "PreparedOption", "Prepared", "Question",
            "Stage", "Pending", "Version",
            "Decided", "Verdict", "HELD", "PARKED", "RELEASED", "HoldMark", "State", "fold", "folding", "without", "BASE", "REPORT",

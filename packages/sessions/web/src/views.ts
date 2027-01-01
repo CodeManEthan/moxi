@@ -258,11 +258,10 @@ export class OlderAsk {
   }
 }
 
-/** The sessions page's route that opens what `answer` shows of `target`: with
- * `?archived=1` when the answer came from an archive folder. */
-export function openRoute(target: Target, answer: WindowAnswer | null): string {
-  const route = routeOf(target);
-  return typeof answer?.archive_root === "string" && answer.archive_root !== "" ? `${route}?archived=1` : route;
+/** The sessions page's route that opens `target`: its usual address, with no query, also
+ * when an archive folder holds it. */
+export function openRoute(target: Target): string {
+  return routeOf(target);
 }
 
 // -- numbers and times ----------------------------------------------------------------------

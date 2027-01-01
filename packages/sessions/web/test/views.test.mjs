@@ -174,13 +174,9 @@ test("archived goes with each read of the window and the subagents when asked", 
   assert.equal(subagentsPath(target, {}), "api/subagents?harness=claude&session=s1");
 });
 
-test("Open in Sessions names the session or subagent shown, and the archive it came from", () => {
-  const target = { harness: "claude", session: "s1", agent: "a1" };
-  assert.equal(openRoute(target, WINDOW), "claude/s1/a1");
-  assert.equal(openRoute(target, null), "claude/s1/a1");
-  assert.equal(openRoute(target, { ...WINDOW, archive_root: "/older" }), "claude/s1/a1?archived=1");
-  assert.equal(openRoute({ harness: "codex", session: "t 2", agent: null }, { ...WINDOW, archive_root: "/older" }),
-               "codex/t%202?archived=1");
+test("Open in Sessions names the session or subagent shown by its usual address", () => {
+  assert.equal(openRoute({ harness: "claude", session: "s1", agent: "a1" }), "claude/s1/a1");
+  assert.equal(openRoute({ harness: "codex", session: "t 2", agent: null }), "codex/t%202");
 });
 
 test("the state the block tells its page", () => {

@@ -4,9 +4,13 @@
 
 import type { ViewRow, ViewSection } from "./feed.ts";
 
-/** A Muse entry can still stand in settings.json while its guard can't run. */
-export function museHookProblem(row: ViewRow): "runner" | "table" | null {
-  if (row.harness !== "muse" || row.state !== "missing") return null;
+/** The harnesses whose entry starts the runner by itself: it can still stand in their file
+ * while its guard can't run. */
+const RUNNER_ALONE = new Set(["antigravity", "muse"]);
+
+/** A Muse or Antigravity entry can still stand in its file while its guard can't run. */
+export function runnerHookProblem(row: ViewRow): "runner" | "table" | null {
+  if (!RUNNER_ALONE.has(row.harness ?? "") || row.state !== "missing") return null;
   if (row.reason === "The Loadout hook runner is missing") return "runner";
   if (row.reason.startsWith("The Loadout hook table ")) return "table";
   return null;
