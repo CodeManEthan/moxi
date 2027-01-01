@@ -305,6 +305,34 @@ def test_a_reader_test_main_holds_alone_ends_the_check_red_by_name(pages_repo, c
             "reads projects via page moxi-projects-added, and this tree lacks it; merge "
             "main, then check again\n") in capsys.readouterr().out
     assert "| behind: launcher/tests/test_browser_home_added.py |" in result.line()
+    # Named before the first suite, it ends the check there: no suite runs.
+    assert runs.suites() == []
+    assert result.suites == [] and result.reader_suites == []
+    assert "| no suites run |" in result.line()
+
+
+def test_a_reader_test_main_gains_while_the_suites_run_is_named_after_them(pages_repo):
+    (pages_repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(pages_repo, ADD, PAGE_SOURCES[ADD] + "// the form asks for a folder\n")
+    git(pages_repo, "switch", "-q", "main")
+    before = git(pages_repo, "rev-parse", "HEAD").strip()
+    commit_file(pages_repo, ADDED_TEST, ADDED)
+    moved = git(pages_repo, "rev-parse", "HEAD").strip()
+    git(pages_repo, "reset", "-q", "--hard", before)
+    git(pages_repo, "switch", "-q", "work")
+
+    def moves_main(cmd, cwd):
+        # main gains the reader test while the first suite runs.
+        if "pytest" in cmd:
+            git(pages_repo, "branch", "-f", "main", moved)
+        return False
+
+    runs = Runs({moves_main: 0})
+    result = run_check(pages_repo, runs, base="main", target="main", with_dependents=False,
+                       probe=lambda python, env: None)
+    assert runs.suites() != []
+    assert result.code == 1
+    assert result.behind == ["launcher/tests/test_browser_home_added.py"]
     # No test runs out of main's tree: no session runs the file this tree lacks.
     assert not [cmd for cmd, _, _ in runs.calls
                 if str(Path("tests", "test_browser_home_added.py")) in cmd]
