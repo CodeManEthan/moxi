@@ -28,6 +28,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
 MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
+#: A day as the page writes it: `Dec 30`, or with its year when that is another one.
+DAY = r"(?:[A-Z][a-z]{2} \d{1,2}|\d{4}-\d{2}-\d{2})"
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +56,7 @@ def test_the_strip_marks_prices_and_the_tab_says_what_has_no_price(page):
     expect(notice).to_have_attribute("kind", "waiting")
     expect(notice).to_have_attribute("summary", "acme-large-1 has no price")
     expect(notice).to_have_attribute("cause", re.compile(
-        r"^acme-large-1 has no price, so its [\d.]+k tokens on [A-Z][a-z]{2} \d{1,2} count as \$0 and the last 30 days "
+        rf"^acme-large-1 has no price, so its [\d.]+k tokens on {DAY} count as \$0 and the last 30 days "
         rf"read “{MONEY}”\.$"))
 
 

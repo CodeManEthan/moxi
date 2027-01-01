@@ -2027,9 +2027,43 @@ The page server runs in the shell's environment, so the roots it reads are the o
 environment and sessions' settings name, which can differ from your terminal's.
 
 Other modules' pages can place the one-session view with the shell's `place()`, as the
-`window` block, with the attributes `harness` (`claude`, `codex` or `opencode`), `session`
-and, for a Claude Code or Muse Code subagent, `agent`. It links to the page at the session's address. A
-subagent chosen in the block opens in the block, with Back to return.
+`window` block, with the attributes `harness` (any harness sessions reads), `session`
+and, for a subagent, `agent`. A Claude Code, Muse Code or Copilot CLI subagent opens
+under its session; for every other harness a subagent is a session of its own, so the
+block opens the `agent` id as the session. `archived="true"` looks in archive folders too
+when no live folder has the session, for each read the block makes. It links to the page
+at the usual address of the session or subagent it shows, with no query, also when the
+answer came from an archive folder. A subagent chosen in the block opens in the block,
+with Back to return.
+
+With `at`, a moment in epoch seconds, and optionally `kind` (`user`, `assistant`, `tool`
+or `result`), the block shows the records around the moment instead of the last turns,
+counted as records: 30 on either side at first. The record nearest the moment, the first
+of `kind` among several as near, has a border and a tint and reads `The moment you opened`
+to a screen reader, and the block scrolls to it once; a later page or a refresh leaves
+the reader where they are. `Show earlier` and `Show later` each read 60 more records on
+their side, up to 480; a side with more past that says `Open in Sessions for the rest`. A
+session none of whose records has a time shows its last turns. Without `at` the block
+reads and pages as it always has.
+
+The block tells the page that placed it whether the transcript can be shown: after each
+read that changes it, it sends `moxi-window-state`, which bubbles out of the block, with
+`{state, line}`. `state` is `shown` (line null), `missing` (every folder asked answered
+and none has the session: `This session's transcript isn't in any folder Sessions
+reads.`), `offline` (an archive folder that has the session, or may have it, isn't
+answering, or the lookup is slow, in sessions' words) or `unreadable` (anything else,
+a live folder that couldn't be read among them, with sessions' reason); the block draws
+the same line.
+
+`/api/window` answers both. With `at=` (and `kind=`, `earlier=` and `later=`, each up to
+480) it reads forward from the session's start and returns the records around the
+moment, with `here`, the place of the nearest record in `records`, and `has_earlier` and
+`has_later`; it leaves out `turns`, `before` and `ended`. It reads on until 481 records
+past the nearest so far, so the same record is `here` for every `earlier` and `later`.
+`at` with `turns` or `before` is refused, and so are `kind`, `earlier` and `later` without
+`at`. With `with_state=1` a transcript that can't be shown is a 200 with `state` and
+`line` and no records, and one that can carries `state` `shown`; without it each of those
+is the 422 it always was.
 
 **On the Projects page.** With the `projects` extra too, and projects' page in the shell,
 sessions places a `project-facts` component on the Projects page. A project's row gets

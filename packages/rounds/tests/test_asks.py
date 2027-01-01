@@ -1,6 +1,6 @@
 """rounds' member of comms' `moxi.comms.asks`: the target a send's questions go to, the
 refs and sentences checked before the post, the block, what is recorded after it, and the
-marks a person's reply leaves."""
+marks a reply leaves, one a person sent or one that carries a words line."""
 
 from __future__ import annotations
 
@@ -345,7 +345,7 @@ def test_a_record_that_fails_gives_the_command_with_the_references(rounds, monke
                                   f"--from comms:4251 --see {asks._quote('comms:41')}"]
 
 
-# -- a person's reply ------------------------------------------------------------------------
+# -- a person's reply, or one with a words line ----------------------------------------------
 
 def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, told, fake):
     asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],

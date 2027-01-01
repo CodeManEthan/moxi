@@ -122,14 +122,19 @@ def step_of() -> tuple:
 
 
 def run(command: str) -> int:
-    """Run one of the address table's commands as typed, answering yes."""
+    """Run one of the address table's commands as typed, as the person at their own
+    terminal answering yes: the core's person test stands in for them while it runs."""
+    from moxi import terminal
+
     words = command.split()
     assert words[:2] == ["moxi", "tunnel"] or words[:2] == ["moxi", "doctor"], command
     if words[1] == "doctor":
         from moxi import cli as core_cli
 
         return core_cli.main(words[1:])
-    return tunnel_cli.main([*words[2:], "--yes"])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(terminal, "person", lambda *args, **kwargs: True)
+        return tunnel_cli.main([*words[2:], "--yes"])
 
 
 def fixes(code: str) -> tuple[str, ...]:

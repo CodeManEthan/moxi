@@ -404,6 +404,108 @@ def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(ins
     expect(nest).not_to_contain_text("check waits")
 
 
+#: Rounds whose strip cards hold the hard case beside the easy ones: a build dropped on a
+#: flow whose rail has nine marks, so the longest rail with the longest one-word state;
+#: beside it builds that wait on a step, two words, and a build dropped on a short rail.
+LONG_RAILS = "kestrel/long-rails"
+SHORT_RAILS = "kestrel/short-rails"
+RAIL_FLOWS = page_kit.CONFIG + """
+[flows.long]
+steps = [ { step = "design", by = "lead" },
+          { step = "verify-design", by = "checker" },
+          { step = "build", by = "builder" },
+          { step = "notes", does = "command", before = "finish", by = "builder", argv = ["true"] },
+          { step = "staging", does = "command", before = "finish", by = "builder", argv = ["true"] },
+          { step = "verify-build", by = "checker" },
+          { step = "finish", by = "builder" },
+          { step = "retro", by = "worker" } ]
+
+[flows.short]
+steps = [ { step = "design", by = "lead" },
+          { step = "verify-design", by = "checker" },
+          { step = "build", by = "builder" },
+          { step = "finish", by = "builder" } ]
+"""
+
+
+def seed_rails(own) -> None:
+    """`LONG_RAILS` and `SHORT_RAILS` under `own`'s home."""
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        page_kit.add_project("kestrel", home / "kestrel-notes")
+        page_kit.write_config(RAIL_FLOWS)
+        for name, flow, stages in ((LONG_RAILS, "long", tuple(f"B{n}" for n in range(1, 9))),
+                                   (SHORT_RAILS, "short", ("B1",))):
+            opening.open_round(name, description="a round of strip cards", by="planner",
+                               flow=flow)
+            rounds_dir = home / "kestrel-notes" / "rounds" / name.split("/")[1]
+            page_kit.design(rounds_dir, name, "".join(page_kit.stage(one) for one in stages))
+            for one in stages:
+                page_kit.append(rounds_dir, "build.commissioned", stage=one, repo="kestrel",
+                                branch=f"branch-{one.lower()}", base=page_kit.BASE,
+                                target="main", builder="builder-1", build="0123456789abcdef",
+                                worktree="/w/" + one)
+            page_kit.append(rounds_dir, "build.dropped", stage="B1")
+
+
+#: Where each strip card's rail and state word stand: the rail's top, the top of the word's
+#: first line, each word of the state that a line break cuts in two, how many lines the
+#: state takes and whether the card holds all it draws.
+STRIP_PLACES = """cards => cards.map(card => {
+  const rail = card.querySelector(".bottom moxi-ui-rail");
+  const on = card.querySelector(".bottom .on");
+  const lines = range => new Set([...range.getClientRects()].filter(box => box.width > 0)
+    .map(box => Math.round(box.top))).size;
+  const whole = document.createRange();
+  whole.selectNodeContents(on);
+  const cut = [];
+  const walker = document.createTreeWalker(on, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    for (const match of node.data.matchAll(/\\S+/g)) {
+      const range = document.createRange();
+      range.setStart(node, match.index);
+      range.setEnd(node, match.index + match[0].length);
+      if (lines(range) > 1) cut.push(match[0]);
+    }
+  }
+  return { word: on.textContent.trim(), row: Math.round(card.getBoundingClientRect().top),
+           marks: rail.querySelectorAll("moxi-ui-mark").length,
+           rail: rail.getBoundingClientRect().top, top: whole.getClientRects()[0].top,
+           lines: lines(whole), cut, fits: card.scrollWidth <= card.clientWidth };
+})"""
+
+
+@pytest.mark.parametrize("width", [1280, 1600, 1920])
+def test_a_strip_cards_state_word_stays_whole_and_a_rows_rails_and_words_stand_level(
+        ui_shells, ui_shell_options, times_page, width):
+    own = ui_shells(**ui_shell_options)
+    seed_rails(own)
+    page = times_page(own, viewport={"width": width, "height": 900})
+    panel = open_panel(page)
+    cards = panel.locator(".strip .card")
+    expect(cards).to_have_count(9)
+    places = cards.evaluate_all(STRIP_PLACES)
+    # The hard case beside the easy ones: the longest rail with "dropped", a short rail
+    # with it, and states of two words.
+    longest = max(places, key=lambda one: one["marks"])
+    assert (longest["word"], longest["marks"]) == ("dropped", 9)
+    assert sorted(one["marks"] for one in places if one["word"] == "dropped") == [5, 9]
+    assert any(" " in one["word"] for one in places)
+    # No line break cuts a word of a state in two, however long the rail beside it, and
+    # nothing runs past its card.
+    assert [(one["word"], one["cut"]) for one in places if one["cut"]] == []
+    assert all(one["fits"] for one in places)
+    # In each row of cards the rails stand at one height, and so do the words' first
+    # lines, whether a word takes one line or two.
+    rows: dict[int, list[dict]] = {}
+    for one in places:
+        rows.setdefault(one["row"], []).append(one)
+    assert sorted(len(row) for row in rows.values()) == [4, 5]
+    for row in rows.values():
+        assert max(one["rail"] for one in row) - min(one["rail"] for one in row) < 1, row
+        assert max(one["top"] for one in row) - min(one["top"] for one in row) < 1, row
+
+
 def test_an_open_strip_card_stays_with_its_build_when_the_strip_moves(ui_shells,
                                                                       ui_shell_options,
                                                                       times_page):
@@ -553,11 +655,17 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
 
 #: A round with builds in each timing state and five visible timing lines on phones.
 USUAL_ROUND = "kestrel/usual-times"
-USUAL_WORDS = ["branch-b1 started 20m ago, usual time not known yet",
-               re.compile(r"^branch-b3 commissioned .* ago, no start recorded$"),
-               "branch-b4 started 5m ago, usual time not known yet",
-               "branch-b5 started 12m ago, usual time not known yet",
-               "branch-b6 started 15m ago, usual time not known yet"]
+USUAL_WORDS = ["branch-b1 started 20m ago, usual time not known yet · no guess was saved",
+               # Handed over: shown for the range saved for it.
+               "branch-b2 started 1h ago · no guess was saved",
+               re.compile(r"^branch-b3 commissioned .* ago, no start recorded, usual time not "
+                          r"known yet · no guess was saved$"),
+               "branch-b4 started 5m ago, usual time not known yet · no guess was saved",
+               "branch-b5 started 12m ago, usual time not known yet · no guess was saved",
+               "branch-b6 started 15m ago, usual time not known yet · no guess was saved",
+               # The stage not yet commissioned: its repo's usual time and usage today.
+               "branch-b7 not commissioned yet, usual time not known yet · usual usage not "
+               "known yet"]
 
 
 def seed_usual(own) -> None:
@@ -1685,7 +1793,8 @@ def test_a_ruling_of_a_round_with_no_docket_opens_from_both_addresses(ui_shells,
     expect(pop).to_be_in_viewport()
     expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
     clock = "5:30 AM" if ui_times.clock == "12-hour" else "05:30"
-    expect(pop).to_contain_text(f"Ruled Jan 2 {clock}.")
+    # The page writes a day of another year than its own with the year.
+    expect(pop).to_contain_text(re.compile(rf"Ruled (?:Jan 2|2026-01-02) {clock}\."))
     # Its older address opens the same view.
     page.goto(f"/m/rounds/shown/{quick}/C1")
     pop = popover(panel)

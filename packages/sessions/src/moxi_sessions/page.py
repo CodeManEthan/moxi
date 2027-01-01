@@ -4,7 +4,9 @@
                          gateway mounts this page's assets for a paired phone, whose
                          page draws only turns' waiting list and live chat
     GET  /api/window     one session's last turns, read backward (`window()`), with its
-                         header; `before` pages back to the turns before an earlier answer
+                         header; `before` pages back to the turns before an earlier answer;
+                         `at` reads the records around a moment instead
+                         (`view.records_around`)
     GET  /api/subagents  a session's subagents (`subagents()`): `listed`, `none`,
                          `unreadable` or `unsupported`, with the reason
 
@@ -291,6 +293,7 @@ from .lists import MAIN, PROGRAM
 from .shells import SHELLS_MAX
 from .shape import HARNESSES
 from .uploads import MAX_MEMBERS, MAX_NAME_CHARS
+from .view import AROUND_MAX, MOMENT_KINDS
 from .view import TEXT_MAX  # the most of one message's text an answer carries, in bytes
 
 _ui = modules.load("ui", interface=3)
@@ -314,6 +317,8 @@ PLACE_MAX = ID_MAX + 64
 ARCHIVED_ASKED = "1"
 #: The one value of the query key `typed`.
 TYPED_ASKED = "1"
+#: `with_state`'s one value: the window answers a transcript it can't show with its state.
+WITH_STATE_ASKED = "1"
 
 _TEXT = lb.Out("string")
 _MAYBE = lb.Out("string", nullable=True)
@@ -448,6 +453,17 @@ HEADER = lb.Out("table", items={
 #: back for the turns before these, null when there are none), `ended` (how the backward
 #: read ended: `start`, `limit` or null), what a stored cloud copy lacks, in words
 #: (`lacks`, empty for any other session), and the records, oldest first.
+#:
+#: Asked with `at`, the records are those around the moment, counted as records: `here`
+#: is the place in `records` of the one nearest it, `has_earlier` and `has_later` say
+#: whether the session has more on that side, and `turns`, `before` and `ended` are left
+#: out. A session with no record time answers as without `at`.
+#:
+#: Asked with `with_state=1`, the answer carries `state`: `shown` with the records, or,
+#: with only the session as asked, its `line` and no records, `missing` (no folder sessions
+#: reads has the session, or its listing has no such subagent), `offline` (a folder that
+#: has it, or may have it, doesn't answer, or the lookup is slow) or `unreadable` (it is
+#: there and can't be read). Without it each of those is a 422, its text the line.
 WINDOW = {
     "archive_root": _PATH,
     "shape": _INT,
@@ -460,10 +476,14 @@ WINDOW = {
     "last_activity": _MAYBE_FLOAT,
     "turns": _INT,
     "has_earlier": _BOOL,
+    "has_later": _BOOL,
+    "here": _INT,
     "before": _MAYBE,
     "ended": _MAYBE,
     "lacks": _WORDS,
     "records": lb.Out("list", items=RECORD),
+    "state": _TEXT,
+    "line": lb.Out("string", mark="scrub"),
 }
 
 #: One subagent. `session` and `agent` are what to ask `/api/window` for (and the
@@ -737,6 +757,11 @@ WINDOW_QUERY = {
     "agent": _MAYBE_ID,
     "turns": lb.Field("int", required=False, max=TURNS_MAX),
     "before": _MAYBE_ID,
+    "at": lb.Field("string", required=False, max=SECONDS_MAX),
+    "kind": lb.Field("enum", required=False, values=MOMENT_KINDS),
+    "earlier": lb.Field("int", required=False, max=AROUND_MAX),
+    "later": lb.Field("int", required=False, max=AROUND_MAX),
+    "with_state": lb.Field("enum", required=False, values=(WITH_STATE_ASKED,)),
 }
 SUBAGENTS_QUERY = {"archived": _ARCHIVE_QUERY, "harness": _HARNESS, "session": _ID}
 

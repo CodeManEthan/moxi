@@ -17,8 +17,8 @@ from moxi import paths as core_paths
 from moxi.accounts import Account
 from moxi.config import ConfigError
 
-from moxi_cache import api, records, timer, watch
-from moxi_cache.clock import Clock
+from moxi_cache import api, health, records, timer, watch
+from moxi_cache.clock import FUTURE_STAMP, SKEW_LIMIT, Clock
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
 B = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -283,6 +283,61 @@ def test_an_unknown_read_is_read_again_at_the_next_tick(root, sessions):
     fake.t += 10
     w.tick()
     assert rec(A)["kind"] == "warm" and fake.reads == [A, A]
+
+
+class SlowList(Fake):
+    """A live list that takes `takes` seconds to answer, as a slow `claude agents` does."""
+
+    def __init__(self, doc, takes):
+        super().__init__(doc)
+        self.takes = takes
+
+    def agents(self, account=None):
+        self.t += self.takes
+        return super().agents(account)
+
+
+def test_a_slow_tick_reads_a_request_made_during_it_at_the_time_of_its_read(root, sessions):
+    fake = SlowList([entry(11, A)], takes=SKEW_LIMIT + 25)
+    tick_at = fake.t
+    made = tick_at + SKEW_LIMIT + 20
+    write_transcript(A, root=root, lines=[assistant_line(0, now=made, tier="1h")])
+    w = make(fake, sessions)
+    w.tick()
+    record = rec(A)
+    assert w.tick_at == tick_at and record["seen_at"] == tick_at
+    assert record["read_at"] == fake.t == tick_at + SKEW_LIMIT + 25
+    assert (record["kind"], record["code"]) == ("warm", None)
+    assert record["last_request"] == pytest.approx(made)
+    assert health.has_clock(record)
+
+
+def test_a_stamp_past_its_read_by_the_skew_limit_is_still_a_future_stamp(root, sessions):
+    fake = SlowList([entry(11, A)], takes=30.0)
+    write_transcript(A, root=root,
+                     lines=[assistant_line(0, now=fake.t + 30 + SKEW_LIMIT + 20, tier="1h")])
+    make(fake, sessions).tick()
+    record = rec(A)
+    assert record["read_at"] == fake.t
+    assert (record["kind"], record["code"], record["last_request"]) == ("unknown",
+                                                                       FUTURE_STAMP, None)
+
+
+def test_each_session_of_a_tick_is_read_at_its_own_time(tmp_path, sessions):
+    lives = [opencode_live(tmp_path), watch.Live(78, CX, "codex", cache_source=None)]
+    fake = Fake(watch.AgentsUnreadable("no claude"))
+    times = []
+
+    def read(harness, session, *, now, **report):
+        times.append((harness, now))
+        fake.t += 7
+        return Clock("warm", age_s=0.0, ttl_s=1800.0)
+    w = oc_watcher(fake, sessions, Hosted(lives), read)
+    tick_at = fake.t
+    w.tick()
+    assert times == [("opencode", tick_at), ("codex", tick_at + 7)]
+    assert (rec(OC)["read_at"], rec(CX)["read_at"]) == (tick_at, tick_at + 7)
+    assert rec(OC)["seen_at"] == rec(CX)["seen_at"] == tick_at
 
 
 def test_a_fresh_session_with_no_transcript_is_read_once_a_transcript_appears(root, sessions):

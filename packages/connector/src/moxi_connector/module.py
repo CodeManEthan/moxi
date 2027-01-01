@@ -60,7 +60,9 @@ SUMMARY = ("The public MCP door for chat apps: the listener, the sign-in, the ad
 OPTIONAL = {
     "tunnel": "The public address, from Tailscale Funnel or a Cloudflare named tunnel",
     "secrets": "Layered startup instructions, scanned for credentials and personal data",
-    "ui": "The page server that answers the connector's local reads",
+    "ui": "The connector page in the browser UI shell: whether the door is open and working, "
+          "today's calls, who is signed in, who was turned away and what it offers, with Shut "
+          "off, Revoke and Check again",
 }
 GATED = {}
 #: The connector reads no variable of its prefix: no setting declares one.
@@ -72,6 +74,16 @@ SETTINGS = "settings.toml"
 CONFIG_CHECK = "moxi_connector.settings:check"
 SETUP = None
 SEGMENT = None
+#: The connector's page server, which the browser UI shell starts. Nothing here imports it.
+PAGE = "moxi_connector.uipage:PAGE"
+#: The page, among the setup pages after Services.
+COMPONENTS = {
+    "page": {"script": "page.js", "title": "Connector", "contract": 1, "place": "page",
+             "group": "setup", "order": 40,
+             "doc": "Whether the door chat apps reach Moxi through is open and working, today's "
+                    "calls, who is signed in, who was turned away and what it offers; Shut off, "
+                    "Revoke and Check again"},
+}
 #: The door, behind its switch. Its socket unit holds 127.0.0.1:<port> while the process
 #: restarts, so a request in that gap waits in the backlog and no other local user can
 #: bind the port and collect bearer tokens. It starts at login while the switch is on.

@@ -56,6 +56,17 @@ in a scope names the scope's `oom_kills` count. The kernel's record of the harne
 own death at its limit gives `cause = "memory"`; on Windows,
 `cause = "memory"` when the job's memory limit ended the job.
 
+A waiter that has seen its run end doesn't leave until that end is written (`keep_end`):
+its `ended` event, a slot run's, and the `failed` row of a harness it couldn't start.
+While another process holds the launch log's write lock past the connection's busy
+timeout it tries again, on a fresh connection when its own can't be used, for up to
+`END_WRITE_S`; the end keeps the time the run ended. Meanwhile it lives, so the run reads
+as running to the tick (`tick.end_of`) and is neither lost nor queued again. Once that
+bound passes it says in the run's log, in one line, what it couldn't write, and exits
+`UNWRITTEN`; the run then reads lost, as a waiter that died does. Only a busy log is tried
+again. A busy log in the settling after the end leaves the end as written and the
+settling to the next tick.
+
 A queued command job uses the headless path unchanged: its argv is the child command, so
 the waiter provides the same detached no-shell spawn, log, pid, exit event, wall clock and
 tree end as it does for a headless harness.
@@ -73,6 +84,7 @@ from pathlib import Path
 
 from moxi import exit as exits
 from moxi import paths, proc
+from moxi import times
 from moxi.config import ConfigError
 
 from . import store
@@ -93,6 +105,25 @@ WALL_CLOCK = "wall-clock"
 #: An `ended` event's `cause` for a build job's run its waiter ended past its stop, once
 #: it made no hand-in progress for `queue.stop_grace_minutes`.
 STOP_IDLE = "stop-idle"
+#: How long a waiter that has seen its run end tries to write that end while the launch
+#: log is busy, in seconds. While it tries, the run reads as running, so a long bound
+#: costs only a job that reads running a little longer, where giving up costs a finished
+#: run read lost and run again. Ten minutes outlasts many times over the minute a waiter
+#: waits for the queue's lock to settle its run (`tick.SETTLE_WAIT_S`) and a copy of the
+#: log, and still frees the job before a person would take it for stuck.
+END_WRITE_S = 600.0
+#: How long the waiter waits between two tries of its end, in seconds.
+END_RETRY_S = 1.0
+#: The waiter's exit code when it could not write its run's end within `END_WRITE_S`.
+UNWRITTEN = exits.TEMPFAIL
+#: The clock and the pause of those tries.
+_monotonic = time.monotonic
+_pause = time.sleep
+
+
+class EndUnwritten(Exception):
+    """A run's end that the busy launch log kept the waiter from writing within
+    `END_WRITE_S`; its text is the one line the waiter says of it."""
 
 
 def argv(request_id: str, *, db: str | os.PathLike, log: str | os.PathLike,
@@ -126,8 +157,106 @@ def start(launch, command: Sequence[str], output: Path, *,
         time.sleep(POLL_S)
 
 
+def keep_end(conn, request_id: str, write: Callable[[sqlite3.Connection], object], *,
+             what: str, reopen: Callable[[], sqlite3.Connection] | None = None) -> object:
+    """Write launch `request_id`'s end with `write(conn)`, in one write transaction, and
+    return what it returns: the one write of a waiter that must not be lost.
+
+    A try the launch log was busy for wrote nothing (its transaction began with `BEGIN
+    IMMEDIATE` and was rolled back, `moxi.store.transaction`), so it is tried again every
+    `END_RETRY_S` for up to `END_WRITE_S`: on `conn` while it can be used, else on a
+    connection `reopen` opens, closed after. `write` reads, in its transaction, whether
+    an end is there already and writes none then. Past the bound raises `EndUnwritten`,
+    saying `what` it couldn't write. Any other error is raised as it comes."""
+    deadline = _monotonic() + END_WRITE_S
+    fresh: sqlite3.Connection | None = None
+    try:
+        while True:
+            target = fresh or conn
+            if fresh is None and not _usable(conn) and reopen is not None:
+                try:
+                    fresh = target = reopen()
+                except store.Busy:
+                    target = None
+            if target is not None:
+                try:
+                    with store.writing(target):
+                        return write(target)
+                except store.Busy:
+                    pass
+            if _monotonic() >= deadline:
+                raise EndUnwritten(
+                    f"launch {request_id}: its end was not written, the launch log was "
+                    f"busy for {END_WRITE_S:g} s: {what}")
+            _pause(END_RETRY_S)
+    finally:
+        if fresh is not None:
+            fresh.close()
+
+
+def _usable(conn: sqlite3.Connection) -> bool:
+    """Whether `conn` is open and out of a transaction, so a write on it begins its own;
+    one left in a transaction it can't roll back is not."""
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+        return not conn.in_transaction
+    except sqlite3.Error:
+        return False
+
+
+def write_end(conn, request_id: str, detail: Mapping[str, object], *,
+              reopen: Callable[[], sqlite3.Connection] | None = None) -> dict[str, object]:
+    """Write launch `request_id`'s one `ended` event, `detail`, through `keep_end`, and
+    return the detail of the `ended` event it holds: `detail`, or one another wrote
+    first, which is kept and not written twice."""
+    def write(target) -> dict[str, object]:
+        found = ended_event(target, request_id)
+        if found is not None:
+            return dict(found.detail)
+        store.add_event(target, ENDED, detail, request_id=request_id)
+        return dict(detail)
+
+    return keep_end(conn, request_id, write, what=f"{ENDED}, {_said(detail)}",
+                    reopen=reopen)
+
+
+def _said(detail: Mapping[str, object]) -> str:
+    """An `ended` event's detail in a few words: its status or signal, cause and time."""
+    words = []
+    if detail.get("signal") is not None:
+        words.append(f"signal {detail['signal']}")
+    elif detail.get("status") is not None:
+        words.append(f"status {detail['status']}")
+    if detail.get("cause"):
+        words.append(f"cause {detail['cause']}")
+    at = detail.get("at")
+    if isinstance(at, str) and at:
+        words.append(f"ended {times.moment(at, show_seconds=True)}")
+    return ", ".join(words)
+
+
+def _end_failed(conn, request_id: str, why: str, *,
+                reopen: Callable[[], sqlite3.Connection] | None = None) -> None:
+    """End launch `request_id`'s row `failed`, `spawn-failed`, with why, through
+    `keep_end`, at the time it failed; a row another ended `failed` meanwhile is left."""
+    from . import targets
+
+    at = store.now()
+
+    def write(target) -> None:
+        row = store.get(target, request_id)
+        if row is not None and row.state == "failed":
+            return
+        targets.fail(target, request_id, targets.SPAWN_FAILED, why, at=at)
+
+    keep_end(conn, request_id, write, what=f"failed, {targets.SPAWN_FAILED}: {why}",
+             reopen=reopen)
+
+
 def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
-          output: str | os.PathLike, env: Mapping[str, str] | None = None) -> int | None:
+          output: str | os.PathLike, env: Mapping[str, str] | None = None,
+          reopen: Callable[[], sqlite3.Connection] | None = None) -> int | None:
     """Start the harness detached, its output appended to `output`, and write its
     `started`; or end the row `failed`, `spawn-failed`, and return None. A row no longer
     `spawning` (its target gave up waiting) gets no harness: one started is ended.
@@ -135,15 +264,16 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     The harness starts in a job scope bound to this process when its kind's figures are
     on (`jobcap.plan`): a queued run's at `memory.job_*`, any other's at
     `memory.session_*`; the row keeps the cap. A cap that is on and can't be made, or
-    that refuses the launch, ends the row `failed`, `spawn-failed`, and nothing starts."""
+    that refuses the launch, ends the row `failed`, `spawn-failed`, and nothing starts.
+    Each such end is written through `keep_end`, `reopen` its fresh connection."""
     from . import jobcap, targets
 
     try:
         made = jobcap.plan(_kind(conn, request_id), request_id)
     except (jobcap.Refused, ConfigError) as exc:
         words = exc.words if isinstance(exc, jobcap.Refused) else str(exc)
-        targets.fail(conn, request_id, targets.SPAWN_FAILED,
-                     f"{command[0]} was not started: {words}")
+        _end_failed(conn, request_id, f"{command[0]} was not started: {words}",
+                    reopen=reopen)
         return None
     capped = {} if made is None else {"cap": made}
     if made is not None:
@@ -199,8 +329,8 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
             with store._writing(conn):
                 moved = mark_started(cgroup)
     if start_exc is not None:
-        targets.fail(conn, request_id, targets.SPAWN_FAILED,
-                     f"{command[0]} could not be started: {start_exc}")
+        _end_failed(conn, request_id, f"{command[0]} could not be started: {start_exc}",
+                    reopen=reopen)
         return None
     if not moved or pid is None:
         ident = proc.identity(pid) if pid is not None else None
@@ -316,7 +446,8 @@ def follow(conn, request_id: str, pid: int, *,
            status: Callable[[int], int | None] = proc.status,
            clock: Callable[[], float] = time.time,
            watch: Callable[[object], None] | None = None,
-           kills=None, log: proc.KillLog | None = None) -> dict[str, object]:
+           kills=None, log: proc.KillLog | None = None,
+           reopen: Callable[[], sqlite3.Connection] | None = None) -> dict[str, object]:
     """Wait for the harness `pid` this process started to end, and write its `ended`
     event; end its tree first when it runs past the row's wall-clock bound. `watch`, when
     given, is called with the row at each poll while the harness runs. `kills`, when
@@ -324,7 +455,9 @@ def follow(conn, request_id: str, pid: int, *,
     job scope at its MemoryMax, and the wait between polls wakes at each change of it: a
     count above 0 goes in the event as `oom_kills`. The journal (`log` can stand in for
     it) identifies the process or unit that memory ended. Windows' job status identifies
-    an end by its memory limit. Returns the event's detail."""
+    an end by its memory limit. The event is written through `write_end`, `reopen` its
+    fresh connection, with the time the harness was seen ended. Returns the detail of the
+    `ended` event the log holds."""
     row = store.get(conn, request_id)
     own = row is not None and row.pid == pid
     bounded = own and bound_of(row) is not None
@@ -383,8 +516,7 @@ def follow(conn, request_id: str, pid: int, *,
             except Exception:  # noqa: BLE001 -- a watch never ends its waiter
                 pass
     detail["at"] = ended_at
-    store.add_event(conn, ENDED, detail, request_id=request_id)
-    return detail
+    return write_end(conn, request_id, detail, reopen=reopen)
 
 
 def run(request_id: str, *, db: str, log: str, cwd: str, command: Sequence[str],
@@ -394,31 +526,63 @@ def run(request_id: str, *, db: str, log: str, cwd: str, command: Sequence[str],
     """`moxi launcher wait`: record this waiter, start the harness, wait for its end and
     write it; then `after(conn, request_id, detail)`, when given. `watch(conn,
     request_id)`, when given, makes the watch `follow` calls at each poll (None: none).
-    Returns 0, or 1 when the harness could not be started."""
+    Returns 0, 1 when the harness could not be started, or `UNWRITTEN` when its end could
+    not be written (`keep_end`), said in one line. A busy log in `after` leaves the end as
+    written and the settling to the next tick, said in one line."""
     if not command:
         print("moxi launcher wait: no command to run", file=sys.stderr)
         return exits.USAGE
     conn = store.connect(db)
+
+    def reopen() -> sqlite3.Connection:
+        return store.connect(db)
+
     try:
         me = proc.identity(os.getpid())
         store.add_values(conn, request_id, **{WAITER: {
             "pid": os.getpid(), "started": me.started if me is not None else None}})
-        pid = begin(conn, request_id, command, cwd=cwd, output=log)
-        if pid is None:
-            return exits.ERROR
-        kills = _kills(store.get(conn, request_id))
         try:
-            detail = follow(conn, request_id, pid,
-                            watch=watch(conn, request_id) if watch is not None else None,
-                            kills=kills)
-        finally:
-            if kills is not None:
-                kills.close()
-        if after is not None:
-            after(conn, request_id, detail)
+            pid = begin(conn, request_id, command, cwd=cwd, output=log, reopen=reopen)
+            if pid is None:
+                return exits.ERROR
+            kills = _kills(store.get(conn, request_id))
+            try:
+                detail = follow(conn, request_id, pid,
+                                watch=watch(conn, request_id) if watch is not None else None,
+                                kills=kills, reopen=reopen)
+            finally:
+                if kills is not None:
+                    kills.close()
+        except EndUnwritten as exc:
+            say(str(exc))
+            return UNWRITTEN
+        after_end(after, conn, request_id, detail)
         return exits.OK
     finally:
         conn.close()
+
+
+def say(line: str) -> None:
+    """Say `line` in the run's log, the waiter's output; one that can't be written is
+    let go."""
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def after_end(after: Callable[[object, str, dict], object] | None, conn,
+              request_id: str, detail: dict) -> None:
+    """Call `after(conn, request_id, detail)` once a run's end is written, when given. A
+    busy log there leaves the end as written and its settling to the next tick, said in
+    one line."""
+    if after is None:
+        return
+    try:
+        after(conn, request_id, detail)
+    except store.Busy as exc:
+        say(f"launch {request_id}: its end is written; its settling is left to the next "
+            f"tick: {exc}")
 
 
 def _kills(row):
@@ -447,7 +611,8 @@ def ended_event(conn, request_id: str):
     return None
 
 
-__all__ = ["BOUND", "ENDED", "START_S", "STOP_IDLE", "WAITER", "WALL_CLOCK", "argv",
+__all__ = ["BOUND", "ENDED", "END_RETRY_S", "END_WRITE_S", "EndUnwritten", "START_S",
+           "STOP_IDLE", "UNWRITTEN", "WAITER", "WALL_CLOCK", "after_end", "argv",
            "begin", "bound_detail", "bound_of", "end_at_bound", "ended_detail",
-           "ended_event", "follow", "in_hand_in", "past_bound", "run", "start", "stop_due",
-           "waiter_of", "write_stub"]
+           "ended_event", "follow", "in_hand_in", "keep_end", "past_bound", "run", "say",
+           "start", "stop_due", "waiter_of", "write_end", "write_stub"]

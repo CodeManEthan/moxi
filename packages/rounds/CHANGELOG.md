@@ -2,6 +2,114 @@
 
 ## Unreleased
 
+- Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
+  open and not started, with the person's words, which are required; `list --ideas`
+  lists the ideas, which are in neither the open nor the ended listing; `show` prints an
+  idea's entry and `next` names its go. `moxi rounds go` records the person's go as a
+  ruling and `round.started`, takes the gates the idea left out (`--checklist`,
+  `--broken` with `--proof`), puts nobody on it and says so; a second go writes nothing.
+  `drop --said` drops an idea with the person's words. Every other write on an idea is
+  refused, naming the go. The words never need a pointer: one is found or minted. The
+  index's rows are made again (`index.DERIVED`). After the update, restart a server
+  that keeps running, such as the connector or the ui shell, and update rounds on every
+  other machine: until then they show an idea as an open round at its design step.
+- `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
+  workflow, directly or through the jobs it needs; names as skipped with a skipped job only
+  the jobs with no condition of their own, and never one that needs a job meant for a pull
+  request; holds a job that reads `github.*` or `github[*]`; reads a `}}` in single quotes
+  as text inside a `${{ }}`; and says a filter pattern Python can't read, such as `[z-a]`,
+  is not known, as is a branch whose protection is anything but missing, null or an
+  object.
+
+- `moxi rounds ci KEY` names each job that a skip would hold, since what decides it reads
+  a field of the run's event that a build may write: its commits' messages and authors, a
+  pull request's title, description, labels or draft state, whether the push was forced,
+  any other field outside a short list of the repo, branches, commits, number, who started
+  the run and how, and a read it can't tell apart (`toJSON(github.event)`). It reads the
+  job's `if:`, each job that `if:` reads with every job that one needs, and the file's
+  top-level `env`, in any letter case, and such a job is never excused. The look also says
+  that what a step looks up by itself and a `vars` value are not compared.
+- `moxi rounds ci KEY` looks at a project's CI on GitHub and says what it found: the
+  repo and its visibility, the account gh is signed in as, each workflow file and what it
+  runs for, the checks GitHub requires for the branch a build lands on (by branch
+  protection and rulesets, none, or why they can't be known), what a build would wait
+  for, the jobs whose own condition may skip them and the jobs that need them, and where a build would be held for
+  ever. It reads through gh on github.com alone and writes nothing. A project on another
+  host is named with it.
+- `moxi doctor rounds`'s `ci <repo>` row warns when the repo's `ci.status` command
+  names the fields it prints with `--json` and `attempt` is not among them, naming the
+  word to add: the lander tells a run repeated by hand by its attempt. The built-in
+  command prints it; a command that names no `--json` fields is not read for it.
+- A gating job the lander cancelled itself before it gave a verdict never counts as
+  green, whether the run's attempt is known or not: a batch's read that would be green
+  only with that job left out stays cancelled, so the batch reruns it, waits or goes
+  red, and doesn't land. A red job beside it still reads red, as before.
+- A commission of a small fixes' group's round holds the project's lock as well as the
+  round's, as a claim of fixes does, so a claim of one of its fixes comes wholly before
+  or after it and no fix is left with two groups' builders. A dropped group's stage
+  commissioned again once every fix it held is in another group is refused, with
+  nothing to build. A round that is no group's takes the locks it took before.
+- The rounds page's Last acted on cards keep their state word on the dots' line at
+  every width, its first line level with the dots, and a state of two words wraps
+  between them. Where a word can't fit beside a card's rail, every card of that row
+  puts its state on a line of its own under its rail, so no word breaks inside itself
+  and a row's rails and words each stand at one height.
+- Where a project sets no `render.command`, a build's reviewer opens its changed pages in
+  a browser and lists each in the build report as a `[[look]]` (`page`, `saw`): `moxi
+  rounds verdict` refuses a publishable build report with none while a look is owed at
+  its head, naming the changed files, and the `verify-build` row, which `finish` reads,
+  is not done while one is owed at the tip, so a later commit that changes a page file
+  owes another. `moxi rounds next` and the check's brief ask for it on a `look:` line
+  beforehand, in place of the warning `changes web files ... so no agent looks at its
+  pages`, which is gone. A commission now records `config_keys`, the keys of the
+  project's render table; a build commissioned before owes no look. The render
+  command question's `off` option now says that it ends the look too.
+- Chat hold notices follow a question's full move history. Puts, completed calls and
+  set-asides hand notices to one sender thread, and each drain limits when it can start
+  an attempt, including retries.
+- A question put through comms now keeps whom it was put to, and a chat app identity of
+  the Moxi connector holds the ones put to it. Three settings, each off as shipped, let
+  those holds go back on the operator's list, still open: `notices.chat_quiet_minutes`
+  after the app has been quiet that long (with `notices.timer` on), `asking.held_max`
+  past that many held, and `asking.set_aside`, a new `set-aside` kind of the connector's
+  `answer` that takes the operator's exact words. Each agent that put one is told once,
+  as held mail that asks nothing and never expires. Needs comms' interface 16 for the
+  first two.
+- Cloud build placings can send again after a previous session ends. A failed
+  take-in restores the worktree, oversized reports are refused, and the connector
+  warning names the project whose cloud was shut.
+
+- `moxi rounds build ROUND B<n> --cloud --wait` sends a build placed in the cloud to a
+  Claude cloud session: it pushes a start commit to the build's cloud branch, starts the
+  project's `cloud_build.start` task with the build's brief in its text, waits, and
+  takes the session's commits in, each committed again with the repo's hooks and line,
+  once the tree equals the session's. It records `build.sending`, `build.sent`, the
+  build's cloud claim and `build.taken_in`, writes the session's report as the build's
+  report, and, run by hand, records the hand-in. Every end but a build taken in and exit
+  75 places the build here. `--take-in` takes in a report that came late. A report that
+  names a connector shuts the project's cloud to builds until `moxi rounds place
+  PROJECT --cloud-open --record PTR`. With `cloud_build.start` empty, as it ships,
+  nothing is sent.
+- The finished rounds are read on request and marked seen by notice ID. Each ready
+  round has a notice ID, and `seen.json` beside the index keeps which are seen, when, by
+  whom and by which way. `moxi rounds finished` lists the rounds not seen, each with
+  its ID and what its switches need (its JSON adds `notice`, `seen` and `actions`);
+  `--ack ID [ID ...]` marks them seen; `--told` lists the seen ones. A line marked seen
+  takes no new `--line`. The connector's new `finished_rounds` tool gives at most ten
+  unseen items, oldest first, older admitted ones after the current ones, with how
+  many more there are and how many it can't give, and marks the IDs it is given first.
+  A mark waits a bounded time for the store's lock and marks nothing when it isn't had.
+  The moxi-rounds skill names the commands. The index's rows are made again once.
+- A render finding raised marked `before = true` can be set `no-action` without the
+  mark again: the base half of a run of both halves recorded since it was raised counts
+  as a look at the base, with the demands of a run of its own (exit 0, no problem, pages
+  listed, the page not missing), so `verdict` no longer refuses it while `--at base` is
+  refused. A base half that took no set, or one recorded before the finding was raised,
+  shows nothing, and the finding still needs a `[[wait]]` that names it. The refusal
+  names a way past that works: `moxi rounds render` for a finding an older report raised
+  with no picture, and `before = true` with its picture and base for one raised with its
+  picture. `next` reads the base half the same way for an older report's `before`
+  finding.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
@@ -27,6 +135,32 @@
   `asked` (the pointer or null, as for an older log), and the project's lead is told.
   The refusals that name the ways past the list name both. The index's rows are made
   again once.
+- The Rounds page says how much a build usually uses beside how long building usually
+  takes: under a stage not yet commissioned its repo's usual building time and usage as
+  they stand today, and under an open build, started or not, the range saved for it at its
+  commission, with `no guess was saved`, `usual usage not known yet` and `rate not steady
+  yet`; the title says what the range rests on and what it leaves out. A build not yet
+  started shows its repo's usual building time too. With usage installed only, in the
+  page's route alone (`usual_usage`, `build_usage`), never in usage's own size, and asked
+  beside the gather so a usage that is missing, busy or failing leaves the page as it was.
+  `moxi rounds show` reads a range whose ends are both under 0.1 as `usually under 0.1`,
+  one whose ends read alike as one figure (`usually 0.3`), and the range of a repo whose
+  landed builds have none counted whole as `usual usage not known yet: builds made outside
+  the queue are not counted`.
+- `is_tracked_lead(env)` in `tracked_leads.py` says whether a session's agent is the
+  lead of a project in `tracked_projects`, by its comms name alone with any `@scope`
+  left off on both sides; no without comms, a name, projects or a lead.
+- rounds' link with projects is at interface 3. A project's add asks "Keep track of
+  this project's work with rounds?", yes suggested: yes puts its key in
+  `tracked_projects`, no takes it out, and an add with nobody to ask turns nothing on
+  and names the command. A removed project's key goes from the list; its own
+  `[projects.<key>]` table stays. The remove refusal is unchanged. Where a no
+  can't read or write the list, the reply names `moxi config set rounds
+  tracked_projects --remove KEY`; a yes that can't still names `--add KEY`.
+- A new setting, `tracked_projects`, lists the projects tracked with rounds, empty as
+  shipped: `moxi config set rounds tracked_projects --add KEY` adds one. A round opened
+  with no `--flow` takes the project's own `flow`, else `track` while the project is in
+  the list, else `defaults.flow`.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with
@@ -121,10 +255,10 @@
   every build stage of the plan landed, no install step open, a dropped round's landed
   work included once installed. Each shows its line, or its description where none
   came (`Landed part of:` for a dropped round), and its switches still open. It reads
-  the index, ended rounds included, and consumes nothing; `--json` gives the same, and
-  `list --waiting` points to it while any round is ready. The rounds ready when a
-  project's list is first read (or a finish or the install sweep first runs there) are
-  recorded as historical and not listed; `--historical` names them, and
+  the index, ended rounds included, and consumes nothing; `--json` gives the same. The
+  rounds ready when a project's list is first read (or a finish or the install sweep
+  first runs there) are recorded as historical and not listed; `--historical` names
+  them, and
   `moxi rounds finished ROUND --backfill --line TEXT --record PTR` admits one under
   `Also available`. The index's rows are derived again once.
 - A round that went ahead without a line asks its lead and the queue keeper for one,

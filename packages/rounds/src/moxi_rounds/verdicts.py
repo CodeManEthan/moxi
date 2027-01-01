@@ -99,6 +99,12 @@ The scan compares `head` with its merge-base, or with the target's head when git
 none or several; a module's `settings.toml` the core's reader refuses at `head` is
 named in the refusal with the reader's words.
 
+**A build report's page look.** Where a look at the build's pages is owed at the head
+a publishable build report read (`page_look.owed`), the report is refused until it
+lists a `[[look]]` for a page it opened, and on a stage that names pages one under each
+name; the refusal says what changed, what to open and what to write. A `fold-first`
+report is taken without one. The event keeps the report's looks (`looks`).
+
 **Against the version it read.** A report names the frozen version its pass read, and
 its verdict is recorded for that version, whether or not a later one was frozen since
 and whatever the design's file holds now. So nothing that happens during a pass makes
@@ -157,7 +163,8 @@ from moxi import times
 
 from . import (acts, brake, builds, checking, decisions, done_when, ending, exists,
                findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, quiet, render_step,
+               folders, model_tiers, open_builds, page_look, places, questions, quiet,
+               render_step,
                report_block, stages, stepping, switch_scan, switches, tracing, versions,
                waits, write)
 from . import settings as own
@@ -462,6 +469,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 bases = git.merge_bases(block.head, now.status.target_before)
                 merge_base = bases[0] if len(bases) == 1 else None
                 if block.kind == report_block.BUILD:
+                    unmet += _look_unmet(state, build, block, git, name=name)
                     unmet += _scan_unmet(switch_scan.scan(
                         git, block.head, merge_base or now.status.target_before), block,
                         others=_others_open(state, stage))
@@ -486,6 +494,22 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     if noted:
         fields["flags"] = noted
     return fields
+
+
+def _look_unmet(state: states.State, build, block: report_block.ReportBlock, git: Git,
+                *, name: str) -> list[Unmet]:
+    """What refuses a publishable build report for want of a page look: a look owed at
+    its `head` (`page_look.owed`) that its `[[look]]` rows leave unanswered. A
+    `fold-first` report is taken without one."""
+    if block.verdict != report_block.PUBLISHABLE:
+        return []
+    owed = page_look.owed(state, build, git, head=block.head)
+    left = page_look.missing(owed, (one.page for one in block.looks))
+    if not left:
+        return []
+    return [Unmet(page_look.said(owed, left=left),
+                  f"add the [[look]] rows to the report and record it again: moxi rounds "
+                  f"verdict {name} <your report>")]
 
 
 def _set_unmet(state: states.State, build, block: report_block.ReportBlock, *,
@@ -610,11 +634,13 @@ def _before_unmet(state: states.State, build: builds.Build,
     `no-action` that the report that raised it marked so: `before = true` holds only
     where `base` is the base picture the compare of the set at the report's head gives
     for the key of the finding's own `picture` (`render_step.base_problem`), or, for a
-    finding raised marked `before` and not marked so again, where a set of its page shot
-    at the build's base is recorded since it was raised; and a finding set `no-action`
-    so needs a `[[wait]]` of the report whose text names its id."""
+    finding raised marked `before` and not marked so again, where a run that took a set
+    of its page at the build's base, as a run of its own or as its base half
+    (`render_step.is_base_set`), is recorded since it was raised; and a finding set
+    `no-action` so needs a `[[wait]]` of the report whose text names its id."""
     raised = {one.id: one.raised for one in held}
     raised_before = _raised_before(state, build, raised)
+    pictured = _raised_before(state, build, raised, pictured=True)
     ran = render_step.runs(state, build)
     unmet = []
     for one in block.findings:
@@ -646,8 +672,7 @@ def _before_unmet(state: states.State, build: builds.Build,
                     "and no set of its page shot at the build's base is recorded since it "
                     "was raised: that the page had the defect is shown by a picture of the "
                     "base, never taken on a guess",
-                    f"leave it open; shoot both halves, then re-check with before = true, "
-                    f"its picture and its base: moxi rounds render {name} {build.stage}"))
+                    _before_way(name, build.stage, pictured=one.id in pictured)))
         if one.state == report_block.NO_ACTION and not any(
                 _names(wait.text, one.id) for wait in block.waits):
             unmet.append(Unmet(
@@ -660,19 +685,35 @@ def _before_unmet(state: states.State, build: builds.Build,
 
 
 def _raised_before(state: states.State, build: builds.Build,
-                   raised: dict[str, int]) -> frozenset[str]:
+                   raised: dict[str, int], *, pictured: bool = False) -> frozenset[str]:
     """The ids among `raised` (each finding's id and the line of the report that raised
     it) whose raising report marked them `before = true`, as its verdict event keeps
-    them."""
+    them; with `pictured`, only those it marked so with their `picture`."""
     by_line = {one.n: one for one in findings.verdicts_of(state, build)}
     found = set()
     for id_, n in raised.items():
         verdict = by_line.get(n)
         if verdict is not None and any(
                 entry.get("id") == id_ and entry.get("before") is True
+                and (not pictured or entry.get("picture"))
                 for entry in verdict.findings):
             found.add(id_)
     return frozenset(found)
+
+
+def _before_way(name: str, stage: str, *, pictured: bool) -> str:
+    """The way past the refusal of a finding raised marked `before` and set `no-action`
+    unmarked, with no base set of its page since: one raised with its picture is marked
+    again with the picture and base of the compare of the set at the report's head (a
+    run of the verb shoots nothing while that set serves the tip); one an older report
+    raised with no picture is shot again by the verb, whose base half then shows the
+    page, since the set that serves the tip has no compare."""
+    if pictured:
+        return (f"leave it open, or list it again with before = true, its picture and the "
+                f"base file {render_step.COMPARE_FILE} of the set at the report's head "
+                "gives for it")
+    return (f"leave it open; or run moxi rounds render {name} {stage}, which shoots its "
+            "page at the tip and at the base, and list it again once the run is recorded")
 
 
 def _names(text: str, id_: str) -> bool:
@@ -702,10 +743,10 @@ def _traced(state: states.State, block: report_block.ReportBlock, *,
 
 
 def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
-    """The findings, waiting items, decisions and switches of a report's block as its
-    verdict's event holds them, each list its kind carries; a design or build report's
-    findings even when it has none, and its waiting items, decisions and switches only
-    when it lists some."""
+    """The findings, waiting items, decisions, switches and looks of a report's block as
+    its verdict's event holds them, each list its kind carries; a design or build
+    report's findings even when it has none, and its waiting items, decisions, switches
+    and looks only when it lists some."""
     said: dict[str, list[dict]] = {}
     if block.kind != report_block.MAJORS:
         said["findings"] = [_finding(one) for one in block.findings]
@@ -718,6 +759,8 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
                              "how": one.how, "needs": one.needs,
                              **({} if one.pick is None else {"pick": one.pick})}
                             for one in block.switch_rows]
+    if block.looks:
+        said["looks"] = [{"page": one.page, "saw": one.saw} for one in block.looks]
     return said
 
 

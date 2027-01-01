@@ -201,6 +201,36 @@ def alpha(site):
     return site
 
 
+@pytest.fixture(autouse=True)
+def person(monkeypatch):
+    """The core's person test, faked: it answers True, so a test runs as the person at
+    their own terminal, unless the test sets `person["answer"]` to False. A test that
+    runs an installed `moxi` in a child process is never the person's run."""
+    import moxi.terminal
+
+    held = {"answer": True, "asked": 0}
+
+    def fake_person(*args, **kwargs):
+        held["asked"] += 1
+        return held["answer"]
+
+    monkeypatch.setattr(moxi.terminal, "person", fake_person)
+    return held
+
+
+@pytest.fixture(autouse=True)
+def launcher(monkeypatch):
+    """The launcher as tunnel's asking loads it: none, unless a test sets
+    `launcher["api"]` (a `fake_launcher.FakeLauncher`), so no test asks a real one."""
+    from moxi_tunnel import asking
+
+    held = {"api": None, "why": "no launcher at interface 12 is installed to ask the person "
+                                "through"}
+    monkeypatch.setattr(asking, "launcher",
+                        lambda: (held["api"], None if held["api"] else held["why"]))
+    return held
+
+
 @pytest.fixture
 def yes():
     """A confirm that says yes and keeps every list of lines it was shown."""

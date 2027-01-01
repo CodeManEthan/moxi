@@ -6,18 +6,19 @@ leaving nothing told twice and nothing lost."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import (api, notice_needs, queue, queue_store, round_drive, round_step,
-                           step_result, store, tick)
-from test_queued_check import CheckDue
-from test_round_step import Rounds, land_row
+from moxi_launcher import (api, notice_needs, queue, queue_store, requeue, round_drive,
+                           round_pull, round_step, step_result, store, tick)
+from test_queued_check import CheckDue, checks_added
+from test_round_step import Rounds, cloud_row, land_row
 from test_step_result import Results
-from test_tick import Launcher, Teller, Usage, end_row, write_rotation
+from test_tick import Launcher, Teller, Usage, end_row, write_rotation, write_run_log
 
 LEAD = "the-lead"
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -825,3 +826,129 @@ def test_a_failed_end_next_line_cant_read_goes_to_the_lead_with_the_chains_behin
 def test_a_notice_that_keeps_its_site_s_class_is_not_classed_again():
     assert notice_needs.released(end_notice(None, "tender"),
                                  notice_needs.Said("none", "next: x")) == {}
+
+
+# -- a cloud build's command: its ends through the driver ----------------------------------
+
+
+#: The line the send's command prints when a connector shut its project's cloud.
+SHUT = ("the cloud session of p/r B2 was given connectors: a-connector; the project's "
+        "cloud takes no build until a person opens it: moxi rounds place p --cloud-open "
+        "--record PTR")
+
+
+@pytest.fixture
+def no_start(monkeypatch):
+    """A command job the pick would start is left waiting: no command runs. A test makes
+    the run's launch row and ends it itself."""
+    monkeypatch.setattr(tick._Tick, "_start_command",
+                        lambda self, job, *, request_id=None: None)
+
+
+def cloud_running(rounds, check, driver, brief, printed: str = "") -> queue_store.Job:
+    """The command job the pull made for a build placed in the cloud, running: its launch
+    row made, and its run log holding `printed`."""
+    rounds.rows = [cloud_row(brief)]
+    run_tick(rounds, check, driver)
+    [job] = [j for j in connected(queue_store.jobs) if j.is_command]
+    request_id = str(uuid.uuid4())
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id=request_id, by="test", harness="command",
+                     target="headless", cwd=job.cwd, values={}, argv=list(job.command),
+                     env={}, posture="")
+        queue_store.update(conn, job.seq, state="running", request_id=request_id,
+                           entry="command", runs=[{"n": 1, "request_id": request_id,
+                                                   "entry": "command",
+                                                   "harness": "command", "cwd": job.cwd}])
+    finally:
+        conn.close()
+    write_run_log(request_id, printed)
+    return find(job.job_id)
+
+
+def told_to(teller: Teller, name: str) -> list[str]:
+    return [text for _, to, text in teller.sent if to == [name]]
+
+
+def test_a_cloud_builds_end_0_is_handed_in_through_the_driver_and_queues_the_check(
+        brief, tmp_path, rounds, driver, worktree, no_start):
+    due = CheckDue(worktree)
+    job = cloud_running(rounds, due, driver, brief, "taken in\n")
+    end_row(job.request_id, 0)
+    run_tick(rounds, due, driver, teller=Teller())
+    done = find(job.job_id)
+    assert done.state == "done"
+    [row] = driver.calls[-1]
+    assert {k: row[k] for k in ("round", "stage", "step", "job", "state", "launch")} == {
+        "round": "p/r", "stage": "B2", "step": "build", "job": job.job_id,
+        "state": "done", "launch": job.request_id}
+    run_tick(rounds, due, driver)
+    [check_job] = checks_added()
+    assert check_job.command[1:3] == ["rounds", "check"]
+    assert due.asked == [("p/r", "B2")]
+
+
+def test_a_cloud_builds_end_75_is_queued_again_telling_nobody(brief, tmp_path, rounds,
+                                                             check, driver, no_start):
+    job = cloud_running(rounds, check, driver, brief)
+    end_row(job.request_id, 75)
+    teller = Teller()
+    run_tick(rounds, check, driver, teller=teller)
+    run_tick(rounds, check, driver, teller=teller)
+    again = find(job.job_id)
+    assert again.state == "waiting" and again.settings[requeue.REQUEUES] == 1
+    assert again.last_run["end"][requeue.RUN_MARK] == requeue.TEMPFAIL
+    assert queue_store.DRIVE_OWED not in again.settings
+    assert all(job.job_id not in [r["job"] for r in call] for call in driver.calls)
+    assert teller.sent == []
+    assert [j.job_id for j in connected(queue_store.jobs) if j.is_command] == [job.job_id]
+
+
+def test_a_cloud_builds_end_1_is_a_failed_build_driven_and_told_once(brief, tmp_path,
+                                                                   rounds, check, driver,
+                                                                   no_start):
+    job = cloud_running(rounds, check, driver, brief, "no report in wait_s\n")
+    end_row(job.request_id, 1)
+    teller = Teller()
+    for _ in range(3):
+        run_tick(rounds, check, driver, teller=teller)
+    failed = find(job.job_id)
+    assert (failed.state, failed.reason) == ("failed", "exit 1")
+    [row] = [r for call in driver.calls for r in call if r["job"] == job.job_id]
+    assert (row["step"], row["state"], row["launch"]) == ("build", "failed",
+                                                         job.request_id)
+    [text] = told_to(teller, LEAD)
+    assert text.startswith(f"queue: {job.chain}: {job.job_id} command moxi rounds build "
+                           "failed (exit 1)")
+    assert "--cloud-open" not in text
+    assert checks_added() == []
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_a_cloud_shut_by_the_build_is_told_to_the_notify_name_as_printed(
+        brief, tmp_path, rounds, check, driver, no_start, status):
+    """A `done` end rounds needs nobody for is told to nobody; the shut cloud still is."""
+    driver.said = {"needs": "none", "line": None, "step": "build"}
+    job = cloud_running(rounds, check, driver, brief,
+                        f"{SHUT}\np/r B2: 3 commits taken in from claude/cloud-build-x\n")
+    end_row(job.request_id, status)
+    teller = Teller()
+    for _ in range(3):
+        run_tick(rounds, check, driver, teller=teller)
+    shut = [text for text in told_to(teller, LEAD) if "--cloud-open" in text]
+    assert shut == [f"queue: {job.chain}: {job.job_id}: {SHUT}"]
+    if status == 0:
+        assert told_to(teller, LEAD) == shut
+
+
+def test_only_a_command_carrying_a_build_step_is_read_for_a_shut_cloud():
+    def job(step, *, command=True):
+        return SimpleNamespace(is_command=command, settings={
+            round_step.ROUND_STEP: {"round": "p/r", "stage": "B2", "step": step}})
+
+    lines = ["taken in", SHUT, "said: --cloud-opening is no flag"]
+    assert round_pull.cloud_shut(job("build"), lines) == [SHUT]
+    assert round_pull.cloud_shut(job("finish"), lines) == []
+    assert round_pull.cloud_shut(job("build", command=False), lines) == []
+    assert round_pull.cloud_shut(SimpleNamespace(is_command=True, settings={}), lines) == []

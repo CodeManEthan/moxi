@@ -263,21 +263,21 @@ def test_each_package_shows_ui_pages_words_and_rounds_is_not_repeated(shell, pag
     expect(add.locator('[data-line="next-start"]')).to_have_count(0)
 
 
-def test_an_unticked_box_at_the_add_writes_the_projects_list(shell, page):
+def test_an_unticked_box_at_the_add_writes_the_projects_list(shell, page, ui_press):
     dialog, add = _open_more(page, "unticked")
     add.get_by_role("checkbox", name=re.compile(r"^boxes")).uncheck()
     with page.expect_request(lambda asked: asked.url.endswith("/api/packages-set")) as sent:
-        add.get_by_role("button", name="Add project", exact=True).click()
+        ui_press(add.get_by_role("button", name="Add project", exact=True))
     assert sent.value.post_data_json == {"key": "unticked", "left_out": ["boxes"]}
     expect(dialog).to_have_count(0)
     assert kept(shell)["unticked"] == ["boxes"]
 
 
-def test_an_add_with_all_ticked_leaves_no_entry(shell, page):
+def test_an_add_with_all_ticked_leaves_no_entry(shell, page, ui_press):
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     dialog, add = _open_more(page, "all-ticked")
-    add.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(add.get_by_role("button", name="Add project", exact=True))
     expect(dialog).to_have_count(0)
     assert "all-ticked" not in kept(shell)
     assert not [url for url in asked if url.endswith("/api/packages-set")]
@@ -285,16 +285,17 @@ def test_an_add_with_all_ticked_leaves_no_entry(shell, page):
 
 @pytest.mark.parametrize(("tick", "written"), [(False, ["rounds"]), (True, None)],
                          ids=["unticked", "ticked"])
-def test_the_rounds_box_writes_rounds_into_the_list_only_when_unticked(shell, page, tick, written):
+def test_the_rounds_box_writes_rounds_into_the_list_only_when_unticked(
+        shell, page, tick, written, ui_press):
     name = f"rounds-{'yes' if tick else 'no'}"
     dialog, add = _open_more(page, name)
     add.get_by_label(ROUNDS_QUESTION).set_checked(tick)
-    add.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(add.get_by_role("button", name="Add project", exact=True))
     expect(dialog).to_have_count(0)
     assert kept(shell).get(name) == written
 
 
-def test_a_page_without_the_mark_draws_the_boxes_off_and_writes_nothing(shell, site, page):
+def test_a_page_without_the_mark_draws_the_boxes_off_and_writes_nothing(shell, site, page, ui_press):
     flag(site, "unmarked", enabled=True)
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
@@ -303,17 +304,17 @@ def test_a_page_without_the_mark_draws_the_boxes_off_and_writes_nothing(shell, s
         expect(add.get_by_role("checkbox", name=re.compile(f"^{name}"))).to_be_disabled()
     expect(add.locator('[data-line="packages-note"]')).to_contain_text("moxi ui open")
     add.get_by_label(ROUNDS_QUESTION).uncheck()
-    add.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(add.get_by_role("button", name="Add project", exact=True))
     expect(dialog).to_have_count(0)
     assert "no-mark" not in kept(shell)
     assert not [url for url in asked if url.endswith("/api/packages-set")]
 
 
-def test_a_list_that_cant_be_written_leaves_the_project_and_says_so(shell, site, page):
+def test_a_list_that_cant_be_written_leaves_the_project_and_says_so(shell, site, page, ui_press):
     flag(site, "refuse-set", enabled=True)
     dialog, add = _open_more(page, "list-refused")
     add.get_by_role("checkbox", name=re.compile(r"^recall")).uncheck()
-    add.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(add.get_by_role("button", name="Add project", exact=True))
     warning = add.locator('[data-line="warning"]')
     expect(warning).to_contain_text(
         "list-refused was added, but which packages its agents are told about wasn't saved.")

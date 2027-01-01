@@ -48,12 +48,41 @@ TYPES = _types(
     # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
     # data or landings) with `proof`, a pointer, what an opening past the small fixes'
     # list says is broken now, or `asked`, the pointer to where the person asked to
-    # have it now; each written only then.
+    # have it now; each written only then. An idea's opening holds `idea`, true, and
+    # whose idea it is (`whose`, `person` or `agent`); its flow and steps are the
+    # project's as they stood then, a stand-in until its go.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
                "marked", "ruling_search",
-               "small_fixes", "fix_group", "broken", "proof", "asked"),
+               "small_fixes", "fix_group", "broken", "proof", "asked", "idea", "whose"),
               required=("description", "flow", "steps")),
+    # One visit to an idea: the person's words (`said`) and the pointer to where they
+    # were said (`record`), `typed` when the words were not read from a message, what
+    # the agent asked when the idea is its own (`asked`), how far the talk got
+    # (`so_far`) and the next thing to settle (`next`). The newest stands; the older
+    # ones stay in the log.
+    EventType("idea.noted", ("said", "record", "typed", "asked", "so_far", "next"),
+              required=("said", "record")),
+    # An idea put off: the date it comes back (`until`), with the person's words.
+    EventType("idea.later", ("until", "said", "record", "typed"),
+              required=("until", "said", "record")),
+    # The go of an idea: the person's words and their pointer, `typed` as on a note,
+    # the id of the ruling that records it (`ruling`), the flow and its steps as the
+    # project has them at that moment, and what the gates left out at the idea took:
+    # the checklist marks (`marked`), and as an opening records them, `small_fixes`,
+    # `broken` with `proof`, or `asked`.
+    EventType("round.started",
+              ("said", "record", "typed", "ruling", "flow", "steps", "marked",
+               "small_fixes", "broken", "proof", "asked"),
+              required=("said", "record", "flow", "steps")),
+    # One asking for a worker after a go: the step, the try's number, how it was asked
+    # (`queue`, `here` or `none`), the queue's job, and what the person said when a
+    # second go asked.
+    EventType("go.tried", ("step", "number", "how", "job", "said"),
+              required=("step", "number", "how")),
+    # What the look after a go told: `what` (`started`, `late` or `stuck`), to whom
+    # (`to`), and the message.
+    EventType("go.told", ("what", "to", "message"), required=("what",)),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
     # keep, not the operator's ruling, so it carries no pointer.
@@ -106,12 +135,14 @@ TYPES = _types(
     # adds, and a finding of one may carry `missed`, the existing feature the design's
     # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
     # recorded it, set only when recorded inside a launch. A render report's `set` is the
-    # mark of the set its judge read, written only when the report names one.
+    # mark of the set its judge read, written only when the report names one. A build
+    # report's `looks` are its `[[look]]` entries, each `{page, saw}`, written only when
+    # it lists one.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "exists", "launch", "set")),
+               "done_when", "exists", "launch", "set", "looks")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -154,9 +185,10 @@ TYPES = _types(
     # answer this one: its `id`, the pointer to the reply (`record`) and who was
     # `told` to pair it. The question stays in the operator's list.
     EventType("question.replied", ("id", "record", "told"), required=("id", "record")),
-    # A message put a question already recorded to the user: the question's `id` and
-    # the pointer to the message (`record`). The question changes in no other way.
-    EventType("question.put", ("id", "record"), required=("id", "record")),
+    # A message put a question to the user: the question's `id`, the pointer to the
+    # message (`record`) and, where comms said them, every name the message went to
+    # (`to`). The question changes in no other way.
+    EventType("question.put", ("id", "record", "to"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, the builds of other rounds it
     # needs, its slices, the pages its build's shots always take in (`render_pages`,
@@ -284,7 +316,9 @@ TYPES = _types(
     # commission ran in, `{harness, session, act, sole}` as a claim records them,
     # written only when turns found one. `render` is the repo's render settings as they
     # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
-    # command_set}`, `command_set` saying whether the project gave a render command.
+    # command_set, config_keys}`, `command_set` saying whether the project gave a render
+    # command and `config_keys` naming, sorted, the keys the project's own render table
+    # set; a build commissioned before `config_keys` was recorded has none.
     # `self_start` is true when the self-start commissioned it, written only then.
     # `project_hold` is the pointer of the project's hold the stage was under, which the
     # commission takes it out of, written only when it was under one. A commission with
@@ -305,9 +339,11 @@ TYPES = _types(
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the
     # act (`sole`: no subagent of the session was busy, by a complete list), and the
-    # launcher's request id (`launch`) when the launcher's stamp is set.
+    # launcher's request id (`launch`) when the launcher's stamp is set. A claim for a
+    # build sent to a cloud session names that session's link (`cloud`).
     EventType("build.claimed",
-              ("stage", "build", "role", "harness", "session", "act", "sole", "launch"),
+              ("stage", "build", "role", "harness", "session", "act", "sole", "launch",
+               "cloud"),
               required=("stage", "build", "role", "act")),
     # A build's kind, level or rank was set or changed: the stage, the build's id
     # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
@@ -380,6 +416,26 @@ TYPES = _types(
               ("stage", "place", "why", "line", "brief", "week", "branch", "at_once",
                "here_marked", "record"),
               required=("stage", "place", "why")),
+    # A build placed in the cloud is about to be sent to a cloud session: the `stage`, its
+    # cloud `branch`, the build's `base` and the start commit pushed (`push_commit`).
+    # Written before the push, so a send that was cut is on record.
+    EventType("build.sending", ("stage", "branch", "base", "push_commit"),
+              required=("stage", "branch", "base", "push_commit")),
+    # What became of the send before it, the same fields with the `outcome`, `started`,
+    # `unclear` or `refused`, the `session`'s link, `why` in a line and `retry`, as for a
+    # check's send.
+    EventType("build.sent",
+              ("stage", "branch", "base", "push_commit", "outcome", "session", "why",
+               "retry"),
+              required=("stage", "branch", "base", "push_commit", "outcome")),
+    # A cloud build's commits were taken in from its `branch`: the `start` commit, the
+    # branch's `tip`, the `commits` made here, the build's `report` file in the round's
+    # folder, the `state` its hand-in block gives and the `connectors` its report says
+    # the session was given (None where it says nothing of them).
+    EventType("build.taken_in",
+              ("stage", "branch", "start", "tip", "commits", "report", "state",
+               "connectors"),
+              required=("stage", "branch", "start", "tip", "commits")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's

@@ -59,11 +59,20 @@ could not let go of and the command that does. A remove that has deleted the row
 whatever this does: a sentence it returns, and one that names the module when it raises
 or answers other than a sentence or None, goes into the remove's answer.
 
+A link can also offer `mark_public(project, github)`, read from interface 3 onward, as
+`on_removed` is: it gets the `moxi_projects.api.Project` whose folder was just connected to
+a new public GitHub repo, and `github`, that repo's `ACCOUNT/NAME`, and turns on the module's
+check for a public repo there. It returns the lines to show the person, a list of strings,
+never empty. It runs git and writes the repo's own Git config, so it may start a
+subprocess and write; it runs no network call. Whatever it raises goes to the caller, the
+page's `POST /api/github-create`, which keeps the repo and says the check is off.
+
 Interface 4 is interface 3 and lets `prepare(fields)` also default `dirs`, a mapping of
 directory name (valid by `rules.check_dir_name`) to a path string (absolute, or relative
 with no `..` part) or None for no default.
 
-Every other contribution function does local reads only: no subprocess, no network, no writes.
+Every other contribution function does local reads only: no subprocess, no network, no
+writes. `answer`, `on_removed` and `mark_public` are the ones that may write, as each says.
 
 The group is read afresh by every `load()`, so a long-lived process sees a module
 installed after it started. The read API's `list_projects`, `get` and `for_path` never
@@ -181,13 +190,15 @@ class Contribution:
     """One entry of the group that loaded: its module, interface and offerings."""
 
     __slots__ = ("module", "name", "interface", "kinds", "bad_kinds", "refuse_remove",
-                 "prepare", "questions", "answer", "asks_on_set", "on_removed")
+                 "prepare", "questions", "answer", "asks_on_set", "on_removed",
+                 "mark_public")
 
     def __init__(self, module: str, name: str, interface: int,
                  kinds: dict[str, Declared], bad_kinds: dict[str, str],
                  refuse_remove: Callable | None, prepare: Callable | None,
                  questions: Callable | None = None, answer: Callable | None = None, *,
-                 asks_on_set: bool = False, on_removed: Callable | None = None):
+                 asks_on_set: bool = False, on_removed: Callable | None = None,
+                 mark_public: Callable | None = None):
         self.module = module
         self.name = name
         self.interface = interface
@@ -199,6 +210,7 @@ class Contribution:
         self.answer = answer
         self.asks_on_set = asks_on_set
         self.on_removed = on_removed
+        self.mark_public = mark_public
 
 
 def _kind_value(module: str, name: str, value: object, interface: int
@@ -252,8 +264,9 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
     if not isinstance(asks_on_set, bool):
         raise ValueError("its ASKS_ON_SET is not a bool")
     on_removed = getattr(target, "on_removed", None) if interface >= 3 else None
+    mark_public = getattr(target, "mark_public", None) if interface >= 3 else None
     for name, offered in (("questions", questions), ("answer", answer),
-                          ("on_removed", on_removed)):
+                          ("on_removed", on_removed), ("mark_public", mark_public)):
         if offered is not None and not callable(offered):
             raise ValueError(f"its {name} is not callable")
     if (questions is None) != (answer is None):
@@ -272,7 +285,7 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
             bad[name] = reason
     return Contribution(ext.module, ext.name, interface, kinds, bad, refuse_remove, prepare,
                         questions, answer, asks_on_set=asks_on_set,
-                        on_removed=on_removed)
+                        on_removed=on_removed, mark_public=mark_public)
 
 
 class Contributions:
@@ -563,6 +576,28 @@ class Contributions:
                 continue
             said.append(_one_line(answer))
         return said
+
+    @property
+    def offers_mark_public(self) -> bool:
+        """Whether a loaded entry offers `mark_public`."""
+        return any(c.mark_public is not None for c in self.loaded)
+
+    def mark_public(self, project: Project, github: str) -> list[str]:
+        """Call `mark_public(project, github)` of every loaded entry that offers it, in
+        load order, and give back their lines together. Raises whatever one raises, and
+        `ValueError` for one that answers other than a list of strings that isn't empty;
+        an entry after it isn't called then."""
+        lines: list[str] = []
+        for c in self.loaded:
+            if c.mark_public is None:
+                continue
+            said = c.mark_public(project, github)
+            if (not isinstance(said, list) or not said
+                    or not all(isinstance(line, str) for line in said)):
+                raise ValueError(f"{c.module}'s mark_public answered {said!r}, not a list "
+                                 "of lines")
+            lines += said
+        return lines
 
     def questions(self, fields: Mapping[str, object]
                   ) -> tuple[tuple[Question, ...], list[str]]:

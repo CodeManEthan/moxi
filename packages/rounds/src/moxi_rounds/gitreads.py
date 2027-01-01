@@ -34,6 +34,8 @@ Windows git keeps the console and may ask there.
 
 A commit id given to a method comes from a log, where anyone may have typed it, so only a
 full hex id is passed to git as a commit; anything else is a commit git does not have.
+A range is followed by `--`, so git reads it as commits and never looks for a file of
+its name, a look that fails on Windows when the folder and the range pass the path limit.
 A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitError`.
 """
 
@@ -413,7 +415,7 @@ class Git:
                      lambda: self._oldest_past(base, head))
 
     def _oldest_past(self, base: str, head: str) -> str | None:
-        found = self._lines("rev-list", "--first-parent", f"{base}..{head}")
+        found = self._lines("rev-list", "--first-parent", f"{base}..{head}", "--")
         return found[-1] if found else None
 
     def parents(self, commit: str) -> tuple[str, ...]:
@@ -459,9 +461,10 @@ class Git:
                      lambda: self._bringing_merge(commit, head))
 
     def _bringing_merge(self, commit: str, head: str) -> str | None:
-        descendants = set(self._lines("rev-list", "--ancestry-path", f"{commit}..{head}"))
+        descendants = set(self._lines("rev-list", "--ancestry-path", f"{commit}..{head}",
+                                      "--"))
         oldest = None
-        for one in self._lines("rev-list", "--first-parent", f"{commit}..{head}"):
+        for one in self._lines("rev-list", "--first-parent", f"{commit}..{head}", "--"):
             if one not in descendants:
                 break
             oldest = one
@@ -477,7 +480,7 @@ class Git:
         key = (str(self.root), "between", start, end, bool(first_parent), tuple(nor))
         return list(_memo(key, lambda: tuple(self._lines(
             "rev-list", *(["--first-parent"] if first_parent else []),
-            f"{start}..{end}", *(f"^{one}" for one in nor)))))
+            f"{start}..{end}", *(f"^{one}" for one in nor), "--"))))
 
     def changed_paths(self, start: str, end: str) -> frozenset[str]:
         """The paths whose content differs between the trees of two commits. A renamed
@@ -569,7 +572,7 @@ class Git:
         `start`."""
         return _memo((str(self.root), "holds_non_merge", start, end),
                      lambda: bool(self._lines("rev-list", "--no-merges", "-n", "1",
-                                              f"{start}..{end}")))
+                                              f"{start}..{end}", "--")))
 
 
 class _Snapshot(Git):

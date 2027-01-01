@@ -16,7 +16,7 @@ import {
 } from "./items-model.ts";
 import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
-  counted, forHarnesses, harnessesLine, homeForm, joinAnd, kindWord, museHookProblem, namesLine,
+  counted, forHarnesses, harnessesLine, homeForm, joinAnd, kindWord, runnerHookProblem, namesLine,
   parentOf, sectionWord, stateWord, wordRank,
 } from "./words.ts";
 
@@ -184,12 +184,12 @@ function fixOf(kind: Kind, word: string, rows: readonly ViewRow[], harnesses: re
   if (word === "holds partly") return { fix: [...new Set(rows.map((r) => r.reason))].join(". "), act: null };
   if (kind === "ignore") return { fix: row.reason, act: null };
   if (word === "not placed") {
-    const muse = rows.find((r) => museHookProblem(r));
-    if (muse) {
-      const missingRunner = museHookProblem(muse) === "runner";
+    const held = rows.find((r) => runnerHookProblem(r));
+    if (held) {
+      const missingRunner = runnerHookProblem(held) === "runner";
       const fix = missingRunner ? "Restore the hook runner in this Moxi installation, then run Install"
         : "Install rebuilds the table";
-      return { fix: `${muse.reason}. ${fix}`, act: missingRunner ? null : "install" };
+      return { fix: `${held.reason}. ${fix}`, act: missingRunner ? null : "install" };
     }
     return { fix: `Install places it ${forHarnesses(harnesses)}`, act: "install" };
   }

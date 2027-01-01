@@ -224,8 +224,9 @@ def add_member(text: str, module: str) -> str:
 def render(module: str, root: Path, *, summary: str | None = None,
            core_range: str = DEFAULT_CORE_RANGE) -> list[Path]:
     """Write `packages/<module>/` under the workspace `root` and name it in the root's
-    `pyproject.toml`; return the paths written. `uv lock` is the caller's next step
-    (`main` runs it)."""
+    `pyproject.toml`; return the paths written. The package's files are written with LF
+    line ends on every system, and the root's `pyproject.toml` keeps the line ends it
+    had. `uv lock` is the caller's next step (`main` runs it)."""
     names.check_module_name(module)
     if module in names.VERBS:
         raise Refused(f"{module!r} is one of the core's own verbs; a module needs another "
@@ -238,6 +239,7 @@ def render(module: str, root: Path, *, summary: str | None = None,
         raise Refused("the summary is one non-empty line")
     pyproject = root / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")
+    ends = "\r\n" if b"\r\n" in pyproject.read_bytes() else "\n"
     data = _workspace(pyproject)
     if data is None:
         raise Refused(f"{pyproject} declares no [tool.uv.workspace]")
@@ -257,9 +259,9 @@ def render(module: str, root: Path, *, summary: str | None = None,
     for rel, body in files.items():
         path = package / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body, encoding="utf-8")
+        path.write_text(body, encoding="utf-8", newline="\n")
         written.append(path)
-    pyproject.write_text(new_text, encoding="utf-8")
+    pyproject.write_text(new_text, encoding="utf-8", newline=ends)
     return written
 
 

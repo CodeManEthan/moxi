@@ -8,7 +8,8 @@ round's lead when one is named. It also says the round's design is held to the r
 search (`ruling_search`), which the trace check reads at each freezing: a round opened
 before that was recorded is never held to it.
 
-The flow is the one named, else the project's `flow` setting. Its steps are copied into
+The flow is the one named, else the project's own `flow` setting, else `track` for a
+project in `tracked_projects`, else `defaults.flow` (`settings.new_round_flow`). Its steps are copied into
 the log because the round follows what it was opened with: a flow edited in the config
 afterwards reaches no round that is already open.
 
@@ -42,6 +43,13 @@ tells the project's lead. A flow with a design step refuses `asked` and `broken`
 (`small_fixes.opening_unmet`). Every opening records the projects that keep small fixes
 on a list then, since a commission in the round goes by the project the build is in.
 
+A round may be opened as an idea (`idea`, with whose it is): the round's folder and log
+from its first mention, its status `state.IDEA` until its go. Its opening asks for less:
+the checklist marks and the small fixes' rule belong to starting work, so `checklist`,
+`broken`, `proof` and `asked` are refused beside `idea`, and those gates are run at the
+go. A round that is already there as an idea is not opened again: the refusal names the
+go.
+
 Nothing says that a new round is the work of one that was dropped. So an opening gives
 the questions a dropped round of the project left on the project's list, and whoever
 opens the round adopts the ones it takes up.
@@ -54,12 +62,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import checklist as marks
+from . import state as states
 from . import (corrections, dropping, flows, folders, leads, log, pointers, ruling,
                small_fixes, stepping, telling, write)
 from .rendering import NOTE_FILE
 from . import settings as own
 from .errors import BadArgument, RoundsError, Unmet
 from .freezing import DESIGN
+
+#: Whose an idea may be: the person's own, or an agent's that the person answered.
+IDEA_WHOSE = ("person", "agent")
 
 
 @dataclass(frozen=True)
@@ -93,12 +105,16 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, group: Sequence[str] | None = None,
                broken: str | None = None, proof: str | None = None,
-               asked: str | None = None, comms=telling.LOAD) -> Opened:
+               asked: str | None = None, comms=telling.LOAD,
+               idea: str | None = None,
+               entries: Callable[[write.View], Iterable[write.Entry]] | None = None
+               ) -> Opened:
     """Open the round `name`, `<project>/<slug>`, and return it as opened.
 
     - `description`: what the round is for, in a line.
     - `by`: who opens it, the event's actor.
-    - `flow`: the flow's name; the project's `flow` setting when left out.
+    - `flow`: the flow's name; when left out, the project's own `flow`, else `track`
+      for a tracked project, else `defaults.flow`.
     - `record`: the pointer to where the operator gave the go, kept as given once its
       shape is one a pointer has.
     - `inherits`: the ids of the project's standing rulings the round starts from;
@@ -121,6 +137,11 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
       through `comms` (comms' teller, `telling.LOAD` to load it, None for none).
     - `asked`: the pointer to where the person asked to have it now, of a shape
       `record` takes; not with `broken`, and told to the lead the same way.
+    - `idea`: open the round as an idea, whose it is (`person` or `agent`); the
+      gates of starting work are left to its go, so `checklist`, `broken`, `proof`,
+      `asked` and `group` are not given with it.
+    - `entries`: what else the same append writes after the opening, from the `View`
+      read under the lock: an idea's first note.
 
     Raises `BadName` or `BadArgument` for a name, description or lead that can't be
     used, `UnknownProject` or `NoFolder` for a project with no rounds folder to open it
@@ -142,6 +163,18 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
     if lead is not None:
         leads.check(lead, f"moxi rounds open {name} --description TEXT --lead NAME")
     small_fixes.check_broken(broken, proof, asked)
+    if idea is not None:
+        if idea not in IDEA_WHOSE:
+            raise BadArgument(f"an idea is a person's or an agent's, not {idea!r}",
+                              "say whose it is: person or agent")
+        given = [flag for flag, value in (("--checklist", checklist), ("--broken", broken),
+                                         ("--proof", proof), ("--asked", asked),
+                                         ("a group", group)) if value is not None]
+        if given:
+            raise BadArgument(f"an idea takes {', '.join(given)} only at its go",
+                              f"give it with the go: moxi rounds go {name} "
+                              f"{' '.join(one for one in given if one.startswith('--'))}"
+                              .rstrip())
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
@@ -154,11 +187,15 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
         raise BadArgument("--inherits names no ruling",
                           "give the ids, as in --inherits S1,S2, or leave it out")
     named = flow is not None
-    flow = flow if named else own.round_setting(settings, home.project, "flow")
+    flow = flow if named else own.new_round_flow(settings, home.project)
     known = flows.read(settings)
     steps = known.get(flow)
 
     def not_yet_opened(view):
+        if view.state.status == states.IDEA:
+            return Unmet(f"{name} is an idea already, and an idea is not opened again: "
+                         "it becomes the round at its go",
+                         f"moxi rounds go {name} --said TEXT")
         if log.exists(log.round_log(round_dir)):
             return Unmet(f"the round {name} is already there ({round_dir} holds a log), "
                          "and a round is opened once; a new round needs another name",
@@ -185,46 +222,6 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
         return None
 
     marked = None if checklist is None else tuple(dict.fromkeys(checklist))
-    again_marked = f"moxi rounds open {name} --description TEXT --checklist LIST|none"
-
-    def marks_what_applies(view):
-        if steps is None:
-            return None
-        if flows.has(steps, DESIGN):
-            if marked is None:
-                return None
-            return Unmet(f"the flow {flow} has a {DESIGN} step, and its design's data "
-                         "block marks the checklist items that apply",
-                         "mark them in the design's data block, checklist = [...]")
-        if marked is None:
-            if not marks.items(settings, home.project):
-                return None
-            return Unmet(f"{home.project} has a checklist, and a round whose flow has no "
-                         f"{DESIGN} step says at its opening which items apply",
-                         f"moxi rounds open {name} --description TEXT --checklist "
-                         "LIST|none" if broken is None and asked is None else
-                         f"moxi rounds open {name} --description TEXT "
-                         + small_fixes.broken_options(settings, home.project, flow=flow,
-                                                      broken=broken,
-                                                      asked=asked is not None))
-        return [Unmet(f"--checklist {problem}", f"{fix}: {again_marked}")
-                for problem, fix in marks.problems(marked, home.project, settings)]
-
-    def steps_up(view):
-        if steps is None or flows.has(steps, DESIGN) or not marked:
-            return None
-        move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL, settings)
-        if move.up:
-            return None
-        why = (f"the config has no flow {stepping.FULL}" if move.steps is None
-               else move.why or f"{flow} is {stepping.FULL} already")
-        return Unmet(f"--checklist marks {', '.join(marked)}, which steps a round whose "
-                     f"flow has no {DESIGN} step up to {stepping.FULL}, and {why} is no "
-                     "step up",
-                     f"open it with --flow NAME, a flow with a {DESIGN} step, and mark "
-                     f"the items in its design's block: moxi rounds open {name} "
-                     "--description TEXT --flow NAME")
-
     def make_round_dir(view):
         try:
             round_dir.mkdir(parents=True, exist_ok=True)
@@ -248,16 +245,13 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                 unmet.append(Unmet(why, again))
         return unmet
 
-    def small_fixes_held(view):
+    def starting_held(view):
         if steps is None:
             return None
-        design_after = bool(marked) and not flows.has(steps, DESIGN) and flows.has(
-            stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
-                                settings).steps or [], DESIGN)
-        return small_fixes.opening_unmet(
-            name=name, project=home.project, flow=flow, steps=steps,
-            design_after=design_after, settings=settings, group=group, broken=broken,
-            proof=proof, asked=asked)
+        return starting_unmet(name=name, project=home.project, flow=flow, steps=steps,
+                              marked=marked, broken=broken, proof=proof, asked=asked,
+                              group=group, settings=settings,
+                              again=f"moxi rounds open {name} --description TEXT")
 
     def opened(view, result):
         fields = {"description": description, "flow": flow, "steps": flows.recorded(steps),
@@ -270,9 +264,15 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
             fields["lead"] = lead
         if marked is not None:
             fields["marked"] = list(marked)
-        fields.update(small_fixes.opened_fields(settings=settings, group=group,
-                                                broken=broken, proof=proof, asked=asked))
+        if idea is not None:
+            fields.update(idea=True, whose=idea)
+        else:
+            fields.update(small_fixes.opened_fields(settings=settings, group=group,
+                                                    broken=broken, proof=proof,
+                                                    asked=asked))
         entries = [write.Entry("round.opened", fields)]
+        if more is not None:
+            entries.extend(more(view))
         if marked and not flows.has(steps, DESIGN):
             move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
                                        settings)
@@ -281,10 +281,11 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                 "by": stepping.LEAD, "marked": list(marked)}))
         return entries
 
+    more = entries
+    starting = [] if idea is not None else [starting_held]
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                            gates=[not_yet_opened, not_another_tools, flow_exists,
-                                  go_is_a_pointer, inherits_what_stands,
-                                  marks_what_applies, steps_up, small_fixes_held],
+                                  go_is_a_pointer, inherits_what_stands, *starting],
                            act=make_round_dir,
                            event=opened, opens=True, wait_s=wait_s, at=at)
     untold = None
@@ -298,6 +299,68 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                   stepped=written.events[1] if len(written.events) > 1 else None,
                   left=dropping.left_behind(written.view.project_state, home,
                                             settings=settings))
+
+
+def starting_unmet(*, name: str, project: str, flow: str, steps, marked, broken,
+                   proof, asked, group, settings, again: str,
+                   go: bool = False) -> list[Unmet]:
+    """What refuses the start of work on the round `name` of `project` in the flow
+    `flow` with `steps`: the checklist marks (`marked`, None for none said) that its
+    flow and its project ask for, a step up they make that is none, and the small
+    fixes' rule (`small_fixes.opening_unmet`). `again` is the command that starts it,
+    with no flags of these, which each fix names: an opening's, or with `go` an idea's
+    go, whose fixes name only the flags a go takes, since it takes the project's flow."""
+    unmet: list[Unmet] = []
+    again_marked = f"{again} --checklist LIST|none"
+    if go:
+        missing_marks = again_marked + (f" --broken {broken} --proof PTR"
+                                        if broken is not None else "")
+    else:
+        missing_marks = (again_marked if broken is None and asked is None else
+                         f"{again} " + small_fixes.broken_options(
+                             settings, project, flow=flow, broken=broken,
+                             asked=asked is not None))
+    if flows.has(steps, DESIGN):
+        if marked is not None:
+            unmet.append(Unmet(f"the flow {flow} has a {DESIGN} step, and its design's "
+                               "data block marks the checklist items that apply",
+                               "mark them in the design's data block, checklist = "
+                               "[...]"))
+    elif marked is None:
+        if marks.items(settings, project):
+            unmet.append(Unmet(
+                f"{project} has a checklist, and a round whose flow has no {DESIGN} "
+                "step says at its opening which items apply", missing_marks))
+    else:
+        unmet += [Unmet(f"--checklist {problem}", f"{fix}: {again_marked}")
+                  for problem, fix in marks.problems(marked, project, settings)]
+        if marked:
+            move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
+                                       settings)
+            if not move.up:
+                why = (f"the config has no flow {stepping.FULL}" if move.steps is None
+                       else move.why or f"{flow} is {stepping.FULL} already")
+                fix = (f"{again_marked}, with only items that step no round up, or "
+                       f"none; or name a flow with a {DESIGN} step as the flow of "
+                       f"{project} in rounds' config, then {again}" if go else
+                       f"open it with --flow NAME, a flow with a {DESIGN} step, and mark "
+                       f"the items in its design's block: moxi rounds open {name} "
+                       "--description TEXT --flow NAME")
+                unmet.append(Unmet(
+                    f"--checklist marks {', '.join(marked)}, which steps a round whose "
+                    f"flow has no {DESIGN} step up to {stepping.FULL}, and {why} is no "
+                    "step up", fix))
+    design_after = bool(marked) and not flows.has(steps, DESIGN) and flows.has(
+        stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
+                            settings).steps or [], DESIGN)
+    opened_again = f"moxi rounds open {name} --description TEXT"
+    for one in small_fixes.opening_unmet(
+            name=name, project=project, flow=flow, steps=steps,
+            design_after=design_after, settings=settings, group=group, broken=broken,
+            proof=proof, asked=asked, go=again if go else None):
+        unmet.append(Unmet(one.reason, one.fix.replace(opened_again, again),
+                           kind=one.kind, subject=one.subject))
+    return unmet
 
 
 def _not_inherited(register, ruling_id: str, project: str) -> str | None:
@@ -323,4 +386,4 @@ def _not_inherited(register, ruling_id: str, project: str) -> str | None:
     return None
 
 
-__all__ = ["Opened", "open_round"]
+__all__ = ["IDEA_WHOSE", "Opened", "open_round", "starting_unmet"]
