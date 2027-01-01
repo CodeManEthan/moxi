@@ -130,7 +130,7 @@ async function start(): Promise<void> {
       refused();
     } else {
       button.disabled = false;
-      show(line, statusLines(answer.status, host));
+      show(line, statusLines(answer.status, host, answer.data?.reason));
     }
   };
 

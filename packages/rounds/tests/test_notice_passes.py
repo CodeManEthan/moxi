@@ -14,7 +14,7 @@ from moxi_dev.testing import PROC_WAIT_S
 from test_notice_timer import FakeComms, settings
 from test_stall_scan import NAME, STEP, WAIT, World, check, commissioned, fold, opened, stage
 
-from moxi_rounds import (batching, driving, install_steps, lander, notice_timer,
+from moxi_rounds import (app_holds, batching, driving, install_steps, lander, notice_timer,
                          pass_record, queue_file, small_fixes, starting)
 from moxi_rounds import settings as own
 
@@ -22,13 +22,13 @@ from moxi_rounds import settings as own
 LOOP = "notices"
 SELF_START, SWEEP, DRIVER = "self-start", "sweep", "driver"
 SMALL_FIXES, INSTALL, LANDER_NOTICES = "small fixes", "install steps", "lander notices"
-STALLS, LOOK = "stalls", "lander look"
+STALLS, LOOK, APP_HOLDS = "stalls", "lander look", "app holds"
 REAL_CLOSE = notice_timer._close_installed
 REAL_START = notice_timer._start_ready
 REAL_TELL_FREE = notice_timer._tell_free
 REAL_NOTICES_PASS = driving.notices_pass
 #: Each step a test breaks, by the name the record gives it.
-STEPS = (SELF_START, SWEEP, DRIVER, SMALL_FIXES, INSTALL, STALLS, LOOK)
+STEPS = (SELF_START, SWEEP, DRIVER, SMALL_FIXES, INSTALL, STALLS, LOOK, APP_HOLDS)
 
 
 def stepped(monkeypatch, broken: dict[str, bool]) -> list[str]:
@@ -64,6 +64,7 @@ def stepped(monkeypatch, broken: dict[str, bool]) -> list[str]:
                                                     lambda _settings=None: []))
     monkeypatch.setattr(notice_timer, "_tell_free", step(STALLS,
                                                          REAL_TELL_FREE))
+    monkeypatch.setattr(app_holds, "release", step(APP_HOLDS, lambda **_kwargs: []))
     return ran
 
 

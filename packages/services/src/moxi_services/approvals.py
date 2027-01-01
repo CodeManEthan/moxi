@@ -443,6 +443,10 @@ class _Parts:
     when: list[str] = field(default_factory=list)
     env: list[str] = field(default_factory=list)
     other: list[str] = field(default_factory=list)
+    #: A Task Scheduler task's folder for each of its actions, in `runs`' order, None
+    #: for one that names none; empty for the other backends, whose one folder is
+    #: every command's.
+    action_dirs: list[str | None] = field(default_factory=list)
 
 
 #: systemd properties, by where the block puts them.
@@ -517,6 +521,7 @@ def _task_parts(xml: str, parts: _Parts) -> None:
             fields = {local(child.tag): (child.text or "").strip() for child in node}
             parts.runs.append(" ".join(v for v in (fields.get("Command"),
                                                    fields.get("Arguments")) if v))
+            parts.action_dirs.append(fields.get("WorkingDirectory") or None)
             if fields.get("WorkingDirectory"):
                 parts.dirs.append(fields["WorkingDirectory"])
         elif tag.endswith("Trigger") and tag != "Triggers":

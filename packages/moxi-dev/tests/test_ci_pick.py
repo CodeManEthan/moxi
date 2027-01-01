@@ -53,7 +53,7 @@ def test_secrets_alone_runs_group_3_on_both_systems_and_its_windows_job():
 
 def test_cache_alone_runs_its_group_every_os_part_and_browser_rows():
     assert jobs(["cache"]) == {
-        "browser (*)": ["browser (cache, chromium)", "browser (cache, firefox)",
+        "browser (*)": ["browser (cache, firefox)", "browser (cache, chromium)",
                         "browser (every part)"],
         "scoped (*)": ["cache"],
         "other (*)": ["other (windows-latest, group-1)", "other (macos-latest, group-1)"],
@@ -75,7 +75,7 @@ def test_only_ui_s_webkit_browser_row_sets_its_workers_and_durations():
 
 def test_rounds_alone_runs_its_seven_legs_four_on_windows():
     assert jobs(["rounds"]) == {
-        "browser (*)": ["browser (rounds, chromium)", "browser (rounds, firefox)",
+        "browser (*)": ["browser (rounds, firefox)", "browser (rounds, chromium)",
                         "browser (every part)"],
         "scoped (*)": ["rounds"],
         "rounds-windows (*)": ["rounds-windows (first)", "rounds-windows (second)",
@@ -87,22 +87,41 @@ def test_rounds_alone_runs_its_seven_legs_four_on_windows():
 
 def test_a_split_package_s_parts_are_named_and_numbered_from_1_to_n_per_engine():
     assert PICK.picked_for(["launcher"])["browser (*)"] == [
-        "browser (launcher, chromium, 1 of 3)",
-        "browser (launcher, chromium, 2 of 3)",
-        "browser (launcher, chromium, 3 of 3)",
-        "browser (launcher, firefox, 1 of 3)",
-        "browser (launcher, firefox, 2 of 3)",
-        "browser (launcher, firefox, 3 of 3)",
+        *(f"browser (launcher, {engine}, {k} of 4)" for engine in ("firefox", "chromium")
+          for k in range(1, 5)),
         "browser (every part)",
     ]
     assert [(row["engine"], row["part"], row["traces"])
             for row in PICK.rows(["launcher"])["browser"]] == [
-        ("chromium", "1/3", "ui-traces-launcher-chromium-1-of-3"),
-        ("chromium", "2/3", "ui-traces-launcher-chromium-2-of-3"),
-        ("chromium", "3/3", "ui-traces-launcher-chromium-3-of-3"),
-        ("firefox", "1/3", "ui-traces-launcher-firefox-1-of-3"),
-        ("firefox", "2/3", "ui-traces-launcher-firefox-2-of-3"),
-        ("firefox", "3/3", "ui-traces-launcher-firefox-3-of-3")]
+        ("firefox", "1/4", "ui-traces-launcher-firefox-1-of-4"),
+        ("firefox", "2/4", "ui-traces-launcher-firefox-2-of-4"),
+        ("firefox", "3/4", "ui-traces-launcher-firefox-3-of-4"),
+        ("firefox", "4/4", "ui-traces-launcher-firefox-4-of-4"),
+        ("chromium", "1/4", "ui-traces-launcher-chromium-1-of-4"),
+        ("chromium", "2/4", "ui-traces-launcher-chromium-2-of-4"),
+        ("chromium", "3/4", "ui-traces-launcher-chromium-3-of-4"),
+        ("chromium", "4/4", "ui-traces-launcher-chromium-4-of-4")]
+
+
+def test_launcher_s_four_parts_change_only_its_own_jobs_and_drop_no_test(monkeypatch):
+    every = list(PICK.BROWSER)
+    four = PICK.picked_for(every)["browser (*)"]
+    monkeypatch.setitem(PICK.BROWSER_PARTS, ("launcher", None), 3)
+    three = PICK.picked_for(every)["browser (*)"]
+    ours = re.compile(r"browser \(launcher, .+\)")
+    assert [name for name in four if not ours.fullmatch(name)] == \
+        [name for name in three if not ours.fullmatch(name)]
+    assert sorted(name for name in four if ours.fullmatch(name)) == sorted(
+        f"browser (launcher, {engine}, {k} of 4)" for engine in PICK.BROWSER_ENGINES
+        for k in range(1, 5))
+    assert len(four) == len(three) + 2
+    monkeypatch.undo()
+    # Each engine's parts are 1/4 to 4/4, once each, and MOXI_TEST_PART's n parts of one
+    # collection hold each of its tests once, so no launcher browser test falls out.
+    for engine in PICK.BROWSER_ENGINES:
+        parts = [row["part"] for row in PICK.rows(["launcher"])["browser"]
+                 if row["engine"] == engine]
+        assert parts == ["1/4", "2/4", "3/4", "4/4"]
 
 
 def test_a_package_in_one_part_keeps_its_job_name_and_traces_name_and_sets_no_part():
@@ -112,7 +131,7 @@ def test_a_package_in_one_part_keeps_its_job_name_and_traces_name_and_sets_no_pa
     assert PICK.rows(["cache"])["browser"] == [
         {"package": "cache", "engine": engine, "name": f"browser (cache, {engine})",
          "part": "", "traces": f"ui-traces-cache-{engine}"}
-        for engine in PICK.BROWSER_ENGINES]
+        for engine in ("firefox", "chromium")]
 
 
 def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_more():
@@ -120,12 +139,78 @@ def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_mo
         assert package in PICK.BROWSER and engine in (None, *PICK.BROWSER_ENGINES)
         assert isinstance(parts, int) and parts >= 2, (package, engine)
     # Launcher shares a count across both engines. Sessions and UI split Firefox only.
-    assert PICK.browser_parts("launcher", "chromium") == 3
-    assert PICK.browser_parts("launcher", "firefox") == 3
+    assert PICK.browser_parts("launcher", "chromium") == 4
+    assert PICK.browser_parts("launcher", "firefox") == 4
     assert PICK.browser_parts("sessions", "chromium") == 1
     assert PICK.browser_parts("sessions", "firefox") == 2
     assert PICK.browser_parts("ui", "chromium") == 1
     assert PICK.browser_parts("ui", "firefox") == 2
+
+
+def in_table_order(picked: list[str]) -> list[tuple[str, str, str]]:
+    """The browser rows' package, engine and part for `picked` in the table's own order:
+    `BROWSER`'s, each package's engines in `BROWSER_ENGINES`' order, its parts from 1."""
+    return [(package, engine, f"{k}/{n}" if n > 1 else "")
+            for package in PICK.BROWSER if package in picked
+            for engine in PICK.BROWSER_ENGINES
+            for n in [PICK.browser_parts(package, engine)] for k in range(1, n + 1)]
+
+
+def browser_jobs(picked: list[str]) -> list[tuple[str, str, str]]:
+    return [(str(row["package"]), str(row["engine"]), str(row["part"]))
+            for row in PICK.rows(picked)["browser"]]
+
+
+def test_the_browser_rows_come_longest_first_with_each_package_and_engine_s_parts_together():
+    every = list(PICK.BROWSER)
+    found = browser_jobs(every)
+    # The same rows as the table's own order, every one once: only the order differs.
+    assert sorted(found) == sorted(in_table_order(every))
+    assert len(set(found)) == len(found)
+    runs = [(package, engine) for package, engine, _part in found]
+    together = [job for at, job in enumerate(runs) if at == 0 or runs[at - 1] != job]
+    assert together == list(PICK.BROWSER_FIRST) + [
+        (package, engine) for package in PICK.BROWSER for engine in PICK.BROWSER_ENGINES
+        if (package, engine) not in PICK.BROWSER_FIRST]
+    for package, engine in together:
+        n = PICK.browser_parts(package, engine)
+        assert [part for one, two, part in found if (one, two) == (package, engine)] == \
+            ([f"{k}/{n}" for k in range(1, n + 1)] if n > 1 else [""])
+    # The longest measured first: launcher's parts, then ui's single Chromium job.
+    assert found[:9] == [*(("launcher", engine, f"{k}/4") for engine in ("firefox", "chromium")
+                           for k in range(1, 5)),
+                         ("ui", "chromium", "")]
+    assert found[-2:] == [("connector", "firefox", ""), ("connector", "chromium", "")]
+
+
+def test_the_longest_first_list_names_browser_packages_and_engines_once_each():
+    named = list(PICK.BROWSER_FIRST)
+    assert len(set(named)) == len(named)
+    for package, engine in named:
+        assert package in PICK.BROWSER and engine in PICK.BROWSER_ENGINES, (package, engine)
+
+
+def test_an_empty_longest_first_list_gives_the_table_s_own_order(monkeypatch):
+    monkeypatch.setattr(PICK, "BROWSER_FIRST", ())
+    every = list(PICK.BROWSER)
+    assert browser_jobs(every) == in_table_order(every)
+    assert PICK.picked_for(["cache", "launcher"])["browser (*)"] == [
+        "browser (cache, chromium)", "browser (cache, firefox)",
+        *(f"browser (launcher, {engine}, {k} of {n})" for engine in PICK.BROWSER_ENGINES
+          for n in [PICK.browser_parts("launcher", engine)] for k in range(1, n + 1)),
+        "browser (every part)"]
+
+
+def test_a_package_and_engine_the_list_does_not_name_comes_after_in_the_table_s_order(
+        monkeypatch):
+    monkeypatch.setattr(PICK, "BROWSER_FIRST", (("turns", "firefox"), ("ui", "firefox")))
+    picked = ["ui", "cache", "turns"]
+    found = browser_jobs(picked)
+    assert found[:3] == [("turns", "firefox", ""), ("ui", "firefox", "1/2"),
+                         ("ui", "firefox", "2/2")]
+    assert found[3:] == [job for job in in_table_order(picked) if job not in found[:3]]
+    # A package the pick didn't reach has no row, though the list names it.
+    assert browser_jobs(["cache"]) == [("cache", "chromium", ""), ("cache", "firefox", "")]
 
 
 def test_nothing_picked_runs_no_job_and_names_every_pattern():
@@ -268,7 +353,7 @@ def test_a_base_in_the_history_is_scoped_by_the_check_s_pick(scratch, form):
     assert outputs["whole"] == "false" and outputs["base"] == base
     assert json.loads(outputs["other"]) == [
         {"os": "windows-latest", "group": "group-5", "packages": ["remote"]},
-        {"os": "macos-latest", "group": "group-3", "packages": ["remote"]}]
+        {"os": "macos-latest", "group": "group-3", "packages": ["remote"], "bound": 1350}]
     for empty in ("browser", "rounds_windows", "rounds_macos", "every_os",
                   "browser_other", "secrets"):
         assert outputs[empty] == "[]", empty

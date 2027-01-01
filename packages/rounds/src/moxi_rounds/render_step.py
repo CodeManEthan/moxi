@@ -38,6 +38,14 @@ names `S` as its `head`. While a set serves the tip the verb shoots nothing, als
 its judge is still to come, unless the set's base half failed (`failed_base`), which a
 run tries again.
 
+**Which set a verdict counts for.** A render report's block may name the `set` its
+judge read by its mark, as `next` gives it; `verdicts` refuses a mark no `render.ran`
+of the build recorded. A verdict that names a mark counts for a set of that mark alone
+(`counts_for`): where a later run at the same tip took a set with another mark before
+the verdict landed, the verdict is recorded and leaves that set waiting for its judge,
+and `mark_said` says so; a later run that took an equal set, with the same mark, is
+judged by it. A verdict whose report names no set counts as its line and head say.
+
 **The verb** (`render`, `moxi rounds render`) runs the project's
 `projects.<key>.render.command` twice, at the build's tip `S` and at its merge base `M`,
 both in the build's kept worktree, and compares the two halves, through the write path,
@@ -106,8 +114,9 @@ with the round's lock held only to read and to append:
    `shots-B<n>-<S, 12 hex>-compare.json`; and `render.ran` is appended (`shot_at`
    `tip`, the argv, `S`, the exit code, the folder, the page count, the missing pages
    and the index's problems, all of the tip half; `merge_base`, `M`; `base_half`, what
-   the base half did, None where it was not run; and `compare`, how many pictures read
-   each of `COMPARE_WORDS`, None with no compare). A base half that failed leaves the
+   the base half did, None where it was not run; `compare`, how many pictures read
+   each of `COMPARE_WORDS`, None with no compare; and `mark`, the set's mark
+   (`set_mark`), made from its index and its tiles' bytes, None with no set). A base half that failed leaves the
    tip's set standing, with no compare.
 
 A run whose tip half exits non-zero, or whose index is missing or fails a check, takes
@@ -133,17 +142,20 @@ that picture's key. The key is read from the picture, never from `base`. A page 
 base picture, or a set with no compare, has its faults as the build's own.
 
 **What the older forms read.** A set taken before the compare was made has none and is
-read whole. A `render.ran` with `shot_at = "base"`, which runs no longer make, still
-answers the page of a finding an older report marked `before` with no picture
-(`_old_before`): a clean one that shot the page answers it once a render report lists
-the finding after it, one that names the page missing answers it at once. While such a
-finding is open and the set that serves the tip has no compare, the verb runs once more
-at the same tip, both halves, and the judge settles it from them.
+read whole. **A page was seen at the base** where a recorded run took it there, as a
+run of its own or as the base half of one (`is_base_set`, with the demands of a set:
+exit 0, no problem, pages listed, the page not among its missing ones); a half that took
+no set shows nothing. A `render.ran` with `shot_at = "base"`, which runs no longer make,
+counts as before. Either answers the page of a finding an older report marked `before`
+with no picture (`_old_before`): a clean one that shot the page answers it once a render
+report lists the finding after it, one that names the page missing answers it at once.
+While such a finding is open and the set that serves the tip has no compare, the verb
+runs once more at the same tip, both halves, and the judge settles it from them.
 
 **What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
 waits for the judge (the set that serves the tip is neither read with no judge nor read
-by the newest render verdict, or a set of an older run at the base of the page of an
-older form's `before` finding is newer than the newest render verdict); the verb is to
+by the newest render verdict, or a run that saw at the base the page of an older
+form's `before` finding is newer than the newest render verdict); the verb is to
 run for such a finding while the set that serves the tip has no compare; a fix is to
 be committed first (only open findings owe the step and the newest render
 verdict read the tip or the set that serves it, so shooting again shows the same
@@ -170,6 +182,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -193,6 +206,8 @@ from .gitreads import Git, GitError
 RENDER = "render"
 #: The event a run of the render command records.
 RAN = "render.ran"
+#: The field of a `render.ran` that holds its set's mark (`set_mark`).
+MARK = "mark"
 #: The field of a `render.ran` that says where its set was shot (`at` is the log's own
 #: time of the line): the build's tip, the only one a run records now; `base` is an older
 #: run's, at the base alone.
@@ -336,16 +351,26 @@ def failed_base(event: Mapping) -> Mapping | None:
     return None if took else half
 
 
+def _at_base(event: Mapping) -> Mapping | None:
+    """What the `render.ran` `event` shot at the build's base: the event itself where it
+    is an older run at the base alone, its `base_half` where the run holds one, else
+    None. Either took a set only as `made_set` reads it."""
+    if event.get(SHOT_AT) == AT_BASE:
+        return event
+    half = event.get("base_half")
+    return half if isinstance(half, Mapping) else None
+
+
 def is_base_set(event: Mapping, page: str | None) -> bool:
-    """Whether the `render.ran` `event` is a set shot at the build's base that holds
-    `page`: exit 0, an index with no problem that lists pages, and `page` not among its
-    missing ones (each a page's name, or a mapping with its `page`). A run that took no
-    set, or that could not shoot the page, shows nothing of the page at the base."""
-    if page is None or not (event.get(SHOT_AT) == AT_BASE
-                            and event.get("exit_code") == 0
-                            and not event.get("problems") and event.get("pages")):
+    """Whether the `render.ran` `event` took a set at the build's base that holds
+    `page`, as a run of its own or as its base half (`_at_base`): exit 0, an index with
+    no problem that lists pages, and `page` not among its missing ones (each a page's
+    name, or a mapping with its `page`). A run or a half that took no set, or that could
+    not shoot the page, shows nothing of the page at the base."""
+    seen = _at_base(event)
+    if page is None or seen is None or not (made_set(seen) and seen.get("pages")):
         return False
-    return page not in _missing_pages(event)
+    return page not in _missing_pages(seen)
 
 
 def _missing_pages(event: Mapping) -> frozenset[str]:
@@ -375,12 +400,58 @@ def is_judged(state: states.State, build: builds.Build, event: Mapping, *,
     """Whether the set the `render.ran` `event` took counts as read at the tip `tip`:
     read with no judge (`is_read_set`) while no render finding was open at its line, or
     read by the newest render verdict, which is newer than the set and names its commit
-    or `tip`. The finish gate (through `owed`) and `move` both read a set by this."""
+    or `tip`, and counts for the set (`counts_for`). The finish gate (through `owed`)
+    and `move` both read a set by this."""
     if is_read_set(event) and not open_findings(state, build, before=event["n"]):
         return True
     verdict = drift.newest_verdict(state, build, RENDER)
     return (verdict is not None and verdict.n is not None and verdict.n > event["n"]
-            and verdict.head is not None and verdict.head in (tip, event.get("tip")))
+            and verdict.head is not None and verdict.head in (tip, event.get("tip"))
+            and counts_for(verdict, event))
+
+
+def counts_for(verdict: states.Verdict, event: Mapping) -> bool:
+    """Whether the render verdict `verdict` may count for the set the `render.ran`
+    `event` took: one whose report names a set's mark counts for a set of that mark
+    alone; one that names none counts as its line and head say."""
+    return verdict.set_mark is None or verdict.set_mark == event.get(MARK)
+
+
+def set_mark(shots_dir: Path, index: Mapping) -> str | None:
+    """The mark of the set in `shots_dir` whose valid index is `index`, made from its
+    content alone: the first 16 hex digits of the SHA-256 of the index as JSON with
+    sorted keys, then the name and SHA-256 of each tile its pictures name, in name
+    order. Two sets have one mark only where the index and every tile are the same.
+    None where a tile can't be read."""
+    digest = hashlib.sha256(json.dumps(index, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=False).encode("utf-8"))
+    for name in sorted({one for tiles in _pictures(index).values() for one in tiles}):
+        try:
+            data = (shots_dir / name).read_bytes()
+        except OSError:
+            return None
+        digest.update(f"\n{name} {hashlib.sha256(data).hexdigest()}".encode())
+    return digest.hexdigest()[:16]
+
+
+def mark_said(state: states.State, build: builds.Build,
+              verdict: states.Verdict) -> str | None:
+    """What a render verdict `verdict` of `build`, just recorded, says of its set: the
+    mark it names; that a newer set waits for a judge, where the newest set of the
+    build has another mark, so the verdict leaves the step as it was; or that it names
+    no set. None for a verdict of another step."""
+    if verdict.step != RENDER:
+        return None
+    if verdict.set_mark is None:
+        return ("the report names no set: it counts for the set that serves its head, "
+                "as a report with no set always did")
+    newest = newest_set(state, build)
+    if newest is None or newest.get(MARK) == verdict.set_mark:
+        return f"it counts for the set {verdict.set_mark}"
+    other = newest.get(MARK) or "with no mark"
+    return (f"it counts for the set {verdict.set_mark} alone: a newer set, {other}, at "
+            f"{str(newest.get('tip'))[:12]}, waits for a judge, so the step is not "
+            "closed by it")
 
 
 def _plural(count: int, word: str) -> str:
@@ -510,7 +581,8 @@ def _readable(git: Git, since: str, head: str) -> bool:
 def logged(state: states.State, build: builds.Build) -> Owed:
     """The owed rule as the log alone reads it, for counting time with no read of git:
     owed while a render finding is open, or while the newest `render.ran` at the tip
-    that holds pages is not an equal set and is newer than the newest render verdict.
+    that holds pages is not an equal set, and is newer than the newest render verdict
+    or of another mark than the one it names (`counts_for`).
     The command reads as set, so the row waits on nothing the log can't say."""
     out = out_of_scope(recorded(state, build))
     if out is not None:
@@ -523,7 +595,8 @@ def logged(state: states.State, build: builds.Build) -> Owed:
             if event.get(SHOT_AT) == AT_TIP and event.get("pages")]
     verdict = drift.newest_verdict(state, build, RENDER)
     if shot and not is_equal_set(shot[-1]) and (
-            verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n):
+            verdict is None or verdict.n is None or shot[-1]["n"] > verdict.n
+            or not counts_for(verdict, shot[-1])):
         tip = str(shot[-1].get("tip"))[:12]
         return Owed(owed=True, why=f"the set at {tip} waits for its judge", command=True)
     return Owed(owed=False, command=True,
@@ -568,7 +641,8 @@ def move(state: states.State, build: builds.Build, owed_: Owed,
     serves = serving(owed_)
     read_tip = verdict is not None and tip is not None and (
         verdict.head == tip if serves is None
-        else verdict_n > serves["n"] and verdict.head in (tip, serves.get("tip")))
+        else verdict_n > serves["n"] and verdict.head in (tip, serves.get("tip"))
+        and counts_for(verdict, serves))
     every = runs(state, build)
     if serves is not None and not is_judged(state, build, serves, tip=tip):
         return Move(JUDGE, run=serves)
@@ -650,7 +724,7 @@ def _old_before(state: states.State, build: builds.Build) -> tuple[_Old, ...]:
     one does)."""
     listed = _listed(state, build)
     bases = [event for event in runs(state, build)
-             if event.get(SHOT_AT) == AT_BASE and made_set(event)]
+             if (seen := _at_base(event)) is not None and made_set(seen)]
     reports = [verdict for verdict in findings.verdicts_of(state, build)
                if findings.step_of(verdict) == RENDER and verdict.n is not None]
     asking = []
@@ -673,7 +747,8 @@ def _answers(event: Mapping, page: str | None, id_: str, reports) -> bool:
     """Whether the clean base run `event` answers the page `page` of the finding `id_`:
     it names the page missing, or it shot the page and a render report among `reports`
     listed the finding after it."""
-    if page is not None and page in _missing_pages(event):
+    seen = _at_base(event)
+    if page is not None and seen is not None and page in _missing_pages(seen):
         return True
     return is_base_set(event, page) and any(
         verdict.n > event["n"] and any(entry.get("id") == id_ for entry in verdict.findings)
@@ -2054,7 +2129,8 @@ def render(name: str, stage: str, *, by: str,
                   "folder": places.contract_home(half.shots_dir), "pages": pages,
                   "missing": missing, "problems": list(half.problems)}
         fields |= {"merge_base": found.base, "base_half": _half_record(base_half),
-                   "compare": None if compared is None else dict(compared["counts"])}
+                   "compare": None if compared is None else dict(compared["counts"]),
+                   MARK: set_mark(half.shots_dir, half.index) if half.has_set else None}
         return write.Entry(RAN, fields)
 
     from moxi import files
@@ -2116,6 +2192,7 @@ __all__ = [
     "JUDGE",
     "KEPT_SETS",
     "KEY_FIELDS",
+    "MARK",
     "MAX_TILES",
     "Move",
     "NAMED_FILES",
@@ -2147,6 +2224,7 @@ __all__ = [
     "compare_name",
     "compare_of",
     "copy_name",
+    "counts_for",
     "failed_base",
     "fill",
     "finding_pages",
@@ -2162,6 +2240,7 @@ __all__ = [
     "logged",
     "looked_at",
     "made_set",
+    "mark_said",
     "move",
     "newest_set",
     "open_findings",
@@ -2182,6 +2261,7 @@ __all__ = [
     "serving",
     "set_at",
     "set_dir",
+    "set_mark",
     "store_dir",
     "unseen",
     "worktree_problem",

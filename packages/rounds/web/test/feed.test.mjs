@@ -41,6 +41,19 @@ test("parseBoard takes the route's and the topic's value", () => {
   assert.equal(parseBoard({ ...BOARD, detail: 3 }).detail, null);
 });
 
+test("parseBoard keeps the usage words it can read, and reads an older board's none as empty", () => {
+  const words = { text: "usual usage not known yet", title: "" };
+  assert.equal(parseBoard(BOARD).usual_usage, undefined);
+  assert.equal(parseBoard(BOARD).build_usage, undefined);
+  const read = parseBoard({ ...BOARD, usual_usage: { kestrel: words, osprey: null, wren: { text: 3, title: "" },
+                                                     heron: { text: "", title: "" } },
+                            build_usage: { "kestrel/a:B1": { ...words, size: 12 } } });
+  assert.deepEqual(read.usual_usage, { kestrel: words });
+  assert.deepEqual(read.build_usage, { "kestrel/a:B1": words });
+  const wrong = parseBoard({ ...BOARD, usual_usage: [words], build_usage: "x" });
+  assert.deepEqual([wrong.usual_usage, wrong.build_usage], [undefined, undefined]);
+});
+
 test("parseBoard keeps each repo's usual time it can read, and reads an older board's none as empty", () => {
   const { usual, ...older } = BOARD;
   assert.deepEqual(parseBoard(older).usual, {});

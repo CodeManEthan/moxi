@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -279,6 +280,8 @@ class Fake:
         self.prefix.mkdir(parents=True)
         self.kind = kind
         self.runs: list[list[str]] = []
+        #: The lines of each call's constraints file (`moxi._floors`).
+        self.floors: list[list[str]] = []
         self.envs: list[dict] = []
         self.cwds: list[Path | None] = []
         self.setups: list[str] = []
@@ -427,6 +430,7 @@ class Fake:
         return _settle.Outcome(self.units_code)
 
     def run(self, argv, env=None, cwd=None):
+        argv = self._read_floors(argv)
         self.runs.append(argv)
         self.envs.append(env or {})
         self.cwds.append(cwd)
@@ -457,6 +461,17 @@ class Fake:
         for text in texts:
             self._install(_requirement(text))
         return 0
+
+    def _read_floors(self, argv):
+        """`argv` without its constraints file, whose lines go to `floors`, a list per
+        call."""
+        for flag in ("--constraints", "--constraint"):
+            if flag in argv:
+                at = argv.index(flag)
+                self.floors.append(Path(argv[at + 1]).read_text().splitlines())
+                return argv[:at] + argv[at + 2:]
+        self.floors.append([])
+        return argv
 
     def _install(self, req, _seen=None):
         name, extras = req.name, req.extras
@@ -1313,7 +1328,8 @@ def test_a_command_refused_as_typed_says_which_values_it_held(fake, capsys, argv
 def test_a_stopped_install_without_set_names_no_value(fake, capsys):
     fake.fail_run = True
     assert moxi_install(capsys, "comms")[2] == (
-        "moxi install: the install failed (exit 1); nothing was set up.\n")
+        f"moxi install: comms can't be installed beside moxi {version('moxi')}; the lines "
+        f"above say why. Nothing was changed.\n")
     fake.fail_run, fake.raises = False, KeyboardInterrupt()
     assert moxi_install(capsys, "comms") == (
         130, "", "moxi install: interrupted. Run `moxi install comms` again to finish.\n"

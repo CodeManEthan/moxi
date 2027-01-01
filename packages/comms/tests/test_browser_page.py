@@ -38,7 +38,7 @@ from playwright.sync_api import expect
 
 import roster_kit
 import shim_drive
-from conftest import cache_absent, write_transcript
+from conftest import assistant_line, cache_absent, write_transcript
 from moxi import modules
 from moxi import paths as moxi_paths
 from moxi.store import transaction
@@ -140,14 +140,19 @@ def cold_shim(rig, who: dict) -> Any:
 
 
 def warm_today_shim(rig, who: dict, zone: str) -> Any:
-    """A shim whose session's cache is warm until a time that is still today in `zone`. A
-    request made now keeps it warm for an hour, so in the last hour of a day its request
-    lies far enough back that the hour ends a second before midnight."""
+    """A shim whose session started today in `zone`, and whose cache is warm until a time
+    that is still today there. A request made now keeps it warm for an hour, so in the last
+    hour of a day its request lies far enough back that the hour ends a second before
+    midnight. The session starts with that request: a start in another year is written with
+    its year, which is longer."""
     now = time.time()
     today = datetime.fromtimestamp(now, ZoneInfo(zone))
     midnight = (today + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     session_id = str(uuid.uuid4())
-    write_transcript(session_id, max(0.0, now + WARM_S + 1 - midnight.timestamp()))
+    asked = assistant_line(max(0.0, now + WARM_S + 1 - midnight.timestamp()), now=now)
+    write_transcript(session_id, lines=[
+        {"type": "user", "timestamp": asked["timestamp"],
+         "message": {"role": "user", "content": "hello"}}, asked])
     return rig.shim(**who, session_id=session_id)
 
 
@@ -375,7 +380,7 @@ CELL_LINES = """(row) => [...row.querySelectorAll(':scope > [role="cell"]:not(.c
 def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
         page_shell, rig, ui_contexts, ui_render, ui_times):
     seed_expiry_notices()
-    # A time tomorrow carries its day, and such a cell may take two lines.
+    # A time of another day carries its day, and such a cell may take two lines.
     warm_today_shim(rig, PLANNER, ui_times.zone)
     warm_today_shim(rig, REVIEWER, ui_times.zone)
     bound(rig, P, R)
@@ -1113,8 +1118,9 @@ def test_earlier_today_and_before_today_add_their_messages(page_shell, rig, ui_c
     expect(root.locator('[data-group="earlier-today"]')).to_have_count(0)
     before = root.locator('[data-group="before"]')
     expect(before.locator(".gk")).to_have_text("Before today")
+    # The page writes a day of another year than its own with the year.
     expect(before.locator('[data-line="before"] span')).to_have_text(
-        re.compile(r"^2 messages, back to \w{3} \w{3} \d{1,2}$"))
+        re.compile(r"^2 messages, back to \w{3} (?:\w{3} \d{1,2}|\d{4}-\d{2}-\d{2})$"))
     before.locator("button").click()
     yesterday = root.locator('[data-part="messages"] section.grp').nth(1)
     expect(yesterday.locator(".gk")).to_have_text("Yesterday")

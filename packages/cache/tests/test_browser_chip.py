@@ -33,6 +33,11 @@ NOBODY = "nobody"
 #: The browser's clock: on the server's, or 10 minutes ahead of it.
 AHEAD = pytest.mark.parametrize("ahead", [0, 600], ids=["same-clock", "browser-10-min-ahead"])
 
+#: The module a URL of the shell's reads.
+_MODULE = re.compile(r"/m/([^/]+)/")
+#: The path a signed-in page opens at: the shell's document with ui's own empty panel.
+LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
+
 #: The colour token each look of the chip takes its text colour from.
 _TONE_TOKEN = {"warm": "ok", "near": "warn", "cold": "error", "no reading": "text-dim"}
 
@@ -56,12 +61,31 @@ def shell(ui_shell):
     return ui_shell
 
 
-def clocked(shell, ui_contexts, at: float):
-    """A page signed in on `shell` whose browser clock stands still at `at` (epoch
-    seconds); its timers still run."""
-    context = ui_contexts(shell, sign_in=False)
+def clocked(shell, ui_contexts, at: float, *, reads: list[str] | None = None):
+    """A page signed in on `shell`, on the shell's document at `LANDING_PATH`, whose
+    browser clock stands still at `at` (epoch seconds); its timers still run. The landing
+    places no module's component, so no read of another module's page is out when the
+    chips go in. Each URL the page asks for is added to `reads` when given."""
+    context = ui_contexts(shell, open_landing=False)
     context.clock.set_fixed_time(at)
-    return shell.sign_in(context.new_page())
+    page = context.pages[0]
+    if reads is not None:
+        page.on("request", lambda request: reads.append(request.url))
+    page.goto(LANDING_PATH)
+    page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+    return page
+
+
+def test_a_clocked_page_reads_no_other_modules_page(shell, ui_contexts):
+    put(shell, record("s1"))
+    page_kit.published(shell, page_kit.holding(["s1"]))
+    reads: list[str] = []
+    page = clocked(shell, ui_contexts, NOW, reads=reads)
+    page_kit.pin_now(page, NOW)
+    place_chips(page, "s1")
+    expect(chip(page, "s1")).to_have_attribute("data-state", "up")
+    modules = {match.group(1) for url in reads if (match := _MODULE.search(url))}
+    assert modules <= {"cache", "ui"}, sorted(url for url in reads if _MODULE.search(url))
 
 
 def test_the_chip_keeps_the_contract(shell, ui_page, ui_component_check):

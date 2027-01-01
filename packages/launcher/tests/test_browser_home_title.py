@@ -156,6 +156,30 @@ def test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor(page
     expect(popup(piece)).to_have_count(0)
 
 
+def test_save_template_waits_for_the_read_of_the_template_as_typed_and_saves_that(page, shell, work_dir, unsaved):
+    piece = kit.open_home(page)
+    title(piece).click()
+    found = popup(piece)
+    save = found.get_by_role("button", name="Save template")
+    expect(save).to_be_enabled()
+    # The read of the template as typed is held: the answer kept is the one for the
+    # template before the edit, which saves that template.
+    held = []
+    page.route(NAME, lambda route: held.append(route) if "kept" in route.request.url else route.continue_())
+    with page.expect_request(lambda request: NAME.search(request.url) is not None and "kept" in request.url):
+        found.get_by_role("textbox", name="The template as written").fill("<project>-kept")
+    expect(save).to_be_disabled()
+    assert len(held) == 1, held
+    held[0].continue_()
+    expect(save).to_be_enabled()
+    with page.expect_request(lambda request: request.url.endswith(SAVE)) as sent:
+        save.click()
+    assert json.loads(sent.value.post_data)["value"] == "<project>-kept", sent.value.post_data
+    expect(found).to_have_count(0)
+    expect(title(piece)).to_have_accessible_name(f"Title: {work_dir.name}-kept")
+    page.unroute(NAME)
+
+
 def test_a_name_typed_in_the_title_is_for_one_launch_and_kept_after_a_refused_one(page, shell, work_dir, unsaved):
     save_template(shell, "<project>-tpl")
     piece = kit.open_home(page)
@@ -195,7 +219,6 @@ def test_the_title_follows_the_place_the_model_and_the_clock(page, shell, work_d
     piece = kit.open_home(page)
     expect(title(piece)).to_have_accessible_name(re.compile(rf"^Title: {work_dir.name}-"))
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] [data-tab="project"]').click()
     piece.locator('[data-menu="where"] .prow[data-place="key:proj-a"]').click()
     expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: proj-a-"))
     piece.locator(".chip").click()
@@ -265,10 +288,11 @@ def test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch(page
     expect(tools).to_have_accessible_name("Tools: All tools")
     for chip in (perm, tools):
         expect(chip).to_have_attribute("aria-expanded", "false")
-    # Beside the model, in the row's order.
-    expect(chips).to_have_count(5)
-    expect(chips.nth(2)).to_have_attribute("data-chip", "perm")
-    expect(chips.nth(3)).to_have_attribute("data-chip", "tools")
+    # Beside the model and the place, in the row's order.
+    expect(chips).to_have_count(6)
+    expect(chips.nth(2)).to_have_class("where")
+    expect(chips.nth(3)).to_have_attribute("data-chip", "perm")
+    expect(chips.nth(4)).to_have_attribute("data-chip", "tools")
     # A pick in the Permissions menu is a changed row, and the preview takes it.
     perm.click()
     expect(perm).to_have_attribute("aria-expanded", "true")
@@ -376,17 +400,22 @@ def test_the_tools_chip_leaves_a_narrow_box_first_and_nothing_leaves_a_narrow_wi
 @pytest.mark.timeout(600, method="thread")
 def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
     shots: list[str] = []
+    done = shell.moxi("projects", "set", "proj-a", "--lead", "planner")
+    assert done.returncode == 0, done.stdout + done.stderr
 
     def shoot(page, state: str, width: int, scheme: str) -> None:
-        page.wait_for_timeout(150)
         shot = tmp_path / f"box-{state}-{width}-{scheme}.png"
-        page.screenshot(path=str(shot))
+        page.screenshot(path=str(shot), animations="disabled")
         shots.append(str(shot))
 
     for scheme in ("light", "dark"):
         for width in (390, 1280, 1440, 1920):
             page = ui_contexts(shell, viewport={"width": width, "height": 900}, color_scheme=scheme).pages[0]
             piece = kit.open_home(page)
+            place = piece.get_by_role("button", name=re.compile(r"^Where it works:"))
+            place.click()
+            piece.get_by_role("option", name=re.compile(r"^proj-a\b")).click()
+            expect(place).to_have_accessible_name("Where it works: Project proj-a, agent planner")
             expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: \S"))
             shoot(page, "closed", width, scheme)
             title(piece).click()
@@ -397,10 +426,15 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             expect(piece.locator('[data-menu="perm"]')).to_be_visible()
             shoot(page, "perm", width, scheme)
             page.keyboard.press("Escape")
-            tools_chip(piece).click()
-            expect(piece.locator('[data-menu="tools"]')).to_be_visible()
-            shoot(page, "tools", width, scheme)
-            page.keyboard.press("Escape")
+            # The named project shares the row with Tools. At 1280 px the chip moves into Options.
+            if width == 1280:
+                expect(tools_chip(piece)).to_have_count(0)
+            else:
+                expect(tools_chip(piece)).to_be_visible()
+                tools_chip(piece).click()
+                expect(piece.locator('[data-menu="tools"]')).to_be_visible()
+                shoot(page, "tools", width, scheme)
+                page.keyboard.press("Escape")
             perm_chip(piece).click()
             menu = piece.locator('[data-menu="perm"]')
             menu.locator('[data-list="permission_mode"] .row[data-value="bypassPermissions"]').click()
@@ -411,4 +445,4 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             if scheme == "light" and width == 1280:
                 ui_render(page, module="ui", route="box/project/proj-a", fixed_text=True)
             page.close()
-    assert len(shots) == 40
+    assert len(shots) == 38

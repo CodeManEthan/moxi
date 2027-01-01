@@ -676,8 +676,8 @@ def test_every_step_in_order_with_each_listener_and_the_records_dropped(
         order.append("units")
         return real_remove(module, **k)
     monkeypatch.setattr(units, "remove", remove)
-    monkeypatch.setattr(install, "run", lambda argv, env=None: order.append("package")
-                        or real_run(argv, env))
+    monkeypatch.setattr(install, "run", lambda argv, env=None, cwd=None:
+                        order.append("package") or real_run(argv, env))
     torn.runs.clear()
     code, out, err = moxi_uninstall(capsys, "turns")
     assert code == 0, err
@@ -824,8 +824,8 @@ def test_uninstall_removes_the_placements_after_the_units_and_before_the_package
         order.append("placements")
         return real_remove(owner, **k)
     monkeypatch.setattr(place, "remove", remove)
-    monkeypatch.setattr(install, "run", lambda argv, env=None: order.append("package")
-                        or real_run(argv, env))
+    monkeypatch.setattr(install, "run", lambda argv, env=None, cwd=None:
+                        order.append("package") or real_run(argv, env))
     code, out, err = moxi_uninstall(capsys, "turns")
     assert code == 0, err
     assert order == ["units", "placements", "package"]

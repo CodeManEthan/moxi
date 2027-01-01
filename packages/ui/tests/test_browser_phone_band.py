@@ -431,9 +431,20 @@ def test_on_the_phone_only_a_marked_refusal_of_the_key_stored_now_ends_the_sessi
     marked = refusal != "unmarked"
     replaced = refusal.endswith("since")
     handler, calls = _refusing(marked=marked, once=replaced)
+    # The shell opens the stream as it starts, before it places the page: where the page
+    # stays, the stream's answers wait until it is placed, so the page read after the
+    # refusal stood before it.
+    held: list = []
+    placed: list[bool] = []
+
+    def answer(route) -> None:
+        if way == "push" and (not marked or replaced) and not placed:
+            held.append(route)
+        else:
+            handler(route)
     watch = f"({_WATCH})({json.dumps([way, replaced])});"
     on_page.extend([as_phone, lambda page: page.add_init_script(watch),
-                    lambda page: page.route(_PUSH if way == "push" else _REFUSED, handler)])
+                    lambda page: page.route(_PUSH if way == "push" else _REFUSED, answer)])
     page = ui_contexts(desk_shell, viewport={"width": 360, "height": 800}).pages[0]
     page.goto(desk_shell.url + "/m/ui/")
     if marked and not replaced:
@@ -443,6 +454,10 @@ def test_on_the_phone_only_a_marked_refusal_of_the_key_stored_now_ends_the_sessi
         page.wait_for_url(SIGNIN)
         return
     if way == "push":
+        expect(page.locator("#moxi-panel > moxi-ui-page")).to_be_attached()
+        placed.append(True)
+        for route in held:
+            handler(route)
         # The stream opens again after the refusal: a wait and a retry for an unmarked one,
         # at once with the new key for one of a key replaced since.
         page.wait_for_function("() => window.moxiPushes >= 2")

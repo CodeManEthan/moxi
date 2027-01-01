@@ -115,9 +115,10 @@ and any key of its own; the head of the group and its waits are filled in for it
 command step of the user's own has its lines from `_command`. The render step's
 lines (`_render`) hold the judge's `criteria` (`RENDER_CRITERIA`), its report, what it
 reads of the newest set (the pictures `render_step.looked_at` gives, each beside its
-base picture, or the whole set where it has no compare), and the project's
+base picture, or the whole set where it has no compare, then its mark,
+`render_step.set_mark`, which the report names as `set`), and the project's
 `render.brief` lines as `brief`; its `then` says what comes next while the step is owed
-(`render_step.move`): the judge's verdict on a set that waits for it, with the commit
+(`render_step.move`): the judge's verdict on a set that waits for it, naming its mark, with the commit
 it was shot at as the report's head where the tip moved on since, after the line that
 names its failed base half and the command that tries it again where it has one; a fix
 first when the last render verdict read the tip or the set that serves it; or the verb,
@@ -526,6 +527,18 @@ RENDER_CRITERIA = (
 
 
 def _set_read(run: Mapping, found: showing.Shown, build) -> list[str]:
+    """What the judge reads of the set a `render.ran` took (`_set_pictures`), then the
+    set's mark where its run recorded one, which the report's block names as `set`."""
+    lines = _set_pictures(run, found, build)
+    mark = run.get(render_step.MARK)
+    if not mark:
+        return lines
+    shots_dir = places.expand_home(str(run.get("folder")))
+    return [*lines, f'the set in {shots_dir} has the mark {mark}: the report names it '
+                    f'with set = "{mark}"']
+
+
+def _set_pictures(run: Mapping, found: showing.Shown, build) -> list[str]:
     """What the judge reads of the set a `render.ran` took: with a compare, only the
     pictures that differ from the base, are new or are gone, each beside its base
     picture, and every picture of the page of each open render finding
@@ -630,8 +643,10 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
         shots_dir = places.expand_home(str(move.run.get("folder")))
         shot = str(move.run.get("tip"))
         head = "," if shot == tip else f" with head {shot}, the commit it was shot at,"
+        mark = move.run.get(render_step.MARK)
+        marked = f' naming set = "{mark}"' if mark else ""
         group["then"] = [f"the judge reads the set in {shots_dir} and writes "
-                         f"render-{stage}.md{head} then: moxi rounds verdict {name} "
+                         f"render-{stage}.md{marked}{head} then: moxi rounds verdict {name} "
                          f"{found.round_dir}/render-{stage}.md"]
         failed = render_step.failed_base(move.run)
         if failed is not None:

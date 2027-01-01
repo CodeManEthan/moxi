@@ -43,8 +43,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -102,6 +104,13 @@ SEED_ROWS = (
     ("long-project-name-that-wraps-cleanly-across-narrow-widths", "code/long-name",
      "2026-12-15T12:00:00Z"),
 )
+
+
+def _noon_after_the_seed(zone: str | None) -> float:
+    """Noon of Dec 31, 2026 in `zone` (the process's own when None): the page's clock for
+    the seeded days, which the page words without their year only in that year."""
+    there = datetime(2026, 12, 31, 12, tzinfo=None if zone is None else ZoneInfo(zone))
+    return there.timestamp()
 
 
 def _install_desk(site: Path) -> Path:
@@ -311,7 +320,7 @@ def test_the_projects_row_orders_by_last_activity_and_fits_one_row(desk_shell, u
     _seed_timed(desk_shell)
     page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900},
                        **ui_times.context_args).pages[0]
-    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    page.clock.set_fixed_time(_noon_after_the_seed(ui_times.zone))
     launcher_reqs: list[str] = []
     page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
     page.goto("/m/ui/")
@@ -402,7 +411,7 @@ def bare_shell(ui_shells, tmp_path):
 
 
 def test_add_project_from_home_makes_the_named_root_in_the_parent_and_updates_the_row(
-        bare_shell, ui_contexts):
+        bare_shell, ui_contexts, ui_press):
     page = ui_contexts(bare_shell, viewport={"width": 1440, "height": 900}).pages[0]
     page.goto("/m/ui/")
     dialog, add = _add_dialog(page)
@@ -432,7 +441,7 @@ def test_add_project_from_home_makes_the_named_root_in_the_parent_and_updates_th
     expect(section.locator('[data-action="all"]')).to_have_text("All 5 projects")
 
     expect(press).to_be_enabled()
-    press.click()
+    ui_press(press)
     expect(dialog).to_have_count(0)
     expect(section.locator('[data-action="all"]')).to_have_text("All 6 projects")
     expect(section.locator("a.pj").first).to_have_attribute("data-project", "robotics")
@@ -518,7 +527,7 @@ def _open_home_add(page, *, root: str = f"~/{kit.LOOSE}"):
 
 
 @pytest.mark.parametrize("gesture", ["enter", "click"])
-def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contexts, gesture):
+def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contexts, gesture, ui_press):
     page = ui_contexts(questions_shell).pages[0]
     dialog = _open_home_add(page)
     lead = dialog.get_by_label("Lead agent", exact=True)
@@ -564,7 +573,7 @@ def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contex
     warning = dialog.get_by_label("When should fern-lead be warned about context?")
     expect(warning).to_have_value("30%")
     warning.select_option("40%")
-    add.click()
+    ui_press(add)
     expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
     assert len(posts) == 1
     assert posts[0]["lead"] == "fern-lead"
@@ -574,7 +583,8 @@ def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contex
 
 
 @pytest.mark.parametrize("unavailable", ["failed-read", "default-folder"])
-def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_contexts, unavailable):
+def test_home_add_lists_lead_questions_it_could_not_ask(
+        questions_shell, ui_contexts, unavailable, ui_press):
     page = ui_contexts(questions_shell).pages[0]
     if unavailable == "default-folder":
         (kit.home(questions_shell) / "code" / "default-fern").mkdir()
@@ -584,14 +594,14 @@ def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_cont
         dialog = _open_home_add(page)
         page.route("**/m/projects/api/questions?*", lambda route: route.fulfill(status=500, json={}))
     dialog.get_by_label("Lead agent", exact=True).fill("fern-lead")
-    dialog.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(dialog.get_by_role("button", name="Add project", exact=True))
     expect(dialog.get_by_role("status")).to_contain_text(
         "Not asked: fixture asks: Set up how fern-lead starts?")
     assert kit.answers(questions_shell) == []
 
 
 def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_first(
-        questions_shell, ui_contexts):
+        questions_shell, ui_contexts, ui_press):
     _git_name(questions_shell)
     page = ui_contexts(questions_shell).pages[0]
     posts = []
@@ -609,7 +619,7 @@ def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_fi
         if gesture == "enter":
             path_box.press("Enter")
         else:
-            press.click()
+            ui_press(press)
         expect(make).to_be_focused()
     assert posts == []
 
@@ -631,7 +641,7 @@ def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_fi
     missing.get_by_role("button", name="Make it").click()
     expect(readme).to_be_visible()
     readme.check()
-    press.click()
+    ui_press(press)
     expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
     assert len(posts) == 1
     assert posts[0]["create"] is True and posts[0]["root"] == "~/code/projcts-robotics"
@@ -641,7 +651,7 @@ def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_fi
     assert ["projcts-robotics", "readme", "yes"] in kit.answers(questions_shell)
 
 
-def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, desk_page):
+def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, desk_page, ui_press):
     where = str(kit.home(desk_shell) / "code" / "slow-disk")
 
     def slow(route) -> None:
@@ -655,7 +665,7 @@ def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, de
         add.get_by_label("Its folder", exact=True).fill(where)
         expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it slow-disk.")
         with desk_page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/add")) as sent:
-            add.get_by_role("button", name="Add project", exact=True).click()
+            ui_press(add.get_by_role("button", name="Add project", exact=True))
         assert "create" not in sent.value.post_data_json
         expect(add.locator('[data-line="missing"]')).to_have_count(0)
     finally:
@@ -725,7 +735,7 @@ def _record_adds(page) -> list:
 
 @pytest.mark.parametrize("gesture", ["enter", "click"])
 def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_questions_show(
-        questions_shell, ui_contexts, gesture):
+        questions_shell, ui_contexts, gesture, ui_press):
     _git_name(questions_shell)
     page = ui_contexts(questions_shell).pages[0]
     page.goto("/m/ui/")
@@ -748,7 +758,7 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
     expect(first).to_be_focused()
     expect(first).to_be_checked()
     assert posts == []
-    add.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(add.get_by_role("button", name="Add project", exact=True))
     expect(dialog).to_have_count(0)
     assert len(posts) == 1
     assert posts[0]["lead"] == "robotics-lead" and posts[0]["root"] == "~/code/robotics"
@@ -757,7 +767,7 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
 
 
 def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lead(
-        questions_shell, ui_contexts):
+        questions_shell, ui_contexts, ui_press):
     page = ui_contexts(questions_shell).pages[0]
     page.goto("/m/ui/")
     _dialog, add = _add_dialog(page)
@@ -778,7 +788,7 @@ def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lea
     expect(add.get_by_label("Set up how robotics-lead starts?")).to_have_count(0)
     expect(tidy).to_be_visible()
     with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/add")):
-        add.get_by_role("button", name="Add project", exact=True).click()
+        ui_press(add.get_by_role("button", name="Add project", exact=True))
     assert len(posts) == 1 and "lead" not in posts[0]
     expect(add.get_by_label("Set up how robotics-lead starts?")).to_have_count(0)
 
@@ -827,7 +837,7 @@ def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
 
 
 def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_contexts,
-                                                             tmp_path_factory):
+                                                             tmp_path_factory, ui_press):
     shell = ui_shells(**_desk_options(tmp_path_factory.mktemp("desk-empty")))
     kit.record_terminal(shell)
     page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
@@ -845,7 +855,7 @@ def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_conte
     add = section.locator("moxi-projects-add")
     add.get_by_label("Where it goes", exact=True).fill(str(where.parent))
     add.get_by_label("Name", exact=True).fill("first-one")
-    add.get_by_role("button", name="Add project").click()
+    ui_press(add.get_by_role("button", name="Add project"))
     expect(section.locator('[data-part="empty"]')).to_have_count(0)
     expect(section.locator('[data-action="all"]')).to_have_text("All 1 project")
     expect(section.locator('a.pj[data-project="first-one"]')).to_be_visible()
@@ -904,7 +914,7 @@ def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two
     )
     page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900},
                        **ui_times.context_args).pages[0]
-    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    page.clock.set_fixed_time(_noon_after_the_seed(ui_times.zone))
     launcher_reqs: list[str] = []
     page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
     page.goto("/m/ui/")
@@ -926,6 +936,7 @@ def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two
 def test_failed_or_old_launcher_reads_fall_back_with_no_home_error(launcher_desk_shell, ui_contexts):
     _seed_timed(launcher_desk_shell)
     page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.clock.set_fixed_time(_noon_after_the_seed(None))
     page.route("**/m/launcher/api/running", lambda route: route.fulfill(status=404, body="{}"))
     page.route("**/m/launcher/api/launches*", lambda route: route.fulfill(status=500, body="{}"))
     page.goto("/m/ui/")

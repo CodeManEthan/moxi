@@ -110,7 +110,7 @@ def page(shell, fake, ui_contexts):
 
 def seat_face(piece):
     """The `Seat preset` trigger's face."""
-    return piece.locator('.where [data-item="seat-preset"] button.pre')
+    return piece.locator('[data-item="seat-preset"] button.pre')
 
 
 def expect_seat(piece, name: str, model: str) -> None:
@@ -132,9 +132,8 @@ def expect_no_seat(piece) -> None:
 def pick_project(piece, key: str) -> None:
     """The project `key` picked from the places on the line above the box."""
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] [data-tab="project"]').click()
     piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
-    expect(piece.locator(".where .face")).to_have_text(f"{key}▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(rf"(^|\s){re.escape(key)}▾$"))
 
 
 def pick_seat(piece, name: str) -> None:
@@ -172,7 +171,7 @@ def test_a_project_picked_applies_its_leads_seat_and_another_project_takes_it_of
     expect_seat(piece, "orchard-lead", "opus")
     # The line stays on the project picked.
     expect(piece.locator(".where")).to_have_attribute("data-word", "Project")
-    expect(piece.locator(".where .face")).to_have_text("orchard▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)orchard▾$"))
     expect(piece.locator('[data-line="seat"]')).to_contain_text("not running")
     body = previewed(page, piece)
     assert body["seat"] == "orchard-lead" and "project_preset" not in body, body
@@ -226,10 +225,10 @@ def test_no_seat_preset_takes_the_seat_off_and_it_stays_off_on_that_project(page
     expect_seat(piece, "orchard-lead", "opus")
     pick_seat(piece, "")
     expect_no_seat(piece)
-    expect(piece.locator(".where .face")).to_have_text("orchard▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)orchard▾$"))
     expect(piece.locator(".chip")).not_to_contain_text("opus")
     # The project still fills its lead's name, as a bare name, and applies no seat again.
-    expect(piece.locator('.where [data-item="fill"] > button')).to_have_text("Comms identity▾")
+    expect(piece.locator('[data-item="fill"] > button')).to_have_text("Comms identity▾")
     body = previewed(page, piece)
     assert "seat" not in body and body["values"]["project"] == "orchard", body
     assert body["values"]["identity"] == "orchard-lead", body
@@ -264,14 +263,14 @@ def test_a_seat_picked_by_hand_stays_through_a_project_picked(page, shell):
     expect_seat(piece, "orchard-lead", "opus")
     pick_project(piece, "meadow")
     expect_seat(piece, "orchard-lead", "opus")
-    expect(piece.locator(".where .face")).to_have_text("meadow▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)meadow▾$"))
 
 
 def test_home_opened_on_the_project_used_last_applies_its_leads_seat(page, shell):
     root = Path(shell.env["HOME"]) / "work" / "orchard"
     kit.place(shell, "place-orchard", cwd=str(root), project_key="orchard", at=kit.AHEAD)
     piece = kit.open_home(page)
-    expect(piece.locator(".where .face")).to_have_text("orchard▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)orchard▾$"))
     expect_seat(piece, "orchard-lead", "opus")
     body = previewed(page, piece)
     assert body["seat"] == "orchard-lead" and body["values"]["project"] == "orchard", body
@@ -283,7 +282,7 @@ def test_a_project_whose_last_launch_was_another_agents_fills_that_name_and_appl
              project_key="orchard", identity="orchard-helper",
              values={"sources": {"cwd": "typed", "identity": "typed"}})
     piece = kit.open_home(page)
-    expect(piece.locator(".where .face")).to_have_text("orchard▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)orchard▾$"))
     expect_no_seat(piece)
     expect(identity_row(piece)).to_have_value("orchard-helper")
     body = previewed(page, piece)
@@ -307,7 +306,7 @@ def test_start_a_session_on_a_projects_page_applies_its_leads_seat(page, shell):
     piece = kit.home_prompt(page)
     expect(piece.locator("[data-box=project]")).to_be_visible()
     expect(piece.locator(".where")).to_have_attribute("data-word", "Project")
-    expect(piece.locator(".where .face")).to_have_text("orchard▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)orchard▾$"))
     expect_seat(piece, "orchard-lead", "opus")
     body = previewed(page, piece)
     assert body["seat"] == "orchard-lead" and body["values"]["project"] == "orchard", body
@@ -323,7 +322,7 @@ def test_a_projects_address_applies_its_leads_seat_and_renders(page, shell, ui_r
     page.goto("/m/ui/box/project/meadow")
     piece = kit.home_prompt(page)
     expect(piece.locator("[data-box=project]")).to_be_visible()
-    expect(piece.locator(".where .face")).to_have_text("meadow▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)meadow▾$"))
     expect_seat(piece, "meadow-lead", "sonnet")
     expect(piece.locator('[data-line="seat"]')).to_have_text(re.compile(r"^Seat meadow-lead · not running"))
     ui_render(page, module="ui", route="box/project/meadow", fixed_text=True)
@@ -333,7 +332,7 @@ def test_a_project_address_with_no_leads_seat_applies_none(page, shell):
     page.goto("/m/ui/box/project/quarry")
     piece = kit.home_prompt(page)
     expect(piece.locator("[data-box=project]")).to_be_visible()
-    expect(piece.locator(".where .face")).to_have_text("quarry▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)quarry▾$"))
     expect_no_seat(piece)
     body = previewed(page, piece)
     assert "seat" not in body and body["values"]["project"] == "quarry", body

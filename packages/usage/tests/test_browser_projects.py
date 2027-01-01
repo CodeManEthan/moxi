@@ -2,11 +2,13 @@
 real page server: two sections, each found by its heading, their tables in the kit's look
 and none in the page's own; a small chart a place over the range on one scale, each
 opening Sessions filtered to its place, and their table, a place's name over its column as
-written; the places of the same range, dearest first, with their count, the range select,
-and a row opening Sessions filtered to it; a long name whole in the table and over its
-chart; and, on a shell that leaves projects out, the same tab named Folders, each folder
-written under the home. The render test of the tab, and the same clipped-text check with
-the charts' table and the figures open.
+written; the places of the same range, dearest first, with their count, and a row opening
+Sessions filtered to it; the range select on a line of its own before and above both
+sections, at a desktop and a phone width, with projects and without, and the two days of a
+range of one's own directly under it; a long name whole in the table and over its chart;
+and, on a shell that leaves projects out, the same tab named Folders, each folder written
+under the home. The render test of the tab, and the same clipped-text check with the
+charts' table, the figures and the two days open.
 
 The shells are `tab_shells`' (see there for what they hold). No test changes what one
 holds, so the tests hold under pytest-xdist in any order.
@@ -150,11 +152,117 @@ def test_the_places_of_this_window_are_listed_dearest_first_and_the_range_widens
     expect(rows.locator("td[data-col=name]")).to_have_text(["proj-a", "proj-b"])
     expect(rows.first.locator("td").nth(1)).to_have_text(re.compile(MONEY))
     expect(places.locator("[data-part=count]")).to_have_text("2 in all. Click one to see its sessions.")
-    places.get_by_role("combobox", name="Range").select_option(label="Last 30 days")
+    tab.locator("[data-part=range-line]").get_by_role("combobox", name="Range").select_option(label="Last 30 days")
     expect(rows.locator("td[data-col=name]")).to_have_text(["proj-a", "proj-b", "~/work/scratch"])
     expect(places.locator("[data-part=count]")).to_have_text("3 in all. Click one to see its sessions.")
     places.get_by_role("button", name="Table").click()
     expect(places.locator("table").nth(1)).to_be_visible()
+
+
+#: Where the range line and the two days stand against both sections: in the markup and in
+#: the order a keyboard moves through, before the first chart and the table; on the page,
+#: wholly above both, whether the sections stand side by side or one under the other.
+_ORDER_OF = """(tab) => {
+  const line = tab.querySelector("[data-part=range-line]");
+  const custom = tab.querySelector("[data-part=custom]");
+  const charts = tab.querySelector("[data-part=charts]");
+  const places = tab.querySelector("[data-part=places]");
+  const select = line.querySelector("select[data-part=range]");
+  const before = (a, b) => b !== null && Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const focusable = [...tab.querySelectorAll("a[href], button, select, input")];
+  const box = (node) => node === null ? null : node.getBoundingClientRect().toJSON();
+  return {
+    lineFirst: tab.firstElementChild === line,
+    customNext: custom === null ? null : line.nextElementSibling === custom,
+    selectFirstFocus: focusable[0] === select,
+    beforeCharts: before(line, charts), beforePlaces: before(line, places),
+    beforeChart: before(select, charts.querySelector("[data-chart]")),
+    beforeTable: before(select, places.querySelector("table")),
+    inPlaces: places.contains(select), inCharts: charts.contains(select),
+    placesHeadActs: places.querySelector(".moxi-section-head .moxi-section-acts") !== null,
+    line: box(line), select: box(select), custom: box(custom), charts: box(charts), places: box(places),
+    chart: box(charts.querySelector("[data-chart]")), table: box(places.querySelector("table")),
+  };
+}"""
+
+
+def assert_menu_over_both(tab, *, label: str, drawn: bool = True) -> dict:
+    """The range menu, and the two days while they show, stand before and above both
+    sections: first in the markup and the keyboard's order, wholly above the first chart
+    and the table (where `drawn`), and neither in the table's head nor in the charts'."""
+    seen = tab.evaluate(_ORDER_OF)
+    assert seen["lineFirst"] and seen["selectFirstFocus"], (label, seen)
+    assert seen["beforeCharts"] and seen["beforePlaces"], (label, seen)
+    assert not seen["inPlaces"] and not seen["inCharts"] and not seen["placesHeadActs"], (label, seen)
+    over = seen["line"] if seen["custom"] is None else seen["custom"]
+    if seen["custom"] is not None:
+        assert seen["customNext"], (label, seen)
+        assert seen["line"]["bottom"] <= seen["custom"]["top"] + 0.5, (label, seen)
+    for part in ("charts", "places"):
+        assert over["bottom"] <= seen[part]["top"] + 0.5, (label, part, seen)
+    if drawn:
+        assert seen["beforeChart"] and seen["beforeTable"], (label, seen)
+        assert seen["select"]["bottom"] <= min(seen["chart"]["top"], seen["table"]["top"]), (label, seen)
+    return seen
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("which", ["projects", "folders"])
+def test_the_range_menu_stands_before_the_charts_and_the_table(shell, small, ui_contexts, which, width):
+    """At a desktop and a phone width, with projects installed and without: the range menu
+    is on a line of its own before the first chart and before the table, by its place on
+    the page and in the markup, and the table's heading keeps its words with nothing at its
+    right; at the desktop width the two sections stand side by side under it. Choosing a
+    range there changes both sections."""
+    on = shell if which == "projects" else small
+    page = ui_contexts(on, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_tab(page, which)
+    tab = view_of(panel).locator("[data-part=projects]")
+    expect(tab.locator("[data-part=place-rows] tbody tr").first).to_be_visible()
+    expect(tab.locator("[data-part=charts] [data-chart]").first).to_be_visible()
+    noun = "Projects" if which == "projects" else "Folders"
+    label = f"{which}@{width}"
+    seen = assert_menu_over_both(tab, label=label)
+    if width >= 1440:
+        assert abs(seen["charts"]["top"] - seen["places"]["top"]) < 1, (label, seen)
+    else:
+        assert seen["charts"]["bottom"] <= seen["places"]["top"] + 0.5, (label, seen)
+    expect(tab.locator("[data-part=places] .moxi-section-head")).to_have_text("This window, dearest first")
+    tab.locator("[data-part=range-line]").get_by_role("combobox", name="Range").select_option(label="Last 30 days")
+    expect(tab.locator("[data-part=charts] h2")).to_have_text(f"{noun}, each day, Last 30 days")
+    expect(tab.locator("[data-part=places] h2")).to_have_text("Last 30 days, dearest first")
+    expect(tab.locator("[data-part=place-rows] tbody tr")).to_have_count(3)
+    assert_menu_over_both(tab, label=f"{label} last 30 days")
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_the_two_days_stand_under_the_menu_above_both_sections(shell, ui_contexts, width):
+    """A range of one's own: its two days show directly under the menu, above both
+    sections; `Set` takes both to them; and over days with no place and no chart the menu
+    and the two days stay where they are, so another range can be chosen."""
+    page = ui_contexts(shell, viewport={"width": width, "height": 900}).pages[0]
+    _panel, tab = projects(page)
+    menu = tab.locator("[data-part=range-line]").get_by_role("combobox", name="Range")
+    menu.select_option("custom")
+    form = tab.locator("[data-part=custom]")
+    expect(form.locator("input[name=since]")).to_be_visible()
+    assert_menu_over_both(tab, label=f"custom@{width}")
+    charts_head = tab.locator("[data-part=charts] h2")
+    places_head = tab.locator("[data-part=places] h2")
+    form.locator("input[name=since]").fill("2020-01-01")
+    form.locator("input[name=until]").fill("2020-01-02")
+    form.get_by_role("button", name="Set").click()
+    expect(charts_head).to_have_text(re.compile(r"^Projects, each day, .*2020"))
+    expect(places_head).to_have_text(re.compile(r"2020.*, dearest first$"))
+    expect(tab.locator("[data-part=place-rows]")).to_have_count(0)
+    expect(tab.locator("[data-part=charts] [data-chart]")).to_have_count(0)
+    expect(form).to_be_visible()
+    assert_menu_over_both(tab, label=f"custom, nothing in range@{width}", drawn=False)
+    menu.select_option(label="Last 30 days")
+    expect(charts_head).to_have_text("Projects, each day, Last 30 days")
+    expect(tab.locator("[data-part=custom]")).to_have_count(0)
+    expect(tab.locator("[data-part=place-rows] tbody tr")).to_have_count(3)
+    assert_menu_over_both(tab, label=f"custom, then last 30 days@{width}")
 
 
 LONG_NAME = "a-place-with-a-name-far-too-long-for-its-column-to-hold"
@@ -179,6 +287,10 @@ def test_the_places_table_fits_its_box_and_keeps_a_long_name_whole(shell, ui_con
     box = tab.locator("[data-part=place-scroll]")
     table = box.locator("[data-part=place-rows]")
     expect(table.locator("tbody tr").first.locator("td[data-col=cost]")).to_have_text("at least $6,130")
+    # Every answer of the places has the long name first, the one read before the leading
+    # window is known too: the cells are measured once the last read is drawn, so no later
+    # drawing of the rows takes a cell out between finding the cells and measuring them.
+    settled(page)
     cells = table.locator("th, td").evaluate_all("""(cells) => cells.map((cell) => {
       const words = document.createRange();
       words.selectNodeContents(cell);
@@ -246,6 +358,7 @@ def test_projects_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, p
     if pytestconfig.getoption("--ui-shots"):
         ui_render(page, module="usage", route="projects", fixed_text=True)
         return
+    expect(tab.locator("[data-part=range-line] [data-part=range]")).to_be_visible()
     read = read_clipped(page, module="usage", route="projects")
     assert len(read) == 16
     assert cut_text(read) == []
@@ -258,14 +371,17 @@ def test_projects_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, p
 
 @pytest.mark.timeout(600, method="thread")
 def test_projects_with_its_tables_open_cuts_off_no_text_at_any_width(shell, ui_contexts):
-    """The Projects tab with the charts' table and every figure of the places open: the
-    clipped-text check at each width with the band of pages shown and hidden finds nothing
-    cut but what lies past the shown edge of a box that scrolls by design."""
+    """The Projects tab with the charts' table, every figure of the places and the two days
+    of a range of one's own open under the range menu: the clipped-text check at each width
+    with the band of pages shown and hidden finds nothing cut but what lies past the shown
+    edge of a box that scrolls by design."""
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     _panel, tab = projects(page)
     press(tab.locator("[data-part=charts-table]"))
     press(tab.locator("[data-part=figures-toggle]"))
     expect(tab.locator("table.moxi-table")).to_have_count(3)
+    tab.locator("[data-part=range-line]").get_by_role("combobox", name="Range").select_option("custom")
+    expect(tab.locator("[data-part=custom] input[name=since]")).to_be_visible()
     read = read_clipped(page)
     assert len(read) == 16
     assert cut_text(read) == []

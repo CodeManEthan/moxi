@@ -179,7 +179,7 @@ def palette(piece, kind: str):
 
 
 def open_palette(piece, kind: str):
-    piece.locator(f'.where [data-item="{kind}-preset"] button.pre').click()
+    piece.locator(f'[data-item="{kind}-preset"] button.pre').click()
     menu = palette(piece, kind)
     expect(menu).to_be_visible()
     return menu
