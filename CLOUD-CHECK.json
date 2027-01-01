@@ -1,0 +1,24 @@
+{
+  "tip": "7db4df91c7d333ad693b1464ad2be31c879251f4",
+  "base": "fa83b9c8e1afcfab9cf826da87b46a25a83b4349",
+  "command": "uv run --locked moxi-dev check --base fa83b9c8e1afcfab9cf826da87b46a25a83b4349",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_runs.py::test_an_exit_with_status_0_is_recorded_with_the_pane_death_time"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "slots": 0
+  },
+  "duration_s": 2395,
+  "failure_text": {
+    "packages/slots/tests/test_live_runs.py::test_an_exit_with_status_0_is_recorded_with_the_pane_death_time": "tests/test_live_runs.py:46: in ended_of\n    return wait_for(lambda: registry.read().rows[number].last.ended, timeout=timeout,\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function ended_of.<locals>.<lambda> at 0x7fa8f9a431a0>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record"
+  },
+  "notes": "All static steps and the launcher suite passed; the one slots failure (timed out waiting for slot 1's ended record) passed when rerun alone. git 2.43.0 (the git-core PPA was blocked); Chromium 1243 was symlinked as 1248; the check exited 1 on that single slots failure."
+}
