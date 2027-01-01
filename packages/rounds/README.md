@@ -8209,9 +8209,30 @@ The words' title says what the range rests on (`from 40
 of the last 93 landed builds`), how many were left out and why, and that cloud checks are
 not counted. The page's route alone carries them, as `usual_usage` by repo and
 `build_usage` by `<round>:<stage>`, in words and never in usage's own size; the feed and
-the name read leave them out. The page server asks usage beside its gather, in a thread of
+the name read leave them out.
+
+Once a build has landed, its line on its round's page and the list under the round's path
+say, in place of the range saved for it, how it held against that range, as usage judges
+it by size alone: `B2 landed: inside its usual range: about 0.3 of the 100 points of
+acct-a's week, if it had all run there (usual: 0.1 to 0.5)`, or `above` or `below`. The
+build's figure and the range are both turned into points at today's typical rate, one part
+per account its runs ran on and never added; an account whose rate is not steady gives
+`acct-c: rate not steady yet` in place of its figures, and the words keep `inside`, `above`
+or `below`. A build with runs that weren't counted is not judged: it reads `above its usual
+range` when what was counted is already over the high end, else `not known: at least 0.3
+of ...`, and the title says it is a lower bound and how many runs weren't counted. A build
+with no guess saved gives its figure and `no guess was saved`; one whose guess had too few
+builds behind it, `no usual range was known yet`. Where rounds sent a cloud check for it,
+`; cloud checks not counted` ends the words. A build usage holds no result for has none.
+Only the landed builds among the builds last acted on are asked for, and their words show
+on a strip card's hover too. The route carries them as `landed_usage` by
+`<round>:<stage>:<line>`, `line` being the strip's `build`, and leaves them out of the feed
+and the name read as it does the rest.
+
+The page server asks usage beside its gather, in a thread of
 its own and under no lock of rounds: one ask is one read of the accounts' weekly rates and
-two of each repo on the board (its ranges and its openings), however many builds; its
+one of each repo's ranges on the board, and one of the openings of each repo with an open
+or landed build, read once for both, however many builds; its
 answer is kept and asked again once a minute, and a newer one that differs gathers the
 board again. A usage that is missing, older, busy, slow or failing leaves the page as it
 is without the words, and never makes a gather wait.
