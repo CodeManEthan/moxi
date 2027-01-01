@@ -4,9 +4,9 @@
 // `agent` names a subagent of it: for Claude Code, Muse Code and Copilot CLI it opens under
 // its session, and for every other harness, whose subagents are sessions of their own, it
 // opens as the session (`subagentTarget`). `archived="true"` looks in archive folders too
-// when no live folder has the session, for every read the block makes, and `Open in
-// Sessions` then names `?archived=1` when the answer came from one. It reads them once,
-// when it connects: a host that wants another session places a new block.
+// when no live folder has the session, for every read the block makes; `Open in
+// Sessions` names the usual address all the same. It reads them once, when it connects:
+// a host that wants another session places a new block.
 //
 // With `at`, a moment in epoch seconds, it shows the records around it instead, counted as
 // records: the record of the moment (of `kind`, `user`, `assistant`, `tool` or `result`,
@@ -133,7 +133,7 @@ export class SessionsWindow extends SessionView {
     const offers = momentSides(answer, ask)[side];
     if (offers === null) return null;
     if (offers === "rest") {
-      const route = openRoute(target, answer);
+      const route = openRoute(target);
       return html`<a href=${`/m/sessions/${route}`} data-action="rest" data-side=${side} @click=${(event: Event) => {
         event.preventDefault();
         navigate("sessions", route);
@@ -179,7 +179,7 @@ export class SessionsWindow extends SessionView {
     const target = this.target;
     if (target === null) return nothing;
     if (this.sessionGone) return html`<p class="problem" data-line="gone">sessions is no longer installed.</p>`;
-    const route = openRoute(target, this.windowFeed?.value ?? null);
+    const route = openRoute(target);
     const actions = html`
       ${this.#back.length ? html`<button type="button" data-action="back" @click=${() => this.#return()}>Back</button>` : nothing}
       <a href=${`/m/sessions/${route}`} data-action="panel" @click=${(event: Event) => {
