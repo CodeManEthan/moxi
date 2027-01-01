@@ -54,6 +54,16 @@
   between them. Where a word can't fit beside a card's rail, every card of that row
   puts its state on a line of its own under its rail, so no word breaks inside itself
   and a row's rails and words each stand at one height.
+- Where a project sets no `render.command`, a build's reviewer opens its changed pages in
+  a browser and lists each in the build report as a `[[look]]` (`page`, `saw`): `moxi
+  rounds verdict` refuses a publishable build report with none while a look is owed at
+  its head, naming the changed files, and the `verify-build` row, which `finish` reads,
+  is not done while one is owed at the tip, so a later commit that changes a page file
+  owes another. `moxi rounds next` and the check's brief ask for it on a `look:` line
+  beforehand, in place of the warning `changes web files ... so no agent looks at its
+  pages`, which is gone. A commission now records `config_keys`, the keys of the
+  project's render table; a build commissioned before owes no look. The render
+  command question's `off` option now says that it ends the look too.
 - Chat hold notices follow a question's full move history. Puts, completed calls and
   set-asides hand notices to one sender thread, and each drain limits when it can start
   an attempt, including retries.
