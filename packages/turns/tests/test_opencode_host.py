@@ -406,6 +406,9 @@ def test_a_user_message_the_reconcile_found_sent_again_gives_no_later_turn_its_i
     d = s.deliver("x", only_if_idle=True)
     assert until(lambda: len(world.posts()) == 1)
     mid = world.posts()[0]["messageID"]
+    # All the post sets off is over before the stall is lifted, so its busy goes to no
+    # stream and the turn opens from the reconcile alone.
+    assert until(lambda: world.fake.sessions[h.session_id]["running"] is not None)
     with world.fake.lock:
         world.fake.stalled = False
     world.fake.close_streams()
