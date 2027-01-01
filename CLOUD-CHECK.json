@@ -1,0 +1,24 @@
+{
+  "tip": "97774c0a00d934f01199cecd923677de0ee97315",
+  "base": "601cb5061fb12a533e06b38cbb5101e5c1046ca4",
+  "command": "uv run --locked moxi-dev check --base \"601cb5061fb12a533e06b38cbb5101e5c1046ca4\" (as checker, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=3000, timeout 3600)",
+  "exit": 1,
+  "packages": {
+    "usage": "failed"
+  },
+  "failed_ids": [
+    "packages/usage/tests/test_browser_overview.py::test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear[390]",
+    "packages/usage/tests/test_browser_overview.py::test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear[1280]"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 5
+  },
+  "duration_s": 747,
+  "failure_text": {
+    "packages/usage/tests/test_browser_overview.py::test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear[390]": "width = 390\n    @pytest.mark.parametrize(\"width\", [390, 1280])\n    def test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear(shell, ui_contexts, width):\n        \"\"\"No month's name over the calendar touches the one before it, and the pace chart's\n        end labels are drawn after its every line and dot, in a halo of the box's colour.\"\"\"\n        page = ui_contexts(shell, viewport={\"width\": width, \"height\": 900}).pages[0]\n        view = view_of(overview(page))\n        heads = view.locator(\"[data-group=calendar] svg text.head\")\n        expect(heads.first).to_be_visible()\n        boxes = sorted((heads.nth(at).bounding_box() for at in range(heads.count())), key=lambda box: box[\"x\"])\n        for before, after in zip(boxes, boxes[1:]):\n>           assert before[\"x\"] + before[\"width\"] < after[\"x\"], (before, after)\nE           AssertionError: ({'x': 79, 'y': 2490.5, 'width': 54.453125, 'height': 12}, {'x': 111, 'y': 2490.5, 'width': 56.25, 'height': 12})\nE           assert (79 + 54.453125) < 111\ntests/test_browser_overview.py:409: AssertionError",
+    "packages/usage/tests/test_browser_overview.py::test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear[1280]": "width = 1280\n    @pytest.mark.parametrize(\"width\", [390, 1280])\n    def test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear(shell, ui_contexts, width):\n        \"\"\"No month's name over the calendar touches the one before it, and the pace chart's\n        end labels are drawn after its every line and dot, in a halo of the box's colour.\"\"\"\n        page = ui_contexts(shell, viewport={\"width\": width, \"height\": 900}).pages[0]\n        view = view_of(overview(page))\n        heads = view.locator(\"[data-group=calendar] svg text.head\")\n        expect(heads.first).to_be_visible()\n        boxes = sorted((heads.nth(at).bounding_box() for at in range(heads.count())), key=lambda box: box[\"x\"])\n        for before, after in zip(boxes, boxes[1:]):\n>           assert before[\"x\"] + before[\"width\"] < after[\"x\"], (before, after)\nE           AssertionError: ({'x': 135, 'y': 1839, 'width': 54.453125, 'height': 12}, {'x': 167, 'y': 1839, 'width': 56.25, 'height': 12})\nE           assert (135 + 54.453125) < 167\ntests/test_browser_overview.py:409: AssertionError"
+  },
+  "notes": "All static steps passed; usage suite: 2 failed (both failed their rerun alone), 3661 passed, 5 skipped; readers turns/launcher/ui/rounds/statusline passed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 linked as 1248."
+}
