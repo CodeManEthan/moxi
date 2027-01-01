@@ -235,6 +235,10 @@ const STYLES = css`
   .projects-table .c-act, .folders-table .c-act { display: flex; justify-content: flex-end; align-items: center; }
   .projects-table [slot="cell"] .moxi-button, .folders-table [slot="cell"] .moxi-button { white-space: nowrap; }
   .projects-table moxi-ui-row[open] { background: var(--moxi-bg); }
+  /* A table that ends its frame gives the frame's bottom corners to its last row: an open
+     last card's background then stays inside the rounded border, at any width. */
+  .moxi-box > .moxi-table:last-child > :last-child {
+    border-bottom-left-radius: var(--moxi-radius-lg); border-bottom-right-radius: var(--moxi-radius-lg); }
   /* The project's cell: its mark and name, with the pin beside them. On a device with
      hover, Pin shows while the row is hovered or holds the focus. */
   .projects-table .c-project { display: flex; align-items: center; gap: 4px; }

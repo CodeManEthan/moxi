@@ -188,8 +188,9 @@ def test_a_commission_records_the_shipped_render_settings_with_no_command(repo, 
         "enabled": True,
         "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
         "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
-        "max_pages": 6, "command_set": False}
-    assert set(event["render"]) == {*commissioning.RECORDED_RENDER, "command_set"}
+        "max_pages": 6, "command_set": False, "config_keys": []}
+    assert set(event["render"]) == {*commissioning.RECORDED_RENDER, "command_set",
+                                    "config_keys"}
 
 
 def test_a_commission_records_the_repos_render_table_and_a_later_edit_leaves_it(
@@ -215,9 +216,28 @@ def test_a_commission_records_the_repos_render_table_and_a_later_edit_leaves_it(
     [second] = (one["render"] for one in events(other, "build.commissioned"))
     assert first == {"enabled": False, "paths": first["paths"], "widths": [390],
                      "dark_widths": [1280], "pages": ["rounds"], "max_pages": 6,
-                     "command_set": False}
+                     "command_set": False,
+                     "config_keys": ["brief", "enabled", "pages", "timeout_s"]}
     assert (second["enabled"], second["widths"], second["pages"], second["max_pages"]) == (
         True, [390, 1280, 1440, 1920], [], 2)
+    assert second["config_keys"] == ["max_pages"]
+
+
+def test_a_commission_records_the_keys_of_a_render_table_that_sets_a_command(
+        repo, opened, write_config):
+    path = opened()
+    write_config("""\
+        [projects.proj-a.render]
+        command = ["shots", "{shots}"]
+        paths = ["site/**"]
+    """)
+
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
+
+    [event] = events(path, "build.commissioned")
+    assert event["render"]["command_set"] is True
+    assert event["render"]["config_keys"] == ["command", "paths"]
+    assert event["render"]["paths"] == ["site/**"]
 
 
 def test_each_dir_carries_a_marker_naming_the_build(repo, opened):

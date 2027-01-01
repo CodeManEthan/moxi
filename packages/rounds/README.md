@@ -172,6 +172,9 @@ lower-case letters, digits and `-`.
 | `moxi rounds finished ROUND --line TEXT` | record the round's finished line, one sentence of at most 320 characters, or `quiet`; from the round's opening on, also once it closed or was dropped; a later line replaces it |
 | `moxi rounds finished ROUND --backfill --line TEXT --record PTR` | admit a round that was ready at the list's first use, with its line and the pointer that says why it is owed; refused unless the round's landings and installs are on record |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
+| `moxi rounds idea ROUND [--description TEXT] (--said TEXT \| --record PTR) [--asked TEXT] [--so-far TEXT] [--next TEXT]` | write an idea down at its first mention, with the person's words, or add a note to an idea there already (see Ideas) |
+| `moxi rounds go ROUND (--said TEXT \| --record PTR) [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | record the person's go for an idea: a ruling with their words, and the round under way in the project's flow; nobody is put on it, and a second go writes nothing (see Ideas) |
+| `moxi rounds list [PROJECT] --ideas [--json]` | the ideas, each with whose it is, its line, the person's newest words, how far it got and what's next; an idea is in neither the open nor the `--closed` listing |
 | `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
@@ -180,6 +183,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds list [PROJECT] --tags [--json]` | the tags in use, by project, each with how many rulings (standing or not) and questions carry it |
 | `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work; each ended build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
+| `moxi rounds drop ROUND --said TEXT [--record PTR]` | drop an idea with the person's words, as the operator's drop |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed, and the build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
 | `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, unless `sweep.armed` was set to false. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network; with `--remove` it deletes them only once `sweep.refs_armed` is true, and until then removes nothing |
 
@@ -213,8 +217,59 @@ one token:
   the act id keeps two acts in one second apart.
 
 Only the shape is checked. A question with no `--from` and a ruling with no `--record`
-are refused. A question that is the operator's own takes `--record` in place of
+are refused; an idea's note, drop and go find or make their own (see Ideas). A question that is the operator's own takes `--record` in place of
 `--from`.
+
+## Ideas
+
+An idea is a round that is open and not started. It is written down at its first
+mention, with the person's words, and keeps its folder, name and log from then on: its
+go adds one event to that log, and nothing is copied.
+
+```text
+moxi rounds idea proj-a/voice-package --description "the talk plugin as a package" \
+    --said "I want the talk plugin as a package of its own" --next "does it need a page?"
+moxi rounds list --ideas
+moxi rounds go proj-a/voice-package --said "yes, build it"
+```
+
+- **The words are required.** `idea` takes `--said TEXT`, or `--record comms:ID` for a
+  message whose words are read; with neither, nothing is written. An agent's own idea
+  carries `--asked`, what the agent told the person, and `--said`, the person's answer.
+  The words are marked typed unless they were read from a message.
+- **A queue job or a subagent writes none.** Nobody talks to it, so `idea` refuses it,
+  a second note included, and it puts what it found in its report as a finding: a
+  session whose launch is a run of a queue job that has not ended, or whose agents list
+  is complete and shows an agent other than a shell busy. Where nothing tells, as at a
+  person's own terminal or in a session turns can't read, the idea is written.
+- **The words are enough.** `idea`, `go` and `drop --said` never refuse the words for
+  want of a pointer: `--record` when given, else the moment in the session above the
+  command where its id has a pointer's shape, else one act through rounds' own door,
+  `page:rounds/<act id>@<UTC time>` (see Pointers).
+- **What an idea takes.** Notes, rulings, its lead, its finished line, a drop and a go.
+  Every other write is refused, naming `moxi rounds go ROUND`. A question on an idea is
+  refused too: put it in the idea's next thing to settle, or say go first.
+  `moxi rounds open` never opens an idea again; it names the go.
+- **Its opening asks for little.** The checklist marks and the small fixes' rule belong
+  to starting work, so they are asked at the go: `go` takes `--checklist`, and
+  `--broken` with `--proof`, as `open` does, and a refusal names `moxi rounds go ROUND`
+  with the missing flag; a go takes the project's flow, so no refusal names `--flow`.
+  Where the project keeps small fixes on its list, the go's own pointer is where the
+  person asked to have it now, so the person's go is never refused for that. The small
+  fixes' fields of a round begun as an idea are its go's, which `show`, the listing and
+  a commission read.
+- **The go** records a ruling of the round with the person's words, and
+  `round.started` with the project's flow and its steps as they are at that moment. It
+  puts nobody on the round: its answer says so, and what comes next, from the flow's
+  first step. A second go gives the same answer and writes nothing. The history prints
+  the go as "go recorded".
+- **Where an idea shows.** `list --ideas` lists it; it is in neither the open nor the
+  ended listing, and the page leaves it out of both. `show` prints its entry (the
+  person's newest words, how far it got, what's next) in place of a step, and `next`
+  says nobody works on it and names the go.
+- **After an update.** A server that keeps running, such as the connector or the ui
+  shell, and an older rounds on another machine show an idea as an open round at its
+  design step until they are restarted or updated.
 
 ## A round's lead
 
@@ -509,9 +564,10 @@ commit since it owes pictures, judged or not, and the judge's report names the c
 it was shot at as its `head`. A set whose base half failed is judged with every fault as
 the build's own, and `next` names the failed run and the command that tries it again.
 Where a build changes a path
-`render.paths` matches and its project set no `render.command` at commission, `next`
-warns: `B<n> changes web files and <key> sets no render.command, so no agent looks at
-its pages`. The command and its index are in The render index.
+`render.paths` matches and its project set no `render.command` at commission, no
+pictures are taken of its pages and its reviewer looks at them in a browser instead
+(see The page look, under Verifying a build). The command and its index are in The
+render index.
 
 `fix` comes right after `verify-build`: the fixer's pass over the findings a build
 report sent back to a fixer (see Verifying a build). It reads the stage's newest build
@@ -1900,6 +1956,40 @@ until `moxi rounds mark ROUND B<n>.W<k> --done --record PTR`. A re-check that re
 the same `until`, a lead's included, adds none. `next --schema build` and
 `next --schema retro` print the table with the rest of the block.
 
+**The page look.** Where nobody takes pictures of a build's pages, its reviewer opens
+them in a browser. A build owes the look when its commission recorded the render judge
+on (`render.enabled`), no `render.command` and the keys its project's render table set
+(a build commissioned before that is recorded owes none), its round's flow has `render`
+and `verify-build`, neither skipped for the stage, and a commit since the last look
+changes a file the recorded `render.paths` match, or, on a stage that names pages, any
+commit at all. Commits are read on the first-parent line as the render step reads them,
+each by the paths it changes against its first parent. The last look is the head of the
+build's newest report that lists one, else its base; the last render verdict that read a
+set, where it is later on the line, counts too, so what a judge read is not looked at
+again: a render report counts there only where it names its `set`, and a run read with
+no judge (an empty set or an equal one, while no render finding is open) as the render
+step counts it; a render report that names no set is passed over, and the newest one
+before it that names a set counts. Where the last look is off the line (the branch was
+rewritten), a look is owed. The report lists each page opened:
+
+```toml
+[[look]]
+page = "http://127.0.0.1:8000/settings"
+saw = "the new Save button is whole at 390 and 1280 wide, and nothing overlaps"
+```
+
+`page` is the address or the file opened; where the stage names pages (`render_pages`),
+it is each name word for word, one look for each. Where a changed file draws no page (a
+mail, a report, a test), the look names the file and says so. A defect seen is an
+ordinary finding. `verdict` refuses a `publishable` build report with no look where one
+is owed at its `head`, naming the changed files, the commit to open and what to write,
+and on a stage that names pages each name still without one; a `fold-first` report is
+taken without one. The `verify-build` row is not done while a look is owed at the tip,
+so `finish` (gate 1), the lander and the driver follow it, and `next` and the check's
+brief print the look on a `look:` line of the build's verification beforehand. A fix
+after the look that changes a page file owes a new one, so the re-check is owed even
+where the lead marked the fix `--no-behaviour-change`; any other fix keeps the look.
+
 Gate 10 reads each other open build of the repo and target that shares commits with
 this one by the two spans, each the commits in `target_before..head`. This build is
 **inside** the other when its span is strictly part of the other's, **contains** it when
@@ -2516,7 +2606,8 @@ are named), and the address of The render index below, which is also its one ref
 Its origin is the build at its tip, it is asked by whoever ran the finish (the lander, for
 a queue member), and it carries `about = "render.command:<key>"`. Its options are
 `command` (write the key a shot command and set `projects.<key>.render.command`) and
-`off` (set `projects.<key>.render.enabled = false`). Like every project question it holds
+`off` (set `projects.<key>.render.enabled = false`, so nobody looks at its builds'
+pages, in pictures or in a browser). Like every project question it holds
 up nothing, and it is listed under Waiting on you until the operator rules on it: `rule
 PROJECT P<n> --chose command|off`, an answer in the operator's own words, or `withdraw:`.
 Rounds reads no config to close it. `finish` prints `render: opened <project>:P<n>`,
@@ -5292,7 +5383,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), `check_places`, the places its checks may run, in order (see A project's own order, under Lanes), and `render`, its own render table: any `defaults.render` key, `command`, `brief`, `memory_mib` and `workers` |
-| `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
+| `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, each build's reviewer looks at its changed pages in a browser (see The page look), and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
 | `projects.<key>.render.memory_mib` | none | the most memory one run of the render command holds, in MiB, at least 64; with it the run may start beside running checks, with none it runs only alone (see The render index) |
 | `projects.<key>.render.workers` | none | how many test workers one run of the render command uses, at least 1; with none it counts as every CPU |

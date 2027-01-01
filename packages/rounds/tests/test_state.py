@@ -138,7 +138,8 @@ NOT_APPLIED_HERE = sorted(set(events.TYPES)
                              "design.frozen", "stage.declared",
                              "stage.changed", "verdict.recorded",
                              "thread.decided", "ruling.tagged",
-                             "hold.marked", "stage.parked"})
+                             "hold.marked", "stage.parked", "idea.noted",
+                             "round.started"})
 
 
 @pytest.mark.parametrize("name", NOT_APPLIED_HERE)

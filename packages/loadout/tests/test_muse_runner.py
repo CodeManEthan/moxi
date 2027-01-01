@@ -725,7 +725,7 @@ def test_muses_settings_command_starts_the_runner(runner, tmp_path, monkeypatch,
     runner_dir = tmp_path / dirname
     runner_dir.mkdir()
     program = Path(shutil.copy2(Path(sysconfig.get_path("scripts"), name), runner_dir / name))
-    command = hook_files.muse_command(program, "guard", windows=os.name == "nt")
+    command = hook_files.runner_command(program, "muse", "guard", windows=os.name == "nt")
     body = json.dumps(muse_call(SHELL, {"command": "echo ignored"}, cwd), ensure_ascii=False)
     argv = (subprocess.list2cmdline([program_shell, "/d", "/c"]) + " " + command
             if os.name == "nt" else [program_shell, "-c", command])

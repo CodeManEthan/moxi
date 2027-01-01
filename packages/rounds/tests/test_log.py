@@ -111,7 +111,7 @@ def test_a_projects_log_is_appended_and_read_the_same_way(tmp_path):
 
 def test_an_event_the_check_refuses_is_not_written(path):
     with pytest.raises(ValueError, match="not an event type"):
-        log.append(path, "round.started", {}, by="planner")
+        log.append(path, "round.begun", {}, by="planner")
     with pytest.raises(ValueError, match="needs description"):
         log.append(path, "round.opened", {"flow": "fix", "steps": []}, by="planner")
 

@@ -652,7 +652,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                                gates=[has_a_pointer, *gates, tags_fit], act=levels_set,
                                event=recorded, with_project=standing, wait_s=wait_s,
-                               at=at)
+                               at=at, writes=("ruling.recorded",))
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
         raise NoRound(name) from None
