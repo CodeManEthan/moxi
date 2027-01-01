@@ -589,6 +589,24 @@ then fails included, records a
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
+**A slot knows the desktop it runs beside.** slots' server starts before the desktop
+does, so its environment holds none of the names by which a program finds the desktop,
+and a browser started in a slot then can't open the desktop's key store. On Linux each
+launch into a slot, a relaunch, a resume and a fork included, asks the user manager for
+them as they are at that moment (`systemctl --user show-environment`, read only, with a
+2 s limit): `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`,
+`KDE_FULL_SESSION`, `KDE_SESSION_VERSION`, `GNOME_DESKTOP_SESSION_ID` and
+`DBUS_SESSION_BUS_ADDRESS`. Each it holds wins over the launching process's value and the
+launch row's recorded one; where it names a desktop, any of them it doesn't hold is left
+out, so a desktop changed from KDE to GNOME doesn't leave both named. A value the launch,
+its preset or its account sets still wins. `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY`
+never come in from there, so git and ssh open no password window on your screen from a
+slot. Without systemd, on macOS and Windows, or when the manager doesn't answer in time,
+the launch goes on as before. Where the manager shows a screen but none of the desktop's
+names and the launch holds none either, the launch warns that a program in the slot may
+not find the desktop's key store. `moxi launcher preview` of a slot launch reads the
+names the same way, so it shows what the launch would give.
+
 **A comms name on the ACP target.** A launch on `--target acp` with `--identity` runs
 comms' ACP wrapper, `moxi comms acp --harness H --name N`, with `--scope`, each
 `--director`, `--no-policy-directors`, `--steered-by` and `--lead` as the launch sets them

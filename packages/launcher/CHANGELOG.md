@@ -25,6 +25,15 @@
   the request's comms thread, and a request goes out with no reply cap, so a later
   reply still counts.
 
+- A launch into a slot, a relaunch, a resume and a fork included, takes the desktop's
+  names (`XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`,
+  `KDE_FULL_SESSION`, `KDE_SESSION_VERSION`, `GNOME_DESKTOP_SESSION_ID`,
+  `DBUS_SESSION_BUS_ADDRESS`) from the user manager as they are at that moment, over the
+  slots' server's and the launch row's, so a program started in a slot finds the
+  desktop's key store. `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY` never come in that
+  way. Without systemd, on macOS and Windows, or when the manager doesn't answer within
+  2 s, the launch is as before; where the manager shows a screen but no desktop's names,
+  the launch warns.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
