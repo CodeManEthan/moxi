@@ -114,6 +114,15 @@ def control(records: Path, op: str, **body) -> dict:
     return json.loads(urllib.request.urlopen(request, timeout=5).read() or b"{}")
 
 
+def finish_turn(records: Path, session: str) -> None:
+    def assistant_is_running() -> bool:
+        messages = control(records, "sessions")["sessions"][session]["messages"]
+        return bool(messages) and messages[-1]["role"] == "assistant"
+
+    assert wait_until(assistant_is_running, LIVE_S), f"no assistant message for {session}"
+    control(records, "finish", session=session)
+
+
 def user_posts(records: Path, session: str) -> list[str]:
     try:
         sessions = json.loads((records / "sessions.json").read_text())
@@ -216,7 +225,7 @@ def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
         message_id = out.split()[1]
         assert wait_until(lambda: len(user_posts(records, session)) == 1, LIVE_S)
 
-        control(records, "finish", session=session)
+        finish_turn(records, session)
         posts = wait_until(lambda: (found if len(found := user_posts(records, session)) == 2
                                     else None), LIVE_S)
         assert posts and "Please answer this message." in posts[0]
@@ -229,7 +238,7 @@ def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
         replied = control(records, "comms-reply", message_id=message_id,
                           text="Answered from the hosted identity.")
         assert replied["code"] == 0, replied["out"]
-        control(records, "finish", session=session)
+        finish_turn(records, session)
         assert wait_until(lambda: claim_mail(rig)["owed"] == [], LIVE_S)
         assert wait_until(lambda: cursor_of(IDENTITY) == message_id, LIVE_S)
         assert (IDENTITY, message_id) not in rig.daemon.unanswered
