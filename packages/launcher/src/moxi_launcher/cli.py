@@ -1045,7 +1045,7 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
                 print(f"      {facts}")
             settable += bool(row["option"] and row["offered"])
         print(f"  {settable} of these rows a preset can set here; each other row says why "
-              "not")
+              "not, and one with no 'asks less' asks nothing less with any value")
     return codes.OK
 
 
@@ -1082,12 +1082,14 @@ def _look_up_text(command: str | None) -> str | None:
 
 def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | None,
            default: object, *, look_up: str | None = None,
-           danger: Sequence[str] = (), yours: object = None, low: object = None,
-           high: object = None, unlisted: str | None = None) -> str:
+           danger: Sequence[str] = (), asks_less: Sequence[str] = (),
+           yours: object = None, low: object = None, high: object = None,
+           unlisted: str | None = None) -> str:
     """One row's or key's facts on a line: the values it takes, or `for example:` where
     they are only suggestions, or, where another module holds the values and can't give
     them, `unlisted`, why; its bounds, the shipped default, `yours:` from your
-    `[defaults]`, where to look its values up and the values that can do harm."""
+    `[defaults]`, where to look its values up and the values that can do harm: those that
+    ask less (`asks_less`, in words), which hold every `danger` value, else `danger`."""
     from . import catalog
 
     out: list[str] = []
@@ -1108,18 +1110,28 @@ def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | No
     looked = _look_up_text(look_up)
     if looked:
         out.append(looked)
-    if danger:
+    if asks_less:
+        out.append("can do harm, asks less: " + ", ".join(
+            [*asks_less, *(value for value in danger if value not in asks_less)]))
+    elif danger:
         out.append("can do harm: " + ", ".join(danger))
     return "; ".join(out)
 
 
 def _row_facts(row: Mapping[str, object], yours: Mapping[str, object]) -> str:
-    """The facts line of one described catalog row."""
+    """The facts line of one described catalog row: a row a preset can set says which of
+    its values ask less, in words."""
+    from . import catalog
+
     suggested = row["type"] in ("string", "path")
     values = None if suggested else row["values"]
     examples = row["values"] if suggested else None
+    harness, name = str(row["harness"]), str(row["name"])
+    found = (catalog.launcher() if harness == catalog.LAUNCHER
+             else catalog.load(harness)).rows.get(name)
+    words = catalog.mark_words(found) if found is not None and found.settable else ()
     return _facts(str(row["type"]), values, examples, row["default"],
-                  look_up=row["look_up"], danger=row["danger"],
+                  look_up=row["look_up"], danger=row["danger"], asks_less=words,
                   yours=yours.get(str(row["name"])))
 
 

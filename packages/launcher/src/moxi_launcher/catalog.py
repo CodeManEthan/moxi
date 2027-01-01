@@ -849,6 +849,41 @@ SETTINGS_UNJUDGED = frozenset({"hooks", "sandbox"})
 #: that turns asking off.
 SETTINGS_PERMISSIONS_KNOWN = frozenset({"additionalDirectories"})
 
+#: The marks of a row's `asks_less` that are no value of it. `*`: any value. The
+#: relative ones are judged against the value the launch would take without the row's:
+#: `<drops-defaults>`, a value that drops what your `[defaults]` set (a limit, or an
+#: entry of a list that takes away); `<adds-to-defaults>`, an entry that a list your
+#: `[defaults]` set leaves out. `<entries>`: each entry or key, judged by the row's own
+#: function (`settings_asking_less`, `entries_asking_less`), which knows a short list
+#: of harmless ones and marks every other. A list row's other marks are entries, one
+#: ending in `*` every entry that starts with the rest, one starting with `*` every entry
+#: that ends with the rest.
+ANY_VALUE = "*"
+DROPS_DEFAULTS = "<drops-defaults>"
+ADDS_TO_DEFAULTS = "<adds-to-defaults>"
+BY_ENTRY = "<entries>"
+#: The rows `BY_ENTRY` judges, each with the harnesses whose row it judges (None: every
+#: harness that has it).
+BY_ENTRY_ROWS: Mapping[str, tuple[str, ...] | None] = MappingProxyType({
+    "config": ("codex",),
+    "extra_flags": None,
+    "settings": ("antigravity", "claude"),
+})
+#: Codex config keys that shape only what the model says and how it is shown, and
+#: reach no permission, program, place or account: an override of one asks nothing
+#: less. Every other key is marked.
+CONFIG_HARMLESS = MappingProxyType({"codex": frozenset({
+    "hide_agent_reasoning",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "show_raw_agent_reasoning",
+})})
+#: Passed-on words that ask nothing less, per harness: flags that take no value and
+#: change only what is shown. Every other word is marked, and a Codex config override
+#: passed on is judged as a `config` entry.
+PASSED_HARMLESS = MappingProxyType({"claude": frozenset({"--verbose"})})
+
 TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
 OWN_FIELDS = ("flag", "aliases", "repeatable", "optional_value", "variadic", "modes",
@@ -856,8 +891,9 @@ OWN_FIELDS = ("flag", "aliases", "repeatable", "optional_value", "variadic", "mo
               "condition", "when", "offered_with", "fork", "retired_values", "unset",
               "look_up")
 #: What the browser's launch options read of a row: where it is drawn, what it is called,
-#: which of its values can hurt, and what it needs to be drawn or typed.
-PANEL_FIELDS = ("group", "sub", "label", "danger", "carry", "shown_with", "typed_with")
+#: which of its values can hurt and which ask less, and what it needs to be drawn or typed.
+PANEL_FIELDS = ("group", "sub", "label", "danger", "asks_less", "carry", "shown_with",
+                "typed_with")
 FIELDS = KEY_FIELDS + OWN_FIELDS + PANEL_FIELDS
 #: The groups a row is drawn in, in the order they are drawn. A `model` row is drawn with
 #: the harness and the model, not among the options.
@@ -1328,6 +1364,7 @@ class Row:
     sub: str | None = None
     label: str | None = None
     danger: tuple[str, ...] = ()
+    asks_less: tuple[str, ...] | None = None
     carry: bool = True
     shown_with: tuple[str, ...] = ()
     typed_with: str | None = None
@@ -2504,7 +2541,7 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = (),
     if flags["owned"] and flags["posture"]:
         raise bad("is both owned and a posture row")
     fork = spec.get("fork")
-    panel = _panel(spec, kind, values, bad)
+    panel = _panel(spec, kind, values, bad, name, harness)
     look_up = spec.get("look_up")
     if look_up is not None and (not isinstance(look_up, str) or not look_up.strip()
                                 or "\n" in look_up):
@@ -2586,7 +2623,7 @@ def _requires(raw, bad, what: str = "requires") -> str | tuple[str, ...] | None:
     return raw[0] if len(raw) == 1 else tuple(raw)
 
 
-def _panel(spec, kind, values, bad) -> dict:
+def _panel(spec, kind, values, bad, name: str = "", harness: str = LAUNCHER) -> dict:
     """A row's `PANEL_FIELDS`, checked, as `Row` holds them."""
     group, sub = spec.get("group"), spec.get("sub")
     if group is not None and group not in GROUPS:
@@ -2607,6 +2644,7 @@ def _panel(spec, kind, values, bad) -> dict:
             raise bad("has danger, which only an enum or a string row takes")
     elif values is not None and set(danger) - set(values):
         raise bad(f"has danger {danger!r}, which names a value outside its values")
+    asks = _asks_less(spec, name, harness, kind, values, danger, bad)
     carry = spec.get("carry", True)
     if not isinstance(carry, bool):
         raise bad(f"has carry {carry!r}, not a bool")
@@ -2618,10 +2656,44 @@ def _panel(spec, kind, values, bad) -> dict:
         if kind != "string" or values is None:
             raise bad("has typed_with, which only a string row with values takes")
     return {"group": group, "sub": sub, "label": spec.get("label"),
-            "danger": tuple(danger), "carry": carry,
+            "danger": tuple(danger), "asks_less": asks, "carry": carry,
             "shown_with": () if shown_with is None else
             (shown_with,) if isinstance(shown_with, str) else shown_with,
             "typed_with": typed_with}
+
+
+def _asks_less(spec, name, harness, kind, values, danger, bad) -> tuple[str, ...] | None:
+    """A row's `asks_less`, checked: distinct strings, `*` alone, for an `enum` or a
+    `bool` row only its values besides the marks that are no value; `<entries>` only on a
+    row `BY_ENTRY_ROWS` names, `<adds-to-defaults>` only on a list and
+    `<drops-defaults>` on no bool or path. Every `danger` value is among them. None when
+    the row has none: it reads as `*`."""
+    if "asks_less" not in spec:
+        return None
+    marks = spec["asks_less"]
+    if not _str_list(marks) or len(set(marks)) != len(marks) or not all(marks):
+        raise bad(f"has asks_less {marks!r}, which is not a list of distinct strings")
+    if ANY_VALUE in marks and len(marks) > 1:
+        raise bad("has asks_less with * and more: * is any value")
+    if BY_ENTRY in marks:
+        harnesses = BY_ENTRY_ROWS.get(name, ())
+        if name not in BY_ENTRY_ROWS or (harnesses is not None and harness not in harnesses):
+            raise bad(f"has asks_less {BY_ENTRY}, which only {', '.join(BY_ENTRY_ROWS)} "
+                      "rows take where a function judges them")
+    if DROPS_DEFAULTS in marks and kind in ("bool", "path"):
+        raise bad(f"has asks_less {DROPS_DEFAULTS}, which a bool or a path row doesn't take: "
+                  "name the value")
+    if ADDS_TO_DEFAULTS in marks and kind != "list":
+        raise bad(f"has asks_less {ADDS_TO_DEFAULTS}, which only a list row takes")
+    named = set(marks) - {ANY_VALUE, DROPS_DEFAULTS, ADDS_TO_DEFAULTS, BY_ENTRY}
+    closed = ("true", "false") if kind == "bool" else values if kind == "enum" else None
+    if closed is not None and named - set(closed):
+        raise bad(f"has asks_less {sorted(named - set(closed))!r}, which names a value "
+                  "outside its values")
+    if ANY_VALUE not in marks and set(danger) - set(marks):
+        raise bad(f"has danger {sorted(set(danger) - set(marks))!r}, which its asks_less "
+                  "does not hold")
+    return tuple(marks)
 
 
 def _condition(raw, bad) -> str | None:
@@ -4267,6 +4339,180 @@ def _read_help(argv: Sequence[str], *,
                              + (done.stderr or b"").decode("utf-8"))
 
 
+# -- what asks less -------------------------------------------------------------------
+
+def marks(row_: Row) -> tuple[str, ...]:
+    """A row's `asks_less` as it is read: `*`, any value, for a row that has none."""
+    return (ANY_VALUE,) if row_.asks_less is None else row_.asks_less
+
+
+def harmless_entries(row_: Row) -> tuple[str, ...]:
+    """The entries or keys a `BY_ENTRY` row's function takes as harmless, sorted."""
+    harness = row_.harness or LAUNCHER
+    if row_.name == "settings":
+        if harness not in POSTURE_SETTINGS:
+            return ()
+        return tuple(sorted(SETTINGS_KNOWN)) + tuple(
+            f"permissions.{key}" for key in sorted(SETTINGS_PERMISSIONS_KNOWN))
+    if row_.name == EXTRA:
+        return ()
+    return tuple(sorted(CONFIG_HARMLESS.get(harness, ())))
+
+
+def mark_words(row_: Row) -> tuple[str, ...]:
+    """Each of a row's marks (`marks`) in the words the catalog prints: a value as it is,
+    a list's entry as an entry, and the marks that are no value said in words."""
+    out: list[str] = []
+    for mark in marks(row_):
+        if mark == ANY_VALUE:
+            out.append("any value")
+        elif mark == DROPS_DEFAULTS:
+            out.append("one that drops an entry your defaults list" if row_.type == "list"
+                       else "a value other than the limit your defaults set")
+        elif mark == ADDS_TO_DEFAULTS:
+            out.append("an entry that a list your defaults set leaves out")
+        elif mark == BY_ENTRY:
+            out.append(_by_entry_words(row_))
+        elif row_.type == "list":
+            out.append(f"an entry starting {mark[:-1]}" if mark.endswith("*")
+                       else f"an entry ending {mark[1:]}" if mark.startswith("*")
+                       else f"an entry {mark}")
+        else:
+            out.append(mark)
+    return tuple(out)
+
+
+def _by_entry_words(row_: Row) -> str:
+    harmless = harmless_entries(row_)
+    if row_.name == "settings":
+        return "any key but " + " ".join(harmless) if harmless else "any key"
+    if row_.name != EXTRA:
+        return "any entry but one setting " + " ".join(harmless)
+    words = [f"{harness}'s {' '.join(sorted(found))}"
+             for harness, found in sorted(PASSED_HARMLESS.items())]
+    words += [f"a {harness} config override of a key its config takes as harmless"
+              for harness in sorted(CONFIG_HARMLESS)]
+    return "any word but " + " and ".join(words)
+
+
+def settings_asking_less(harness: str, value: str, *, cwd: str | None = None
+                         ) -> tuple[str, ...]:
+    """The keys of a `settings` value that ask less, judged as the launch judges them
+    (`read_settings`): each key that sets what a posture row sets and each the launcher
+    can't judge, or, for a harness whose keys the launcher doesn't know, every key. The
+    value itself when it can't be read, or is a file a launch reads later."""
+    if not value:
+        return ()
+    found = read_settings(harness, {"settings": value}, cwd=cwd)
+    if found is None:
+        return ()
+    if not found.judged or found.content is None:
+        return (value,)
+    if harness not in POSTURE_SETTINGS:
+        return tuple(str(key) for key in found.content)
+    return tuple(key for key, _ in found.posture) + found.unjudged
+
+
+def _harmless_config(harness: str, item: str) -> bool:
+    try:
+        parts, value = parse_setting(item, "config")
+    except BadValue:
+        return False
+    return ".".join(parts) in CONFIG_HARMLESS.get(harness, ()) and not isinstance(value, dict)
+
+
+def entries_asking_less(harness: str, name: str, entries: Sequence[object]
+                        ) -> tuple[str, ...]:
+    """The entries of a `config` list, or of passed-on words (`extra_flags`), that ask
+    less for a `harness` launch: every entry but the harmless ones (`CONFIG_HARMLESS`,
+    `PASSED_HARMLESS`). A config override passed on (Codex's `-c key=value`) is judged
+    as a `config` entry, and a marked one is named with its flag."""
+    words = [str(entry) for entry in entries]
+    if name != EXTRA:
+        return tuple(word for word in words if not _harmless_config(harness, word))
+    flags = POSTURE_KEYS.get(harness, ((), {}))[0] if harness in CONFIG_HARMLESS else ()
+    harmless = PASSED_HARMLESS.get(harness, frozenset())
+    out: list[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in flags and i + 1 < len(words):
+            if not _harmless_config(harness, words[i + 1]):
+                out.append(f"{word} {words[i + 1]}")
+            i += 2
+            continue
+        flag, attached = word.partition("=")[0], word.partition("=")[2]
+        if flag in flags and flag.startswith("--") and attached:
+            if not _harmless_config(harness, attached):
+                out.append(word)
+        elif word not in harmless:
+            out.append(word)
+        i += 1
+    return tuple(out)
+
+
+def _entry_marked(mark: str, entry: str) -> bool:
+    if mark.endswith("*"):
+        return entry.startswith(mark[:-1])
+    if mark.startswith("*"):
+        return entry.endswith(mark[1:])
+    return entry == mark
+
+
+def asks_less(row_: Row, value: object, *, harness: str | None = None,
+              base: object = None, cwd: str | None = None) -> tuple[str, ...]:
+    """What of `value`, set on `row_` for a `harness` launch, asks less, by the row's
+    marks (`marks`): nothing for a value that is the one the launch would take without
+    it, `base` (your `[defaults]`' value; the row's default when None), so a shipped
+    default never counts against itself. A scalar is named when it is marked, or when no
+    judgement covers it (an `enum` value outside its values, a bool that isn't one); a
+    list names each marked entry, and each entry of `base` it drops or, where `base`
+    lists some, each it adds, where the row marks those. Empty: it asks nothing less."""
+    base = row_.default if base is None else base
+    if value == base or (value in (None, "", []) and base in (None, "", [])):
+        return ()
+    harness = harness or row_.harness or LAUNCHER
+    found = marks(row_)
+    if row_.type == "list":
+        entries = [str(entry) for entry in value] if isinstance(value, (list, tuple)) \
+            else [str(value)]
+        if ANY_VALUE in found:
+            return tuple(entries) or ("[]",)
+        earlier = [str(entry) for entry in base] if isinstance(base, (list, tuple)) else []
+        out = [entry for entry in entries
+               if any(_entry_marked(mark, entry) for mark in found
+                      if mark not in (DROPS_DEFAULTS, ADDS_TO_DEFAULTS, BY_ENTRY))]
+        if BY_ENTRY in found:
+            out += [entry for entry in entries_asking_less(harness, row_.name, entries)
+                    if entry not in out]
+        if DROPS_DEFAULTS in found:
+            out += [f"without {entry}" for entry in earlier if entry not in entries]
+        if ADDS_TO_DEFAULTS in found and earlier:
+            out += [entry for entry in entries if entry not in earlier and entry not in out]
+        return tuple(out)
+    shown = _spelled(value)
+    if ANY_VALUE in found:
+        return (shown,)
+    if BY_ENTRY in found:
+        return settings_asking_less(harness, str(value), cwd=cwd)
+    if (row_.type == "enum" and shown not in row_.values) or (
+            row_.type == "bool" and not isinstance(value, bool)):
+        return (shown,)
+    if shown in found:
+        return (shown,)
+    if DROPS_DEFAULTS in found and base != row_.default:
+        return (shown,)
+    return ()
+
+
+def _spelled(value: object) -> str:
+    """A value as the command line spells it: `true`/`false`, a number's digits, a string
+    as it is."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
 # -- describing -----------------------------------------------------------------------
 
 def not_offered(row_: Row, available: Callable[[str], bool] | None = None,
@@ -4317,7 +4563,8 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
     launch target of it, or one a plain launch can't carry
     (`compose.plain.NOT_CARRIED`), is not offered; `targets` names the launch targets
     that take an offered row when only some of the harness's do (`offered_on`), and is
-    None when every one does or the row is not offered."""
+    None when every one does or the row is not offered. `asks_less` holds the row's
+    marks (`marks`), `*` for one that has none; None for a row a preset can't set."""
     targets, why = ((), None) if row_.owned else offered_on(row_, available, harness)
     offered_here = not row_.owned and row_.retired is None and why is None
     return {
@@ -4343,6 +4590,7 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
         "label": row_.label,
         "group": row_.group,
         "danger": list(row_.danger),
+        "asks_less": list(marks(row_)) if row_.settable else None,
         "items": row_.items,
         "since": row_.since,
         "look_up": row_.look_up,

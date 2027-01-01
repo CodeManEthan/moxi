@@ -408,7 +408,9 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "note": answer["note"],
         "group": row.group, "sub": row.sub,
         "label": row.label or row.name.replace("_", " ").capitalize(),
-        "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
+        "danger": list(row.danger),
+        "asks_less": list(catalog.marks(row)) if row.settable else None,
+        "carry": row.carry, "modes": list(row.modes),
         "shown": answer["shown"],
         "typed": row.typed_with is None or available(row.typed_with),
         "not_yet": [],
@@ -428,7 +430,8 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
         "requires": None, "needs_absent": False, "note": None,
         "group": spec.group, "sub": None,
         "label": spec.label or name.replace("_", " ").capitalize(),
-        "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
+        "danger": [], "asks_less": [catalog.ANY_VALUE], "carry": True, "modes": [],
+        "shown": True, "typed": True,
         "not_yet": sorted(children.NOT_YET.get(name, ())), "targets": {},
     }
 

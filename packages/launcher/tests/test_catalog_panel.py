@@ -1,6 +1,7 @@
 """What the catalog says to the browser's launch options: each row's group, subgroup and
-label, the values that can hurt, the rows never filled from an earlier launch, and what a
-row needs to be drawn or typed; and how the page server sends them for one install."""
+label, the values that can hurt and those that ask less, the rows never filled from an
+earlier launch, and what a row needs to be drawn or typed; and how the page server sends
+them for one install."""
 
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ modes = ["acp"]
 ROW = ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
        'fork = "copy"\n')
 PICK = ROW + 'values = ["a", "b"]\n'
+ENUM = ('[x]\ntype = "enum"\nvalues = ["a", "b"]\ndefault = "a"\ndoc = "d"\nflag = "-x"\n'
+        'modes = ["interactive"]\nfork = "copy"\n')
 SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
           'modes = ["interactive"]\nfork = "copy"\n')
 
@@ -230,6 +233,8 @@ def test_a_row_without_the_fields_has_no_place_and_carries():
     row = parse(ROW)
     assert (row.group, row.sub, row.label, row.typed_with) == (None, None, None, None)
     assert (row.danger, row.carry, row.shown_with) == ((), True, ())
+    # A row nobody judged reads as asking less with any value.
+    assert row.asks_less is None and catalog.marks(row) == ("*",)
 
 
 def test_each_field_is_parsed():
@@ -258,6 +263,18 @@ BAD = [
     (ROW + "danger = [1]\n", "which is not a list of distinct strings"),
     (PICK + 'danger = ["c"]\n', "which names a value outside its values"),
     (SWITCH + 'danger = ["true"]\n', "has danger, which only an enum or a string row takes"),
+    (ROW + 'asks_less = "b"\n', "has asks_less 'b', which is not a list of distinct strings"),
+    (ROW + 'asks_less = ["b", "b"]\n', "which is not a list of distinct strings"),
+    (ROW + 'asks_less = [""]\n', "which is not a list of distinct strings"),
+    (ROW + 'asks_less = [1]\n', "which is not a list of distinct strings"),
+    (ROW + 'asks_less = ["*", "b"]\n', "has asks_less with \\* and more"),
+    (ENUM + 'asks_less = ["c"]\n', "has asks_less \\['c'\\], which names a value outside"),
+    (SWITCH + 'asks_less = ["yes"]\n', "which names a value outside its values"),
+    (ROW + 'asks_less = ["<entries>"]\n', "has asks_less <entries>, which only config"),
+    (SWITCH + 'asks_less = ["<drops-defaults>"]\n', "which a bool or a path row doesn't take"),
+    (PICK + 'asks_less = ["<adds-to-defaults>"]\n', "which only a list row takes"),
+    (PICK + 'danger = ["b"]\nasks_less = ["a"]\n',
+     "has danger \\['b'\\], which its asks_less does not hold"),
     (ROW + 'carry = "no"\n', "has carry 'no', not a bool"),
     (ROW + 'shown_with = "Comms"\n', "has shown_with 'Comms', which is not a module name"),
     (ROW + "shown_with = []\n", "has shown_with \\[\\], which is not a module name or a list"),
@@ -278,8 +295,8 @@ def test_a_malformed_field_is_refused(text, said):
 
 def test_the_fields_are_catalog_fields_and_the_groups_are_in_drawn_order():
     assert set(catalog.PANEL_FIELDS) <= set(catalog.FIELDS)
-    assert catalog.PANEL_FIELDS == ("group", "sub", "label", "danger", "carry", "shown_with",
-                                    "typed_with")
+    assert catalog.PANEL_FIELDS == ("group", "sub", "label", "danger", "asks_less", "carry",
+                                    "shown_with", "typed_with")
     assert catalog.GROUPS == ("model", "access", "tools", "seat", "runs-in", "lifecycle",
                               "config")
 
@@ -306,6 +323,7 @@ def test_a_row_the_launcher_sets_itself_takes_none_of_the_fields():
     for row in owned:
         assert (row.group, row.sub, row.label, row.typed_with) == (None,) * 4, row.name
         assert (row.danger, row.carry, row.shown_with) == ((), True, ()), row.name
+        assert row.asks_less is None, row.name
 
 
 def test_every_settable_row_has_its_label():
@@ -350,10 +368,12 @@ def test_a_field_says_where_it_is_drawn_and_what_it_is_called():
     assert mode["modes"] == ["interactive", "print"]
     assert codex["sandbox"]["danger"] == ["danger-full-access"]
     assert codex["approval"]["danger"] == [] and codex["approval"]["modes"] == ["interactive"]
+    assert mode["asks_less"] == list(catalog.marks(catalog.load("claude")["permission_mode"]))
     assert codex["sandbox"]["modes"] == ["interactive", "exec", "host"]
     box = claude["brief"]
     assert (box["group"], box["sub"], box["label"], box["carry"]) == (None, None, "Brief", False)
     assert box["modes"] == [] and box["danger"] == []
+    assert box["asks_less"] == list(catalog.marks(catalog.launcher()["brief"]))
     assert (claude["handoff"]["group"], claude["handoff"]["sub"]) == ("seat", None)
     for answer in (claude, codex):
         for name, sent in answer.items():
@@ -393,3 +413,150 @@ def test_with_projects_the_project_row_is_shown(monkeypatch):
     claude = catalog_answer()["claude"]
     assert claude["project"]["shown"] is True
     assert claude["identity"]["shown"] is False and claude["posture"]["typed"] is False
+
+
+# --- which values ask less ---------------------------------------------------------------------
+
+LIST = ('[x]\ntype = "list"\ndefault = []\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
+        'fork = "copy"\n')
+
+
+def test_the_marks_are_parsed_and_an_empty_list_is_judged_harmless():
+    assert parse(PICK + 'asks_less = ["b"]\n').asks_less == ("b",)
+    assert parse(PICK + "asks_less = []\n").asks_less == ()
+    assert catalog.marks(parse(PICK + "asks_less = []\n")) == ()
+    assert parse(ROW + 'asks_less = ["*"]\n').asks_less == ("*",)
+    assert parse(SWITCH + 'asks_less = ["true"]\n').asks_less == ("true",)
+    assert parse(LIST + 'asks_less = ["edit", "command:*", "<drops-defaults>"]\n').asks_less \
+        == ("edit", "command:*", "<drops-defaults>")
+    # A danger value is among the marks, or the row marks any value.
+    assert parse(PICK + 'danger = ["b"]\nasks_less = ["*"]\n').danger == ("b",)
+
+
+def test_a_row_without_marks_and_a_value_no_judgement_covers_ask_less():
+    unjudged = parse(PICK)
+    assert catalog.asks_less(unjudged, "a") == ("a",)
+    judged = parse(PICK + "asks_less = []\n")
+    assert catalog.asks_less(judged, "b") == ()
+    # A value outside an enum's values is one no judgement covers.
+    closed = catalog.parse_text(
+        '[x]\ntype = "enum"\nvalues = ["a", "b"]\ndefault = "a"\ndoc = "d"\nflag = "-x"\n'
+        'modes = ["interactive"]\nfork = "copy"\nasks_less = []\n' + META,
+        harness="codex", source="test.toml")["x"]
+    assert catalog.asks_less(closed, "b") == ()
+    assert catalog.asks_less(closed, "c") == ("c",)
+    switch = parse(SWITCH + 'asks_less = ["true"]\n')
+    assert catalog.asks_less(switch, value=True) == ("true",)
+    assert catalog.asks_less(switch, "yes") == ("yes",)
+
+
+def test_a_value_the_launch_takes_without_it_never_counts():
+    switch = parse(SWITCH + 'asks_less = ["false"]\n')
+    # The shipped default is false: it never counts against itself.
+    assert catalog.asks_less(switch, value=False) == ()
+    # Where your defaults set true, false counts.
+    assert catalog.asks_less(switch, value=False, base=True) == ("false",)
+    assert catalog.asks_less(parse(ROW), "") == ()
+    assert catalog.asks_less(parse(LIST), []) == ()
+
+
+def test_a_list_is_marked_by_what_it_lists():
+    limit = parse(LIST + 'asks_less = ["edit", "command:*"]\n')
+    assert catalog.asks_less(limit, ["read", "search"]) == ()
+    allowed = parse(LIST + 'asks_less = ["*=allow"]\n')
+    assert catalog.asks_less(allowed, ["bash=ask", "edit=allow"]) == ("edit=allow",)
+    assert catalog.mark_words(allowed) == ("an entry ending =allow",)
+    assert catalog.asks_less(limit, ["read", "edit", "command:python"]) == (
+        "edit", "command:python")
+    assert catalog.asks_less(parse(LIST + 'asks_less = ["*"]\n'), ["a"]) == ("a",)
+
+
+def test_a_relative_mark_is_judged_against_your_defaults():
+    blocked = parse(LIST + 'asks_less = ["<drops-defaults>"]\n')
+    assert catalog.asks_less(blocked, ["Bash"]) == ()
+    assert catalog.asks_less(blocked, ["Bash"], base=["Bash", "WebFetch"]) == (
+        "without WebFetch",)
+    given = parse(LIST + 'asks_less = ["<adds-to-defaults>"]\n')
+    # With no list in your defaults every tool is there already; a list limits.
+    assert catalog.asks_less(given, ["read"]) == ()
+    assert catalog.asks_less(given, ["read", "bash"], base=["read"]) == ("bash",)
+    limit = catalog.parse_text(
+        '[x]\ntype = "enum"\nvalues = ["none", "read-only", "listed"]\ndefault = "none"\n'
+        'doc = "d"\nflag = "-x"\nmodes = ["interactive"]\nfork = "copy"\n'
+        'asks_less = ["<drops-defaults>"]\n' + META, harness="codex", source="test.toml")["x"]
+    assert catalog.asks_less(limit, "read-only") == ()
+    assert catalog.asks_less(limit, "none", base="read-only") == ("none",)
+    assert catalog.asks_less(limit, "listed", base="read-only") == ("listed",)
+    steps = catalog.parse_text(
+        '[x]\ntype = "int"\ndefault = 0\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
+        'fork = "copy"\nasks_less = ["<drops-defaults>"]\n' + META, harness="codex",
+        source="test.toml")["x"]
+    assert catalog.asks_less(steps, 30) == ()
+    assert catalog.asks_less(steps, 0, base=30) == ("0",)
+
+
+def test_settings_are_judged_key_by_key_as_the_launch_judges_them(tmp_path):
+    assert catalog.settings_asking_less("claude", '{"theme": "dark"}') == ()
+    assert catalog.settings_asking_less("claude", "") == ()
+    assert catalog.settings_asking_less(
+        "claude", '{"hooks": {}, "permissions": {"allow": ["Bash"], '
+                  '"additionalDirectories": ["/x"]}}') == ("permissions.allow", "hooks")
+    assert catalog.settings_asking_less("claude", '{"newKey": 1}') == ("newKey",)
+    # Text that isn't JSON, a file that isn't there yet, and one that can't be read ask
+    # less: nobody can judge them here.
+    assert catalog.settings_asking_less("claude", "{nope") == ("{nope",)
+    assert catalog.settings_asking_less("claude", "some.json") == ("some.json",)
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1]", encoding="utf-8")
+    assert catalog.settings_asking_less("claude", str(bad)) == (str(bad),)
+    good = tmp_path / "good.json"
+    good.write_text('{"theme": "dark"}', encoding="utf-8")
+    assert catalog.settings_asking_less("claude", str(good)) == ()
+    # The launcher knows none of Antigravity's keys: every one is marked.
+    assert catalog.settings_asking_less("antigravity", '{"theme": "dark"}') == ("theme",)
+
+
+def test_config_and_passed_on_words_are_judged_by_the_entry():
+    assert catalog.entries_asking_less("codex", "config", [
+        "model_reasoning_effort=high", "sandbox_workspace_write.network_access=true",
+        "model_verbosity={a = 1}", "not a setting"]) == (
+        "sandbox_workspace_write.network_access=true", "model_verbosity={a = 1}",
+        "not a setting")
+    assert catalog.entries_asking_less("codex", "extra_flags", [
+        "-c", "model_verbosity=low", "--config=hide_agent_reasoning=true", "-c", "x=1",
+        "--add-dir", "/"]) == ("-c x=1", "--add-dir", "/")
+    assert catalog.entries_asking_less("claude", "extra_flags", ["--verbose", "-c"]) == ("-c",)
+    assert catalog.entries_asking_less("grok", "extra_flags", ["--verbose"]) == ("--verbose",)
+
+
+def test_the_marks_are_said_in_words():
+    words = catalog.mark_words(parse(LIST + 'asks_less = ["edit", "command:*", '
+                                            '"<drops-defaults>", "<adds-to-defaults>"]\n'))
+    assert words == ("an entry edit", "an entry starting command:",
+                     "one that drops an entry your defaults list",
+                     "an entry that a list your defaults set leaves out")
+    assert catalog.mark_words(parse(ROW)) == ("any value",)
+    assert catalog.mark_words(parse(PICK + "asks_less = []\n")) == ()
+    extra = catalog.parse_text(LIST.replace("[x]", "[extra_flags]")
+                               + 'asks_less = ["<entries>"]\n' + META,
+                               harness="codex", source="test.toml")["extra_flags"]
+    assert catalog.mark_words(extra) == (
+        "any word but claude's --verbose and a codex config override of a key its config "
+        "takes as harmless",)
+
+
+def test_the_page_and_the_json_send_the_marks():
+    claude = catalog_answer()["claude"]
+    for name, sent in claude.items():
+        row = catalog.row("claude", name)
+        assert sent["asks_less"] == (list(catalog.marks(row)) if row.settable else None), name
+    described = catalog.describe(catalog.load("claude")["permission_mode"])
+    assert described["asks_less"] == list(catalog.marks(catalog.load("claude")
+                                                        ["permission_mode"]))
+
+
+@pytest.mark.xfail(strict=True, reason="the shipped rows are judged in the next change")
+def test_every_shipped_row_a_preset_can_set_is_judged():
+    unjudged = sorted((row.harness or catalog.LAUNCHER, row.name) for row in every_row()
+                      if row.settable and row.asks_less is None)
+    assert unjudged == []
