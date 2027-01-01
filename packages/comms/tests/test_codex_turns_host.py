@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
@@ -44,6 +45,20 @@ def spawn():
         proc.lifeline.close()
 
 
+def spawn_logged(spawn, path: Path, argv, **options):
+    """Capture output to a file. These tests wait until shutdown to read it, and a
+    wrapper can stall when its unread pipe fills (4096 bytes on Windows)."""
+    with path.open("wb") as output_fh:
+        proc = spawn(argv, stdout=output_fh, stderr=subprocess.STDOUT, **options)
+    proc.output_path = path
+    return proc
+
+
+def said(proc) -> str:
+    """Read the output captured so far by a process started with `spawn_logged`."""
+    return proc.output_path.read_text(errors="replace")
+
+
 def stop(proc) -> str:
     """Stop a wrapper as its platform stops a hosted terminal process: SIGTERM, or a
     Ctrl-Break to a process group of its own on Windows (`NEW_GROUP`; one started without
@@ -57,7 +72,7 @@ def stop(proc) -> str:
     except subprocess.TimeoutExpired:
         proc.kill()
         output = proc.communicate()[0]
-    return output or ""
+    return said(proc) if hasattr(proc, "output_path") else output or ""
 
 
 def wrapper(spawn, records, tmp_path):
@@ -73,11 +88,11 @@ def wrapper(spawn, records, tmp_path):
         "FAKE_CODEX_DIR": str(records),
         "MOXI_TURNS_RUNTIME_DIR": env["MOXI_COMMS_RUNTIME_DIR"],
     })
-    return spawn(
+    return spawn_logged(
+        spawn, tmp_path / "wrapper-output.txt",
         [sys.executable, "-m", "moxi_comms.adapters.codex", IDENTITY,
          "--config", str(config)],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        creationflags=NEW_GROUP)
+        env=env, creationflags=NEW_GROUP)
 
 
 def digest_with(records, message_id) -> list:
@@ -98,7 +113,7 @@ def test_mail_sent_through_the_daemon_reaches_the_hosted_thread_and_settles(
     proc = wrapper(spawn, records, tmp_path)
     try:
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "no binding"
+            said(proc) if proc.poll() is not None else "no binding"
         assert wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
         # The launch opens its thread with an injected item, not a turn, so the mail
         # starts the thread's first turn.
@@ -128,7 +143,7 @@ def test_a_launch_without_comms_start_text_starts_its_thread_and_takes_mail(
     proc = wrapper(spawn, records, tmp_path)
     try:
         assert wait_until(lambda: calls(records, "thread/start"), LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "thread/start did not arrive"
+            said(proc) if proc.poll() is not None else "thread/start did not arrive"
         assert not calls(records, "thread/start")[0]["params"].get("developerInstructions")
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings
                           and rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
@@ -170,14 +185,14 @@ def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
         "FAKE_CODEX_DIR": str(records),
         "MOXI_TURNS_RUNTIME_DIR": env["MOXI_COMMS_RUNTIME_DIR"],
     })
-    proc = spawn(
+    proc = spawn_logged(
+        spawn, tmp_path / "wrapper-output.txt",
         [sys.executable, "-m", "moxi_comms.adapters.codex", IDENTITY,
          "--config", str(config)],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        creationflags=NEW_GROUP)
+        env=env, creationflags=NEW_GROUP)
     try:
         assert wait_until(lambda: calls(records, "thread/start"), LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "thread/start did not arrive"
+            said(proc) if proc.poll() is not None else "thread/start did not arrive"
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S)
         params = calls(records, "thread/start")[0]["params"]
         assert params["cwd"] == str(work)
@@ -222,7 +237,7 @@ def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
     try:
         # Once the item is in, the thread has a rollout, which `thread/resume` needs.
         assert wait_until(lambda: calls(records, "thread/inject_items"), LIVE_S), \
-            first.stdout.read() if first.poll() is not None else "no injected item"
+            said(first) if first.poll() is not None else "no injected item"
         thread_id = calls(records, "thread/inject_items")[0]["params"]["threadId"]
         assert wait_until(
             lambda: rig.daemon.bindings[IDENTITY].session_id == thread_id, LIVE_S)
@@ -239,14 +254,14 @@ def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
         "MOXI_TURNS_RUNTIME_DIR": env["MOXI_COMMS_RUNTIME_DIR"],
     })
     name, scope = IDENTITY.split("@")
-    second = spawn(
+    second = spawn_logged(
+        spawn, tmp_path / "resumed-wrapper-output.txt",
         [sys.executable, "-m", "moxi_comms.adapters.codex", "--name", name, "--scope",
          scope, "--no-window", "--resume", thread_id],
-        cwd=str(tmp_path / "work"), env=env, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, creationflags=NEW_GROUP)
+        cwd=str(tmp_path / "work"), env=env, creationflags=NEW_GROUP)
     try:
         assert wait_until(lambda: calls(records, "thread/resume"), LIVE_S), \
-            second.stdout.read() if second.poll() is not None else "no thread/resume"
+            said(second) if second.poll() is not None else "no thread/resume"
         assert calls(records, "thread/resume")[0]["params"]["threadId"] == thread_id
         assert len(calls(records, "thread/start")) == 1, "no new thread"
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S)

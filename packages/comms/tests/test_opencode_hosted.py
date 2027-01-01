@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import urllib.request
@@ -19,7 +18,7 @@ from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 from moxi_comms import claimfile, claimhold
 from moxi_comms.adapters import opencode_record, opencode_roster
 from moxi_dev.testing import toml_string
-from test_codex_turns_host import STOP_GRACE, spawn  # noqa: F401 -- the fixture
+from test_codex_turns_host import said, spawn, spawn_logged, stop  # noqa: F401 -- spawn fixture
 
 TURNS_FAKE = Path(__file__).resolve().parents[2] / "turns" / "tests" / "fake_opencode.py"
 
@@ -91,25 +90,20 @@ def run_wrapper(spawn, tmp_path, *argv, cwd=None):  # noqa: F811
     env.update({"PATH": f"{binary.parent}{os.pathsep}{env.get('PATH', '')}",
                 "FAKE_OPENCODE_DIR": str(records),
                 "MOXI_TURNS_RUNTIME_DIR": env["MOXI_COMMS_RUNTIME_DIR"]})
-    proc = spawn([sys.executable, "-m", "moxi_comms.adapters.opencode_wrapper", *argv],
-                 cwd=str(cwd or tmp_path), env=env, stdout=subprocess.PIPE,
-                 stderr=subprocess.STDOUT, text=True,
-                 creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP
-                                if sys.platform == "win32" else 0))
+    proc = spawn_logged(
+        spawn, tmp_path / "wrapper-output.txt",
+        [sys.executable, "-m", "moxi_comms.adapters.opencode_wrapper", *argv],
+        cwd=str(cwd or tmp_path), env=env,
+        creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP
+                       if sys.platform == "win32" else 0))
     return proc, records
 
 
-def stop(proc) -> str:
-    """Stop the wrapper as its platform stops a hosted terminal process."""
-    if proc.poll() is None:
-        proc.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32"
-                         else signal.SIGTERM)
-    try:
-        output = proc.communicate(timeout=STOP_GRACE)[0]
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        output = proc.communicate()[0]
-    return output or ""
+def test_a_host_that_prints_much_is_not_held_up_by_its_output(tmp_path, spawn):  # noqa: F811
+    code = "import sys; sys.stderr.write('x' * 1_000_000)"
+    proc = spawn_logged(spawn, tmp_path / "output.txt", [sys.executable, "-c", code])
+    assert proc.wait(timeout=LIVE_S) == 0
+    assert len(said(proc)) == 1_000_000
 
 
 def control(records: Path, op: str, **body) -> dict:
@@ -145,7 +139,7 @@ def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
                                 "--no-window")
     try:
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "no binding"
+            said(proc) if proc.poll() is not None else "no binding"
         session = wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
         assert session
         record = opencode_record.read_record(opencode_roster.session_path(IDENTITY))
@@ -181,7 +175,7 @@ def test_a_launch_without_comms_start_text_starts_its_session_and_takes_mail(
                                 "--no-window")
     try:
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "no binding"
+            said(proc) if proc.poll() is not None else "no binding"
         session = wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
         assert session
         record = opencode_record.read_record(path)
@@ -210,7 +204,7 @@ def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
                                 "--no-window")
     try:
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "no binding"
+            said(proc) if proc.poll() is not None else "no binding"
         session = wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
         assert session
         cursor = cursor_of(IDENTITY)
@@ -254,7 +248,7 @@ def test_a_roster_launch_runs_on_the_model_it_chose(rig, tmp_path, spawn):  # no
                                 "--no-window")
     try:
         assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
-            proc.stdout.read() if proc.poll() is not None else "no binding"
+            said(proc) if proc.poll() is not None else "no binding"
         assert wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
         serve = [e for e in _events(records) if e["event"] == "serve"][0]
         model = "opencode/glm-5.3-flash-free"
