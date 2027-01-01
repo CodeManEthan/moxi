@@ -674,7 +674,7 @@ def _entry_rows(rec: Record, decls: declare.Declarations, tailscale_keys: list[s
                 reads: _Reads | None) -> list[Row]:
     decls = own.declared(rec, decls)
     now = acts._now(rec, decls)
-    clash = declare.clashes(acts._ports(now))
+    clash = acts._clashes(rec, now)
     bad = acts._bad_keys(decls)
     cloud = acts._Live()
     owner = tailscale_keys[0] if tailscale_keys else None

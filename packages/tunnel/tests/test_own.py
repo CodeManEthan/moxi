@@ -5,15 +5,21 @@ its own declaration."""
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import socket
+import threading
+import time
+from dataclasses import replace
+from typing import NamedTuple
 
 import pytest
 
 from fake_services import FakeServices
 from fake_tailscale import HOST, status
 from local_servers import serving
-from moxi_tunnel import acts, asking, cli, own, probe, record
-from moxi_tunnel.errors import Refused, UsageError
+from moxi_tunnel import acts, asking, cli, locks, own, probe, record
+from moxi_tunnel.errors import Busy, Refused, UsageError
 
 #: The probe's own list of this computer's addresses, which conftest stands in for.
 REAL_ADDRESSES = probe.addresses
@@ -76,6 +82,44 @@ def test_cloudflare_is_refused_for_an_own_server(svc, tailscale):
         acts.add("services/web", provider_name="cloudflare", loopback_port=5173, ask=Never())
     assert "open internet for your own server isn't possible yet" in got.value.reason
     nothing_changed(tailscale)
+
+
+def _recorded_web(yes, server) -> record.Entry:
+    add(server.port, yes)
+    return record.read().entries["services/web"]
+
+
+def test_the_bare_name_of_an_own_server_is_refused_cloudflare(svc, tailscale, cf, yes):
+    with serving("any") as server:
+        before = _recorded_web(yes, server)
+        with pytest.raises(Refused) as got:
+            acts.add("web", provider_name="cloudflare", hostname="web.example.com",
+                     ask=Never())
+    assert got.value.reason == own.NO_INTERNET
+    assert record.read().entries["services/web"] == before
+
+
+def test_an_own_server_whose_entry_is_cloudflares_is_refused_by_its_bare_name(
+        svc, tailscale, cf, yes):
+    with serving("any") as server:
+        before = _recorded_web(yes, server)
+        with locks.held(core=True):
+            record.commit({"services/web": replace(before, provider="cloudflare",
+                                                   host="web.example.com", port=443)})
+        for name in ("web", "services/web"):
+            with pytest.raises(Refused) as got:
+                acts.add(name, loopback_port=server.port, ask=Never())
+            assert got.value.reason == own.NO_INTERNET
+    assert record.read().entries["services/web"].provider == "cloudflare"
+
+
+def test_the_bare_name_of_an_own_server_needs_its_loopback_port(svc, tailscale, yes):
+    with serving("any") as server:
+        _recorded_web(yes, server)
+        with pytest.raises(UsageError):
+            acts.add("web", ask=Never())
+        assert acts.add("web", loopback_port=server.port, ask=Never()).notes == [
+            f"https://{HOST}:{server.port}/"]
 
 
 def test_the_loopback_port_is_required_for_an_own_server_and_refused_for_a_package(
@@ -231,14 +275,116 @@ def test_the_computers_addresses_leave_out_loopback():
     assert all(not a.startswith("127.") and a.partition("%")[0] != "::1" for a in found)
 
 
-def test_the_tries_elsewhere_take_a_second_at_most(monkeypatch):
-    import time
+class Slow:
+    """A stand-in for one try of an address that is held until the test lets it go, and
+    keeps the threads it ran on so that the test can wait for each to end."""
 
-    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: time.sleep(5) or True)
+    def __init__(self, fast: dict | None = None):
+        self.go = threading.Event()
+        self.threads: list[threading.Thread] = []
+        self.fast = fast or {}
+
+    def __call__(self, address, port, deadline):
+        if address in self.fast:
+            return self.fast[address]
+        self.threads.append(threading.current_thread())
+        self.go.wait(10)
+        return True
+
+    def end(self) -> None:
+        self.go.set()
+        for thread in self.threads:
+            thread.join(10)
+        assert not any(thread.is_alive() for thread in self.threads)
+
+
+def test_the_tries_elsewhere_take_a_second_at_most(monkeypatch):
+    slow = Slow()
+    monkeypatch.setattr(probe, "_takes", slow)
     monkeypatch.setattr(probe, "addresses", lambda: ["127.0.0.2", "127.0.0.3"])
     start = time.monotonic()
+    try:
+        with pytest.raises(probe.Incomplete) as got:
+            probe.elsewhere(5173)
+        took = time.monotonic() - start
+    finally:
+        slow.end()
+    assert probe.ELSEWHERE_S <= took < probe.ELSEWHERE_S + 0.25
+    assert "127.0.0.2, 127.0.0.3" in got.value.reason and got.value.fix == probe.INCOMPLETE_FIX
+
+
+def test_addresses_that_cant_be_listed_refuse_with_the_next_step(monkeypatch):
+    import psutil
+
+    def broken():
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(psutil, "net_if_addrs", broken)
+    monkeypatch.setattr(probe, "addresses", REAL_ADDRESSES)
+    with pytest.raises(probe.Incomplete) as got:
+        probe.elsewhere(5173)
+    assert "addresses can't be listed" in got.value.reason
+    assert got.value.fix == probe.INCOMPLETE_FIX
+
+
+@pytest.mark.parametrize("address", ["fe80::1", "fe80::1%no-such-interface"])
+def test_a_link_local_address_whose_interface_cant_be_found_refuses(monkeypatch, address):
+    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: False)
+    monkeypatch.setattr(probe, "addresses", lambda: ["127.0.0.2", address])
+    with pytest.raises(probe.Incomplete) as got:
+        probe.elsewhere(5173)
+    assert f"address {address} can't be found" in got.value.reason
+
+
+class Nic(NamedTuple):
+    family: int
+    address: str
+    netmask: str | None = None
+    broadcast: str | None = None
+    ptp: str | None = None
+
+
+def test_on_windows_a_link_local_address_takes_its_interfaces_index(monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {
+        "Ethernet 2": [Nic(socket.AF_INET6, "fe80::1"), Nic(socket.AF_INET, "192.0.2.7")],
+        "Wi-Fi": [Nic(socket.AF_INET6, "fe80::2")]})
+    monkeypatch.setattr(probe.sys, "platform", "win32")
+    monkeypatch.setattr(probe, "_windows_indexes", lambda: {"Ethernet 2": 7})
+    found = REAL_ADDRESSES()
+    assert found == ["fe80::1%7", "192.0.2.7", "fe80::2"]
+    assert probe.sockaddr(found[0], 80) == ("fe80::1", 80, 0, 7)
+    assert probe.sockaddr(found[2], 80) is None  # no index: check 5 refuses
+
+
+def test_every_address_is_tried_at_once_however_many(monkeypatch):
+    many = [f"127.0.1.{n}" for n in range(1, 41)]
+    slow = Slow(fast={many[-1]: True})
+    monkeypatch.setattr(probe, "_takes", slow)
+    monkeypatch.setattr(probe, "addresses", lambda: many)
+    try:
+        assert probe.elsewhere(5173) == many[-1]
+    finally:
+        slow.end()
+
+
+def test_a_refused_or_unreachable_address_counts_as_tried(monkeypatch):
+    monkeypatch.setattr(probe, "addresses", lambda: ["127.0.0.2", "127.0.0.3"])
+    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: probe.TRIED)
     assert probe.elsewhere(5173) is None
-    assert time.monotonic() - start < probe.ELSEWHERE_S + 1.5
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    assert probe._takes("127.0.0.1", port, time.monotonic() + 1) is probe.TRIED
+
+
+def test_tailscales_addresses_are_left_out_as_ips_not_as_text(monkeypatch):
+    seen = []
+    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: seen.append(a) or False)
+    monkeypatch.setattr(probe, "addresses", lambda: ["fd7a:115c:a1e0::1", "127.0.0.2"])
+    assert probe.elsewhere(5173, skip=["FD7A:115C:A1E0:0:0:0:0:0001"]) is None
+    assert seen == ["127.0.0.2"]
 
 
 def test_a_server_on_127_0_0_1_alone_passes(svc, tailscale, yes):
@@ -306,6 +452,67 @@ def test_a_server_that_never_answers_is_refused_after_its_wait(monkeypatch):
     got = refusal("silent")
     assert got is not None and got.reason == "services/web is there but gave no page in 0.3 seconds"
     assert "still building its first page" in got.fix
+
+
+@contextlib.contextmanager
+def dripping(head: bytes, drip: bytes):
+    """A server on 127.0.0.1 that sends `head` at once, then `drip` a byte at a time for
+    five seconds at most, until the test ends."""
+    done = threading.Event()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(head)
+            end = time.monotonic() + 5
+            for byte in itertools.cycle(drip):
+                if done.wait(0.02) or time.monotonic() > end:
+                    break
+                try:
+                    conn.sendall(bytes([byte]))
+                except OSError:
+                    break
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        done.set()
+        thread.join(10)
+        listener.close()
+        assert not thread.is_alive()
+
+
+def test_an_answer_that_comes_a_byte_at_a_time_has_its_wait_in_all():
+    with dripping(b"HTTP/1.1 200 OK\r\n", b"X-Slow: yes\r\n") as port:
+        start = time.monotonic()
+        got = probe.ask_page(port, "127.0.0.1", timeout_s=0.5)
+        took = time.monotonic() - start
+    assert got.timed_out and got.status is None
+    assert took < 1.0
+
+
+def test_the_status_decides_and_a_body_that_never_ends_isnt_read():
+    with dripping(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", b"<p>x</p>") as port:
+        start = time.monotonic()
+        got = probe.ask_page(port, "127.0.0.1", timeout_s=3.0)
+        took = time.monotonic() - start
+    assert got.status == 200 and got.body == b""
+    assert took < 1.0
+
+
+def test_a_refusals_words_are_read_inside_the_same_wait():
+    with dripping(b"HTTP/1.1 403 X\r\n\r\nnot allowed", b" and so on") as port:
+        start = time.monotonic()
+        got = probe.ask_page(port, "127.0.0.1", timeout_s=0.5, sample=lambda status: True)
+        took = time.monotonic() - start
+    assert got.status == 403 and got.body.startswith(b"not allowed")
+    assert took < 1.0
 
 
 def test_the_second_request_names_the_address_as_a_browser_would():
@@ -465,6 +672,30 @@ def test_the_service_is_read_again_under_the_core_lock(svc, tailscale, other, ca
     assert code == 3 and "services has no service web" in err
     assert other.requests["r1"]["state"] == "allowed"  # the yes was given back
     nothing_changed(tailscale)
+
+
+def test_an_add_whose_port_changes_under_the_locks_refuses_and_asks_nothing_more(
+        svc, tailscale, monkeypatch):
+    calls = []
+    real = own.probe_server
+
+    def probing(*args, **kw):
+        calls.append(kw["outside"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(own, "probe_server", probing)
+    asked = []
+
+    def taken_meanwhile(lines):
+        asked.append(lines)
+        tailscale.foreign(calls[0])  # another config takes the port while the person reads
+        return True
+
+    with serving("any") as server, pytest.raises(Busy) as got:
+        add(server.port, taken_meanwhile)
+    assert got.value.fix == "run it again"
+    assert len(asked) == 1 and len(calls) == 1
+    assert "services/web" not in record.read().entries
 
 
 # -- the entry ----------------------------------------------------------------------------------

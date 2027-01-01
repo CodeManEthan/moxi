@@ -231,6 +231,76 @@ def test_an_apply_that_timed_out_keeps_both(on, tailscale, two, yes, monkeypatch
     assert entry() is None and handler(tailscale, on) is None
 
 
+def test_an_apply_that_said_yes_and_a_read_that_doesnt_show_it_keeps_both(
+        on, tailscale, two, yes, monkeypatch):
+    from moxi_tunnel import tailscale as ts_
+
+    monkeypatch.setattr(ts_.Tailscale, "apply", lambda self, entry: None)
+    with pytest.raises(ApplyError) as got:
+        move(two, yes)
+    assert got.value.fix == "moxi tunnel repair"
+    e = entry()
+    assert e.state == "applying" and e.target == two[0] and e.next_target == two[1]
+    assert handler(tailscale, on) == f"http://127.0.0.1:{two[0]}"
+
+
+# -- repair and the two ports ---------------------------------------------------------------------
+
+@pytest.fixture
+def alpha_on(alpha, tailscale, yes):
+    """alpha/gateway recorded on its port setting's value."""
+    acts.add("alpha/gateway", ask=yes)
+    return record.read().entries["alpha/gateway"].target
+
+
+def test_repair_keeps_both_ports_when_another_setting_moves_onto_the_new_one(
+        alpha_on, on, tailscale, two, yes, monkeypatch, config_file):
+    with pytest.raises(Stop):
+        move(two, yes, monkeypatch, "new-port-applying")
+    config_file("alpha", f"port = {two[1]}\n")
+    got = acts.repair(ask=yes)
+    assert got.code == 3, got.notes
+    assert any(line.startswith(f"{KEY}: left as it is: it is moving to 127.0.0.1:{two[1]}")
+               for line in got.notes)
+    e = entry()
+    assert e.state == "applying" and e.target == two[0] and e.next_target == two[1]
+    assert handler(tailscale, on) == f"http://127.0.0.1:{two[0]}"
+
+
+def test_repair_puts_no_other_target_on_the_old_port_of_a_move(
+        alpha_on, on, tailscale, two, yes, monkeypatch, config_file):
+    with pytest.raises(Stop):
+        move(two, yes, monkeypatch, "new-port-applying")
+    config_file("alpha", f"port = {two[0]}\n")
+    got = acts.repair(ask=yes)
+    assert got.code == 3, got.notes
+    assert record.read().entries["alpha/gateway"].target == alpha_on
+    e = entry()
+    assert e.target == two[0] and e.next_target == two[1]
+    states = {s.target: s.check for s in acts.check()}
+    assert states["alpha/gateway"] == "clash"
+
+
+def test_repair_keeps_an_entry_whose_destination_moved_after_the_yes(
+        alpha_on, tailscale, yes, monkeypatch, config_file):
+    from local_servers import free_port
+
+    first, second = free_port(), free_port()
+    config_file("alpha", f"port = {first}\n")
+    real = acts._do_repair
+
+    def moved_meanwhile(plan, act):
+        config_file("alpha", f"port = {second}\n")
+        return real(plan, act)
+
+    monkeypatch.setattr(acts, "_do_repair", moved_meanwhile)
+    got = acts.repair(ask=yes)
+    assert got.code == 1, got.notes
+    assert any(f"not http://127.0.0.1:{first} as was asked" in line for line in got.notes)
+    assert any(f"moved from {alpha_on} to {first}" in line for line in yes.asked[-1])
+    assert record.read().entries["alpha/gateway"].target == alpha_on
+
+
 def test_the_record_keeps_next_target_for_an_older_tunnel(on, tailscale, two, yes,
                                                            monkeypatch):
     import json

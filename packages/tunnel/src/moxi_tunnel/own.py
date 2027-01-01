@@ -18,11 +18,13 @@ nothing asked when it fails:
    and no other recorded target forwards to it (`port_taken`);
 3. Tailscale is ready, the first step missing named as the person's to do (`not_ready`);
 4. something answers on 127.0.0.1:PORT (`moxi_tunnel.probe.answers`);
-5. the server listens on this computer alone (`moxi_tunnel.probe.elsewhere`);
+5. the server listens on this computer alone (`moxi_tunnel.probe.elsewhere`), a check
+   that passes only once it was completed on every address of the computer;
 6. the server accepts the name it would be opened under (`moxi_tunnel.probe.name_refused`).
 
 Checks 4 to 6 talk to the server. They run once in each run of the add, before the
-question and with no lock held (`probe_server`).
+question and with no lock held (`probe_server`), and hold for its one outside port and
+Host: a plan that changes under the locks is refused with "run it again".
 """
 
 from __future__ import annotations

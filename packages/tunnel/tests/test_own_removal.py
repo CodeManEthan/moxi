@@ -121,6 +121,27 @@ def test_the_listener_refuses_when_the_lock_stays_held(on, tailscale, monkeypatc
     assert "held by process 4242" in got.value.reason
 
 
+@pytest.mark.parametrize("where", ["read", "commit"])
+def test_the_listener_names_the_record_when_it_cant_be_read_or_written(on, tailscale,
+                                                                       monkeypatch, where):
+    if where == "read":
+        def broken(*args, **kw):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(record, "read", broken)
+    else:
+        def broken(*args, **kw):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(record, "commit", broken)
+    with pytest.raises(removal.Kept) as got:
+        removal.on_remove("web")
+    path = str(record.record_path())
+    assert path in got.value.reason and "can't be read or written" in got.value.reason
+    assert got.value.fix.startswith(f"make {path} readable and writable by you")
+    assert got.value.fix.endswith("then moxi services remove web again")
+
+
 @pytest.mark.parametrize("stop", ["commit-removing", "after-the-removal"])
 def test_a_call_ended_half_way_is_finished_at_the_next(on, tailscale, monkeypatch, stop):
     real = acts._Act.commit
@@ -254,6 +275,84 @@ def test_an_agents_remove_that_fails_says_so(on, tailscale, person, capsys):
     code, out, err = run(capsys, "remove", KEY)
     assert code == 1 and "refused" in err
     assert KEY in record.read().entries
+
+
+def test_an_agent_undoes_its_own_replace_that_has_not_settled_without_asking(
+        svc, tailscale, server, person, launcher, yes, monkeypatch, capsys):
+    tailscale.foreign(7443)
+    stop_at(monkeypatch, "replace-applying")
+    with pytest.raises(Stop):
+        acts.add(KEY, loopback_port=server.port, port=7443, replace_=True, ask=yes)
+    monkeypatch.setattr(acts, "_step", lambda at: None)
+    assert record.read().entries[KEY].displaced
+    other(person, launcher)
+    code, out, err = run(capsys, "remove", KEY)
+    assert code == 0, err
+    assert launcher["api"].requests == {}
+    assert KEY not in record.read().entries
+    assert f"{HOST}:7443" in live(tailscale)  # the foreign config stays as it was
+
+
+def test_an_agents_forget_of_a_replace_that_has_not_settled_still_asks(
+        svc, tailscale, server, person, launcher, yes, monkeypatch, capsys):
+    tailscale.foreign(7443)
+    stop_at(monkeypatch, "replace-applying")
+    with pytest.raises(Stop):
+        acts.add(KEY, loopback_port=server.port, port=7443, replace_=True, ask=yes)
+    monkeypatch.setattr(acts, "_step", lambda at: None)
+    other(person, launcher)
+    code, out, err = run(capsys, "remove", KEY, "--forget")
+    assert code == 75 and launcher["api"].requests
+    assert KEY in record.read().entries
+
+
+# -- a yes binds the service it was asked for ------------------------------------------------------
+
+def _added_again(svc) -> None:
+    """The service taken away and added again under its name, and its address with it, on
+    the same port: the same words, another service."""
+    created = svc.add("web").created
+    with locks.held(core=True):
+        e = record.read().entries[KEY]
+        record.commit({KEY: e.with_extra(service_created=created)})
+
+
+def test_a_yes_for_repair_never_serves_a_later_service_of_the_name(on, tailscale, svc,
+                                                                  person, launcher, capsys):
+    tailscale.set_serve({})
+    other(person, launcher)
+    code, out, err = run(capsys, "repair")
+    assert code == 75, err
+    (request,) = launcher["api"].requests
+    launcher["api"].answer(request, "allowed")
+    _added_again(svc)
+    code, out, err = run(capsys, "repair", "--request", request)
+    assert code == 3 and "has changed since the person said yes" in err
+    assert live(tailscale) == {}
+
+
+def test_a_yes_for_forget_never_serves_a_later_service_of_the_name(on, tailscale, svc,
+                                                                  person, launcher, capsys):
+    other(person, launcher)
+    code, out, err = run(capsys, "remove", KEY, "--forget")
+    assert code == 75, err
+    (request,) = launcher["api"].requests
+    launcher["api"].answer(request, "allowed")
+    _added_again(svc)
+    code, out, err = run(capsys, "remove", KEY, "--forget", "--request", request)
+    assert code == 3 and "has changed since the person said yes" in err
+    assert KEY in record.read().entries
+
+
+def test_the_same_service_keeps_its_yes_for_repair(on, tailscale, person, launcher, capsys):
+    tailscale.set_serve({})
+    other(person, launcher)
+    run(capsys, "repair")
+    (request,) = launcher["api"].requests
+    launcher["api"].answer(request, "allowed")
+    code, out, err = run(capsys, "repair", "--request", request)
+    assert code == 0, err
+    assert live(tailscale)
 
 
 # -- orphan -----------------------------------------------------------------------------------------

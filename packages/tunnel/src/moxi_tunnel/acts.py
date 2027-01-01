@@ -139,6 +139,23 @@ def _ports(now: Mapping[str, Upstream]) -> dict[str, int]:
     return {key: target for key, (form, target) in now.items() if form == "http"}
 
 
+def _clashes(rec: Record, now: Mapping[str, Upstream]) -> dict[str, list[str]]:
+    """For each recorded target whose loopback port another holds, the others that hold
+    it. An entry an add is moving to another port holds both its ports until the move is
+    read back: its old `target` and its new one, which `now` gives."""
+    held: dict[str, set[int]] = {key: {port} for key, port in _ports(now).items()}
+    for key, entry in rec.entries.items():
+        if entry.known and entry.next_target is not None and entry.form == "http":
+            held.setdefault(key, set()).update(
+                p for p in entry.targets if isinstance(p, int))
+    out = {}
+    for key, mine in held.items():
+        others = sorted(k for k, theirs in held.items() if k != key and mine & theirs)
+        if others:
+            out[key] = others
+    return dict(sorted(out.items()))
+
+
 def _ports_now(rec: Record, decls: declare.Declarations) -> dict[str, int]:
     """Each recorded target's loopback port now, for the targets whose upstream is one."""
     return _ports(_now(rec, decls))
@@ -160,7 +177,7 @@ def _hostport_present(serve: Mapping, entry: Entry) -> bool:
 
 def _states(rec: Record, decls: declare.Declarations, keys, live: Callable) -> list[EntryState]:
     now = _now(rec, decls)
-    clash = declare.clashes(_ports(now))
+    clash = _clashes(rec, now)
     bad = _bad_keys(decls)
     out = []
     for key in sorted(keys):
@@ -288,6 +305,18 @@ class _Plan:
     #: True for an act anyone may do without the person: a remove of an agent's own
     #: server's address, which ends with it off.
     free: bool = False
+    #: True for a plan whose server checks ran for its outside port and Host alone: one
+    #: that changes under the locks is refused, so that the checks run anew.
+    checked: bool = False
+
+
+def _binds(rec: Record, keys) -> tuple:
+    """What a yes for an act on `keys` is bound to beside its words: the service `created`
+    time of each agent's own server among them, so that a yes never serves a later
+    service of that name."""
+    return tuple(sorted(f"{key}={rec.entries[key].service_created}" for key in set(keys)
+                        if own.is_own(key) and key in rec.entries
+                        and rec.entries[key].known))
 
 
 def _bind(ask: Confirm, bind: tuple) -> None:
@@ -340,14 +369,14 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
     core = first.core
     current = first
     while True:
-        if asked != current.signature:
+        if asked != (current.signature, current.bind):
             locks.none_held()
             _bind(ask, current.bind)
             free = getattr(ask, "free", None) if current.free else None
             if not (free or ask)(list(current.lines)):
                 raise Refused("not confirmed; nothing was changed",
                               "run it again and answer y")
-            asked = current.signature
+            asked = (current.signature, current.bind)
         act: _Act | None = None
         try:
             with locks.held(core=core):
@@ -358,7 +387,11 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
                     core = True
                     current = again
                     continue
-                if again.signature != asked:
+                if (again.signature, again.bind) != asked:
+                    if current.checked or again.checked:
+                        raise Busy("what this add would do changed while it waited, and "
+                                   "the checks of your server held for what was asked",
+                                   "run it again")
                     changed += 1
                     if changed > 1:
                         raise Busy("what this act would do changed twice while it waited",
@@ -432,18 +465,9 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
     `services/<name>`, takes its port from `loopback_port`, and is checked and asked for
     as `own` says. Raises `Refused` (exit 3), `ApplyError` (exit 1), `UsageError` (exit 2),
     `Busy` or `LockTimeout` (exit 75)."""
-    is_own = own.is_own(text)
-    if is_own:
+    if own.is_own(text):
         own.target_key(text)
-        if provider_name == "cloudflare":
-            raise Refused(own.NO_INTERNET, f"moxi tunnel add {text} --loopback-port PORT "
-                                           "gives it an address on your own devices")
-        if loopback_port is None:
-            raise UsageError(f"{text} needs --loopback-port, the port your server listens "
-                             "on")
-    elif loopback_port is not None:
-        raise UsageError("--loopback-port is for your own server, services/NAME; a "
-                         "package's target takes its port from its setting")
+        _own_options(text, provider_name, loopback_port, None)
     probed: list[bool] = []
     if provider_name == "cloudflare" and replace_:
         raise UsageError("--replace is for Tailscale ports only")
@@ -456,14 +480,19 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
         rec = _writable(record.read())
         decls = _declared(rec)
         found = None
+        key = text if own.is_own(text) else _resolve_declared(text, decls)
+        old = rec.entries.get(key)
+        is_own = own.is_own(key)
         if is_own:
-            key = text
+            _own_options(key, provider_name, loopback_port, old)
+        elif loopback_port is not None:
+            raise UsageError(f"--loopback-port is for your own server, services/NAME; {key} "
+                             "takes its port from its setting")
+        if is_own:
             found = own.service(key)
             target = own.target(key, loopback_port)
         else:
-            key = _resolve_declared(text, decls)
             target = decls.targets[key]
-        old = rec.entries.get(key)
         if old is not None and not old.known:
             raise Refused(f"the entry for {key} was {NEWER}", "upgrade moxi-tunnel")
         if is_own and old is not None and old.service_created != found.created:
@@ -564,12 +593,26 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
             retire += _foreign_origins(copy)
         signature = ("add", key, json.dumps(entry.to_json(), sort_keys=True),
                      json.dumps(copy, sort_keys=True), tuple(lines), tuple(retire))
-        return _Plan(lines, signature, core=is_own, aside=aside,
+        return _Plan(lines, signature, core=is_own, aside=aside, checked=is_own,
                      bind=(found.created,) if is_own else (),
                      data=dict(rec=rec, key=key, entry=entry, ct=ct, copy=copy, ts=prov,
                                serve=serve, kind="tailscale", retire=retire))
 
     return _run(plan, _do_add, ask)
+
+
+def _own_options(key: str, provider_name: str | None, loopback_port: int | None,
+                 old: Entry | None) -> None:
+    """The options of an add of an agent's own server `key`, asked of the target as
+    resolved, before any provider is chosen: an address on the open internet is refused,
+    whether `--provider` names Cloudflare or the entry's provider is it, and
+    `--loopback-port` is required."""
+    name = provider_name or (old.provider if old is not None and old.known else None)
+    if name == "cloudflare":
+        raise Refused(own.NO_INTERNET, f"moxi tunnel add {key} --loopback-port PORT "
+                                       "gives it an address on your own devices")
+    if loopback_port is None:
+        raise UsageError(f"{key} needs --loopback-port, the port your server listens on")
 
 
 class _Place:
@@ -729,6 +772,7 @@ def _plan_new_port(rec: Record, key: str, old: Entry, loop: int, found, prov, se
     aside = [] if found.is_on else [own.off_line(key)]
     signature = ("new-port", key, json.dumps(entry.to_json(), sort_keys=True), tuple(lines))
     return _Plan(lines, signature, core=True, aside=aside, bind=(found.created,),
+                 checked=True,
                  data=dict(rec=rec, key=key, entry=entry, old=old, ts=prov, serve=serve,
                            kind="new-port"))
 
@@ -752,9 +796,11 @@ def _do_new_port(plan: _Plan, act: _Act) -> Outcome:
     moved = replace(entry, target=new_port)
     act.commit({key: entry}, retire=[record.origin(entry)])
     _step("new-port-applying")
+    applied = False
     try:
         act.changing()
         ts.apply(moved)
+        applied = True
         _step("new-port-applied")
         now = ts.serve_config(fresh=True)
         _step("new-port-read")
@@ -762,7 +808,7 @@ def _do_new_port(plan: _Plan, act: _Act) -> Outcome:
             raise ApplyError(f"after the apply, port {entry.port} does not hold what Moxi "
                              f"applied: {ts_.describe(ts_.parts(now, entry.port))}")
     except Exception as exc:  # noqa: BLE001 - every failure goes back or is kept
-        _fail_new_port(act, ts, exc, key=key, old=old)
+        _fail_new_port(act, ts, exc, key=key, old=old, applied=applied)
     after = act.commit({key: replace(moved, state=State.ON, detail=None,
                                      applied_at=record.stamp()).with_extra(next_target=None)})
     record.event("add", key, provider=ts.name, port=entry.port, loopback=new_port,
@@ -771,11 +817,13 @@ def _do_new_port(plan: _Plan, act: _Act) -> Outcome:
 
 
 def _fail_new_port(act: _Act, ts: ts_.Tailscale, exc: BaseException, *, key: str,
-                   old: Entry) -> NoReturn:
-    """A new port's apply that failed: back whole when Tailscale answered that it failed
-    and still shows the old config, else the entry keeps both ports."""
+                   old: Entry, applied: bool) -> NoReturn:
+    """A new port's apply that failed: back whole when Tailscale answered that the apply
+    itself failed and still shows the old config, else the entry keeps both ports. An
+    apply that reported success (`applied`) keeps both whatever the read after it shows."""
     stderr = _reason(exc)
-    answered = isinstance(exc, ApplyError) and not getattr(exc, "timeout", False)
+    answered = (not applied and isinstance(exc, ApplyError)
+                and not getattr(exc, "timeout", False))
     try:
         now = ts.serve_config(fresh=True)
     except TunnelError:
@@ -1068,11 +1116,13 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
         if core:
             _refuse_newer_cloudflare(rec)
         data = dict(rec=rec, key=key, old=old)
+        bind = _binds(rec, [key])
         if record.names_pending(old):
             lines = [warn.remove_question(key, None),
                      f"{key}: undo the replace on port {old.port} that has not finished; "
                      "nothing of it is live"]
-            return _Plan(lines, ("undo", key, tuple(lines)), core, data=dict(data, kind="undo"))
+            return _Plan(lines, ("undo", key, tuple(lines)), core, bind=bind,
+                         free=own.is_own(key) and not forget, data=dict(data, kind="undo"))
         ts_old = record.old_tailscale(old)
         if forget:
             lines = [warn.forget_question(key),
@@ -1082,7 +1132,7 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
                 lines.append(f"Remove it by hand later with: {_hand_off(old)}")
             elif ts_old is not None:
                 lines.append(_old_stays(ts_old))
-            return _Plan(lines, ("forget", key, tuple(lines)), core,
+            return _Plan(lines, ("forget", key, tuple(lines)), core, bind=bind,
                          data=dict(data, kind="forget"))
         if old.provider == "cloudflare":
             lines = [warn.remove_question(key, url), f"{key}: remove {url}",
@@ -1095,7 +1145,7 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
                                  f"Tailscale entry {api.url(ts_old.host, ts_old.port)} is "
                                  "removed too.")
                     data.update(more)
-            return _Plan(lines, ("remove", key, tuple(lines)), core, data=data)
+            return _Plan(lines, ("remove", key, tuple(lines)), core, bind=bind, data=data)
         prov = provider.get(old.provider)
         serve = prov.serve_config()
         gone = not _hostport_present(serve, old)
@@ -1111,6 +1161,7 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
         if not own.is_own(key):
             lines.append("Paired devices lose this address.")
         return _Plan(lines, ("remove", key, gone, tuple(lines)), core, free=own.is_own(key),
+                     bind=bind,
                      data=dict(data, kind="remove", ts=prov, serve=serve, gone=gone))
 
     return _run(plan, _do_remove, ask)
@@ -1348,6 +1399,9 @@ def repair(*, ask: Confirm) -> Outcome:
         acts: list[tuple] = []
         ct_hosts: list[str] = []
         ts, host_now, serve, unread = None, None, {}, None
+        clash = _clashes(rec, _now(rec, decls))
+        #: Where each entry repair acts on goes: the upstream the person says yes to.
+        dest: dict[str, Upstream] = {}
         if pending or any(s.entry.provider == "tailscale" or _from_tailscale(s.entry)
                           for s in states):
             unread = live.failed.get("tailscale")
@@ -1388,13 +1442,23 @@ def repair(*, ask: Confirm) -> Outcome:
             acting = moving or s.check in ("half", "missing", "moved") or (
                 s.check == "changed" and e.known and e.provider == "cloudflare")
             spot = None
+            if acting and e.known and e.next_target is not None and s.target in clash:
+                held.append(f"{s.target}: left as it is: it is moving to 127.0.0.1:"
+                            f"{e.next_target}, and a port of it is also "
+                            f"{', '.join(clash[s.target])}'s (fix: "
+                            f"{_clash_fix(s.target, clash[s.target], decls)}, then moxi "
+                            "tunnel repair)")
+                continue
             if acting and e.state != State.REMOVING:
                 try:
-                    spot = _placement(rec, s.target, e, decls, host=host_now, serve=serve)
+                    spot = _placement(rec, s.target, e, decls, host=host_now, serve=serve,
+                                      keep=s.target in clash)
                 except Refused as exc:
                     held.append(f"{s.target}: left as it is: {exc.reason}" +
                                 (f" (fix: {exc.fix})" if exc.fix else ""))
                     continue
+            if spot is not None:
+                dest[s.target] = (spot.form, spot.target)
             if spot is not None and spot.port != e.port:
                 new_url = api.url(spot.host, spot.port)
                 lines.append(f"{s.target}: move {url} to {new_url}, on {ts_.proxy(spot.target)}")
@@ -1436,12 +1500,15 @@ def repair(*, ask: Confirm) -> Outcome:
         if acts:
             lines.insert(0, warn.repair_question(
                 sum(1 for one in acts if one[0] in ("act", "settle"))))
-        signature = ("repair", tuple(acts), tuple(lines))
-        data = dict(rec=rec, decls=decls, ts=ts, ct=ct_hosts, held=held)
+        signature = ("repair", tuple(acts), tuple(lines), tuple(sorted(dest.items())))
+        data = dict(rec=rec, decls=decls, ts=ts, ct=ct_hosts, held=held, dest=dest)
         if not acts:
             return _Plan(done=Outcome(None, held or ["nothing to repair"],
                                       codes.REFUSED if held else codes.OK))
-        return _Plan(lines, signature, core=True, data=data)
+        keys = [one[1] for one in acts if one[0] == "act"]
+        keys += [k for one in acts if one[0] == "settle"
+                 for k, e in rec.entries.items() if e.known and e.displaced == one[1]]
+        return _Plan(lines, signature, core=True, bind=_binds(rec, keys), data=data)
 
     return _run(plan, _do_repair, ask)
 
@@ -1465,7 +1532,7 @@ def _do_repair(plan: _Plan, act: _Act) -> Outcome:
     rec = record.read()
     decls = _declared(rec)
     now = _now(rec, decls)
-    clash = declare.clashes(_ports(now))
+    clash = _clashes(rec, now)
     if ts is not None:
         serve = ts.serve_config(fresh=True)
         host_now = ts.host()
@@ -1483,6 +1550,8 @@ def _do_repair(plan: _Plan, act: _Act) -> Outcome:
             continue
         if e.state == State.REMOVING:
             got = _finish_remove(act, ts, key, e)
+        elif e.next_target is not None and key in clash:
+            got = _keep_both(act, key, e, f"a port of it is also {', '.join(clash[key])}'s")
         else:
             try:
                 spot = _placement(record.read(), key, e, decls, host=host_now, serve=serve,
@@ -1491,7 +1560,12 @@ def _do_repair(plan: _Plan, act: _Act) -> Outcome:
                 got = f"held: left as it is: {exc.reason}" + (
                     f" (fix: {exc.fix})" if exc.fix else "")
             else:
-                got = _reapply(act, ts, key, e, spot, ct=spot.host in d["ct"])
+                want = d["dest"].get(key)
+                if want is not None and (spot.form, spot.target) != want:
+                    got = _keep_both(act, key, e, f"it would go to {ts_.proxy(spot.target)}, "
+                                                  f"not {ts_.proxy(want[1])} as was asked")
+                else:
+                    got = _reapply(act, ts, key, e, spot, ct=spot.host in d["ct"])
         notes.append(f"{key}: {got}")
         failed |= got.startswith("failed")
         if got.startswith("held"):
@@ -1500,6 +1574,15 @@ def _do_repair(plan: _Plan, act: _Act) -> Outcome:
     failed |= _repair_cloudflare(act, ts, decls, notes, held)
     code = codes.ERROR if failed else codes.REFUSED if held else codes.OK
     return Outcome(None, notes + held, code)
+
+
+def _keep_both(act: _Act, key: str, e: Entry, why: str) -> str:
+    """A repair that leaves `e` as it is, every port it holds kept, because where it would
+    go is no longer what the person said yes to."""
+    detail = f"not repaired: {why}"
+    if e.detail != detail:
+        act.commit({key: replace(e, detail=detail)})
+    return f"failed: {detail} (fix: moxi tunnel repair asks again)"
 
 
 def _unread_line(what: str, exc: TunnelError) -> str:
@@ -1524,7 +1607,7 @@ def _repair_cloudflare(act: _Act, ts: ts_.Tailscale | None, decls: declare.Decla
     if cf_.newer(rec):
         return False  # cloudflared.yml is kept as it is; the plan held it
     now = _now(rec, decls)
-    clash = declare.clashes(_ports(now))
+    clash = _clashes(rec, now)
     bad = _bad_keys(decls)
     live = _Live()
     fixes: dict[str, Entry] = {}
