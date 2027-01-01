@@ -2,11 +2,15 @@
 
     moxi tunnel status [--json] [--check]
     moxi tunnel add TARGET [--provider tailscale|cloudflare] [--port N] [--hostname H]
-                           [--replace] [--yes] [--request ID] [--json]
+                           [--replace] [--loopback-port PORT] [--yes] [--request ID]
+                           [--json]
     moxi tunnel remove TARGET [--forget] [--yes] [--request ID] [--json]
     moxi tunnel repair [--yes] [--request ID] [--json]
 
-TARGET is `<module>/<name>`, or the bare name when only one module declares it. Every act
+TARGET is `<module>/<name>`, or the bare name when only one module declares it. An agent's
+own web server is `services/NAME`, the service it registered, with `--loopback-port PORT`,
+where it listens on 127.0.0.1; it opens on the person's own devices alone, and any run may
+take its address off with `remove`. Every act
 that changes a provider's config prints its lines, a question first, and asks the person
 once. The person at their own terminal answers `[y/N]`, or `--yes` answers yes for them
 and the lines are still printed. For any other run `--yes` is read as nothing: the act
@@ -83,7 +87,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verbs.add_parser("add", help="turn a target on",
                          description="Turn a target on. On a recorded target with another "
-                                     "provider, switch it.")
+                                     "provider, switch it. services/NAME with "
+                                     "--loopback-port PORT is an agent's own web server, "
+                                     "checked first and opened on the person's own devices "
+                                     "alone; a new PORT keeps its address.")
     p.add_argument("target", metavar="TARGET")
     p.add_argument("--provider", choices=_PROVIDERS, help="the provider (default tailscale)")
     p.add_argument("--port", type=_port, help="the outside port")
@@ -99,7 +106,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verbs.add_parser("remove", help="turn a target off",
                          description="Turn a target off. It also removes an orphan, and "
-                                     "undoes a replace that has not settled.")
+                                     "undoes a replace that has not settled. Any run may "
+                                     "take an agent's own server's address off, "
+                                     "services/NAME, with no question.")
     p.add_argument("target", metavar="TARGET")
     p.add_argument("--forget", action="store_true",
                    help="drop it from the record and leave the live config alone")

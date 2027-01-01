@@ -136,8 +136,10 @@ def handler_ok(web: object, target: int | str | Iterable[int | str]) -> bool:
 def matches(serve: Mapping, entry: Entry, *, target: int | str | None = None,
             host: str | None = None) -> bool:
     """True when the live config holds exactly `entry` (with `target` and `host` in place
-    of the entry's own, when given). An entry of a form this version doesn't know never
-    matches."""
+    of the entry's own, when given). With no `target`, a handler to any of the entry's
+    `targets` is its own: while an add moves it to another loopback port, the old port's
+    config and the new one's are both Moxi's. An entry of a form this version doesn't know
+    never matches."""
     if not entry.known:
         return False
     key = f"{normal_host(host or entry.host)}:{entry.port}"
@@ -145,7 +147,7 @@ def matches(serve: Mapping, entry: Entry, *, target: int | str | None = None,
     if not isinstance(tcp, dict) or tcp.get("HTTPS") is not True:
         return False
     if not handler_ok(_by_hostport(_section(serve, "Web")).get(key),
-                      entry.target if target is None else target):
+                      entry.targets if target is None else target):
         return False
     funnel = _by_hostport(_section(serve, "AllowFunnel")).get(key) is True
     return funnel == (entry.reach == "public")
@@ -477,7 +479,10 @@ class Tailscale:
             done = self.run(*args)
         except ReadError as exc:
             self._serve = None
-            raise ApplyError(exc.reason) from None
+            failed = ApplyError(exc.reason)
+            #: True when tailscale gave no answer in time, so the change may still land.
+            failed.timeout = exc.timeout
+            raise failed from None
         self._serve = None
         if done.returncode != 0:
             raise ApplyError(_text(done.stderr) or
