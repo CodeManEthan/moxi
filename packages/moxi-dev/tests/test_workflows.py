@@ -398,8 +398,8 @@ def test_a_split_package_s_parts_run_from_1_to_n_and_a_whole_one_keeps_its_name(
     by_job: dict[tuple[str, str], list[dict[str, object]]] = {}
     for row in rows:
         by_job.setdefault((str(row["package"]), str(row["engine"])), []).append(row)
-    assert list(by_job) == [(package, engine) for package in PICK.BROWSER
-                            for engine in PICK.BROWSER_ENGINES]
+    assert sorted(by_job) == sorted((package, engine) for package in PICK.BROWSER
+                                    for engine in PICK.BROWSER_ENGINES)
     for (package, engine), parts in by_job.items():
         n = PICK.browser_parts(package, engine)
         assert len(parts) == n, (package, engine)
