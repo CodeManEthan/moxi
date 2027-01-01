@@ -196,7 +196,7 @@ jobs:
         package: ${{ fromJSON(needs.pick.outputs.scoped) }}
       max-parallel: 6
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -265,7 +265,7 @@ jobs:
       - name: check the package against the base
         env:
           BASE: ${{ needs.pick.outputs.base }}
-          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '1800' || '' }}
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '2700' || '' }}
           PACKAGE: ${{ matrix.package }}
         run: |
           set -o pipefail

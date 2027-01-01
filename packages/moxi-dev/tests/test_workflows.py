@@ -1476,7 +1476,6 @@ def test_the_build_check_s_scoped_jobs_check_one_package_each_six_at_once():
     assert "      fail-fast: false\n" in scoped
     assert "        package: ${{ fromJSON(needs.pick.outputs.scoped) }}" in scoped
     assert "      max-parallel: 6\n" in scoped
-    assert "timeout-minutes: 60" in scoped
     assert ('uv run --locked moxi-dev check --with-dependents --base "$BASE" '
             '--package "$PACKAGE" 2>&1 | tee "$log"') in scoped
     assert 'uv run --locked moxi-dev check --full --package "$PACKAGE" 2>&1 | tee "$log"' \
@@ -1998,9 +1997,10 @@ def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_defa
     for step in linux:
         assert f'          {check.SUITE_BOUND_ENV}: "{LINUX_ROOM["bound"]}"\n' in step
 
-    # The merge queue's job gets more: rounds' tests took 29 of 30 minutes there, and a
-    # run cut at the bound turns a whole batch red.
-    for name, bound in (("check.yml", "1800"), ("queue.yml", "2700")):
+    # The scoped check leaves time for setup and evidence collection outside the suite.
+    assert setting(jobs("check.yml")["scoped"], "timeout-minutes") == "75"
+    bound = LINUX_ROOM["bound"]
+    for name in ("check.yml", "queue.yml"):
         scoped = [step for step in steps(jobs(name)["scoped"])
                   if "moxi-dev check" in step and "--package" in step]
         assert scoped, name

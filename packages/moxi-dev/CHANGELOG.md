@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The scoped GitHub check gives the rounds suite 45 minutes within a 75-minute
+  job, leaving time for browser and runner setup.
+
 - Windows landing checks for rounds allow two hours, with 100 minutes of test
   time each for the third and rest legs.
 
