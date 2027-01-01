@@ -774,6 +774,9 @@ class OpenCodeHarness(Harness):
         #: Whether a step has run in the open turn, and its last finish.
         self._stepped = False
         self._finish: str | None = None
+        #: Assistant messages a reconcile's reading placed in a turn it ended: their
+        #: `step`, when the stream brings it later, marks no later turn.
+        self._earlier_steps: set[str] = set()
         #: OpenCode's words for the last failed execution or step.
         self._last_error: str | None = None
         #: The held post on OpenCode 2, kept as a post is, while `_hold_mid` names it.
@@ -2056,8 +2059,11 @@ class OpenCodeHarness(Harness):
                     # The held post taken back in the window: its turn ends.
                     hold_gone = True
             elif fact.kind == "step":
-                self._stepped = True
-                self._finish = fact.detail
+                if fact.id in self._earlier_steps:
+                    self._earlier_steps.discard(fact.id)
+                else:
+                    self._stepped = True
+                    self._finish = fact.detail
                 if fact.error:
                     self._last_error = fact.error
                 context = _context_of({"tokens": fact.tokens}) if fact.tokens else None
@@ -2521,16 +2527,18 @@ class OpenCodeHarness(Harness):
         return [item.get("id") if isinstance(item, dict) else None for item in items]
 
     def _messages_2(self, http: Http, sid: str, *, timeout: float | None = None,
-                    want: Sequence[str] = (), since: float | None = None
-                    ) -> tuple[list, bool]:
+                    want: Sequence[str] = (), since: float | None = None,
+                    back_to: str | None = None) -> tuple[list, bool]:
         """The session's messages newest first, page by page, and whether the reading
         shows that an id of `want` it lacks is not there: it found them all, or reached
         a message older than `since` (ms), or the session's first message. With neither
-        `want` nor `since` one page is read. Reading `MESSAGE_PAGES` pages short of that
-        shows nothing. `_SessionGone` for a 404 on the first page; `OpenCodeOffline` for
-        any other read that fails."""
+        `want` nor `since` one page is read. With `back_to` the reading goes on until
+        it holds that id too. Reading `MESSAGE_PAGES` pages short of all that shows
+        nothing of what it lacks. `_SessionGone` for a 404 on the first page;
+        `OpenCodeOffline` for any other read that fails."""
         found: list = []
         cursor = None
+        shown = False
         for number in range(MESSAGE_PAGES):
             try:
                 status, body = http.json("GET", self.wire.messages(sid, cursor=cursor),
@@ -2545,18 +2553,17 @@ class OpenCodeHarness(Harness):
             page = [m for m in page if isinstance(m, dict)]
             found.extend(page)
             ids = {m.get("id") for m in found}
-            if not want and since is None:
-                return found, True
-            if want and all(w in ids for w in want):
-                return found, True
-            if since is not None and any(_created(m) < since for m in page):
+            shown = shown or (not want and since is None) \
+                or bool(want and all(w in ids for w in want)) \
+                or (since is not None and any(_created(m) < since for m in page))
+            if shown and (back_to is None or back_to in ids):
                 return found, True
             cursor = ((body.get("cursor") or {}).get("next")
                       if isinstance(body.get("cursor"), dict) else None)
             if not page or not cursor:
                 # An empty page is the session's beginning, whatever cursor it gives.
                 return found, True
-        return found, False
+        return found, shown
 
     def _found_2(self, http: Http, sid: str, item_id: str, since: float, *,
                  timeout: float | None = None) -> bool | None:
@@ -2574,15 +2581,34 @@ class OpenCodeHarness(Harness):
             return True
         return False if shown else None
 
+    def _mark_steps_before_locked(self, messages: list, order: list, mid: str) -> None:
+        """Under the lock, before the reconcile ties the post `mid` it found in the
+        messages (newest first, `order` their ids): whether a step ran in the open turn
+        is read from the messages, not from how far the stream has come. An assistant
+        message between the open turn's item and the post is such a step: the open turn
+        has stepped, with the newest one's finish, and the stream's late `step` of each
+        marks no later turn. A reading that doesn't hold the turn's item before the post
+        shows nothing, and the stream's word stands."""
+        turn = self._turn_id
+        if turn is None or not self._held or turn not in order:
+            return
+        at, start = order.index(mid), order.index(turn)
+        replies = [m for m in messages[at + 1:start] if m.get("type") == "assistant"]
+        if not replies:
+            return
+        self._stepped, self._finish = True, replies[0].get("finish")
+        self._earlier_steps = {m.get("id") for m in replies}
+
     def _reconcile_2(self) -> None:
         """After the stream (re)opens on OpenCode 2, or a post had no answer: read the
         active list, the inbox and the messages, newest first. A reading is applied only
         when the stream said nothing of the session during it; after `RECONCILE_READS`
         readings overtaken, only what can't age is taken from it: an id in the messages
-        was delivered. A post is tied when its id is a message; its turn is over when an
-        `idle` message is newer than it, which carries the outcome. Then, in an idle
-        session, the inbox is swept, a turn the reading shows ended is ended, and only
-        then is a delivery posted again."""
+        was delivered. A post is tied when its id is a message, and the reading, which
+        goes back to the open turn's item, says whether a step ran in that turn before
+        it; its turn is over when an `idle` message is newer than it, which carries the
+        outcome. Then, in an idle session, the inbox is swept, a turn the reading shows
+        ended is ended, and only then is a delivery posted again."""
         http = self.http
         with self._lock:
             self._reconcile_wanted = False      # what this one leaves open asks again
@@ -2593,6 +2619,10 @@ class OpenCodeHarness(Harness):
                 sid, turn, said = self.session_id, self._turn_id, self._said
                 owns = [o for o in (self._post, self._hold_post)
                         if o is not None and o.sid == sid]
+                # A post may be tied to the open turn: the reading shows whether a
+                # step ran in it.
+                post_out = self._post is not None and self._post.sid == sid
+                back_to = turn if post_out and self._held else None
             try:
                 status, body = http.json("GET", self.wire.status)
             except (Unreachable, NoAnswer) as exc:
@@ -2606,7 +2636,7 @@ class OpenCodeHarness(Harness):
             try:
                 messages, shown = self._messages_2(
                     http, sid, want=tuple(o.mid for o in owns),
-                    since=min((o.at for o in owns), default=None))
+                    since=min((o.at for o in owns), default=None), back_to=back_to)
             except _SessionGone:
                 self._fatal(404, "this launch's session is no longer on the server")
                 return
@@ -2648,6 +2678,7 @@ class OpenCodeHarness(Harness):
                     self._post = None
                     lost = (post.delivery.id, "untied: the opencode server exited")
                 else:
+                    self._mark_steps_before_locked(messages, order, post.mid)
                     self._delivered_locked(post.mid)
                     over = done_after(post.mid)
                     if fresh and over is not None and self._turn_id == post.mid:
