@@ -273,10 +273,10 @@ def test_the_end_is_set_once_from_many_threads():
 
 class _Hosted:
     """A real endpoint as a host sees it: its wait is the real one, with a real SIGTERM
-    at point `at` of the host's first wait, and its stop the real one on another thread,
-    which fails the test if it hangs."""
+    at point `at` of the host's first wait. By default the real stop runs on another
+    thread and fails the test if it hangs."""
 
-    def __init__(self, ep, at):
+    def __init__(self, ep, at, *, stop_on_main=False):
         self.ep = ep
         self.harness = SimpleNamespace(session_id="session-1", fatal=None, env={},
                                        start=lambda: None,
@@ -287,6 +287,7 @@ class _Hosted:
         self.is_gone = False
         self.stops = []
         self.stopped = None
+        self.stop_on_main = stop_on_main
 
     def prepare(self):
         return self
@@ -309,7 +310,11 @@ class _Hosted:
 
     def stop(self, reason):
         self.stops.append(reason)
-        self.stopped = _in_thread(lambda: self.ep.stop(reason) or True, "test-host-stop")
+        if self.stop_on_main:
+            self.ep.stop(reason)
+            self.stopped = True
+        else:
+            self.stopped = _in_thread(lambda: self.ep.stop(reason) or True, "test-host-stop")
 
 
 def _codex_main(hosted, monkeypatch, tmp_path):
@@ -347,14 +352,17 @@ def _claude_main(hosted, monkeypatch, tmp_path):
             "the Claude host was stopped (SIGTERM)")
 
 
-@pytest.mark.parametrize("run", [_codex_main, _opencode_main, _acp_main, _claude_main])
-def test_each_host_stopped_anywhere_in_its_wait_ends_whole(run, endpoints, monkeypatch,
-                                                           tmp_path):
+@pytest.fixture
+def host_signals(monkeypatch):
     monkeypatch.setattr(codex_host, "_log_to", lambda **_kwargs: None)
     from moxi import proc as moxi_proc
 
     monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
 
+
+@pytest.mark.parametrize("run", [_codex_main, _opencode_main, _acp_main, _claude_main])
+def test_each_host_stopped_anywhere_in_its_wait_ends_whole(run, endpoints, monkeypatch,
+                                                           tmp_path, host_signals):
     def trial(at):
         hosted = _Hosted(endpoints(), at)
         with _installed():  # puts the test run's own handlers back afterwards
@@ -364,3 +372,27 @@ def test_each_host_stopped_anywhere_in_its_wait_ends_whole(run, endpoints, monke
         return hosted.count > at
 
     assert _each_point(trial) > 0
+
+
+@pytest.mark.timeout(3 * BOUND_S, method="thread")
+@pytest.mark.parametrize("run", [_codex_main, _opencode_main, _acp_main, _claude_main])
+def test_each_host_ends_whole_after_a_second_signal_during_stop(
+        run, endpoints, monkeypatch, tmp_path, host_signals):
+    ep = endpoints()
+    hosted = _Hosted(ep, 0, stop_on_main=True)
+    second_signals = []
+    close_harness = ep.harness.close
+
+    def close_with_signal():
+        # Endpoint.stop is still on the host's main thread and has yet to set its end.
+        _sigterm()
+        second_signals.append(signal.SIGTERM)
+        close_harness()
+
+    monkeypatch.setattr(ep.harness, "close", close_with_signal)
+    with _installed():
+        status, reason = run(hosted, monkeypatch, tmp_path)
+    assert second_signals == [signal.SIGTERM]
+    assert (status, hosted.stops, hosted.stopped) == (0, [reason], True)
+    assert ep.gone_reason == reason
+    assert _in_thread(lambda: ep.wait_closed(None), "test-host-wait")
