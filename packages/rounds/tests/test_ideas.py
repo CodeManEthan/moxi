@@ -756,7 +756,7 @@ def test_a_go_with_a_design_step_takes_broken_below_the_top_level(
     else:
         err = capsys.readouterr().err
         assert "no level above it in the tiers" in err
-        assert f"fix: moxi rounds go {NAME} --said TEXT" in err
+        assert f"run: moxi rounds go {NAME} --said TEXT" in err
         assert f"moxi rounds open {NAME}" not in err and "--flow" not in err
         assert current.status == state.IDEA and current.started is None
 
