@@ -2470,7 +2470,10 @@ export class LauncherPrompt extends LitElement {
    * target some row is taken on while that target is not read yet. */
   #refill(): void {
     if (this.#form === null) return;
-    if (this.#catalog !== null && this.#catalog.state === "up") this.unread = "";
+    if (this.#catalog?.state === "up" && this.#currentForm) {
+      this.unread = this.#catalog.harnesses.some(({ name }) => name === this.harness)
+        ? "" : `the catalog has no form for ${harnessName(this.harness)}`;
+    }
     const target = this.#target;
     this.#rowsFor = target;
     const on = target === "" ? undefined : target;
@@ -4123,22 +4126,29 @@ export class LauncherPrompt extends LitElement {
     return this.fields.length > 0 || this.preset.kind !== "" || fileProblems(this.problems).length > 0;
   }
 
+  /** Whether the form was read for the preset now in the box. */
+  get #currentForm(): boolean {
+    return this.#form !== null && sameChoice(this.#formChoice, this.preset);
+  }
+
   /** The card of the agent the box has on, on top of Options; null while none is. An agent
    * is on while a seat or a project preset is applied, or a comms name is set. */
   get #agentCard(): AgentCard | null {
     if (this.pick === null) return null;
     const on = this.#agentOn;
     const choice = this.preset.kind === "" ? null : this.preset;
-    const name = on.name ?? on.seat ?? (choice?.kind === "project" ? this.#buttonAgentName ?? choice.name : null);
+    const current = this.#currentForm;
+    const projectName = current ? this.#buttonAgentName : null;
+    const name = (current ? on.name : null) ?? on.seat ?? (choice?.kind === "project" ? projectName ?? choice.name : null);
     if (name === null || name === "") return null;
-    const fields = this.fields as PanelField[];
+    const fields = current ? this.fields as PanelField[] : [];
     const rows = offRows(fields, this.baseFields as PanelField[], this.options, this.#fill);
-    const off = choice === null ? null : presetOff(this.#formChoice, fields, this.options, rows);
-    const names = choice?.kind === "project" && this.#buttonAgentName !== null ? namesLine(this.agentNames, choice) : null;
+    const off = choice === null || !current ? null : presetOff(choice, fields, this.options, rows);
+    const names = choice?.kind === "project" && projectName !== null ? namesLine(this.agentNames, choice) : null;
     return agentCard({
       name, choice, preset: choice === null ? null : this.#presetOf(choice), harness: this.harness, fields,
       values: { ...this.#panelValues, ...this.chosen }, mode: this.#mode, fixed: new Set(this.#lockedFixed.map((item) => item.name)),
-      refused: this.#form?.refused != null, running: this.running, names: this.agentNames, held: this.heldPlaces,
+      refused: current && this.#form?.refused != null, running: this.running, names: this.agentNames, held: this.heldPlaces,
       nameLine: names, off, children: choice === null ? [] : this.#attached,
       childPresets: this.childPresets, problems: this.problems,
     });
@@ -4215,11 +4225,12 @@ export class LauncherPrompt extends LitElement {
   }
 
   #panel() {
-    const fields = this.fields as PanelField[];
+    const current = this.#currentForm;
+    const fields = current ? this.fields as PanelField[] : [];
     const finding = this.query.trim() !== "";
     const card = this.#agentCard;
     const head = html`<div class="ph"><b>Options</b><button type="button" class="close" @click=${this.#closePanel}>Close</button></div>
-      ${this.#fileFaults()}${card === null ? nothing : this.#cardPart(card)}${this.#fillBlock()}`;
+      ${this.#fileFaults()}${card === null ? nothing : this.#cardPart(card)}${current ? this.#fillBlock() : nothing}`;
     if (fields.length === 0) {
       return html`<aside class="panel" aria-label="Options" data-panel>${head}${this.unread === null || this.unread === ""
         ? nothing : html`<p class="punread" data-panel-line="unread">The launch form can't be read: ${this.unread}.</p>`}</aside>`;

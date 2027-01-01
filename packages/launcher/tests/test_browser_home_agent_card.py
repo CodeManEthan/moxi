@@ -362,6 +362,21 @@ def test_with_the_launch_form_unreadable_a_picked_preset_keeps_the_options_word_
     expect(panel(piece)).to_have_count(0)
 
 
+def test_switching_presets_when_the_form_read_fails_shows_the_new_preset_and_the_fault(page):
+    piece = kit.open_home(page)
+    kit.pick_in_box(piece, "planner")
+    expect(card(piece).get_by_role("button", name="Model: opus")).to_be_visible()
+    page.route(re.compile(re.escape(FORM) + r"(\?|$)"), lambda route: route.fulfill(status=500))
+    kit.pick_in_box(piece, "coder")
+    region = panel(piece).get_by_role("region", name="Agent coder")
+    expect(region.get_by_role("button", name="Edit coder")).to_be_visible()
+    expect(region.get_by_role("button", name="Use no preset")).to_be_visible()
+    expect(panel(piece).get_by_role("region", name="Agent planner")).to_have_count(0)
+    expect(panel(piece).locator('[data-panel-line="unread"]')).to_contain_text("answered 500")
+    expect(region.locator("[data-card-row]")).to_have_count(0)
+    expect(panel(piece).get_by_role("textbox", name="Find an option")).to_have_count(0)
+
+
 def test_with_a_form_the_catalog_cant_draw_a_picked_preset_keeps_the_options_word(page):
     def without_claude(route):
         answer = fetch_read(route)
@@ -378,6 +393,7 @@ def test_with_a_form_the_catalog_cant_draw_a_picked_preset_keeps_the_options_wor
     kit.pick_in_box(piece, "planner")
     side = open_options(piece)
     expect(card(piece).locator("h3")).to_have_text("planner")
+    expect(side.locator('[data-panel-line="unread"]')).to_contain_text("the catalog has no form for Claude")
     expect(side.locator(".pfind")).to_have_count(0)
     expect(side.locator("button.cat")).to_have_count(0)
     card(piece).get_by_role("button", name="Use no preset").click()
