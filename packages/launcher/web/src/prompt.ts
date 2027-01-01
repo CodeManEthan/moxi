@@ -1212,7 +1212,7 @@ const STYLES = css`
   .model [data-list="harness"] .row { grid-template-columns: 20px auto 1fr; align-items: center; }
   .model [data-list="harness"] .row .name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .open > .chip { border-color: var(--moxi-border-strong); }
-  .menu.model { top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
+  .menu.model { z-index: 6; top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
   .cols { display: grid; grid-template-columns: 1.3fr 1fr 1fr; }
   .cols > div { min-width: 0; }
   .hd { padding: 0 10px 0 34px; color: var(--moxi-text-dim); font-size: 13px; line-height: 24px; }
@@ -3179,7 +3179,9 @@ export class LauncherPrompt extends LitElement {
       this.#closePanel();
       return;
     }
-    const face = this.renderRoot.querySelector<HTMLElement>(".anchor.open > button");
+    const cardModel = this.menu === "chip" && this.panel
+      ? this.renderRoot.querySelector<HTMLElement>('[data-card-row="model"]') : null;
+    const face = cardModel ?? this.renderRoot.querySelector<HTMLElement>(".anchor.open > button");
     this.menu = "";
     face?.focus();
   }
@@ -4193,8 +4195,12 @@ export class LauncherPrompt extends LitElement {
   #openCardRow(row: CardRow): void {
     if (row.group === "") {
       this.menu = "chip";
+      this.older = false;
+      void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(
+        '[data-menu="chip"] [data-list="model"] [data-current="true"]')?.focus());
       return;
     }
+    this.query = "";
     this.opened = new Set([...this.opened, row.group, ...(row.sub === "" ? [] : [`${row.group}/${row.sub}`])]);
     void this.updateComplete.then(() => {
       const at = this.renderRoot.querySelector<HTMLElement>(

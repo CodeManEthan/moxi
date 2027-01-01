@@ -274,12 +274,31 @@ def test_use_no_preset_drops_only_the_identity_supplied_by_the_pick(page, kind, 
 def test_a_helpers_edit_opens_its_sheet_and_a_press_on_a_row_opens_its_group(page):
     piece = kit.open_home(page)
     kit.pick_in_box(piece, "planner")
+    find = panel(piece).get_by_role("textbox", name="Find an option")
+    find.fill("no matching option")
+    expect(panel(piece).locator('button.cat[data-group="access"]')).to_have_count(0)
     card(piece).locator('[data-card-row="permissions"]').click()
+    expect(find).to_have_value("")
     expect(panel(piece).locator('button.cat[data-group="access"]')).to_have_attribute("aria-expanded", "true")
     card(piece).locator('[data-card-row="skills"]').click()
     expect(panel(piece).locator('button.cat[data-group="tools"]')).to_have_attribute("aria-expanded", "true")
     card(piece).get_by_role("button", name=f"Edit {CHILD}").click()
     expect(piece.locator("[data-sheet='child']")).to_be_visible()
+
+
+def test_the_card_model_opens_the_launch_box_menu_in_front_of_options(page):
+    page.set_viewport_size({"width": 390, "height": 900})
+    piece = kit.open_home(page)
+    kit.pick_in_box(piece, "planner")
+    open_options(piece)
+    model = card(piece).get_by_role("button", name="Model: opus")
+    model.click()
+    menu = piece.locator('[data-menu="chip"] [data-list="model"]')
+    expect(menu.get_by_role("button", name="opus", exact=True)).to_be_focused()
+    menu.get_by_role("button", name="sonnet", exact=True).click()
+    page.keyboard.press("Escape")
+    expect(card(piece).get_by_role("button", name="Model: sonnet")).to_be_focused()
+    expect(panel(piece)).to_be_visible()
 
 
 def test_a_preset_that_needs_a_fix_says_what_to_fix(page):
