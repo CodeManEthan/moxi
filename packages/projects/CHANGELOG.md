@@ -4,6 +4,28 @@
 
 - The Projects list's last card takes the frame's rounded bottom corners, at any width,
   so an open last card no longer paints over the frame's bottom edge.
+- The add form keeps controls in place during a click when a background update comes in.
+- Home's add window no longer closes at the hand-over (`moxi-projects-added`): the form
+  sends `moxi-projects-add-ended` once per add, when everything the press started has
+  ended, an add with no answer included, and the window closes then unless there are
+  lines to read. While the GitHub repo is made it says so, its fields are off and Cancel
+  reads Close. Escape, a click outside or Close hide it at once; the repo is still made,
+  and the outcome shows under Home's Projects heading with a Close button.
+- Home's Add project form has `Also make a GitHub repo for it`, off unless ticked, shown
+  only while `gh` is signed in to github.com and there is a Git repo to connect. Ticked,
+  `Private` is picked and `Public` is one click; with `Public`, a second tick, on at
+  first, switches on the check for keys and private names, while a package offers it. A
+  name the account has already holds the add. The repo is asked for after the add, and
+  the form says what came of it, the command for what was left included.
+- The page server can make a project's GitHub repo with `gh`, on github.com only:
+  `GET /api/github-account` gives the account `gh` is signed in to, or null,
+  `GET /api/github-name` whether it has a repo of a name, and `POST /api/github-create`
+  makes ACCOUNT/NAME, private or public, and connects the project's folder as `origin`
+  without pushing, within 25 seconds, telling a refusal, a repo made but not connected,
+  no answer in time and a folder connected already apart. `gh` is found on the server's
+  PATH or the recorded terminal's, and runs off a locked desktop keyring. A link module
+  may offer `mark_public(project, github)`, which the act calls for a public repo when
+  asked, to switch on the module's check there.
 - The doc line of `packages.left_out_by_project` and the README say that Moxi's launcher
   reads the list at each launch, resume and relaunch in the project, and that an agent
   started without the launcher is still told about every package.
