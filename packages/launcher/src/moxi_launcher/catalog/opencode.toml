@@ -126,7 +126,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Permissions"
-asks_less = ["*=allow"]
+asks_less = ["<entries>", "<drops-defaults>"]
 config_path = "permission"
 modes = ["interactive", "run", "host"]
 
@@ -149,7 +149,7 @@ doc = "An extra instruction file for this launch; may be given more than once."
 fork = "copy"
 group = "seat"
 label = "Instruction files"
-asks_less = []
+asks_less = ["*"]
 config_path = "instructions"
 modes = ["interactive", "run", "host"]
 

@@ -5,6 +5,8 @@ them for one install."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from test_page import catalog_answer
 
@@ -502,7 +504,8 @@ def test_settings_are_judged_key_by_key_as_the_launch_judges_them(tmp_path):
     assert catalog.settings_asking_less("claude", "") == ()
     assert catalog.settings_asking_less(
         "claude", '{"hooks": {}, "permissions": {"allow": ["Bash"], '
-                  '"additionalDirectories": ["/x"]}}') == ("permissions.allow", "hooks")
+                  '"additionalDirectories": ["/x"]}}') == (
+        "permissions.allow", "hooks", "permissions.additionalDirectories")
     assert catalog.settings_asking_less("claude", '{"newKey": 1}') == ("newKey",)
     # Text that isn't JSON, a file that isn't there yet, and one that can't be read ask
     # less: nobody can judge them here.
@@ -536,7 +539,8 @@ def test_the_marks_are_said_in_words():
                                             '"<drops-defaults>", "<adds-to-defaults>"]\n'))
     assert words == ("an entry edit", "an entry starting command:",
                      "one that drops an entry your defaults list",
-                     "an entry that a list your defaults set leaves out")
+                     "an entry that a list your defaults set leaves out, or no list where "
+                     "they set one")
     assert catalog.mark_words(parse(ROW)) == ("any value",)
     assert catalog.mark_words(parse(PICK + "asks_less = []\n")) == ()
     extra = catalog.parse_text(LIST.replace("[x]", "[extra_flags]")
@@ -574,7 +578,7 @@ NAMED = {
     ("antigravity", "add_dir"): {"*"},
     ("claude", "permission_mode"): {"acceptEdits", "auto", "bypassPermissions"},
     ("claude", "allowed_tools"): {"*"},
-    ("claude", "settings"): {"<entries>"},
+    ("claude", "settings"): {"<entries>", "<drops-defaults>"},
     ("claude", "disallowed_tools"): {"<drops-defaults>"},
     ("claude", "add_dir"): {"*"},
     ("claude", "mcp_config"): {"*"},
@@ -599,7 +603,7 @@ NAMED = {
     ("muse", "sandbox_network"): {"enabled"},
     ("muse", "trust_cwd"): {"true"},
     ("opencode", "auto_approve"): {"true"},
-    ("opencode", "permission"): {"*=allow"},
+    ("opencode", "permission"): {"<entries>", "<drops-defaults>"},
     ("pi", "tools"): {"<adds-to-defaults>"},
     ("pi", "exclude_tools"): {"<drops-defaults>"},
     ("pi", "trust_cwd"): {"true"},
@@ -643,6 +647,162 @@ def test_what_reads_only_or_picks_a_model_asks_nothing_less_and_a_wide_grant_doe
     assert catalog.asks_less(claude["permission_mode"], "dontAsk") == ()
     assert catalog.asks_less(claude["permission_mode"], "plan") == ()
     assert catalog.asks_less(claude["disallowed_tools"], [], base=["Bash"]) == ("without Bash",)
+
+
+def test_settings_mark_three_keys_the_launch_takes_and_what_drops_your_defaults():
+    claude = catalog.load("claude")["settings"]
+    for text, key in (('{"apiKeyHelper": "/bin/key"}', "apiKeyHelper"),
+                      ('{"env": {"X": "1"}}', "env"),
+                      ('{"permissions": {"additionalDirectories": ["/x"]}}',
+                       "permissions.additionalDirectories")):
+        assert catalog.asks_less(claude, text, harness="claude") == (key,), text
+        # What a launch accepts stays as it is: the launch's reading still finds no
+        # posture key and nothing it can't judge in them.
+        read = catalog.read_settings("claude", {"settings": text}, cwd=None)
+        assert (read.posture, read.unjudged) == ((), ()), text
+    assert "apiKeyHelper" not in catalog.harmless_entries(claude)
+    assert "theme" in catalog.harmless_entries(claude)
+    # Settings in place of your defaults' lose what those held back.
+    held = ('{"permissions": {"deny": ["Bash"], "ask": ["WebFetch"], '
+            '"defaultMode": "default"}, "sandbox": {"enabled": true}}')
+    assert catalog.asks_less(claude, '{"theme": "dark"}', harness="claude", base=held) == (
+        "without permissions.ask WebFetch", "without permissions.deny Bash",
+        "without permissions.defaultMode default", 'without sandbox {"enabled": true}')
+    kept = ('{"theme": "dark", "permissions": {"deny": ["Bash", "Edit"], "ask": ["WebFetch"], '
+            '"defaultMode": "default"}, "sandbox": {"enabled": true}}')
+    assert catalog.asks_less(claude, kept, harness="claude", base=held) == (
+        "permissions.deny", "permissions.defaultMode", "permissions.ask", "sandbox")
+    assert catalog.asks_less(claude, '{"theme": "dark"}', harness="claude",
+                             base="defaults.json") == ("without defaults.json",)
+    assert catalog.mark_words(claude)[1] == (
+        "settings that lose an ask or deny rule, a sandbox or a mode your defaults' settings "
+        "hold")
+
+
+def test_an_opencode_permission_is_judged_as_the_launch_reads_it():
+    permission = catalog.load("opencode")["permission"]
+    assert catalog.asks_less(permission, ["read=allow", 'edit="allow"', "bash = allow",
+                                          "webfetch=ask", "grep = 'deny'"],
+                             harness="opencode") == ("read=allow", 'edit="allow"',
+                                                     "bash = allow")
+    # A list in place of your defaults' loses each ask or deny entry it doesn't keep.
+    base = ["read=deny", "bash=ask", "edit=allow"]
+    assert catalog.asks_less(permission, ["bash=ask"], harness="opencode", base=base) == (
+        "without read=deny",)
+    assert catalog.asks_less(permission, ['read = "deny"', "bash=deny"], harness="opencode",
+                             base=base) == ()
+    assert catalog.asks_less(permission, ["read=ask", "bash=ask"], harness="opencode",
+                             base=base) == ("without read=deny",)
+    assert catalog.mark_words(permission) == (
+        "an entry that allows, however it is spelled",
+        "one that drops an ask or deny entry your defaults list")
+
+
+def test_a_file_the_launch_reads_for_the_session_or_an_old_inbox_asks_less():
+    launcher = catalog.launcher()
+    for name, value in (("inbox", "webshop"), ("instructions_file", "/notes/seat.md"),
+                        ("brief_file", "/notes/brief.md"), ("handoff", "/notes/handoff.md"),
+                        ("writing_skill", "writing")):
+        assert catalog.asks_less(launcher[name], value) == (value,), name
+    assert catalog.asks_less(catalog.load("opencode")["instruction_files"],
+                             ["/notes/rules.md"]) == ("/notes/rules.md",)
+
+
+def test_what_your_defaults_took_away_or_bounded_is_given_back(monkeypatch):
+    from moxi_launcher import presets
+
+    skills = catalog.launcher()["skills"]
+    assert catalog.asks_less(skills, ["writing"]) == ()
+    assert catalog.asks_less(skills, ["writing", "deploy"], base=["writing"]) == ("deploy",)
+    # No list in place of yours keeps every skill.
+    assert catalog.asks_less(skills, [], base=["writing"]) == ("[]",)
+    memory = catalog.load("grok")["memory"]
+    assert catalog.asks_less(memory, value=True) == ()
+    assert catalog.asks_less(memory, value=True, base=False) == ("true",)
+    exit_rule = catalog.launcher()["headless_exit"]
+    base = ["done", "after=2h"]
+
+    def parse_exit(values, *, harness):
+        after = [value.partition("=")[2] for value in values if value.startswith("after=")]
+        return SimpleNamespace(after_s=int(after[0][:-1]) * (3600 if after[0][-1] == "h"
+                                                             else 60) if after else None)
+
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(parse_exit=parse_exit))
+    assert catalog.asks_less(exit_rule, ["done"], harness="codex", base=base) == (
+        "without after=2h",)
+    assert catalog.asks_less(exit_rule, ["done", "after=3h"], harness="codex",
+                             base=base) == ("without after=2h",)
+    assert catalog.asks_less(exit_rule, ["after=120m", "cold"], harness="codex",
+                             base=base) == ()
+    assert catalog.asks_less(exit_rule, ["after=1h"], harness="codex", base=base) == ()
+    # Without comms to read the rule, each entry left out counts.
+    monkeypatch.setattr(presets, "comms_api", lambda: None)
+    assert catalog.asks_less(exit_rule, ["after=120m"], harness="codex", base=base) == (
+        "without done", "without after=2h")
+
+
+def test_a_self_relaunch_and_a_comms_binding_or_steering_ask_less():
+    launcher = catalog.launcher()
+    assert catalog.asks_less(launcher["recycle_at_limit"], "relaunch") == ("relaunch",)
+    assert catalog.asks_less(launcher["recycle_at_limit"], "off") == ()
+    assert catalog.asks_less(launcher["identity"], "reviewer") == ("reviewer",)
+    assert catalog.asks_less(launcher["scope"], "webshop") == ("webshop",)
+    steered = launcher["steered_by"]
+    assert catalog.asks_less(steered, "anyone") == ("anyone",)
+    assert catalog.asks_less(steered, "director") == ()
+    assert catalog.asks_less(steered, "director", base="nobody") == ("director",)
+    assert catalog.asks_less(steered, "nobody", base="nobody") == ()
+
+
+def test_a_value_the_row_refuses_asks_less():
+    launcher = catalog.launcher()
+    assert catalog.asks_less(launcher["run_limit_s"], "soon") == ("soon",)
+    assert catalog.asks_less(launcher["skills"], "writing") == ("writing",)
+    assert catalog.asks_less(launcher["skills"], [1]) == ("[1]",)
+    assert catalog.asks_less(catalog.load("opencode")["permission"], ["read"],
+                             harness="opencode") == ("['read']",)
+
+
+def test_a_start_dir_asks_less_by_the_callers_answer_about_it():
+    launcher = catalog.launcher()
+    cwd, project = launcher["cwd"], launcher["project"]
+    here = "/work/webshop"
+    assert catalog.asks_less(cwd, here, cwd=here) == ()
+    assert catalog.asks_less(cwd, here + "/", cwd=here) == ()
+    # Another folder counts, unless its caller says its files allow nothing.
+    assert catalog.asks_less(cwd, "/work/other", cwd=here) == ("/work/other",)
+    assert catalog.asks_less(cwd, "/work/other", cwd=here, start_dir_allows=True) == (
+        "/work/other",)
+    assert catalog.asks_less(cwd, "/work/other", cwd=here, start_dir_allows=False) == ()
+    assert catalog.asks_less(project, "webshop") == ("webshop",)
+    assert catalog.asks_less(project, "webshop", start_dir_allows=False) == ()
+    assert catalog.mark_words(cwd) == (
+        "a folder other than the one the launch takes anyway, where its own files for the "
+        "tool allow something or nobody can tell",)
+    with pytest.raises(CatalogError, match="<folder>"):
+        parse(ROW + 'asks_less = ["<folder>"]\n')
+
+
+#: Plain presets like the ones the setup talks save: a name, inline instructions, a
+#: model, the folder the launch takes anyway and a read-only limit.
+PLAIN = (
+    ("codex", {"name": "builder-1", "model": "gpt-5-codex"}),
+    ("codex", {"name": "builder-2", "model": "gpt-5-codex"}),
+    ("codex", {"name": "builder-3", "model": "gpt-5-codex"}),
+    ("claude", {"name": "reviewer", "model": "sonnet"}),
+)
+
+
+def test_plain_presets_with_shipped_defaults_ask_nothing_less():
+    here = "/work/webshop"
+    for harness, own in PLAIN:
+        rows = {**{"harness": harness, "cwd": here, "tool_limit": "read-only",
+                   "instructions": "Build what the person asks for."}, **own}
+        launcher, tool = catalog.launcher(), catalog.load(harness)
+        for name, value in rows.items():
+            row = tool[name] if name in tool and tool[name].settable else launcher[name]
+            assert catalog.asks_less(row, value, harness=harness, cwd=here) == (), (
+                harness, name)
 
 
 def _printed_rows(capsys) -> dict[str, dict[str, str]]:
