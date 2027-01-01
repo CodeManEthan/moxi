@@ -632,6 +632,31 @@ def test_the_window_block_never_asks_for_an_older_session(kept_shell, ui_context
     assert reads and not any("archived=1" in url for url in reads), reads
 
 
+
+def test_the_window_block_placed_for_older_sessions_opens_one_on_the_sessions_page(kept_shell, ui_contexts,
+                                                                                   ui_component_check):
+    page = ui_contexts(kept_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    resumable(page)
+    block = ui_component_check(page, "sessions", "window",
+                               {"harness": "claude", "session": KEPT_SID, "archived": "true"}, keep=True).locator
+    view = block.locator('section[data-part="window"]')
+    expect(view).to_have_attribute("data-state", "up")
+    expect(block.locator('li.msg[data-role="user"] [data-line="text"]').last).to_have_text("older turn 11")
+    # The answer came from a folder kept for older sessions, so the link says so.
+    link = block.get_by_role("link", name="Open in Sessions", exact=True)
+    expect(link).to_have_attribute("href", f"/m/sessions/claude/{KEPT_SID}?archived=1")
+    link.click()
+    expect(page).to_have_url(re.compile(re.escape(f"/m/sessions/claude/{KEPT_SID}?archived=1") + "$"))
+    panel = page.locator(PANEL)
+    head = panel.locator('[data-part="head"]')
+    expect(head.locator('[data-line="kept"]')).to_have_text(kept_words(kept_shell))
+    expect(panel.locator('li.msg[data-role="user"] [data-line="text"]').last).to_have_text("older turn 11")
+    # No Resume, no command and no message box, whatever launcher says.
+    expect(head.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    expect(head.locator('[data-line="resume"]')).to_have_count(0)
+    expect(panel.locator("moxi-sessions-chat")).to_have_count(0)
+    assert not re.search(r"archiv", own_words(panel, kept_shell), re.IGNORECASE)
+
 #: A session just started, whose transcript isn't written yet; one for each folder's case.
 NEW_SESSIONS = {"answering": 41, "away": 42}
 WINDOW_READS = re.compile(r"/m/sessions/api/window\?")
