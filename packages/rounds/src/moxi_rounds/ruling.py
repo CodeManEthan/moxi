@@ -43,14 +43,14 @@ the questions step lets its stage past. `skip-action:<stage>=<id>` says one fini
 action is not run for one stage and counts as done. `skip-precheck:<stage>` lets one
 stage's check run without the pre-check's gate. `skip-ci-wait:<stage>` lets one stage
 land without waiting for its project's CI, and covers nothing else. `credit:<stage>` is
-the operator's word that what the target gained under the head of the stage's open build is the build's work,
-taken only for a build `unclear` because its target was fast-forwarded with no reading
-of the build's (`builds.credit_refusal`); it records the head it credits, and the build
-reads `merged` from then on, owing all a merged build owes. It is taken back with
-`revoke:`, never replaced. `flow:<name>` moves the round to another flow,
-with that flow's steps as the config has them then; `stepping` has the rules. A change
-of flow is corrected by another change of flow, and is neither replaced nor taken
-back. Both are acts on the process, of a round.
+the operator's word that what the target gained under the head of the stage's open build
+is the build's work, taken only for a build `unclear` because its target was
+fast-forwarded with no reading of the build's (`builds.credit_refusal`); it records the
+head it credits, and the build reads `merged` from then on, owing all a merged build
+owes. It is taken back with `revoke:`, never replaced. `flow:<name>` moves the round to
+another flow, with that flow's steps as the config has them then; `stepping` has the
+rules. A change of flow is corrected by another change of flow, and is neither replaced
+nor taken back. Both are acts on the process, of a round.
 
 **One write.** A ruling is one `ruling.recorded` event, whatever it changes. A ruling
 of a question names the question and holds what it becomes (its state, what a parked
