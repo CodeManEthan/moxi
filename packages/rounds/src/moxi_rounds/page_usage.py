@@ -5,9 +5,11 @@ own route (`pagehandlers.rounds`). It is in no listing, no JSON of `moxi rounds 
 read API and no connector answer, and the board's other ways out (`pagehandlers.feed_of`,
 the name route) leave it out.
 
-**What is asked** (`Wanted`): the repos of the stages on the board's open rounds, and
-each open build, by its round, stage, repo and commission time. **What is given** (`gathered`), each as
-words (`text`) and their longer form (`title`), never usage's internal size:
+**What is asked** (`Wanted`): the repos of the stages on the board's open rounds, each
+open build, by its round, stage, repo and commission time, and each landed build among
+the builds last acted on (`landed_of`), by the same and the line of its commission.
+**What is given** (`gathered`), each as words (`text`) and their longer form (`title`),
+never usage's internal size:
 
 - `usual_usage`, by repo: the repo's usual usage range as it stands today, in points of
   each account's week (`build_usage.range_words`) and what it rests on
@@ -16,11 +18,17 @@ words (`text`) and their longer form (`title`), never usage's internal size:
   build's guess at its commission (`build_usage.usual_words`), or `NO_GUESS` where usage
   holds none: the opening of its group made at its commission's time, the time its
   line's commission cell carries, found as `moxi rounds show` finds it
-  (`build_usage.record_at`).
+  (`build_usage.record_at`);
+- `landed_usage`, by the landed build's key (`landed_key`): how it held against the
+  guess saved at its own commission, with its figures (`build_usage.landed_words`),
+  found as an open build's is; none where usage holds no result for it.
 
-One gather of the answer makes 1 call to usage for the accounts' weekly rates and 2 for
-each repo asked, its ranges and its openings (`usual_ranges`, `repo_records`), each a
-read of usage's store: with 200 open builds in 15 repos, 31 calls, however many builds.
+One gather of the answer makes 1 call to usage for the accounts' weekly rates, 1 for
+the ranges of each repo of the board's stages and open builds (`usual_ranges`), and 1
+for the openings of each repo of its open and landed builds (`repo_records`), read once
+for both: each a read of usage's store. With 200 open builds in 15 repos and the
+recent builds among them, 31 calls, however many builds; a repo with landed builds alone
+adds 1.
 
 **The asker** (`Asker`), which the board keeps, never makes the board wait and holds no
 lock of rounds while usage is asked: `take` answers at once from the last answer kept,
@@ -56,36 +64,73 @@ class Wanted:
 
     repos: frozenset[str] = frozenset()
     builds: frozenset[tuple[str, str, str, float | None]] = frozenset()
+    #: The landed builds, each `(round, stage, repo, opened_at, line)`, `line` the line
+    #: of its commission in its round's log.
+    landed: frozenset[tuple[str, str, str, float | None, int]] = frozenset()
 
     def within(self, other: Wanted) -> bool:
         """Whether everything this asks for is asked for by `other` too."""
-        return self.repos <= other.repos and self.builds <= other.builds
+        return (self.repos <= other.repos and self.builds <= other.builds
+                and self.landed <= other.landed)
 
 
 @dataclass(frozen=True)
 class Answer:
-    """What usage gave for `wanted`: `repos` by repo and `builds` by group, each
-    `{text, title}`."""
+    """What usage gave for `wanted`: `repos` by repo, `builds` by group and `landed` by
+    landed build (`landed_key`), each `{text, title}`."""
 
     wanted: Wanted = field(default_factory=Wanted)
     repos: dict = field(default_factory=dict)
     builds: dict = field(default_factory=dict)
+    landed: dict = field(default_factory=dict)
 
     def board(self, wanted: Wanted) -> dict:
-        """The board's two keys from this answer, cut to what `wanted` asks for."""
+        """The board's three keys from this answer, cut to what `wanted` asks for."""
         groups = {build_usage.group(name, stage)
                   for name, stage, _repo, _at in wanted.builds}
+        keys = {landed_key(name, stage, line)
+                for name, stage, _repo, _at, line in wanted.landed}
         return {"usual_usage": {repo: dict(one) for repo, one in self.repos.items()
                                 if repo in wanted.repos},
                 "build_usage": {key: dict(one) for key, one in self.builds.items()
-                                if key in groups}}
+                                if key in groups},
+                "landed_usage": {key: dict(one) for key, one in self.landed.items()
+                                 if key in keys}}
+
+
+def landed_key(name: str, stage: str, line: int) -> str:
+    """The key of a landed build in the board's `landed_usage`: `<round>:<stage>:<line>`,
+    `line` the line of its commission, which tells two builds of one stage apart."""
+    return f"{build_usage.group(name, stage)}:{line}"
+
+
+def landed_of(recent: Iterable[Mapping], entries: Iterable) -> tuple:
+    """The landed builds among the board's `recent` builds, each `(round, stage, repo,
+    opened_at, line)`, from the strip `entries` they were cut from
+    (`board.strip_entries`), which hold each landed build's repo and commission time."""
+    held = {}
+    for _when, entry, _build_id in entries:
+        landed = entry.get("landed")
+        if isinstance(landed, Mapping):
+            held[(entry.get("round"), entry.get("build"))] = landed
+    made = []
+    for one in recent:
+        landed = held.get((one.get("round"), one.get("build")))
+        repo = None if landed is None else landed.get("repo")
+        if not (isinstance(repo, str) and repo and isinstance(one.get("stage"), str)
+                and isinstance(one.get("build"), int)):
+            continue
+        made.append((one["round"], one["stage"], repo,
+                     build_usage.epoch(landed.get("commissioned_at")), one["build"]))
+    return tuple(made)
 
 
 def wanted_of(rounds: Iterable[dict], builds: Iterable[tuple[str, str, str]],
-              columns: Sequence[Mapping]) -> Wanted:
+              columns: Sequence[Mapping], landed: Iterable[tuple] = ()) -> Wanted:
     """What the board asks of usage: the repo of each line of the board's `rounds`
-    with a stage, and its open `builds`, each `(round, stage, repo)`, with the time of
-    its commission its line's commission cell carries (`columns` being the board's)."""
+    with a stage, its open `builds`, each `(round, stage, repo)`, with the time of
+    its commission its line's commission cell carries (`columns` being the board's), and
+    its `landed` builds as `landed_of` gives them."""
     rounds = list(rounds)
     repos = {line.get("repo") for one in rounds for line in one.get("lines", ())
              if line.get("stage")}
@@ -102,7 +147,7 @@ def wanted_of(rounds: Iterable[dict], builds: Iterable[tuple[str, str, str]],
     found = frozenset((*one, commissioned.get((one[0], one[1]))) for one in builds
                       if all(isinstance(part, str) and part for part in one))
     return Wanted(repos=frozenset(repo for repo in repos if isinstance(repo, str) and repo),
-                  builds=found)
+                  builds=found, landed=frozenset(landed))
 
 
 def _words(text: str, title: str) -> dict:
@@ -117,12 +162,18 @@ def gathered(wanted: Wanted, *, usage) -> Answer:
     by_repo: dict[str, list[tuple[str, str, float | None]]] = {}
     for name, stage, repo, opened_at in wanted.builds:
         by_repo.setdefault(repo, []).append((name, stage, opened_at))
+    landed_by_repo: dict[str, list[tuple[str, str, float | None, int]]] = {}
+    for name, stage, repo, opened_at, line in wanted.landed:
+        landed_by_repo.setdefault(repo, []).append((name, stage, opened_at, line))
     repos: dict[str, dict] = {}
     builds: dict[str, dict] = {}
-    for repo in sorted(wanted.repos | set(by_repo)):
+    landed: dict[str, dict] = {}
+    for repo in sorted(wanted.repos | set(by_repo) | set(landed_by_repo)):
         try:
-            ranges = usage.usual_ranges(repo, parts=build_usage.BUILDING)
-            records = usage.repo_records(repo) if repo in by_repo else ()
+            ranges = (usage.usual_ranges(repo, parts=build_usage.BUILDING)
+                      if repo in wanted.repos or repo in by_repo else None)
+            records = (usage.repo_records(repo)
+                       if repo in by_repo or repo in landed_by_repo else ())
             if repo in wanted.repos:
                 repos[repo] = _words(
                     build_usage.range_words(ranges.whole, ranges, rates, usage=usage,
@@ -137,12 +188,18 @@ def gathered(wanted: Wanted, *, usage) -> Answer:
                     build_usage.usual_words(record, ranges, rates, usage=usage),
                     "" if guess is None else build_usage.rests_on(guess.whole,
                                                                   guess.landed))
+            for name, stage, opened_at, line in landed_by_repo.get(repo, ()):
+                words = build_usage.landed_words(
+                    build_usage.record_at(records, build_usage.group(name, stage),
+                                          opened_at), rates, usage=usage)
+                if words is not None:
+                    landed[landed_key(name, stage, line)] = _words(*words)
         except UnfencedTest:
             raise
         except Exception as exc:  # noqa: BLE001 -- a repo usage can't read is left out
             _log.debug("usage gave no usual usage for %s: %s", repo, exc)
             continue
-    return Answer(wanted=wanted, repos=repos, builds=builds)
+    return Answer(wanted=wanted, repos=repos, builds=builds, landed=landed)
 
 
 class Asker:
@@ -166,7 +223,7 @@ class Asker:
         self.refused: UnfencedTest | None = None
 
     def take(self, wanted: Wanted) -> dict:
-        """The board's two keys for `wanted` from the last answer, at once; a new
+        """The board's three keys for `wanted` from the last answer, at once; a new
         answer is asked for when it is due. Raises the test fence's refusal an earlier
         answer met."""
         with self.lock:
@@ -231,6 +288,8 @@ __all__ = [
     "REFRESH_S",
     "Wanted",
     "gathered",
+    "landed_key",
+    "landed_of",
     "wanted_of",
     # keep-sorted end
 ]
