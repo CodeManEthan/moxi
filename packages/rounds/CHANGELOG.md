@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
+  workflow, directly or through the jobs it needs; names as skipped with a skipped job only
+  the jobs with no condition of their own, and never one that needs a job meant for a pull
+  request; holds a job that reads `github.*` or `github[*]`; reads a `}}` in single quotes
+  as text inside a `${{ }}`; and says a filter pattern Python can't read, such as `[z-a]`,
+  is not known, as is a branch whose protection is anything but missing, null or an
+  object.
+
+- `moxi rounds ci KEY` names each job that a skip would hold, since what decides it reads
+  a field of the run's event that a build may write: its commits' messages and authors, a
+  pull request's title, description, labels or draft state, whether the push was forced,
+  any other field outside a short list of the repo, branches, commits, number, who started
+  the run and how, and a read it can't tell apart (`toJSON(github.event)`). It reads the
+  job's `if:`, each job that `if:` reads with every job that one needs, and the file's
+  top-level `env`, in any letter case, and such a job is never excused. The look also says
+  that what a step looks up by itself and a `vars` value are not compared.
+- `moxi rounds ci KEY` looks at a project's CI on GitHub and says what it found: the
+  repo and its visibility, the account gh is signed in as, each workflow file and what it
+  runs for, the checks GitHub requires for the branch a build lands on (by branch
+  protection and rulesets, none, or why they can't be known), what a build would wait
+  for, the jobs whose own condition may skip them and the jobs that need them, and where a build would be held for
+  ever. It reads through gh on github.com alone and writes nothing. A project on another
+  host is named with it.
 - Chat hold notices follow a question's full move history. Puts, completed calls and
   set-asides hand notices to one sender thread, and each drain limits when it can start
   an attempt, including retries.
