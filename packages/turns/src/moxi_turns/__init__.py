@@ -376,6 +376,7 @@ _WHERE = {
     "report_flight_s": "config",
     "CODEX_HOOK_LIMIT_S": "codex_hooks",
     "STALE_AFTER_S": "claude_stale",
+    "unix_link": "unix_link",   # Unix sockets on every system: connect, listen, refusal
 }
 
 __all__ = [
@@ -420,6 +421,7 @@ __all__ = [
     "start_cost",
     "start_parts",
     # keep-sorted end
+    "unix_link",
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     *_RESULT_EXPORTS,
@@ -448,7 +450,7 @@ def __getattr__(name: str):
     if where is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module = __import__(f"{__name__}.{where}", fromlist=[name])
-    # A name that is its submodule's own name is a host's namespace: the module itself.
+    # A name that is its submodule's own name exports the module itself.
     value = module if where == name else getattr(module, name)
     globals()[name] = value
     return value

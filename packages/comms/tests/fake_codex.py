@@ -182,9 +182,9 @@ class _Listener:
     family = socket.AF_INET
 
     def __init__(self, path) -> None:
-        from moxi_turns import unix_link
+        import moxi_turns
 
-        self._listener = unix_link.listen(path)
+        self._listener = moxi_turns.unix_link.listen(path)
 
     def accept(self):
         sock, path = self._listener.accept()
@@ -201,10 +201,10 @@ class _Listener:
 
 
 def control(server, path: Path) -> None:
-    from moxi_turns import unix_link
+    import moxi_turns
 
     with_suppress(os.unlink, str(path))
-    listener = unix_link.listen(path, 4)
+    listener = moxi_turns.unix_link.listen(path, 4)
     while True:
         conn, _ = listener.accept()
         threading.Thread(target=serve_control, args=(server, conn), daemon=True).start()
@@ -386,9 +386,9 @@ def install(bin_dir: Path, *, tag: str = "", name: str = "codex") -> Path:
 
 def control_call(records_dir: Path, op: dict, timeout: float = 5.0) -> dict:
     """One control op against the stub app-server whose records are in `directory`."""
-    from moxi_turns import unix_link
+    import moxi_turns
 
-    with unix_link.connect((records_dir / "control.path").read_text(), timeout) as s:
+    with moxi_turns.unix_link.connect((records_dir / "control.path").read_text(), timeout) as s:
         s.settimeout(timeout)
         with s.makefile("rw") as f:
             f.write(json.dumps(op) + "\n")

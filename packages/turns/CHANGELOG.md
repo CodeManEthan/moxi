@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- turns exports `unix_link` for connecting to and listening on Unix sockets on all
+  supported systems.
+
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling

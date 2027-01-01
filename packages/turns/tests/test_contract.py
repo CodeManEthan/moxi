@@ -37,12 +37,13 @@ def test_the_repo_keeps_the_module_contract():
 
 def test_every_public_name_loads_on_first_use():
     """The package loads its names lazily; each one in `__all__` resolves to
-    the object its submodule defines (a host's namespace, named as its submodule, is
-    the submodule), and an unknown name is an AttributeError."""
+    the object its submodule defines or to the submodule itself, and an unknown name
+    is an AttributeError."""
     import importlib
 
     import moxi_turns
 
+    assert {"codex", "opencode", "unix_link"} <= set(moxi_turns.__all__)
     for name in moxi_turns.__all__:
         where = moxi_turns._WHERE[name]
         module = importlib.import_module(f"moxi_turns.{where}")
