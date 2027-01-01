@@ -1,5 +1,7 @@
 // The open round's dependency path. Its lines follow the laid-out boxes, including
-// boxes that grow when a branch wraps or the font changes.
+// boxes that grow when a branch wraps or the font changes. Under it, in the order they
+// are drawn: the round's bar, the lines of builds still with their builder, and the door
+// to each build's time.
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
@@ -18,6 +20,15 @@ interface PathHands {
   hasSessions: boolean;
   onRecord: (column: string, stage: string | null) => void;
   onSession: (route: string) => void;
+}
+
+/** The round's time parts, which stand under its path (`roundTimes`): its bar, drawn
+ * before the lines of the builds still with their builder, and the door to each build's
+ * time, drawn after them. The document holds them in that order, so a keyboard and a
+ * screen reader meet them as they are drawn. */
+export interface PathTime {
+  bar: TemplateResult | typeof nothing;
+  each: TemplateResult | typeof nothing;
 }
 
 const positioned = new WeakSet<Element>();
@@ -82,7 +93,7 @@ function columnHeading(index: number, count: number): string {
   return `${index === 1 ? "" : "then "}${count} side by side`;
 }
 
-export function roundPath(round: Round, board: Board, hands: PathHands): TemplateResult {
+export function roundPath(round: Round, board: Board, hands: PathHands, time: PathTime): TemplateResult {
   const { builds, design } = splitRound(round, board.columns);
   const { columns, lines } = layoutPath(builds);
   const boxes = new Map(builds.map((build) => [build.id, {
@@ -155,8 +166,10 @@ export function roundPath(round: Round, board: Board, hands: PathHands): Templat
       ${loops.map(() => html`<div class="path-loop" aria-hidden="true"></div>`)}
     </div>
   </div>
+  ${time.bar}
   ${usual.length || planned.length ? html`<div class="path-usual">${[...usual, ...planned].map((one) => html`<p class="usual"
-    title=${one.title || nothing}>${one.text}</p>`)}</div>` : nothing}`;
+    title=${one.title || nothing}>${one.text}</p>`)}</div>` : nothing}
+  ${time.each}`;
 }
 
 export const PATH_STYLES = css`

@@ -166,8 +166,8 @@ whole.
 
 **The owed item** (`owed_item`, `owed_question`): in a round whose flow has a `render`
 step, a build whose commission recorded
-render settings with `enabled` true and `command_set` false is judged by no one, so the
-first such build under a repo key to finish with web files opens one question on the
+render settings with `enabled` true and `command_set` false has no pictures taken of
+its pages (its reviewer looks at them, `page_look`), so the first such build under a repo key to finish with web files opens one question on the
 project's list, `P<n>`, about `render.command:<key>`. Its web files are the paths the
 recorded `render.paths` match among `git.changed_paths(B, T)`, `T` the finished tip and
 `B` the one merge base of `T` and the `target_before` of the finish's merge action (the
@@ -473,23 +473,9 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
 
     target = git.branch(build.target)
 
-    def own_change(commit: str) -> frozenset[str] | None:
-        # A commit's own change, against its first parent; a root commit has none to
-        # read against, so it owes. A merge of the target changes only the paths
-        # where its tree differs from the target's side as well.
-        parents = git.parents(commit)
-        if not parents:
-            return None
-        found = git.changed_paths(parents[0], commit)
-        theirs = [one for one in parents[1:]
-                  if target is not None and git.is_ancestor(one, target)]
-        for one in theirs:
-            found &= git.changed_paths(one, commit)
-        return found
-
     def owes(commit: str) -> bool:
         if commit not in changed:
-            changed[commit] = own_change(commit)
+            changed[commit] = own_change(git, commit, target=target)
         found = changed[commit]
         return found is None or any(drift.is_shared(path, globs) for path in found)
 
@@ -540,6 +526,23 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
         said.append(f"the set at {str(serves.get('tip'))[:12]} serves {head[:12]} and "
                     "waits for its judge")
     return answer(owed_=bool(owing or opened or waiting), commits=owing)
+
+
+def own_change(git: Git, commit: str, *, target: str | None) -> frozenset[str] | None:
+    """The paths `commit` itself changes, as the owed rule reads a commit: against its
+    first parent; a merge of the target (a parent past the first that is `target`, the
+    target's head, or under it) changes only the paths where its tree differs from the
+    target's side as well. None for a root commit, which has nothing to be read against,
+    so it owes."""
+    parents = git.parents(commit)
+    if not parents:
+        return None
+    found = git.changed_paths(parents[0], commit)
+    theirs = [one for one in parents[1:]
+              if target is not None and git.is_ancestor(one, target)]
+    for one in theirs:
+        found &= git.changed_paths(one, commit)
+    return found
 
 
 def _serving(state: states.State, build: builds.Build, git: Git, *, head: str,
@@ -888,9 +891,9 @@ def owed_question(state: states.State, project_state: states.State, item: OwedIt
     named = [*(stage.render_pages if stage is not None else ()),
              *((recorded(state, build) or {}).get("pages") or ())]
     pages = ", ".join(dict.fromkeys(str(one) for one in named)) or NO_PAGES
-    text = (f"{key} sets no render.command, so no agent looked at the pages of {name} "
-            f"{build.stage}, finished at {item.tip[:12]}, which changed {files} (pages: "
-            f"{pages}); should {key} get a render command that writes the index.json "
+    text = (f"{key} sets no render.command, so no pictures were taken of the pages of "
+            f"{name} {build.stage}, finished at {item.tip[:12]}, which changed {files} "
+            f"(pages: {pages}); should {key} get a render command that writes the index.json "
             f"contract ({CONTRACT}), or should its render judge be turned off?")
     return {"id": questions.next_id("P", project_state), "text": text,
             "from": pointers.build_origin(build.stage, item.tip),
@@ -899,8 +902,9 @@ def owed_question(state: states.State, project_state: states.State, item: OwedIt
             "options": {"command": f"Write {key} a shot command that writes the "
                                    f"index.json contract and set projects.{key}.render."
                                    "command",
-                        "off": f"Set projects.{key}.render.enabled = false, so its "
-                               "builds are not judged and warn no more"},
+                        "off": f"Set projects.{key}.render.enabled = false, so nobody "
+                               "looks at its builds' pages, in pictures or in a "
+                               "browser"},
             "see": [CONTRACT], "about": ABOUT + key}
 
 
@@ -2249,6 +2253,7 @@ __all__ = [
     "owed_item",
     "owed_question",
     "owed_said",
+    "own_change",
     "picture_id",
     "prepare_base",
     "read_compare",

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
+  open and not started, with the person's words, which are required; `list --ideas`
+  lists the ideas, which are in neither the open nor the ended listing; `show` prints an
+  idea's entry and `next` names its go. `moxi rounds go` records the person's go as a
+  ruling and `round.started`, takes the gates the idea left out (`--checklist`,
+  `--broken` with `--proof`), puts nobody on it and says so; a second go writes nothing.
+  `drop --said` drops an idea with the person's words. Every other write on an idea is
+  refused, naming the go. The words never need a pointer: one is found or minted. The
+  index's rows are made again (`index.DERIVED`). After the update, restart a server
+  that keeps running, such as the connector or the ui shell, and update rounds on every
+  other machine: until then they show an idea as an open round at its design step.
 - `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
   workflow, directly or through the jobs it needs; names as skipped with a skipped job only
   the jobs with no condition of their own, and never one that needs a job meant for a pull
@@ -43,6 +54,16 @@
   between them. Where a word can't fit beside a card's rail, every card of that row
   puts its state on a line of its own under its rail, so no word breaks inside itself
   and a row's rails and words each stand at one height.
+- Where a project sets no `render.command`, a build's reviewer opens its changed pages in
+  a browser and lists each in the build report as a `[[look]]` (`page`, `saw`): `moxi
+  rounds verdict` refuses a publishable build report with none while a look is owed at
+  its head, naming the changed files, and the `verify-build` row, which `finish` reads,
+  is not done while one is owed at the tip, so a later commit that changes a page file
+  owes another. `moxi rounds next` and the check's brief ask for it on a `look:` line
+  beforehand, in place of the warning `changes web files ... so no agent looks at its
+  pages`, which is gone. A commission now records `config_keys`, the keys of the
+  project's render table; a build commissioned before owes no look. The render
+  command question's `off` option now says that it ends the look too.
 - Chat hold notices follow a question's full move history. Puts, completed calls and
   set-asides hand notices to one sender thread, and each drain limits when it can start
   an attempt, including retries.

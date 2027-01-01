@@ -30,10 +30,11 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `{"GIT_CONFIG_NOSYSTEM": "1"}`; not one that keeps the shell under its home). No
     setting or variable reaches these.
 `ui_shells` (module scope)
-    `ui_shells(**options)` starts one more test shell with those options; each is stopped
-    when the test module ends. A shell a test or a function-scoped fixture starts reads
-    the test's `MOXI_ANCHOR_HOME`; one a fixture of wider scope starts has its anchor
-    under its own home. It also takes `home`, the directory the shell keeps its
+    `ui_shells(**options)` starts one more test shell with those options. A shell a test
+    or a function-scoped fixture starts reads the test's `MOXI_ANCHOR_HOME` and stops
+    after the test's browser contexts close. A shell started during setup of a wider
+    fixture has its anchor under its own home and stops at module teardown.
+    The factory also takes `home`, the directory the shell keeps its
     files in (a new one under pytest's temp root unless given): a test whose own sockets go
     under the shell's runtime root gives a short one, since pytest's root can make a
     socket's path too long. A test that gives `home` removes it after stopping the shell.
@@ -219,11 +220,15 @@ import traceback
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import pytest
+
+if TYPE_CHECKING:
+    from .shell import TestShell
 
 #: Milliseconds a browser action or wait may take before it fails: every context's default
 #: timeout and that of Playwright's sync `expect`. It bounds a wait for what must happen,
@@ -267,6 +272,10 @@ class LoadAgainWarning(UserWarning):
 _SYNC_API = "playwright.sync_api"
 
 _REPORTS = pytest.StashKey[dict[str, Any]]()
+#: The shells started for a test, kept through its teardown report.
+_TEST_SHELLS = pytest.StashKey[list["TestShell"]]()
+#: The item whose setup, call or teardown is running in this pytest process.
+_active_item: pytest.Item | None = None
 #: The `--ui-traces` directory this run was given, made when the run started.
 _TRACES_DIR = pytest.StashKey[Path]()
 #: The `--ui-shots` directory this run was given, made when the run started.
@@ -395,7 +404,16 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Iterator[Any]:
     report = yield
-    item.stash.setdefault(_REPORTS, {})[report.when] = report
+    reports = item.stash.setdefault(_REPORTS, {})
+    reports[report.when] = report
+    if report.when == "teardown" and _TEST_SHELLS in item.stash:
+        shells = item.stash[_TEST_SHELLS]
+        del item.stash[_TEST_SHELLS]
+        if any(one.failed for one in reports.values()):
+            for number, shell in enumerate(shells, 1):
+                if lines := shell.stderr()[-40:]:
+                    report.sections.append((f"Captured stderr from shell {number} teardown",
+                                            "\n".join(lines)))
     return report
 
 
@@ -534,6 +552,16 @@ def _overran(item: pytest.Item, settings: Any, is_debugging: Callable[[], bool],
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
+    global _active_item
+    previous, _active_item = _active_item, item
+    try:
+        return (yield)
+    finally:
+        _active_item = previous
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
     if "ui_browser" in item.fixturenames:
         _launch_again_if_gone(item)
@@ -547,7 +575,12 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
-    returned = yield from _without_playwright_loop(item)
+    try:
+        returned = yield from _without_playwright_loop(item)
+    finally:
+        # Context finalizers save their traces and close before the shells stop.
+        if shells := item.stash.get(_TEST_SHELLS, None):
+            _stop_shells(shells)
     # The test's fixtures are torn down, its fence among them, so the shots can leave
     # pytest's temp root.
     staged = item.stash.get(_STAGED, [])
@@ -601,26 +634,37 @@ def _in_wider_fixture() -> bool:
     return bool(_SETTING_UP) and _SETTING_UP[-1] != "function"
 
 
+def _stop_shells(shells: list[TestShell]) -> None:
+    """Stop every shell, newest first, even if one stop raises."""
+    with ExitStack() as stops:
+        for shell in shells:
+            stops.callback(shell.stop)
+
+
 @pytest.fixture(scope="module")
 def ui_shells(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[..., Any]]:
-    """`ui_shells(**options)`: one more test shell; each is stopped at the module's end."""
+    """Start a test shell, stopped after its test's contexts or at module teardown
+    when started during setup of a wider fixture."""
     from .shell import TestShell
 
     started: list[TestShell] = []
 
     def start(**options: Any) -> TestShell:
         home = options.pop("home", None)
-        options.setdefault("anchor_at_home", _in_wider_fixture())
+        wider = _in_wider_fixture()
+        options.setdefault("anchor_at_home", wider)
         shell = TestShell(tmp_path_factory.mktemp("ui-shell") if home is None else home,
                           **options)
-        started.append(shell)
+        if wider or _active_item is None:
+            started.append(shell)
+        else:
+            _active_item.stash.setdefault(_TEST_SHELLS, []).append(shell)
         return shell.start()
 
     try:
         yield start
     finally:
-        for shell in reversed(started):
-            shell.stop()
+        _stop_shells(started)
 
 
 @pytest.fixture(scope="module")
