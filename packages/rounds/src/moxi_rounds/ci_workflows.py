@@ -158,6 +158,8 @@ _PLAIN = re.compile(r"[A-Za-z_][\w-]*\Z")
 _PUSH_ONLY = re.compile(r"(?:github\s*(?:\.\s*event_name|\[\s*'event_name'\s*\])\s*==\s*"
                         r"'push'|'push'\s*==\s*github\s*(?:\.\s*event_name|"
                         r"\[\s*'event_name'\s*\]))", re.IGNORECASE)
+_EVENT_NAME_ONLY = re.compile(
+    r"github\s*(?:\.\s*event_name|\[\s*['\"]event_name['\"]\s*\])", re.IGNORECASE)
 
 
 class Unknown(Exception):
@@ -625,12 +627,15 @@ def event_fields(text: str) -> tuple[tuple[str | None, ...], ...]:
     "message")`. `*` stands for `.*` and `[*]`, and None ends a read at an index that is
     not a plain name in quotes. Text in quotes is left out, and so is a name that follows
     a `.`."""
-    return _context_fields(text, "github")
+    return tuple(names for _, _, _, names in _context_spans(text, "github"))
 
 
-def _context_fields(text: str, context: str) -> tuple[tuple[str | None, ...], ...]:
-    """The fields an expression reads from a named context."""
-    found: list[tuple[str | None, ...]] = []
+def _context_spans(
+    text: str, *contexts: str,
+) -> tuple[tuple[int, int, str, tuple[str | None, ...]], ...]:
+    """Each read of any named context in `text`, with its start, end, context, and fields."""
+    wanted = {name.casefold() for name in contexts}
+    found: list[tuple[int, int, str, tuple[str | None, ...]]] = []
     position = 0
     while position < len(text):
         char = text[position]
@@ -649,12 +654,14 @@ def _context_fields(text: str, context: str) -> tuple[tuple[str | None, ...], ..
         if word is None:
             position += 1
             continue
+        start = position
         before = text[:position].rstrip()
         position = word.end()
-        if word[0].casefold() != context or before.endswith("."):
+        context = word[0].casefold()
+        if context not in wanted or before.endswith("."):
             continue
         names, position = _names_after(text, position)
-        found.append(names)
+        found.append((start, position, context, names))
     return tuple(found)
 
 
@@ -834,15 +841,17 @@ def speaks_of_pull_request(job: Job, *, flow: Workflow | None = None) -> bool:
     `refs/pull/`, `github.head_ref`, `github.base_ref` or `github.event.number`, or it reads
     the run's event in any way (`github.event_name` in either spelling, `github.event` or
     `github` whole) other than the one shown not to: a condition that is the event being a
-    push, joined by `&&` alone to parts that read no event. Given its workflow, also
-    read the expressions in any top-level `env` values and needed job outputs named
-    by the condition. Names are read in any case."""
+    push, joined by `&&` alone to parts that read no event. Given its workflow, any
+    top-level `env` value or needed job output named by the condition that only passes
+    `github.event_name` through is read in place with the condition's own comparison, and
+    the expressions in other named values are read as well. Names are read in any case."""
     if job.condition is None:
         return False
-    if _pull_expression(job.condition):
-        return True
-    return flow is not None and any(
-        _pull_expression(expression) for expression in _condition_values(flow, job))
+    if flow is None:
+        return _pull_expression(job.condition)
+    condition, values = _resolved_condition(flow, job)
+    return _pull_expression(condition) or any(
+        _pull_expression(expression) for expression in values)
 
 
 def _pull_expression(text: str) -> bool:
@@ -850,24 +859,50 @@ def _pull_expression(text: str) -> bool:
             or (bool(_EVENT_READ.search(text)) and not _push_only(text)))
 
 
-def _condition_values(flow: Workflow, job: Job) -> Iterable[str]:
-    """Expressions in the named values a job's condition reads from the workflow."""
+def _passes_event_name(value: str) -> bool:
+    """Whether a workflow value only passes `github.event_name` through."""
+    spans = expressions_in(value)
+    if spans != [(0, len(value))] or not value.endswith("}}"):
+        return False
+    return bool(_EVENT_NAME_ONLY.fullmatch(_inside(value, 0, len(value)).strip()))
+
+
+def _resolved_condition(flow: Workflow, job: Job) -> tuple[str, list[str]]:
+    """`job`'s condition with event-name passthrough references substituted as
+    `github.event_name`, and the expressions inside other named workflow values."""
     condition = job.condition or ""
-    for names in _context_fields(condition, "env"):
-        if len(names) == 1 and names[0] is not None:
-            value = _named_value(flow.raw.get("env"), names[0])
-            if isinstance(value, str):
-                yield from _expressions(value, whole=False)
     needed = {name.casefold() for name in job.needs}
-    for names in _context_fields(condition, "needs"):
-        if len(names) != 3:
+    parts: list[str] = []
+    values: list[str] = []
+    cursor = 0
+    for start, end, context, names in _context_spans(condition, "env", "needs"):
+        value = _referenced_value(flow, needed, context, names)
+        if not isinstance(value, str):
             continue
-        need, field, output = names
-        if need not in needed or field != "outputs" or output is None:
-            continue
-        value = _named_value(flow.raw.get("jobs"), need, "outputs", output)
-        if isinstance(value, str):
-            yield from _expressions(value, whole=False)
+        if _passes_event_name(value):
+            parts.append(condition[cursor:start])
+            parts.append("github.event_name")
+            cursor = end
+        else:
+            values.extend(_expressions(value, whole=False))
+    parts.append(condition[cursor:])
+    return "".join(parts), values
+
+
+def _referenced_value(
+    flow: Workflow, needed: set[str], context: str, names: tuple[str | None, ...],
+) -> object:
+    """The top-level `env` value or needed job output a reference names, or None."""
+    if context == "env":
+        if len(names) == 1 and names[0] is not None:
+            return _named_value(flow.raw.get("env"), names[0])
+        return None
+    if len(names) != 3:
+        return None
+    need, section, output = names
+    if need not in needed or section != "outputs" or output is None:
+        return None
+    return _named_value(flow.raw.get("jobs"), need, "outputs", output)
 
 
 def _named_value(value: object, *names: str) -> object:
