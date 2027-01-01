@@ -43,24 +43,55 @@ may change the serve config only as Tailscale's operator, set once with
 | command | what it does |
 |---|---|
 | `moxi tunnel status [--json] [--check]` | every declared or recorded target: reach, exposure, provider, state, URL and loopback port, then the copies in `displaced/`. `--check` compares each with the live config |
-| `moxi tunnel add TARGET [--provider tailscale\|cloudflare] [--port N] [--hostname H] [--replace] [--yes]` | turns a target on. On a target already recorded with another provider, it switches provider |
-| `moxi tunnel remove TARGET [--forget] [--yes]` | turns it off. It also removes an address whose module is gone, and undoes a replace that has not finished. `--forget` drops the entry from the record and leaves a Tailscale entry's live config as it is |
-| `moxi tunnel repair [--yes]` | puts each recorded address right: missing, moved, renamed or left half way. It also rewrites a `cloudflared.yml` edited by hand, and brings the Cloudflare switch and the `cloudflared` unit into step with the record |
+| `moxi tunnel add TARGET [--provider tailscale\|cloudflare] [--port N] [--hostname H] [--replace] [--yes] [--request ID]` | turns a target on. On a target already recorded with another provider, it switches provider |
+| `moxi tunnel remove TARGET [--forget] [--yes] [--request ID]` | turns it off. It also removes an address whose module is gone, and undoes a replace that has not finished. `--forget` drops the entry from the record and leaves a Tailscale entry's live config as it is |
+| `moxi tunnel repair [--yes] [--request ID]` | puts each recorded address right: missing, moved, renamed or left half way. It also rewrites a `cloudflared.yml` edited by hand, and brings the Cloudflare switch and the `cloudflared` unit into step with the record |
 
 A target is named `<module>/<name>`, such as `ui/gateway`; the bare name works when only
-one module declares it. Every act prints the warnings that apply and asks once before it
-changes anything. `--yes` answers yes, and the warnings are still printed. With no terminal
-and no `--yes`, tunnel refuses.
-
-Exit codes: 0 ok; 1 a provider command failed, its stderr shown unchanged; 2 usage; 3
-refused (a prerequisite missing, the port taken, no confirmation, a bad declaration); 75 a
-lock is busy, or what you confirmed changed while tunnel waited. `--json` prints
-`{"error": ..., "fix": ...}` on a failure.
+one module declares it. Every act prints what it would change, a question first, and asks
+once before it changes anything. The question names the target, its address where there
+is one, and what a yes does, such as `Open ui/gateway on your own devices? A yes gives it
+the address https://desk.example.ts.net:8443/.`
 
 `--replace` takes over a port that holds Tailscale config Moxi did not apply. It shows that
 config in full and asks; a copy is kept in `displaced/`, with the commands that would
 restore it, and tunnel never deletes one. Removing Moxi's entry later does not bring the
 old config back.
+
+## Who says yes
+
+Only you say yes to `add`, `remove`, `remove --forget` and `repair`, at your own terminal:
+a terminal on both standard streams, with no agent harness and nothing Moxi started above
+the command. There `--yes` answers for you, and the lines are still printed.
+
+For any other run, an agent's for one, `--yes` is read as nothing and the act changes
+nothing:
+
+- With the launcher installed, tunnel asks you through the launcher's shared approval, with
+  the lines you would have seen at the terminal, prints the request's ID and exits 75. Your
+  yes covers exactly that act, once. After it, the same command with `--request ID` plans
+  again and acts; when what it would do has changed, it refuses and the agent asks again.
+  An act refused before it changed anything gives the yes back. A request nobody answers
+  runs out after the launcher's `allow.wait_hours`, and asking again meanwhile gives the
+  same request back.
+- Where no request can be made (no launcher, one older than interface 12, nobody to reach
+  you, or words longer than the launcher takes), tunnel prints the command for you to run
+  at your own terminal and exits 3.
+
+A module's own code may take its own address off with no one there, as connector's Shut
+off and ui's gateway do; turning an address on, and forgetting one, are yours alone there
+too.
+
+What the check is worth: it stops a slip, and guides agents that follow their rules. It
+is no wall. Any program that runs as your user can call Tailscale or `cloudflared`
+itself, and an agent that opens a terminal over `ssh -t` reads as you.
+
+Exit codes: 0 ok; 1 a provider command failed, its stderr shown unchanged; 2 usage; 3
+refused (a prerequisite missing, the port taken, no confirmation, a bad declaration, your
+no, a request out of time, used or for another plan, or no way to ask you); 75 a lock is
+busy, what you confirmed changed while tunnel waited, or a request waits for your answer.
+`--json` prints `{"error": ..., "fix": ...}` on a failure, and `"request": ID` with them
+while a request waits.
 
 ## Warnings
 
