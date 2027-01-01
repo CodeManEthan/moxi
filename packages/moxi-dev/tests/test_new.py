@@ -86,6 +86,15 @@ def rendered(root, module="sample") -> list[str]:
 
 # --- what it writes ---------------------------------------------------------------------
 
+def test_the_repository_license_checks_out_as_lf_with_autocrlf(tmp_path):
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=true", "checkout-index",
+         f"--prefix={tmp_path.as_posix()}/", LICENSE.name],
+        cwd=LICENSE.parent, check=True,
+    )
+    assert b"\r" not in (tmp_path / LICENSE.name).read_bytes()
+
+
 def test_it_writes_the_package_and_nothing_else(workspace, capsys):
     assert run("sample") == 0
     assert rendered(workspace) == FILES

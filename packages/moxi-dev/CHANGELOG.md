@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The root license checks out with LF even when Git uses `core.autocrlf`, so
+  the generated package's license matches it byte for byte.
+
 - Under `MOXI_TEST_PART` the test kit cuts the part after `MOXI_TEST_TIMED` holds the
   timed tests back, in one hook, so a part's `collected`, `digest` and `selected` leave
   the held tests out and every part holds back the same ones. The part was cut first,
