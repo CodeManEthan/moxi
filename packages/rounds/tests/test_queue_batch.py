@@ -371,11 +371,13 @@ def round_log_of(tmp_path: Path, name: str) -> Path:
 def ready(repo, configure, capsys, tmp_path):
     """`ready(name, branch, file, text)`: B1 of the round `name` opened, declared,
     commissioned, its branch reset to `base` when given, one commit writing `text` to
-    `file` (none when `file` is None), checked, verified and joined. Returns the
-    worktree's repo."""
+    `file` (none when `file` is None), checked, verified and joined. Seed the passing
+    check result unless `run_check` asks for the whole command. Return the worktree's
+    repo."""
 
     def make(name: str = ROUND, branch: str = "work", file: str | None = "work.txt",
-             text: str | None = None, *, joins: bool = True, base: str | None = None):
+             text: str | None = None, *, joins: bool = True, base: str | None = None,
+             run_check: bool = False):
         opening.open_round(name, description="a placeholder round", by="planner",
                            flow="fix")
         path = round_log_of(tmp_path, name)
@@ -386,14 +388,28 @@ def ready(repo, configure, capsys, tmp_path):
         tree = type(repo)(made.worktree)
         if base is not None:
             tree.git("reset", "-q", "--hard", base)
-        if file is not None:
-            tree.commit(file, text if text is not None else f"the work of {name}")
-        checking.check(name, "B1", by="coder")
+        tip = (tree.rev() if file is None else
+               tree.commit(file, text if text is not None else f"the work of {name}"))
+        if run_check:
+            checking.check(name, "B1", by="coder")
+        else:
+            conf = settings.load()
+            declared = checking.as_written(conf, made.repo)
+            assert declared is not None
+            argv = checking.scoped(conf, made.repo) or checking.declared(conf, made.repo)
+            assert argv is not None
+            merge_base = tree.git("merge-base", made.target, tip)
+            log.append(path, checking.RAN, {
+                "stage": "B1", "step": checking.CHECK, "commit": tip,
+                "merge_base": merge_base, "declared": checking.recorded_argv(declared),
+                "argv": checking.recorded_argv(checking.fill_base(argv, merge_base)),
+                "exit_code": 0,
+            }, by="coder")
         report = path.parent / "build-report-B1.md"
         report.write_text("# report\n\n```toml rounds\n" + "\n".join([
             'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"',
-            f'head = "{tree.rev()}"']) + "\n```\n", encoding="utf-8")
+            f'head = "{tip}"']) + "\n```\n", encoding="utf-8")
         verdicts.record(name, report, by="critic")
         if joins:
             joining.join(name, "B1", by="coder")
@@ -545,7 +561,7 @@ def test_while_paused_a_group_with_no_urgent_member_keeps_no_urgent_member_waiti
 
 def test_a_lone_member_lands_by_a_fast_forward_and_is_finished_as_found(
         repo, ready, fake, lander_pass, tmp_path):
-    tree = ready()
+    tree = ready(run_check=True)
     tip, before = tree.rev(), repo.rev("main")
     lander_pass()
     batch = queue().running()
