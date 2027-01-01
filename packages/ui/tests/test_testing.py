@@ -1681,6 +1681,58 @@ def test_read_clipped_returns_what_check_clipped_raises_on(ui_page):
         check_clipped(ui_page, widths=(1280,), toggle_band=False)
 
 
+_FOCUS_ROW = """() => {
+  const row = document.createElement("li");
+  row.id = "focus-row";
+  row.tabIndex = -1;
+  const button = document.createElement("button");
+  button.id = "focus-button";
+  button.textContent = "Press";
+  row.append(button);
+  document.body.append(row);
+}"""
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_expect_focused_says_where_the_focus_is_when_it_never_comes(ui_page):
+    from moxi_ui.testing.browser import expect_focused
+
+    ui_page.evaluate(_FOCUS_ROW)
+    ui_page.locator("#focus-row").focus()
+    expect_focused(ui_page.locator("#focus-row"), wait_ms=500)
+    # The last look has the time to answer, for an element that is there and for one that
+    # never comes, and the failure names the element that holds the focus.
+    for locator in (ui_page.locator("#focus-button"), ui_page.locator("#never-there")):
+        with pytest.raises(AssertionError, match='never held the focus in 300 ms; it is on <li id="focus-row"'):
+            expect_focused(locator, wait_ms=300)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_expect_focused_after_a_press_holds_the_row_only_where_a_press_focuses_no_button(
+        ui_page, monkeypatch):
+    from moxi_ui.testing import browser
+
+    ui_page.evaluate(_FOCUS_ROW)
+    row, button = ui_page.locator("#focus-row"), ui_page.locator("#focus-button")
+    row.focus()
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: True)
+    browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    with pytest.raises(AssertionError, match="#focus-row.*it is on <button"):
+        button.focus()
+        browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: False)
+    browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    row.focus()
+    with pytest.raises(AssertionError, match="#focus-button.*it is on <li"):
+        browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    # The changed control must be there, wherever the focus is.
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: True)
+    with pytest.raises(AssertionError, match="#never-there'> is not attached"):
+        browser.expect_focused(ui_page.locator("#never-there"), pressed_in=row, wait_ms=300)
+
+
 class _FrameLatePage:
     """A page whose shell, like the real one, opens the band of pages for a wide width
     and closes it for a narrow one only at its next frame: a frame passes on a two-frame

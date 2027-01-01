@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a `.moxi-box` the kit rounds a table's last child at the bottom, so an open or
+  tinted last row keeps the box's rounded bottom corners.
 - `ui_shells` stops the shells and page servers a test starts after its browser contexts
   close. Shells started during wider fixture setup stop at module teardown.
 - For module authors: every test shell puts a `gh` signed in nowhere among its stand-ins,
