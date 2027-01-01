@@ -209,6 +209,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
     if scope.covers(USER, "global", "global"):
         sourced = _grok_global_row(plan, sourced)
         sourced = [(_muse_global_row(r, plan.manifest.global_file), src) for r, src in sourced]
+        sourced = [(_antigravity_global_row(r), src) for r, src in sourced]
         if any(r.harness == "muse" and r.kind == "global"
                and r.state == "missing" for r, _ in sourced):
             if fallback := _muse_personal_fallback(plan.ledger):
@@ -460,6 +461,20 @@ def _muse_global_row(row: Row, source: Path | None) -> Row:
         except (OSError, UnicodeDecodeError):
             continue
     reason = ". ".join(filter(None, reasons))
+    return replace(row, state="partly", reason=". ".join(filter(None, (row.reason, reason)))) \
+        if reason else row
+
+
+def _antigravity_global_row(row: Row) -> Row:
+    """An Antigravity global row is `partly` when its file is past what Antigravity reads
+    of it (`globalfile.antigravity_cut`)."""
+    if row.harness != "antigravity" or row.kind != "global" or row.state != "ok":
+        return row
+    try:
+        size_bytes = len(Path(row.target).read_bytes())
+    except OSError:
+        return row
+    reason = globalfile.antigravity_cut(size_bytes)
     return replace(row, state="partly", reason=". ".join(filter(None, (row.reason, reason)))) \
         if reason else row
 

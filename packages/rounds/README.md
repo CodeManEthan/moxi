@@ -585,9 +585,10 @@ commit since it owes pictures, judged or not, and the judge's report names the c
 it was shot at as its `head`. A set whose base half failed is judged with every fault as
 the build's own, and `next` names the failed run and the command that tries it again.
 Where a build changes a path
-`render.paths` matches and its project set no `render.command` at commission, `next`
-warns: `B<n> changes web files and <key> sets no render.command, so no agent looks at
-its pages`. The command and its index are in The render index.
+`render.paths` matches and its project set no `render.command` at commission, no
+pictures are taken of its pages and its reviewer looks at them in a browser instead
+(see The page look, under Verifying a build). The command and its index are in The
+render index.
 
 `fix` comes right after `verify-build`: the fixer's pass over the findings a build
 report sent back to a fixer (see Verifying a build). It reads the stage's newest build
@@ -1976,6 +1977,40 @@ until `moxi rounds mark ROUND B<n>.W<k> --done --record PTR`. A re-check that re
 the same `until`, a lead's included, adds none. `next --schema build` and
 `next --schema retro` print the table with the rest of the block.
 
+**The page look.** Where nobody takes pictures of a build's pages, its reviewer opens
+them in a browser. A build owes the look when its commission recorded the render judge
+on (`render.enabled`), no `render.command` and the keys its project's render table set
+(a build commissioned before that is recorded owes none), its round's flow has `render`
+and `verify-build`, neither skipped for the stage, and a commit since the last look
+changes a file the recorded `render.paths` match, or, on a stage that names pages, any
+commit at all. Commits are read on the first-parent line as the render step reads them,
+each by the paths it changes against its first parent. The last look is the head of the
+build's newest report that lists one, else its base; the last render verdict that read a
+set, where it is later on the line, counts too, so what a judge read is not looked at
+again: a render report counts there only where it names its `set`, and a run read with
+no judge (an empty set or an equal one, while no render finding is open) as the render
+step counts it; a render report that names no set is passed over, and the newest one
+before it that names a set counts. Where the last look is off the line (the branch was
+rewritten), a look is owed. The report lists each page opened:
+
+```toml
+[[look]]
+page = "http://127.0.0.1:8000/settings"
+saw = "the new Save button is whole at 390 and 1280 wide, and nothing overlaps"
+```
+
+`page` is the address or the file opened; where the stage names pages (`render_pages`),
+it is each name word for word, one look for each. Where a changed file draws no page (a
+mail, a report, a test), the look names the file and says so. A defect seen is an
+ordinary finding. `verdict` refuses a `publishable` build report with no look where one
+is owed at its `head`, naming the changed files, the commit to open and what to write,
+and on a stage that names pages each name still without one; a `fold-first` report is
+taken without one. The `verify-build` row is not done while a look is owed at the tip,
+so `finish` (gate 1), the lander and the driver follow it, and `next` and the check's
+brief print the look on a `look:` line of the build's verification beforehand. A fix
+after the look that changes a page file owes a new one, so the re-check is owed even
+where the lead marked the fix `--no-behaviour-change`; any other fix keeps the look.
+
 Gate 10 reads each other open build of the repo and target that shares commits with
 this one by the two spans, each the commits in `target_before..head`. This build is
 **inside** the other when its span is strictly part of the other's, **contains** it when
@@ -2592,7 +2627,8 @@ are named), and the address of The render index below, which is also its one ref
 Its origin is the build at its tip, it is asked by whoever ran the finish (the lander, for
 a queue member), and it carries `about = "render.command:<key>"`. Its options are
 `command` (write the key a shot command and set `projects.<key>.render.command`) and
-`off` (set `projects.<key>.render.enabled = false`). Like every project question it holds
+`off` (set `projects.<key>.render.enabled = false`, so nobody looks at its builds'
+pages, in pictures or in a browser). Like every project question it holds
 up nothing, and it is listed under Waiting on you until the operator rules on it: `rule
 PROJECT P<n> --chose command|off`, an answer in the operator's own words, or `withdraw:`.
 Rounds reads no config to close it. `finish` prints `render: opened <project>:P<n>`,
@@ -5368,7 +5404,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), `check_places`, the places its checks may run, in order (see A project's own order, under Lanes), and `render`, its own render table: any `defaults.render` key, `command`, `brief`, `memory_mib` and `workers` |
-| `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
+| `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, each build's reviewer looks at its changed pages in a browser (see The page look), and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
 | `projects.<key>.render.memory_mib` | none | the most memory one run of the render command holds, in MiB, at least 64; with it the run may start beside running checks, with none it runs only alone (see The render index) |
 | `projects.<key>.render.workers` | none | how many test workers one run of the render command uses, at least 1; with none it counts as every CPU |

@@ -402,7 +402,7 @@ def test_a_lost_add_answer_reads_the_list_again_and_says_it_may_have_been_added(
 # --- edit ---------------------------------------------------------------------------------------
 
 def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     add(ui_shell, "editable")
     panel = open_panel(ui_page)
     aside = edit_panel(panel, "editable")
@@ -411,7 +411,9 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
     moved = root(ui_shell, "moved-away")
     aside.get_by_label("Folder", exact=True).fill(moved)
     aside.get_by_label("Kind", exact=True).select_option("agent")
-    save.click()
+    # Pressed once the panel's reads are in: its packages list comes in above `Save` and
+    # moves it down the panel, so a pointer aimed at it before then lands where it was.
+    ui_press(save)
     close_after_missing_root_note(panel, aside, moved)
     # The new folder doesn't exist yet, so the Folder row says so rather than the kind.
     item = row(panel, "editable")
@@ -421,7 +423,7 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
 
     aside = edit_panel(panel, "editable")
     aside.get_by_label("Folder", exact=True).fill("work/relative")
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text("fix:")
@@ -430,13 +432,13 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
 
 
 def test_a_list_read_between_the_save_and_the_press_keeps_the_edit_button(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     add(ui_shell, "read-again")
     panel = open_panel(ui_page)
     aside = edit_panel(panel, "read-again")
     moved = root(ui_shell, "read-again-away")
     aside.get_by_label("Folder", exact=True).fill(moved)
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     close_after_missing_root_note(panel, aside, moved)
     item = row(panel, "read-again")
     expect(root_row(item)).to_contain_text(f"{tilde(ui_shell, moved)} doesn't exist")
@@ -455,7 +457,7 @@ def test_a_list_read_between_the_save_and_the_press_keeps_the_edit_button(
 
 
 def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     first = add(ui_shell, "edited")
     second = root(ui_shell, "edited-moved")
     Path(second).mkdir(parents=True)
@@ -480,7 +482,7 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
 
     # Only the kind is changed, so only the kind is sent, and the terminal's folder stands.
     aside.get_by_label("Kind", exact=True).select_option("agent")
-    save.click()
+    ui_press(save)
     panel_closed(panel)
     expect(root_row(item)).to_have_text(f"{tilde(ui_shell, second)} · an agent's home")
     assert [json.loads(request.post_data) for request in sets] == [
@@ -499,7 +501,7 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
     expect(root_row(item)).to_contain_text("a code project")
     expect(aside.locator('[data-line="stale"]')).to_have_text("This project has changed since you opened it.")
     expect(field).to_have_value(third)
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     close_after_missing_root_note(panel, aside, third)
     expect(root_row(item)).to_contain_text(tilde(ui_shell, third))
     assert json.loads(sets[-1].post_data) == {"key": "edited", "root": third}
@@ -509,7 +511,8 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
 
 # --- lead and agents ----------------------------------------------------------------------------
 
-def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_shell, ui_page):
+def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_shell, ui_page,
+                                                                   ui_press):
     add(ui_shell, "crewed")
     panel = open_panel(ui_page)
     item = row(panel, "crewed")
@@ -538,7 +541,7 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
         for question in questions:
             expect(aside.get_by_label(question["text"], exact=True)).to_have_value(question["suggested"])
         assert sets == []
-        save.click()
+        ui_press(save)
         expect(aside.locator('[data-line="said"]')).to_have_attribute("data-outcome", "done")
         aside.get_by_role("button", name="Close", exact=True).click()
     panel_closed(panel)
@@ -554,7 +557,7 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
     agent = aside.get_by_label("Add an agent by name")
     agent.fill("captain")
     agent.press("Enter")
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text("fix:")
@@ -564,7 +567,7 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
     aside.get_by_role("button", name="Take off captain").click()
     aside.get_by_role("button", name="Take off deckhand").click()
     aside.get_by_label("Lead", exact=True).fill("")
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     panel_closed(panel)
     expect(agents_row).to_have_text("no lead")
     after = shown(ui_shell, "crewed")

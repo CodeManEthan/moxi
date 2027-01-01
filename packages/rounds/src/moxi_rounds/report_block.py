@@ -30,6 +30,10 @@ weight = "major"
 forecloses = false
 text = "a search is retried twice, where the design said once"
 
+[[look]]
+page = "http://127.0.0.1:8000/settings"
+saw = "the new Save button is whole at 390 and 1280 wide, and nothing overlaps"
+
 [[switch]]
 id = "N1"
 key = "rounds:notices.timer"
@@ -49,7 +53,7 @@ until = "the operator has the phone, tomorrow"
 | Kind | Reads | Carries |
 |---|---|---|
 | `design` | a frozen version of the design, `design` | `verdict`, `pass`, findings |
-| `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, `switches`, findings, waiting items, decisions, switches, `[done_when]` |
+| `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, `switches`, findings, waiting items, decisions, switches, looks, `[done_when]` |
 | `step` | one build, `stage`, at `head`, for the step `step` | `verdict`, `pass`, findings; for `render`, waiting items too |
 | `majors` | the builds in `stages` | decisions, each with its `stage` |
 | `retro` | the round | the done-when answer |
@@ -71,6 +75,12 @@ file. It takes `[[wait]]` entries, which a report of any other step does not. `p
 `picture`, `before` and `base` are keys of a render report's findings only. It may name
 the set its judge read by the set's mark, `set` (16 hex digits, as `moxi rounds next`
 gives it), a key of a render report only.
+
+**A build report's looks** are the page look: one `[[look]]` for each page its
+reviewer opened in a browser, the `page` it opened and what it `saw`, each one line.
+Where the stage names pages, `page` is the stage's name of the page, word for word;
+elsewhere it is the address or the file opened. Whether a report needs one is the
+record's to say (`page_look`).
 
 **A build report's switches** are what must be done after landing before the work runs
 as built (`switches`): `switches = "listed"` with a `[[switch]]` row for each, or
@@ -254,6 +264,15 @@ class Decision(Entry):
 
 
 @dataclass(frozen=True, kw_only=True)
+class Look(Entry):
+    """A page the reviewer of a build opened in a browser: the `page`, and what it
+    `saw` there."""
+
+    page: str
+    saw: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class Switch(Entry):
     """A switch a build report lists: its `id`, its `key` (None for a keyless one),
     `what` it is in words (None when the row leaves it empty), `how` it is turned on,
@@ -303,6 +322,9 @@ class ReportBlock(Entry):
     decisions: tuple[Decision, ...]
     switches: str | None = None
     switch_rows: tuple[Switch, ...] = ()
+    #: A build report's looks at its pages, one for each page opened; empty for any
+    #: other kind.
+    looks: tuple[Look, ...] = ()
     #: A build or retro report's answer to a done-when line, None where it gives none.
     done_when: DoneWhen | None = None
     #: A render report's mark of the set its judge read; None where it gives none.
@@ -432,6 +454,13 @@ SWITCH = Table("switch", f"a build report only, one for each switch when switche
                         "for a new switch an agent can turn on", required=False),
 ))
 
+LOOK = Table("look", "a build report only: one for each page the reviewer opened in a "
+                     "browser; needed where moxi rounds next asks for the page look", (
+    line("page", "the stage's name of the page where it names pages, else the address "
+                 "or file opened, in one line"),
+    line("saw", "what the page showed, in one line"),
+))
+
 DECISION = Table(
     "decision", "one for each choice the operator would notice; often none",
     tuple(key for key in _DECISION if key.name != "stage"),
@@ -477,7 +506,8 @@ def _keys(kind: str) -> tuple[Key, ...]:
 
 
 def _tables(kind: str) -> tuple[Table, ...]:
-    return {DESIGN: (DESIGN_FINDING,), BUILD: (BUILD_FINDING, WAIT, DECISION, SWITCH, DONE_WHEN),
+    return {DESIGN: (DESIGN_FINDING,), BUILD: (BUILD_FINDING, WAIT, DECISION, SWITCH, LOOK,
+                                                DONE_WHEN),
             STEP: (STEP_FINDING, STEP_WAIT), MAJORS: (MAJORS_DECISION,),
             RETRO: (DONE_WHEN,)}[kind]
 
@@ -582,6 +612,9 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
                    how=one["how"], needs=one["needs"], pick=one.get("pick") or None,
                    **_placed(found, ("switch", number), one))
             for number, one in enumerate(data.get("switch", ()))),
+        looks=tuple(
+            Look(page=one["page"], saw=one["saw"], **_placed(found, ("look", number), one))
+            for number, one in enumerate(data.get("look", ()))),
         done_when=_done_when(found), exists=data.get(exists.KEY),
         **_placed(found, (), data))
 
@@ -829,6 +862,6 @@ __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLI
            "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "PICKS", "HEAD", "SET_MARK",
            "STEP_NAME", "RENDER", "FIX", "GOES_DESIGN", "GOES_QUESTION", "LATER", "GOES",
            "LEAD", "BUILD_FINDING", "DESIGN_FINDING",
-           "Finding", "Wait", "Decision", "Switch", "ReportBlock", "FINDING",
-           "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "SWITCH", "MAJORS_DECISION",
+           "Finding", "Wait", "Decision", "Look", "Switch", "ReportBlock", "FINDING",
+           "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "LOOK", "SWITCH", "MAJORS_DECISION",
            "SCHEMAS", "empty", "read"]

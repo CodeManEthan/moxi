@@ -462,7 +462,9 @@ def test_a_build_commissioned_with_no_render_command_meets_the_render_gate(opene
     path, tree = opened()
     tree.commit("page.html", "<p>a page</p>")
     checking.check(ROUND, "B1", by="coder")
-    verify(path, tree.rev())
+    # With no command nobody takes the page's pictures, so its reviewer looks.
+    verify(path, tree.rev(), findings='[[look]]\npage = "page.html"\n'
+                                      'saw = "the page is whole at 390 wide"\n')
 
     assert gates(path) == ()
 
