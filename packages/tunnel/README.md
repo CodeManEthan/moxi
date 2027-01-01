@@ -31,7 +31,7 @@ The first line installs `moxi`, the core, whose README covers the `moxi` command
 repository, [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), lists the other
 modules.
 
-Tunnel needs only the core. For Tailscale it needs the `tailscale` CLI, the machine logged
+Tunnel needs only the core; an agent's own server (below) needs services too. For Tailscale it needs the `tailscale` CLI, the machine logged
 in, MagicDNS and HTTPS certificates on for the tailnet, and for a public target the
 `funnel` node attribute in the tailnet policy file. `moxi tunnel add` checks each of these
 before it changes anything and names the fix for each one missing. On Linux, a normal user
@@ -43,7 +43,7 @@ may change the serve config only as Tailscale's operator, set once with
 | command | what it does |
 |---|---|
 | `moxi tunnel status [--json] [--check]` | every declared or recorded target: reach, exposure, provider, state, URL and loopback port, then the copies in `displaced/`. `--check` compares each with the live config |
-| `moxi tunnel add TARGET [--provider tailscale\|cloudflare] [--port N] [--hostname H] [--replace] [--yes] [--request ID]` | turns a target on. On a target already recorded with another provider, it switches provider |
+| `moxi tunnel add TARGET [--provider tailscale\|cloudflare] [--port N] [--hostname H] [--replace] [--loopback-port PORT] [--yes] [--request ID]` | turns a target on. On a target already recorded with another provider, it switches provider. `--loopback-port` is for an agent's own server, `services/NAME` (below) |
 | `moxi tunnel remove TARGET [--forget] [--yes] [--request ID]` | turns it off. It also removes an address whose module is gone, and undoes a replace that has not finished. `--forget` drops the entry from the record and leaves a Tailscale entry's live config as it is |
 | `moxi tunnel repair [--yes] [--request ID]` | puts each recorded address right: missing, moved, renamed or left half way. It also rewrites a `cloudflared.yml` edited by hand, and brings the Cloudflare switch and the `cloudflared` unit into step with the record |
 
@@ -80,7 +80,9 @@ nothing:
 
 A module's own code may take its own address off with no one there, as connector's Shut
 off and ui's gateway do; turning an address on, and forgetting one, are yours alone there
-too.
+too. Any run may take the address of an agent's own server off,
+`moxi tunnel remove services/NAME` with no `--forget`: it asks nobody, and ends with the
+address off or says why it could not.
 
 What the check is worth: it stops a slip, and guides agents that follow their rules. It
 is no wall. Any program that runs as your user can call Tailscale or `cloudflared`
@@ -92,6 +94,73 @@ no, a request out of time, used or for another plan, or no way to ask you); 75 a
 busy, what you confirmed changed while tunnel waited, or a request waits for your answer.
 `--json` prints `{"error": ..., "fix": ...}` on a failure, and `"request": ID` with them
 while a request waits.
+
+## An agent's own web server
+
+An agent that made a web server registers it as a service, starts it and asks for an
+address for your own devices:
+
+```sh
+moxi services add web --cwd ~/app -- npm run dev
+moxi services start web
+moxi tunnel add services/web --loopback-port 5173
+```
+
+The target is the service's own ID, `services/web`, so `status`, `remove` and `repair` take
+it as they take any other. `--loopback-port` says where the server listens, on 127.0.0.1;
+it is needed here and refused for a module's target, whose port is a setting. Once you say
+yes the address is printed on a line of its own, such as `https://desk.example.ts.net:5173/`.
+
+Before anyone is asked, tunnel checks, in this order, and refuses with the next step at the
+first that fails: services is installed and new enough to say what the service is, and
+`services/web` is a program that stays on, added on this system and not being removed;
+no module's target names the port in its setting and no other recorded target forwards to
+it; Tailscale is ready, which is yours to set up; something answers on `127.0.0.1:PORT`;
+the port answers on no other address of this computer, Tailscale's own left out where
+Tailscale serves that port number itself; and the server answers the name it would be
+opened under as it answers `127.0.0.1`, since some servers, Vite for one, refuse names
+they don't know. A refusal may quote up to 300 characters of what the server said; that
+goes to the agent, never into what you are asked.
+
+You are asked in these words, then the line on public certificate logs the first time:
+
+```text
+Open the web server services/web on your own devices?
+It runs: npm run dev, in /home/you/app
+Address: https://desk.example.ts.net:5173/ (to 127.0.0.1:5173 on this computer)
+Moxi adds no sign-in. Every device your Tailscale network lets reach this computer can open it and use whatever the server offers, until it is taken off: moxi tunnel remove services/web
+```
+
+Your yes is for that service: it never serves a later service added under the same name.
+A service that is off still gets its address; tunnel tells the agent that it won't come
+back after a restart until `moxi services enable web`, which asks you.
+
+Own devices only: `--provider cloudflare` is refused for `services/...`, since that is the
+open internet. The outside port is the server's own when it is free, else the next free
+one, and never 443, 8443 or 10000 unless `--port` names it.
+
+When the server changes:
+
+- Stopped, crashed or turned off, the address stays and gives an error page (502) until the
+  server runs again, and `moxi doctor tunnel` warns that nothing answers. Another program
+  on this computer that takes the port meanwhile would be opened under the address instead.
+- Keep the server on 127.0.0.1. One changed to listen on every interface keeps its address,
+  but on Linux it then can't start on a port number Tailscale serves, and other devices may
+  reach its plain port with no yes.
+- Moved to another port, the address answers 502 until
+  `moxi tunnel add services/web --loopback-port NEW`, which asks you again and sends the
+  same address to the new port. Until the new config is read back, tunnel's record holds
+  both ports, so an add stopped half way is finished by `moxi tunnel repair` or taken off
+  by `remove`.
+- Removed with `moxi services remove web`, the address goes first, with no question. If it
+  can't be taken off, services keeps the service and says why, with
+  `moxi tunnel remove services/web`. A service added again under the old name has no
+  address until you say yes again.
+- An adopted service whose file is edited after your yes keeps its address: a later edit
+  is not asked about. A service Moxi wrote can't change its command without being removed.
+- When services is missing, too old to say, or no longer has that service, the doctor
+  shows the address as an orphan with the command that takes it off, `add` refuses it and
+  `repair` leaves it; `moxi tunnel remove services/web` works without services.
 
 ## Warnings
 
@@ -256,11 +325,13 @@ and names each one, with the command that removes it by hand and
 fails part way through also stops the uninstall and names what is left, but by then the
 Cloudflare addresses are already gone.
 `moxi uninstall tunnel --skip-teardown` goes past it: the Tailscale addresses then stay
-live, and the uninstall names each with its hand command. The record stays, so reinstalling
+live, and the uninstall names each with its hand command. An agent's own server's address
+left that way would also answer a later service of that name. The record stays, so reinstalling
 tunnel takes them back as they were. With `--purge` too, the record goes once you say yes;
 the live addresses then read as config Moxi did not apply.
 
-Uninstalling another module removes that module's addresses without asking. One that can't
+Uninstalling another module removes that module's addresses without asking; uninstalling
+services past its teardown takes the addresses of your own servers off the same way. One that can't
 be removed stays in the record, and the doctor shows it until `moxi tunnel remove` takes it
 out.
 

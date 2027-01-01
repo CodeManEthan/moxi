@@ -485,7 +485,9 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
                 raise taken
         elif form == "http":
             others = {k: p for k, p in _ports_now(rec, decls).items() if k != key}
-            same = declare.same_port(loop, others, exclude=key)
+            same = declare.same_port(loop, others, exclude=key) or sorted(
+                k for k, e in rec.entries.items()
+                if k != key and e.next_target is not None and loop in e.targets)
             if same:
                 raise Refused(f"{key}'s loopback port {loop} is also {same[0]}'s",
                               f"moxi config set {target.module} {target.port_setting} "
@@ -514,6 +516,10 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
                 return _Plan(done=Outcome(api.from_entry(rec, key),
                                           [url] if is_own else
                                           [f"{key} is already on: {url}"]))
+            if (is_own and old.state == State.ON and normal_host(old.host) == host
+                    and old.form == form and old.target != loop and ts_.matches(serve, old)
+                    and port in (None, old.port)):
+                return _plan_new_port(rec, key, old, loop, found, prov, serve, probed)
             raise Refused(f"{key} is recorded but not ok as it is",
                           f"moxi tunnel repair, or moxi tunnel remove {key}")
         moxi = ports.moxi_ports(rec, exclude=key)
@@ -628,6 +634,8 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
     d = plan.data
     if d["kind"] == "cloudflare":
         return _do_add_cloudflare(plan, act)
+    if d["kind"] == "new-port":
+        return _do_new_port(plan, act)
     if d["kind"] == "switch":
         return _do_switch(plan, act)
     key, ts, copy = d["key"], d["ts"], d["copy"]
@@ -700,6 +708,86 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
     if own.is_own(key):
         return Outcome(address, [address.url, *notes])
     return Outcome(address, [f"{key}: {address.url} ({address.exposure})", *notes])
+
+
+# -- a new port for an agent's own server ----------------------------------------------------
+
+def _plan_new_port(rec: Record, key: str, old: Entry, loop: int, found, prov, serve: Mapping,
+                   probed: list[bool]) -> _Plan:
+    """The plan of an add that sends an own server's address, on and live as recorded, to
+    another loopback port: its outside address stays."""
+    url = api.url(old.host, old.port)
+    if not probed:
+        me = prov.status().get("Self") or {}
+        own.probe_server(key, loop, host=normal_host(old.host), outside=old.port,
+                         tailscale_ips=me.get("TailscaleIPs") or (),
+                         serves_port=str(loop) in (serve.get("TCP") or {}))
+        probed.append(True)
+    entry = own.stamped(replace(old, state=State.APPLYING, detail=None),
+                        found.created).with_extra(next_target=loop)
+    lines = own.new_port_lines(key, found, url, old.target, loop)
+    aside = [] if found.is_on else [own.off_line(key)]
+    signature = ("new-port", key, json.dumps(entry.to_json(), sort_keys=True), tuple(lines))
+    return _Plan(lines, signature, core=True, aside=aside, bind=(found.created,),
+                 data=dict(rec=rec, key=key, entry=entry, old=old, ts=prov, serve=serve,
+                           kind="new-port"))
+
+
+def _do_new_port(plan: _Plan, act: _Act) -> Outcome:
+    """Send the address to the new port. The record says at every moment which config of
+    Moxi's may be live: it commits the entry `applying` holding both ports, the old one
+    its `target` and the new one its `next_target`; applies the new config over Moxi's own
+    only; reads it back; and commits it `on` with the new port alone. Stopped or failed on
+    the way, the entry keeps both, and `repair` finishes toward the new port; it goes back
+    whole only when Tailscale answered that the apply failed and still shows the old
+    config."""
+    d = plan.data
+    key, ts, old, entry = d["key"], d["ts"], d["old"], d["entry"]
+    new_port = entry.next_target
+    serve = ts.serve_config(fresh=True)
+    if not ts_.only_ours(serve, old, hosts=[old.host], targets=old.targets):
+        raise Refused(f"port {old.port} holds config Moxi did not apply: "
+                      f"{ts_.describe(ts_.parts(serve, old.port))}",
+                      f"moxi tunnel remove {key}, then add it again")
+    moved = replace(entry, target=new_port)
+    act.commit({key: entry}, retire=[record.origin(entry)])
+    _step("new-port-applying")
+    try:
+        act.changing()
+        ts.apply(moved)
+        _step("new-port-applied")
+        now = ts.serve_config(fresh=True)
+        _step("new-port-read")
+        if not ts_.matches(now, moved, target=new_port):
+            raise ApplyError(f"after the apply, port {entry.port} does not hold what Moxi "
+                             f"applied: {ts_.describe(ts_.parts(now, entry.port))}")
+    except Exception as exc:  # noqa: BLE001 - every failure goes back or is kept
+        _fail_new_port(act, ts, exc, key=key, old=old)
+    after = act.commit({key: replace(moved, state=State.ON, detail=None,
+                                     applied_at=record.stamp()).with_extra(next_target=None)})
+    record.event("add", key, provider=ts.name, port=entry.port, loopback=new_port,
+                 old_loopback=old.target)
+    return Outcome(api.from_entry(after, key), [api.url(entry.host, entry.port)])
+
+
+def _fail_new_port(act: _Act, ts: ts_.Tailscale, exc: BaseException, *, key: str,
+                   old: Entry) -> NoReturn:
+    """A new port's apply that failed: back whole when Tailscale answered that it failed
+    and still shows the old config, else the entry keeps both ports."""
+    stderr = _reason(exc)
+    answered = isinstance(exc, ApplyError) and not getattr(exc, "timeout", False)
+    try:
+        now = ts.serve_config(fresh=True)
+    except TunnelError:
+        now = None
+    if answered and now is not None and ts_.matches(now, old):
+        act.commit({key: old})
+        record.event("rollback", key, provider=ts.name, port=old.port, act="new-port")
+        raise ApplyError(stderr) from exc
+    cur = act.current(key)
+    if cur is not None:
+        act.commit({key: replace(cur, detail=stderr)})
+    raise ApplyError(stderr, "moxi tunnel repair") from exc
 
 
 # -- Cloudflare adds and provider switches -------------------------------------------------
@@ -1216,7 +1304,7 @@ def _settle(name: str, ts: ts_.Tailscale, act: _Act, *, finishing: bool) -> str:
         record.event("replace", key, provider=ts.name, port=port, copy=name)
         return "finished"
     own = (entry is not None and ts_.matches(serve, entry)
-           and ts_.only_ours(serve, entry, hosts=[entry.host], targets=[entry.target]))
+           and ts_.only_ours(serve, entry, hosts=[entry.host], targets=entry.targets))
     if not now or own:
         act.changing()
         record.rename_pending(name)
@@ -1332,7 +1420,9 @@ def repair(*, ask: Confirm) -> Outcome:
                 acts.append(("act", s.target, s.check, host_now))
             elif s.check in ("half", "missing", "moved") or (
                     s.check == "changed" and e.known and e.provider == "cloudflare"):
-                lines.append(f"{s.target}: {s.check}, {s.detail}: put {url} right")
+                toward = (f", to 127.0.0.1:{e.next_target}" if e.known and e.next_target
+                          else "")
+                lines.append(f"{s.target}: {s.check}, {s.detail}: put {url} right{toward}")
                 acts.append(("act", s.target, s.check))
             elif s.check != "ok":
                 held.append(f"{s.target}: {s.check}: {s.detail}" +
@@ -1616,13 +1706,14 @@ def _reapply(act: _Act, ts: ts_.Tailscale, key: str, e: Entry, spot: _Spot, *,
     host, target = spot.host, spot.target
     serve = ts.serve_config(fresh=True)
     new = replace(e, host=host, form=spot.form, target=target, port=spot.port,
-                  state=State.ON, detail=None, from_=None, applied_at=record.stamp())
+                  state=State.ON, detail=None, from_=None,
+                  applied_at=record.stamp()).with_extra(next_target=None)
     renamed = normal_host(e.host) != normal_host(host)
     warned = [host] if ct and renamed else []
     retire = [*spot.copy, *([record.origin(new)] if new.form == "http" else [])]
     if spot.port != e.port:
         return _move(act, ts, key, e, new, retire=retire, warned=warned)
-    if not ts_.only_ours(serve, e, hosts=[e.host, host], targets=[e.target, target]):
+    if not ts_.only_ours(serve, e, hosts=[e.host, host], targets=[*e.targets, target]):
         detail = (f"port {e.port} holds config Moxi did not apply: "
                   f"{ts_.describe(ts_.parts(serve, e.port))}")
         act.commit({key: replace(e, state=State.APPLYING, detail=detail)})

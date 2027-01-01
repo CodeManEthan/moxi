@@ -216,6 +216,13 @@ def request_lines(key: str, found, url: str, port: int) -> list[str]:
             f"off: moxi tunnel remove {key}"]
 
 
+def new_port_lines(key: str, found, url: str, old: int | str, new: int) -> list[str]:
+    """The words the person is asked for a new port of an own server that is on."""
+    words = request_lines(key, found, url, new)
+    return [f"Send the address of {key} to another port? A yes keeps {url} and sends it to "
+            f"127.0.0.1:{new} in place of 127.0.0.1:{old}.", *words[1:]]
+
+
 def target(key: str, port: int) -> declare.Target:
     """The declaration an own server's entry is: its port, own devices."""
     return declare.Target(module=SERVICES, name=name_of(key), reach=REACH, port_setting="",
@@ -223,8 +230,10 @@ def target(key: str, port: int) -> declare.Target:
 
 
 def declared(rec: Record, decls: declare.Declarations) -> declare.Declarations:
-    """`decls` with every recorded `services/<name>` entry as its own declaration."""
-    own = {key: target(key, entry.target) for key, entry in rec.entries.items()
+    """`decls` with every recorded `services/<name>` entry as its own declaration: its
+    port is the record's, the new one while an add moves it (`next_target`)."""
+    own = {key: target(key, entry.next_target or entry.target)
+           for key, entry in rec.entries.items()
            if is_own(key) and entry.known and entry.form == "http"
            and key not in decls.targets}
     if not own:
@@ -240,5 +249,5 @@ def stamped(entry: Entry, created: str) -> Entry:
 
 __all__ = ["DAEMON", "NOT_INSTALLED", "NO_INTERNET", "PREFIX", "REACH", "SERVICES",
            "SERVICES_INTERFACE", "TOO_OLD", "declared", "is_own", "name_of", "not_ready",
-           "off_line", "orphan", "port_taken", "probe_server", "read_service",
+           "new_port_lines", "off_line", "orphan", "port_taken", "probe_server", "read_service",
            "request_lines", "service", "services_api", "stamped", "target", "target_key"]

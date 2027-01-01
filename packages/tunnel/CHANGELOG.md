@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `moxi tunnel add services/NAME --loopback-port PORT` gives an agent's own web server,
+  registered with `moxi services`, an address for your own devices once you say yes.
+  Before anyone is asked it checks that the service is a daemon of this system, that no
+  Moxi target holds the port, that Tailscale is ready, that the server answers on
+  127.0.0.1 and on no other address of the computer, and that it takes the address's
+  name; each refusal names the next step. The yes is bound to the service's `created`
+  time. `--provider cloudflare` is refused for these, and 443, 8443 and 10000 are never
+  taken without `--port`. A new `--loopback-port` keeps the address after a new yes; the
+  record holds both ports until the new config is read back, and every check of whether a
+  live config is Moxi's takes either. The address goes before its service is removed,
+  through services' removal listeners; any run may take it off with
+  `moxi tunnel remove services/NAME`. It reads orphan when services is missing, too old or
+  no longer has that service. Needs the new `services` extra, and now psutil.
 - Only the person at their own terminal says yes to `add`, `remove`, `remove --forget` and
   `repair`, and `--yes` answers only for them. Any other run changes nothing: it asks the
   person through the launcher's shared approval, prints the request's ID and exits 75,
