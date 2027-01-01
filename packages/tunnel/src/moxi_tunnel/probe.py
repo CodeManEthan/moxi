@@ -2,13 +2,9 @@
 to 6 of `moxi tunnel add services/NAME`, each on this computer alone.
 
 - `answers(port)`: something takes a connection on `127.0.0.1:PORT`.
-- `elsewhere(port, skip=...)`: each address of the computer that isn't loopback, tried at
-  once, `ELSEWHERE_S` for them all; the first that takes a connection on the port, else
-  None once every one was tried (a refused or unreachable connect is tried). `skip` holds
-  the addresses left out, compared as IPs: Tailscale's own, where Tailscale serves that
-  port number itself. It raises `Incomplete`, with the next step, when the check can't be
-  completed: the addresses can't be listed, a link-local one's interface can't be found,
-  or one wasn't tried within the time.
+- `elsewhere(port, skip=...)`: the first non-loopback TCP listener on the port, with
+  Tailscale's own IPs left out where Tailscale serves that port number. It raises
+  `Incomplete` when the listener list can't be read or has no listener on the port.
 - `name_refused(port, key, host)`: the server's front page asked for twice on
   127.0.0.1, as `127.0.0.1:PORT` and under the name a browser would send, `host` (with
   the outside port, left out for 443). It follows no redirect. Each answer has `PAGE_S`
@@ -28,18 +24,22 @@ import ipaddress
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
+
+import psutil
 
 from .errors import Refused
 
 #: How long the first request may wait for the server's answer, in seconds.
 PAGE_S = 30.0
-#: How long the tries on every other address of the computer take at most, in seconds.
-ELSEWHERE_S = 1.0
+#: How long macOS netstat may take to list the listening sockets, in seconds.
+_NETSTAT_S = 5.0
+#: The address field width of macOS netstat's long IPv6 format, in characters.
+_NETSTAT_ADDRESS_CHARS = 39
 #: How long a connection to 127.0.0.1 may take, in seconds.
 CONNECT_S = 2.0
 #: How much of the server's answer a refusal quotes, in characters.
@@ -63,183 +63,105 @@ def answers(port: int) -> bool:
 
 
 class Incomplete(Refused):
-    """Check 5 could not be completed: an address of the computer that wasn't listed,
-    reached or tried in time. The add is refused, as when the server answers elsewhere."""
+    """The TCP listeners on the requested port could not be determined."""
 
 
-#: The next step of a check 5 that could not be completed.
-INCOMPLETE_FIX = ("run it again in a moment; if it is refused again, have your server "
-                  "listen on 127.0.0.1 only and restart it")
+type _IP = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+_FULL_IPV6 = re.compile(r"(?:[0-9a-fA-F]{4}:){7}[0-9a-fA-F]{4}")
+_NETSTAT_TCP_STATES = {
+    "CLOSED",
+    "CLOSE_WAIT",
+    "CLOSING",
+    "ESTABLISHED",
+    "FIN_WAIT_1",
+    "FIN_WAIT_2",
+    "LAST_ACK",
+    "LISTEN",
+    "SYN_RCVD",
+    "SYN_SENT",
+    "TIME_WAIT",
+}
 
 
-def addresses() -> list[str]:
-    """Every address of this computer that isn't loopback, IPv4 and IPv6, as the system
-    lists them; a link-local one with its zone, the interface's index where the system
-    gives its name in a form a socket can't take (Windows), and with none where the index
-    can't be found. Raises `OSError` when the addresses can't be listed."""
-    import psutil
-
-    out: list[str] = []
-    found = psutil.net_if_addrs()
-    indexes = _windows_indexes() if sys.platform == "win32" else {}
-    for nic, addrs in found.items():
-        for addr in addrs:
-            if addr.family not in (socket.AF_INET, socket.AF_INET6) or not addr.address:
-                continue
-            text = addr.address
-            bare = text.partition("%")[0]
-            try:
-                ip = ipaddress.ip_address(bare)
-            except ValueError:
-                continue
-            if ip.is_loopback or ip.is_unspecified:
-                continue
-            if ip.version == 6 and ip.is_link_local and "%" not in text:
-                if sys.platform == "win32":
-                    index = indexes.get(nic)
-                    text = bare if index is None else f"{bare}%{index}"
-                else:
-                    text = f"{bare}%{nic}"
-            if text not in out:
-                out.append(text)
-    return out
+def _netstat_listeners(output: str, port: int) -> list[_IP]:
+    """Read macOS netstat's numeric local endpoints for the port's TCP listeners."""
+    found = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[0] not in ("tcp", "tcp4", "tcp6", "tcp46"):
+            continue
+        address, _, local_port = fields[3].rpartition(".")
+        if local_port != str(port):
+            continue
+        if len(fields) < 6 or fields[5] not in _NETSTAT_TCP_STATES:
+            raise ValueError(f"netstat did not show a readable TCP state for port {port}")
+        if fields[5] != "LISTEN":
+            continue
+        if address == "*":
+            address = "::" if fields[0] == "tcp6" else "0.0.0.0"
+        if len(address) >= _NETSTAT_ADDRESS_CHARS and not _FULL_IPV6.fullmatch(address):
+            raise ValueError(f"netstat may have shortened the address {address!r}")
+        found.append(ipaddress.ip_address(address))
+    return found
 
 
-def _windows_indexes() -> dict[str, int]:
-    """On Windows, each network adapter's friendly name (the name psutil gives) with its
-    IPv6 interface index, the zone a link-local socket address takes; {} when the system
-    can't be asked."""
-    import ctypes
-    from ctypes import wintypes
-
-    class Adapter(ctypes.Structure):
-        pass
-
-    Adapter._fields_ = [("Length", wintypes.ULONG), ("IfIndex", wintypes.DWORD),
-                        ("Next", ctypes.POINTER(Adapter)), ("AdapterName", ctypes.c_char_p),
-                        ("FirstUnicastAddress", ctypes.c_void_p),
-                        ("FirstAnycastAddress", ctypes.c_void_p),
-                        ("FirstMulticastAddress", ctypes.c_void_p),
-                        ("FirstDnsServerAddress", ctypes.c_void_p),
-                        ("DnsSuffix", ctypes.c_wchar_p), ("Description", ctypes.c_wchar_p),
-                        ("FriendlyName", ctypes.c_wchar_p),
-                        ("PhysicalAddress", ctypes.c_ubyte * 8),
-                        ("PhysicalAddressLength", wintypes.ULONG), ("Flags", wintypes.ULONG),
-                        ("Mtu", wintypes.ULONG), ("IfType", wintypes.ULONG),
-                        ("OperStatus", ctypes.c_int), ("Ipv6IfIndex", wintypes.ULONG)]
-    try:
-        get = ctypes.windll.iphlpapi.GetAdaptersAddresses  # type: ignore[attr-defined]
-        size = wintypes.ULONG(16384)
-        for _ in range(3):
-            buf = ctypes.create_string_buffer(size.value)
-            code = get(socket.AF_INET6, 0, None, buf, ctypes.byref(size))
-            if code != 111:  # ERROR_BUFFER_OVERFLOW: size now holds the size needed
-                break
-        if code != 0:
-            return {}
-        out: dict[str, int] = {}
-        node = ctypes.cast(buf, ctypes.POINTER(Adapter))
-        while node:
-            one = node.contents
-            if one.FriendlyName and one.Ipv6IfIndex:
-                out[one.FriendlyName] = int(one.Ipv6IfIndex)
-            node = one.Next
-        return out
-    except (AttributeError, OSError, ValueError):
-        return {}
+def _listeners(port: int) -> list[_IP]:
+    """The local IPs of the computer's TCP listeners on this port."""
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            ["/usr/sbin/netstat", "-anl", "-p", "tcp"],
+            capture_output=True, check=True, text=True, timeout=_NETSTAT_S,
+        )
+        if result.stderr.strip():
+            raise OSError(result.stderr.strip())
+        return _netstat_listeners(result.stdout, port)
+    found = []
+    for conn in psutil.net_connections(kind="tcp"):
+        if conn.status != psutil.CONN_LISTEN:
+            continue
+        if not conn.laddr:
+            raise ValueError("a TCP listener has no local endpoint")
+        if conn.laddr.port == port:
+            found.append(ipaddress.ip_address(conn.laddr.ip))
+    return found
 
 
-#: What `_takes` found: the address took the connection, or didn't (refused or
-#: unreachable, which counts as tried).
-TOOK, TRIED = True, False
-
-
-def sockaddr(address: str, port: int) -> tuple | None:
-    """The socket address of `address` (`IP` or `IP%zone`) at `port`; None for a
-    link-local IPv6 address whose zone is missing or names no interface here."""
-    bare, _, zone = address.partition("%")
-    ip = ipaddress.ip_address(bare)
-    if ip.version == 4:
-        return (str(ip), port)
-    scope = 0
-    if zone:
+def _skip_ips(skip: Iterable[str]) -> set[_IP]:
+    """Tailscale's own IPs with scope and spelling differences ignored."""
+    found = set()
+    for address in skip:
         try:
-            scope = int(zone) if zone.isdigit() else socket.if_nametoindex(zone)
-        except (OSError, ValueError, AttributeError):
-            return None
-    if ip.is_link_local and not scope:
-        return None
-    return (str(ip), port, 0, scope)
-
-
-def _takes(address: str, port: int, deadline: float) -> bool | None:
-    """Whether `address` takes a connection on `port`: `TOOK`, `TRIED` when it is refused
-    or unreachable, None when it wasn't tried by `deadline`."""
-    where = sockaddr(address, port)
-    left = deadline - time.monotonic()
-    if where is None or left <= 0:
-        return None
-    sock = socket.socket(socket.AF_INET6 if len(where) == 4 else socket.AF_INET,
-                         socket.SOCK_STREAM)
-    try:
-        sock.settimeout(left)
-        sock.connect(where)
-        return TOOK
-    except TimeoutError:
-        return None
-    except OSError:
-        return TRIED
-    finally:
-        sock.close()
-
-
-def _ip(address: str):
-    try:
-        return ipaddress.ip_address(address.partition("%")[0])
-    except ValueError:
-        return None
+            found.add(ipaddress.ip_address(address.partition("%")[0]))
+        except ValueError:
+            continue
+    return found
 
 
 def elsewhere(port: int, *, skip: Iterable[str] = ()) -> str | None:
-    """The first address of this computer but the loopback ones (and `skip`) that takes a
-    connection on `port`, all tried at once within `ELSEWHERE_S`; None when every one was
-    tried and none does. Raises `Incomplete` when the addresses can't be listed, a
-    link-local one's interface can't be found, or one wasn't tried within the time."""
+    """Name a non-loopback listener, or return None when only loopback and skipped IPs
+    are listening. Raise `Incomplete` when the list is unreadable or has no listener."""
     try:
-        listed = addresses()
-    except OSError as exc:
-        raise Incomplete(f"this computer's addresses can't be listed ({exc}), so whether "
-                         f"port {port} answers on another of them is not known",
-                         INCOMPLETE_FIX) from None
-    left_out = {ip for ip in map(_ip, skip) if ip is not None}
-    tried = [a for a in listed if _ip(a) not in left_out]
-    for address in tried:
-        try:
-            where = sockaddr(address, port)
-        except ValueError:
-            where = None
-        if where is None:
-            raise Incomplete(f"the network interface of this computer's address {address} "
-                             f"can't be found, so whether port {port} answers there is not "
-                             "known", INCOMPLETE_FIX)
-    if not tried:
-        return None
-    deadline = time.monotonic() + ELSEWHERE_S
-    pool = ThreadPoolExecutor(max_workers=len(tried))
-    try:
-        jobs = {pool.submit(_takes, a, port, deadline): a for a in tried}
-        done, _ = wait(jobs, timeout=max(0.0, deadline - time.monotonic()))
-        got = {jobs[job]: job.result() for job in done if job.exception() is None}
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-    for address in tried:
-        if got.get(address) is TOOK:
-            return address.partition("%")[0]
-    untried = [a for a in tried if got.get(a) not in (TOOK, TRIED)]
-    if untried:
-        raise Incomplete(f"port {port} could not be tried on {', '.join(untried)} within "
-                         f"{ELSEWHERE_S:g} second, so whether it answers there is not known",
-                         INCOMPLETE_FIX)
+        listed = _listeners(port)
+    except (OSError, ValueError, psutil.Error, subprocess.SubprocessError) as exc:
+        raise Incomplete(f"this computer's TCP listeners can't be read ({exc})",
+                         "run this again in a moment. If it keeps failing, check that "
+                         "your account can list this computer's TCP listeners") from None
+    if not listed:
+        raise Incomplete(f"127.0.0.1 answered on port {port}, but the TCP listener list "
+                         "shows no listener on that port",
+                         "check that your server is still running and run this again")
+
+    left_out = _skip_ips(skip)
+    for address in listed:
+        if isinstance(address, ipaddress.IPv6Address):
+            ip = address.ipv4_mapped or ipaddress.IPv6Address(int(address))
+        else:
+            ip = address
+        if ip.is_unspecified:
+            return "every address of this computer"
+        if not ip.is_loopback and ip not in left_out:
+            return str(address)
     return None
 
 
@@ -413,6 +335,6 @@ def name_refused(port: int, key: str, host: str, outside: int) -> Refused | None
                            "run this again")
 
 
-__all__ = ["Answer", "BODY_BYTES", "ELSEWHERE_S", "HEAD_BYTES", "INCOMPLETE_FIX", "Incomplete",
-           "PAGE_S", "SAID_CHARS", "TOOK", "TRIED", "addresses", "answers", "ask_page",
-           "elsewhere", "host_header", "name_refused", "said", "sockaddr", "speaks_tls"]
+__all__ = ["Answer", "BODY_BYTES", "HEAD_BYTES", "Incomplete", "PAGE_S", "SAID_CHARS",
+           "answers", "ask_page", "elsewhere", "host_header", "name_refused", "said",
+           "speaks_tls"]

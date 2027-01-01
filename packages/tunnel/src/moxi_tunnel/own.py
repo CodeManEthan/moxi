@@ -18,11 +18,11 @@ nothing asked when it fails:
    and no other recorded target forwards to it (`port_taken`);
 3. Tailscale is ready, the first step missing named as the person's to do (`not_ready`);
 4. something answers on 127.0.0.1:PORT (`moxi_tunnel.probe.answers`);
-5. the server listens on this computer alone (`moxi_tunnel.probe.elsewhere`), a check
-   that passes only once it was completed on every address of the computer;
+5. the computer's TCP listener list shows that the server listens here alone
+   (`moxi_tunnel.probe.elsewhere`);
 6. the server accepts the name it would be opened under (`moxi_tunnel.probe.name_refused`).
 
-Checks 4 to 6 talk to the server. They run once in each run of the add, before the
+Checks 4 to 6 run once in each run of the add, before the
 question and with no lock held (`probe_server`), and hold for its one outside port and
 Host: a plan that changes under the locks is refused with "run it again".
 """
@@ -188,7 +188,7 @@ def not_ready(problems) -> Refused:
 
 def probe_server(key: str, port: int, *, host: str, outside: int,
                  tailscale_ips=(), serves_port: bool = False) -> None:
-    """Checks 4 to 6, against the server itself; raises the first refusal."""
+    """Check the server's replies and TCP listeners. Raise the first refusal."""
     name = name_of(key)
     if not probe.answers(port):
         raise Refused(f"nothing answers on 127.0.0.1:{port}",

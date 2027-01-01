@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: System :: Networking",
 ]
 # The core with the daemon switch and the uninstall listeners tunnel relies on, and psutil,
-# which lists this computer's addresses for the check of an agent's own server.
+# which lists the computer's TCP listeners on Linux and Windows for an agent's own server.
 dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]

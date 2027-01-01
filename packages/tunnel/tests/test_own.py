@@ -6,12 +6,12 @@ its own declaration."""
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import itertools
 import socket
 import threading
 import time
 from dataclasses import replace
-from typing import NamedTuple
 
 import pytest
 
@@ -20,10 +20,6 @@ from fake_tailscale import HOST, status
 from local_servers import serving
 from moxi_tunnel import acts, asking, cli, locks, own, probe, record
 from moxi_tunnel.errors import Busy, Refused, UsageError
-
-#: The probe's own list of this computer's addresses, which conftest stands in for.
-REAL_ADDRESSES = probe.addresses
-
 
 def run(capsys, *argv) -> tuple[int, str, str]:
     code = cli.main(list(argv))
@@ -38,25 +34,6 @@ def svc(services):
     fake.add("web")
     services["api"] = fake
     return fake
-
-
-#: The stand-in for an address of this computer that isn't loopback. The test fence lets a
-#: test connect to loopback alone, so the probe's list of the computer's addresses is
-#: this one, which a server binds as it would bind a LAN address.
-LAN = "127.0.0.2"
-
-
-@pytest.fixture
-def lan(monkeypatch):
-    """`LAN` as this computer's one address but loopback, or a skip where it can't be
-    listened on (macOS has only 127.0.0.1 on its loopback until one is added)."""
-    with socket.socket() as sock:
-        try:
-            sock.bind((LAN, 0))
-        except OSError as exc:
-            pytest.skip(f"{LAN} can't be listened on here ({exc})")
-    monkeypatch.setattr(probe, "addresses", lambda: [LAN])
-    return LAN
 
 
 def add(port: int, ask, **kw):
@@ -233,158 +210,47 @@ def test_a_server_on_ipv6_loopback_alone_answers_nothing(svc, tailscale):
 
 # -- check 5: this computer alone --------------------------------------------------------------
 
-def test_a_server_on_a_lan_address_too_is_refused(svc, tailscale, lan):
-    with serving("any", ("127.0.0.1", socket.AF_INET), (lan, socket.AF_INET)) as server, \
-            pytest.raises(Refused) as got:
-        add(server.port, Never())
-    assert got.value.reason == (f"port {server.port} also answers on {lan}, so other devices "
-                                "can open it with no yes")
-    assert got.value.fix == "have services/web listen on 127.0.0.1 only, and restart it"
-    nothing_changed(tailscale)
-
-
-def test_a_server_on_every_interface_is_refused(svc, tailscale, lan):
-    with serving("any", ("0.0.0.0", socket.AF_INET)) as server, \
-            pytest.raises(Refused) as got:
-        add(server.port, Never())
-    assert "also answers on" in got.value.reason
-    nothing_changed(tailscale)
-
-
-def test_a_port_number_tailscale_serves_leaves_out_only_its_own_addresses(svc, tailscale,
-                                                                          lan, yes):
-    with serving("any", ("0.0.0.0", socket.AF_INET)) as server:
-        tailscale.foreign(server.port)
-        tailscale.edit(lambda s: s["status"]["Self"].update(TailscaleIPs=["100.64.0.9"]))
-        with pytest.raises(Refused):
+def test_a_port_number_tailscale_serves_leaves_out_only_its_own_ips(svc, tailscale,
+                                                                    monkeypatch, yes):
+    tail_ip = ipaddress.ip_address("fd7a:115c:a1e0::1")
+    listed = [ipaddress.ip_address("127.0.0.1"), tail_ip]
+    monkeypatch.setattr(probe, "_listeners", lambda port: listed)
+    tailscale.edit(lambda s: s["status"]["Self"].update(
+        TailscaleIPs=["FD7A:115C:A1E0:0000:0000:0000:0000:0001"]))
+    with serving("any") as server:
+        with pytest.raises(Refused) as got:
             add(server.port, Never())
-        tailscale.edit(lambda s: s["status"]["Self"].update(TailscaleIPs=[lan]))
+        assert f"also answers on {tail_ip}" in got.value.reason
+        nothing_changed(tailscale)
+
+        tailscale.foreign(server.port)
+        listed.append(ipaddress.ip_address("192.0.2.7"))
+        with pytest.raises(Refused) as got:
+            add(server.port, Never())
+        assert got.value.reason == (f"port {server.port} also answers on 192.0.2.7, "
+                                    "so other devices can open it with no yes")
+        assert got.value.fix == "have services/web listen on 127.0.0.1 only, and restart it"
+        nothing_changed(tailscale)
+
+        listed.pop()
         assert add(server.port, yes).address is not None
 
 
-def test_tailscales_addresses_count_where_it_doesnt_serve_the_port(svc, tailscale, lan):
-    with serving("any", ("0.0.0.0", socket.AF_INET)) as server:
-        tailscale.edit(lambda s: s["status"]["Self"].update(TailscaleIPs=[lan]))
-        with pytest.raises(Refused) as got:
-            add(server.port, Never())
-    assert "also answers on" in got.value.reason
+def test_a_server_on_every_interface_is_refused(svc, tailscale):
+    with serving("any", ("0.0.0.0", socket.AF_INET)) as server, \
+            pytest.raises(Refused) as got:
+        add(server.port, Never())
+    assert "also answers on every address of this computer" in got.value.reason
+    nothing_changed(tailscale)
 
 
-def test_the_computers_addresses_leave_out_loopback():
-    found = REAL_ADDRESSES()
-    assert all(not a.startswith("127.") and a.partition("%")[0] != "::1" for a in found)
-
-
-class Slow:
-    """A stand-in for one try of an address that is held until the test lets it go, and
-    keeps the threads it ran on so that the test can wait for each to end."""
-
-    def __init__(self, fast: dict | None = None):
-        self.go = threading.Event()
-        self.threads: list[threading.Thread] = []
-        self.fast = fast or {}
-
-    def __call__(self, address, port, deadline):
-        if address in self.fast:
-            return self.fast[address]
-        self.threads.append(threading.current_thread())
-        self.go.wait(10)
-        return True
-
-    def end(self) -> None:
-        self.go.set()
-        for thread in self.threads:
-            thread.join(10)
-        assert not any(thread.is_alive() for thread in self.threads)
-
-
-def test_the_tries_elsewhere_take_a_second_at_most(monkeypatch):
-    slow = Slow()
-    monkeypatch.setattr(probe, "_takes", slow)
-    monkeypatch.setattr(probe, "addresses", lambda: ["127.0.0.2", "127.0.0.3"])
-    start = time.monotonic()
-    try:
-        with pytest.raises(probe.Incomplete) as got:
-            probe.elsewhere(5173)
-        took = time.monotonic() - start
-    finally:
-        slow.end()
-    assert probe.ELSEWHERE_S <= took < probe.ELSEWHERE_S + 0.25
-    assert "127.0.0.2, 127.0.0.3" in got.value.reason and got.value.fix == probe.INCOMPLETE_FIX
-
-
-def test_addresses_that_cant_be_listed_refuse_with_the_next_step(monkeypatch):
-    import psutil
-
-    def broken():
-        raise PermissionError(13, "denied")
-
-    monkeypatch.setattr(psutil, "net_if_addrs", broken)
-    monkeypatch.setattr(probe, "addresses", REAL_ADDRESSES)
-    with pytest.raises(probe.Incomplete) as got:
-        probe.elsewhere(5173)
-    assert "addresses can't be listed" in got.value.reason
-    assert got.value.fix == probe.INCOMPLETE_FIX
-
-
-@pytest.mark.parametrize("address", ["fe80::1", "fe80::1%no-such-interface"])
-def test_a_link_local_address_whose_interface_cant_be_found_refuses(monkeypatch, address):
-    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: False)
-    monkeypatch.setattr(probe, "addresses", lambda: ["127.0.0.2", address])
-    with pytest.raises(probe.Incomplete) as got:
-        probe.elsewhere(5173)
-    assert f"address {address} can't be found" in got.value.reason
-
-
-class Nic(NamedTuple):
-    family: int
-    address: str
-    netmask: str | None = None
-    broadcast: str | None = None
-    ptp: str | None = None
-
-
-def test_on_windows_a_link_local_address_takes_its_interfaces_index(monkeypatch):
-    import psutil
-
-    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {
-        "Ethernet 2": [Nic(socket.AF_INET6, "fe80::1"), Nic(socket.AF_INET, "192.0.2.7")],
-        "Wi-Fi": [Nic(socket.AF_INET6, "fe80::2")]})
-    monkeypatch.setattr(probe.sys, "platform", "win32")
-    monkeypatch.setattr(probe, "_windows_indexes", lambda: {"Ethernet 2": 7})
-    found = REAL_ADDRESSES()
-    assert found == ["fe80::1%7", "192.0.2.7", "fe80::2"]
-    assert probe.sockaddr(found[0], 80) == ("fe80::1", 80, 0, 7)
-    assert probe.sockaddr(found[2], 80) is None  # no index: check 5 refuses
-
-
-def test_every_address_is_tried_at_once_however_many(monkeypatch):
-    many = [f"127.0.1.{n}" for n in range(1, 41)]
-    slow = Slow(fast={many[-1]: True})
-    monkeypatch.setattr(probe, "_takes", slow)
-    monkeypatch.setattr(probe, "addresses", lambda: many)
-    try:
-        assert probe.elsewhere(5173) == many[-1]
-    finally:
-        slow.end()
-
-
-def test_a_refused_or_unreachable_address_counts_as_tried(monkeypatch):
-    monkeypatch.setattr(probe, "addresses", lambda: ["127.0.0.2", "127.0.0.3"])
-    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: probe.TRIED)
-    assert probe.elsewhere(5173) is None
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    assert probe._takes("127.0.0.1", port, time.monotonic() + 1) is probe.TRIED
-
-
-def test_tailscales_addresses_are_left_out_as_ips_not_as_text(monkeypatch):
-    seen = []
-    monkeypatch.setattr(probe, "_takes", lambda a, p, deadline: seen.append(a) or False)
-    monkeypatch.setattr(probe, "addresses", lambda: ["fd7a:115c:a1e0::1", "127.0.0.2"])
-    assert probe.elsewhere(5173, skip=["FD7A:115C:A1E0:0:0:0:0:0001"]) is None
-    assert seen == ["127.0.0.2"]
+def test_an_answer_without_a_listed_listener_is_refused(svc, tailscale, monkeypatch):
+    monkeypatch.setattr(probe, "_listeners", lambda port: [])
+    with serving("any") as server, pytest.raises(Refused) as got:
+        add(server.port, Never())
+    assert "shows no listener on that port" in got.value.reason
+    assert got.value.fix == "check that your server is still running and run this again"
+    nothing_changed(tailscale)
 
 
 def test_a_server_on_127_0_0_1_alone_passes(svc, tailscale, yes):
@@ -743,9 +609,11 @@ def test_the_outside_port_skips_the_public_ports(port):
 
 
 @pytest.mark.parametrize("port", [8443, 10000])
-def test_the_public_ports_are_never_taken_without_port(svc, tailscale, yes, port):
+def test_the_public_ports_are_never_taken_without_port(svc, tailscale, monkeypatch, yes, port):
     from local_servers import Server
 
+    # The real Tailscale may also serve these fixed ports. This test's provider is fake.
+    monkeypatch.setattr(probe, "_listeners", lambda port: [ipaddress.ip_address("127.0.0.1")])
     try:
         server = Server("any", [("127.0.0.1", socket.AF_INET)], port)
     except OSError as exc:

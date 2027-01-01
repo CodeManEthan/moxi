@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The loopback-only check for an agent's own server now reads the computer's TCP
+  listeners. A loopback server no longer fails because a different local IP times out.
 - `moxi tunnel add services/NAME --loopback-port PORT` gives an agent's own web server,
   registered with `moxi services`, an address for your own devices once you say yes.
   Before anyone is asked it checks that the service is a daemon of this system, that no

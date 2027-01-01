@@ -243,15 +243,6 @@ def services(monkeypatch):
     return held
 
 
-@pytest.fixture(autouse=True)
-def addresses(monkeypatch):
-    """This computer's addresses but loopback, as the check of an own server lists them:
-    none, unless a test sets some. The test fence lets a test connect to loopback alone."""
-    from moxi_tunnel import probe
-
-    monkeypatch.setattr(probe, "addresses", lambda: [])
-
-
 @pytest.fixture
 def yes():
     """A confirm that says yes and keeps every list of lines it was shown."""
