@@ -354,6 +354,10 @@ def test_each_host_stopped_anywhere_in_its_wait_ends_whole(run, endpoints, monke
     from moxi import proc as moxi_proc
 
     monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
+    # The signal may land in a weak reference's callback, which drops its raise. The
+    # host's life then raises again once nothing carries the dropped one, and pytest's
+    # own hook would carry it to the test's end, so the host would wait for good.
+    monkeypatch.setattr(sys, "unraisablehook", lambda _args: None)
 
     def trial(at):
         hosted = _Hosted(endpoints(), at)
