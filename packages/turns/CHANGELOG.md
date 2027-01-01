@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A Codex, Claude, OpenCode or ACP host that is told to stop (a SIGTERM, a closed
+  terminal, a Ctrl-C, its lifeline closing) now always ends. Before, about one stop in
+  tens of thousands could leave the host process behind, idle, after its session had
+  ended, until it was killed; or make the Codex, OpenCode and ACP hosts report a failed
+  launch ("release unlocked lock") and exit 1, and the Claude host exit without ending its
+  session.
+
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
