@@ -214,9 +214,12 @@ def _no_queue(name: str, reason: str) -> str:
 
 
 def held_line(job, job_id: str) -> str:
-    reason = queue_read.field(job, "reason") or "no reason recorded"
-    by = queue_read.field(job, "held_by")
-    return f"Job {job_id} is held {f'by {by}' if by else 'in the queue'}. Reason: {reason}."
+    """Say a queue job is held by hand, with its reason where the row has one."""
+    reason = queue_read.field(job, "reason")
+    line = f"Job {job_id} is held by hand in the queue"
+    if isinstance(reason, str) and reason:
+        line += f". Reason: {reason}"
+    return f"{line}."
 
 
 @dataclass(frozen=True)

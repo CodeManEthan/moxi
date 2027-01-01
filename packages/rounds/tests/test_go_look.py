@@ -276,6 +276,10 @@ def test_held_recipient_and_landed_copy_leave_notice_in_list_and_startup(work, m
     look(0, settings=settings)
     assert [one[0] for one in comms.sent] == ["caller", "watcher"]
     assert "moxi rounds mark shed/cut-list --lead caller" in comms.sent[0][1]
+    held = "Job draft-1 is held by hand in the queue. Reason: leave this with the planner."
+    assert held in comms.sent[0][1]
+    assert "moxi launcher queue release draft-1" in comms.sent[0][1]
+    assert comms.sent[0][1].count("held by") == 1
     waiting = listing.waiting(settings=settings, now=START, read_git=False)
     assert "stuck after a go:" in listing.waiting_as_text(waiting)
     items = api.operator_items()
@@ -325,8 +329,8 @@ def test_first_queue_request_waits_for_a_lane_and_the_minute_gate(work):
     ("waiting", going.Queue(), "waiting", "not started yet, every lane is busy"),
     ("waiting", going.Queue("the queue is off", enabled=False), "unavailable",
      f"not started yet, the queue is off. Take it here: moxi rounds go {NAME} --here"),
-    ("held", going.Queue(), "held", "Job draft-1 is held by planner. Reason: paused. "
-     "To lift the hold: moxi launcher queue release draft-1"),
+    ("held", going.Queue(), "held", "Job draft-1 is held by hand in the queue. "
+     "Reason: paused. To lift the hold: moxi launcher queue release draft-1"),
     ("launching", going.Queue(), "running",
      "not started yet, job draft-1 runs and has yet to claim the design"),
     ("failed", going.Queue(), "ended", "job draft-1 failed without a design (paused)"),
@@ -338,12 +342,65 @@ def test_queue_standing(work, job_state, access, kind, line):
     work.give_go()
     work.access = access
     work.jobs = ({"round": NAME, "step": going.DESIGN, "job_id": "draft-1",
-                  "state": job_state, "held_by": "planner", "reason": "paused"},)
+                  "state": job_state, "reason": "paused"},)
     folded = state.fold(work.events())
     read = queue_read.read(START, launches=True)
     got = standing.work_of(folded, NAME, work.round_dir, read, settings=own.load(), now=START)
     assert (got.kind, got.line) == (kind, line)
     assert standing.of(folded, NAME, work.round_dir, now=START, read=read) == [line]
+
+
+#: The fields `stage_jobs` returns for one queue job.
+STAGE_JOB_FIELDS = (
+    "job_id", "state", "work_dir", "round", "stage", "step", "ended_at", "reason",
+    "requeues", "requeue_at", "run_ids", "brief_round", "brief_stage",
+)
+
+
+def stage_job(reason):
+    """One held job as the launcher's `stage_jobs` returns it."""
+    return {
+        "job_id": "draft-1",
+        "state": "held",
+        "work_dir": "/work/cut-list",
+        "round": NAME,
+        "stage": None,
+        "step": going.DESIGN,
+        "ended_at": None,
+        "reason": reason,
+        "requeues": 0,
+        "requeue_at": None,
+        "run_ids": [],
+        "brief_round": None,
+        "brief_stage": None,
+    }
+
+
+@pytest.mark.parametrize("reason", ["paused", None])
+def test_a_held_job_is_held_by_hand_in_the_queue(work, reason):
+    row = stage_job(reason)
+    assert tuple(row) == STAGE_JOB_FIELDS
+    work.give_go()
+    work.jobs = (row,)
+    folded = state.fold(work.events())
+    read = queue_read.read(START, launches=True)
+    release = "moxi launcher queue release draft-1"
+    line = "Job draft-1 is held by hand in the queue"
+    if reason:
+        line += f". Reason: {reason}"
+    line += f". To lift the hold: {release}"
+    got = standing.work_of(folded, NAME, work.round_dir, read, settings=own.load(),
+                           now=START)
+    assert (got.kind, got.line) == ("held", line)
+    assert standing.of(folded, NAME, work.round_dir, now=START, read=read) == [line]
+    look(0)
+    [notice] = told(work)
+    assert notice["what"] == "stuck"
+    assert line in notice["message"]
+    assert notice["message"].count("held by") == 1
+    if reason is None:
+        assert "Reason:" not in notice["message"]
+        assert "no reason recorded" not in notice["message"]
 
 
 def test_wakeups_run_the_look_with_the_driver_and_sweep_off(work, monkeypatch):

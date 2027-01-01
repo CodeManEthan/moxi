@@ -126,6 +126,8 @@ def test_second_go_uses_the_holder_of_the_step(run_go, here, holder):
         assert "draft-1" in exc.value.unmet[0].reason
         if holder == "held":
             assert exc.value.unmet[0].fix == "moxi launcher queue release draft-1"
+            assert "held by hand in the queue" in exc.value.unmet[0].reason
+            assert "Reason: waiting for review" in exc.value.unmet[0].reason
         assert run_go.events() == before
         return
 
@@ -148,6 +150,11 @@ def test_second_go_uses_the_holder_of_the_step(run_go, here, holder):
         expected = {"session": "Started:", "running": "is running",
                     "waiting": "is waiting", "held": "is held"}
         assert expected[holder] in got.lines[0]
+        if holder == "held":
+            assert got.lines[0] == (
+                "Job draft-1 is held by hand in the queue. "
+                "Reason: waiting for review. "
+                "To lift the hold: moxi launcher queue release draft-1")
     assert run_go.removed == (["draft-1"] if here and holder == "waiting" else [])
 
 

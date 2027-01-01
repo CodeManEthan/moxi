@@ -270,8 +270,10 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
 - **The look follows a go.** The launcher queue's minute tick, the rounds notice
   timer, a session's start, and `go` and `show` can wake it, at most once a minute.
   It asks for a first design job when a draft lane becomes available. `show` and
-  `list` show whether a job waits, is held, or runs while the design still has no
-  claim. With the queue off, they give the command to take the step here.
+  `list` show whether a job waits, is held by hand in the queue, or runs while the
+  design still has no claim. A held job's line gives the reason the queue recorded,
+  when it recorded one, and `moxi launcher queue release JOB`. With the queue off,
+  they give the command to take the step here.
 - **When the designer is lost.** If the job or its session ends before the design
   arrives, the look asks again with a fresh brief. `go.tries` includes the first
   request and defaults to two. Once those tries are used, a new go can ask again.

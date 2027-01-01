@@ -664,7 +664,9 @@ def _declare_go(verbs) -> None:
     from .ideas import GO_WORDS
 
     said = ("Record the person's go and ask for a worker. A second go asks again "
-            "when nobody holds the step.")
+            "when nobody holds the step. A job the queue holds is held by hand. "
+            "The answer gives its reason when the queue recorded one, and the "
+            "command moxi launcher queue release JOB.")
     parser = verbs.add_parser("go", help=said,
                               description=f"{said} Give the go with ROUND {GO_WORDS}.")
     parser.add_argument("round", metavar="ROUND", help="the idea, <project>/<slug>")
