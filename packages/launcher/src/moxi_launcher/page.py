@@ -241,20 +241,24 @@ CHILD_FIELDS = _table(
     definition_fields=Out("list", items=FIELD),
     attachment_fields=Out("list", items=FIELD),
     report_fields=Out("list", items=FIELD),
+    table_fields=Out("list", items=FIELD),
+    list_forms=Out("list", items=FIELD),
     rows_by_start=_table(fork=Out("list", items=FIELD),
                          fresh=Out("list", items=FIELD)),
 )
 
 #: Per harness, the rows a launch may set and its child form; `child_keys` holds the
-#: fields of every key a child preset takes and of its report, the same for every harness
-#: (null when the catalog can't be read).
+#: fields of every key a child preset takes, of its report, its tables and its list forms,
+#: the same for every harness (null when the catalog can't be read).
 CATALOG = {**STANDING,
            "harness_names": Out("table", items={name: _text()
                                                   for name in catalog.HARNESSES}),
            "harnesses": Out("list", items=_table(
                name=_text(), fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
            "child_keys": _table(nullable=True, definition_fields=Out("list", items=FIELD),
-                                report_fields=Out("list", items=FIELD))}
+                                report_fields=Out("list", items=FIELD),
+                                table_fields=Out("list", items=FIELD),
+                                list_forms=Out("list", items=FIELD))}
 
 #: One value a preset sets: a list row's in `items`, any other's in `value`, spelled as
 #: the command line spells it. A preset's inline brief or instructions is named, never

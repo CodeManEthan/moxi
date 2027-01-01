@@ -4202,9 +4202,7 @@ def background_stopped(harness: object, request_id: object,
     pattern = catalog.load(str(harness)).background_stop_line
     if pattern is None:
         return None
-    from . import brief
-
-    lines = brief._log_lines(str(request_id), env)  # noqa: SLF001 -- the one tail read
+    lines = _log_tail(str(request_id), env)
     return next((line for line in reversed(lines) if pattern.search(line)), None)
 
 
@@ -4259,10 +4257,12 @@ def waiter_alive(row: store.LaunchRow) -> bool:
 
 
 def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick",
-                 extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                 extra: Mapping[str, Any] | None = None,
+                 reopen: Callable[[], Any] | None = None) -> dict[str, Any]:
     """End launch `row`'s run at its wall-clock bound with the tree ender and write its
     `ended` event, as a tick does for a run whose waiter is gone (and a slot run's waiter
-    for its own, `extra` adding what its watch read: `in_hand_in`). Returns the event's
+    for its own, `extra` adding what its watch read: `in_hand_in`; the waiter writes it
+    through `waiter.write_end`, `reopen` its fresh connection). Returns the event's
     detail."""
     waiter.end_at_bound(row)
     detail: dict[str, Any] = {"status": None, "signal": None,
@@ -4270,14 +4270,18 @@ def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick",
                               "at": store.now()}
     if row.target == "slot":
         detail["slot"] = True
+    if by == waiter.WAITER:
+        return waiter.write_end(conn, row.request_id, detail, reopen=reopen)
     store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
     return detail
 
 
-def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any]) -> dict[str, Any]:
+def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any], *,
+                reopen: Callable[[], Any] | None = None) -> dict[str, Any]:
     """End a slot run its waiter's watch found idle past its stop (`stop`, the
     `waiter.stop_due` part): its tree ended with the tree ender, its hand-off written for
-    it when it wrote none, then its `ended` event. Returns the event's detail."""
+    it when it wrote none, then its `ended` event, through `waiter.write_end`. Returns the
+    event's detail."""
     waiter.end_at_bound(row)
     detail: dict[str, Any] = {"status": None, "signal": None, **stop,
                               "by": waiter.WAITER}
@@ -4285,8 +4289,7 @@ def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any]) -> dict[str
     detail["at"] = store.now()
     if row.target == "slot":
         detail["slot"] = True
-    store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
-    return detail
+    return waiter.write_end(conn, row.request_id, detail, reopen=reopen)
 
 
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
@@ -4785,6 +4788,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                            f"{len(made)} commits, where {expected} is expected{oids}.",
                 f"commits:{job.seq}", needs=queue_store.NEEDS_TENDER,
                 extra={queue_store.KEEPS_CLASS: True})
+    if state in ("done", "failed") and (
+            shut := round_pull.cloud_shut(job, _log_tail(request_id, env))):
+        # The send's command shut its project's cloud: told to the notify name whatever
+        # the end's own notice needs, in the words the command printed.
+        events += notices(
+            conn, job, f"queue: {job.chain}: {job.job_id}: " + "\n".join(shut),
+            f"cloud-shut:{job.seq}:{request_id}", needs=queue_store.NEEDS_LEAD,
+            extra={queue_store.KEEPS_CLASS: True})
     left_paths = run.get("uncommitted") or {}
     if state == "done" and not job.is_command and left_paths.get("count"):
         events += notices(
@@ -5885,6 +5896,15 @@ def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
     return str(targets.run_log(request_id or "", env))
 
 
+def _log_tail(request_id: str | None, env: Mapping[str, str] | None) -> list[str]:
+    """The non-empty lines of the tail of a run's log; none without a request id."""
+    if not request_id:
+        return []
+    from . import brief
+
+    return brief._log_lines(str(request_id), env)  # noqa: SLF001 -- the one tail read
+
+
 def _past_size(exc: BaseException) -> bool:
     """Whether a launch was refused for a size past a limit `common.check_sizes`
     keeps: the launch log's cap (`store.TooLarge`) or the system's (`common.TooLong`)."""
@@ -6048,13 +6068,20 @@ def follow_slot(request_id: str, *, db: str,
     seen, a server gone is not. At the row's wall-clock bound, read at each poll, it ends
     the harness's tree from the pid in the slot (never by `exit-session`) and writes the
     end with its cause; once its watch says a build job's run is idle past its stop
-    (`waiter.stop_due`) it ends it the same way (`end_at_stop`). The end is written
-    before the settling, so a waiter that can't take the lock leaves it for the next
-    tick. `watch(conn, request_id)`, when given, makes
+    (`waiter.stop_due`) it ends it the same way (`end_at_stop`). Each end is written
+    through `waiter.write_end`, which tries again while the launch log is busy; one it
+    could not write in `waiter.END_WRITE_S` is said in one line and the waiter exits
+    `waiter.UNWRITTEN`. The end is written before the settling, so a waiter that can't
+    take the lock, or meets a busy log there, leaves it for the next tick (`waiter.after_end`).
+    `watch(conn, request_id)`, when given, makes
     the watch called with the row at each poll while the run lives (`wrapup.watch`)."""
     from moxi import proc
 
     conn = store.connect(db)
+
+    def reopen():
+        return store.connect(db)
+
     try:
         me = proc.identity(os.getpid())
         store.add_values(conn, request_id, **{waiter.WAITER: {
@@ -6072,35 +6099,39 @@ def follow_slot(request_id: str, *, db: str,
                     continue
                 if seen != "running" or found is None:
                     if seen == "ended" and waiter.ended_event(conn, request_id) is None:
-                        end = _write_slot_end(conn, request_id)
+                        end = _write_slot_end(conn, request_id, reopen=reopen)
                     break
                 row = found
             if not live.alive(row):
                 if waiter.ended_event(conn, request_id) is None and slot_server_answers(row):
-                    end = _write_slot_end(conn, request_id)
+                    end = _write_slot_end(conn, request_id, reopen=reopen)
                 break
             if waiter.past_bound(row):
                 end = end_at_bound(conn, row, by=waiter.WAITER,
-                                   extra=waiter.in_hand_in(watching))
+                                   extra=waiter.in_hand_in(watching), reopen=reopen)
                 break
             if watching is not None:
                 watching(row)
                 if (stop := waiter.stop_due(watching)) is not None:
-                    end = end_at_stop(conn, row, stop)
+                    end = end_at_stop(conn, row, stop, reopen=reopen)
                     break
             time.sleep(poll_s)
-        if after is not None and end is not None:
-            after(conn, request_id, end)
+        if end is not None:
+            waiter.after_end(after, conn, request_id, end)
         return codes.OK
+    except waiter.EndUnwritten as exc:
+        waiter.say(str(exc))
+        return waiter.UNWRITTEN
     finally:
         conn.close()
 
 
-def _write_slot_end(conn, request_id: str) -> dict[str, Any]:
-    """Write a slot run's one `ended` event, as its waiter saw it: no status."""
+def _write_slot_end(conn, request_id: str, *,
+                    reopen: Callable[[], Any] | None = None) -> dict[str, Any]:
+    """Write a slot run's one `ended` event, as its waiter saw it: no status, through
+    `waiter.write_end`."""
     end = {"status": None, "signal": None, "slot": True, "at": store.now()}
-    store.add_event(conn, waiter.ENDED, end, request_id=request_id)
-    return end
+    return waiter.write_end(conn, request_id, end, reopen=reopen)
 
 
 # -- queue list ----------------------------------------------------------------------------

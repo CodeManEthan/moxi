@@ -134,23 +134,28 @@ moxi config set cloud repos.acme/api '{ memory_repo = "acme/api-memory" }'
 A row may set `memory_repo` (the repo memory exports this project to), `environment`
 and `loadout_repo` (each in place of the module key for this project), and the three keys
 of [Past sessions](#past-sessions): `sessions_repo`, `sessions_folders` and
-`sessions_days`. A row without them works as before.
+`sessions_most`. A row without them works as before.
 
 ## Past sessions
 
 `moxi cloud past-sessions` lets a cloud session read its own project's past sessions, as
-whole transcripts and within a time limit, from a private GitHub repo that holds them.
+whole transcripts and up to a number of the newest, from a private GitHub repo that holds them.
 It is off until the project's `repos` row names that repo:
 
 ```sh
-moxi config set cloud repos.acme/api '{ sessions_repo = "acme/transcripts", sessions_folders = ["/home/you/api", "C:\\Users\\you\\api"], sessions_days = 14 }'
+moxi config set cloud repos.acme/api '{ sessions_repo = "acme/transcripts", sessions_folders = ["/home/you/api", "C:\\Users\\you\\api"], sessions_most = 1000 }'
 ```
 
 | Key | Default | Holds |
 |---|---|---|
 | `sessions_repo` | empty: the command is off | `owner/name` of the repo |
 | `sessions_folders` | empty: the command refuses and names the key | the project's folders on the computer where its sessions ran, as absolute paths, Windows paths included |
-| `sessions_days` | 14 | the limit, in days since a session's last line |
+| `sessions_most` | 1000 | the limit, the most sessions listed: the project's newest by their last line |
+
+A row that still holds `sessions_days`, the limit in days that `sessions_most` took the
+place of, is set and read without failing; its days count for nothing, and `moxi cloud script`
+and `moxi cloud past-sessions` each say so in one line on stderr. The script carries
+the row into the session without it.
 
 A session belongs to the project when the folder it was started in is one of
 `sessions_folders` or inside one. Each folder is compared as a path of its own system,
@@ -161,19 +166,19 @@ letters (`/home/you/api-old` for `/home/you/api`) is not inside.
 The script carries the row into the session as it carries every row, and with
 `sessions_repo` set in any row it also installs sessions with its `secrets` extra.
 `moxi cloud setup` then says, in one line, `past sessions: moxi cloud past-sessions lists
-this project's from the last 14 days`. The repo is a data repo for the trigger gate, as
+this project's newest 1000 sessions`. The repo is a data repo for the trigger gate, as
 a `memory_repo` is, and it is not in the link `moxi cloud start` prints: a session given
 it at its start would clone it whole.
 
 | Call | Does |
 |---|---|
-| no argument | gets the repo's newest state and lists the project's sessions younger than the limit, newest first: last change, start, size, id and name; the last line says how many and how to pull |
+| no argument | gets the repo's newest state and lists the project's newest sessions up to the limit, newest first: last change, start, size, id and name; the last line says how many and how to pull |
 | `ID...` | pulls each session whole, with its subagents and tool results, and prints `moxi sessions read <id>` for each; an ID may be the start of an id that fits only one |
 | `--all` | pulls every listed session |
 | `--json` | the same as data |
 
-An ID older than the limit, of another project, or a start that fits two sessions is
-refused with the reason, and nothing is pulled. This keeps a session to its own project
+An ID not among the project's newest up to the limit, of another project, or a start
+that fits two sessions is refused with the reason, and nothing is pulled. This keeps a session to its own project
 by default; it is no lock, since whoever can read the repo can read all of it. A pull
 goes in parts of about 200 MB by the list's sizes, each with 5 minutes, and says when each
 is done; a command cut off partway is run again, and a second `--all` goes on from what

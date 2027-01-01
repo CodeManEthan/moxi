@@ -1453,7 +1453,6 @@ def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path)
     assert row.fix_command == terminal.pasted_line(["chmod", "600", str(record)])
 
 
-@pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
 def test_a_store_that_cannot_be_inspected_has_its_own_sentence(tmp_path, monkeypatch):
     store = tmp_path / "feed"
     stat_path = os.stat
@@ -1471,6 +1470,7 @@ def test_a_store_that_cannot_be_inspected_has_its_own_sentence(tmp_path, monkeyp
     assert row.fix_command is None
 
 
+@pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
 def test_cache_has_no_separate_doctor_rows():
     found = modules.load("cache")
     assert found.ok and found.doctor is None

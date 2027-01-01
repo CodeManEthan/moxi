@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, how to search past rulings and judge a design's searches, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a round into builds and a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, how to search past rulings and judge a design's searches, and what a re-check reads; and, when someone asks what is finished or for an update, reading out moxi rounds finished and marking what they heard with moxi rounds finished --ack ID. Use when you lead or check work in a round, or are asked what is finished. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -76,6 +76,11 @@ the round closes. Accept it when it stands as built; where it promises a follow-
 pointer names the task filed for it, and where nothing was filed, reject it, which owes
 a fix. A minor decision that names a difference the operator would see was under-called:
 raise it to major rather than settle it.
+
+## Cutting a round into builds
+
+Small things in the same round go into one build. On their own, each would cost a
+review, a test run and a landing.
 
 ## Cutting slices
 
@@ -192,3 +197,10 @@ stage, with its brief given ahead. A small fault never goes on the put-off list,
 when it has to wait for a build: put it on the project's small-fix list (`moxi rounds fix
 add`, with `--after` for the build), or where the project keeps its small faults. If it
 keeps no such list, mend the fault now.
+
+## Finished rounds
+
+Only when someone asks what is finished or for an update, run `moxi rounds finished`
+and read its items out; mark one with `moxi rounds finished --ack ID` only after it was
+read out and the person has gone on, never in the same turn that printed it, and
+`--told` lists the ones already marked.

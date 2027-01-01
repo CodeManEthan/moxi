@@ -44,7 +44,12 @@ test("the reads follow the range: its models, its terms by model, and an unprice
   assert.equal(unpricedDaysPath("unknown model", LAST_30, TODAY), null, "no read asks for requests that named no model");
 });
 
-test("the Models heading and the unpriced line's total name the range", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-20T12:00:00Z");
+
+test("the Models heading and the unpriced line's total name the range", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(modelsHeading(LAST_30, TODAY, UTC), "Models, last 30 days");
   assert.equal(modelsHeading(ALL, TODAY, UTC), "Models, all time");
   assert.equal(modelsHeading(OWN, TODAY, UTC), "Models, Oct 10 to Nov 1");
@@ -63,13 +68,15 @@ test("a price per million tokens is as short as it is", () => {
   assert.equal(perMillion(null), "—");
 });
 
-test("a span of days", () => {
+test("a span of days", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(daySpan("2026-11-09", "2026-11-12", TODAY, UTC), "from Nov 9 to 12");
   assert.equal(daySpan("2026-10-30", "2026-11-02", TODAY, UTC), "from Oct 30 to Nov 2");
   assert.equal(daySpan("2026-11-09", "2026-11-09", TODAY, UTC), "on Nov 9");
 });
 
-test("the unpriced line names the model, its tokens, its days and the range's total", () => {
+test("the unpriced line names the model, its tokens, its days and the range's total", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const models = answer([{ ...sums({ cost: null, unpriced_tokens: 1.32e9, complete: false }), model: "m-x", provenance: [] },
                          { ...sums({ cost: 13872 }), model: "m-a", provenance: [] }],
                         { unpriced_models: ["m-x"], total: sums({ cost: 13872, complete: false, unpriced_tokens: 1.32e9 }) });
@@ -105,7 +112,8 @@ test("the unpriced notice's summary names one model, or counts several, over the
   assert.equal(unpricedSummary(null), null);
 });
 
-test("where a rate came from", () => {
+test("where a rate came from", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(fromWords(rate("m-a", {}), PRICES, TODAY, UTC), "shipped table, Oct 30");
   assert.equal(fromWords(rate("m-a", {}, { layer: "override" }), PRICES, TODAY, UTC), "your row");
   assert.equal(fromWords(rate("m-a-2025", {}, { step: 5, rule: "date suffix", row: "m-a" }), PRICES, TODAY, UTC),

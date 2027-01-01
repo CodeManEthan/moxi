@@ -9,8 +9,10 @@ leftover folders in a detached process of its own unless the machine's settings 
 off, and returns at once, so a session's start waits on nothing. Without turns nothing calls
 it, and the sweep still runs by hand and in the doctor's dry run. `start` answers a lead's
 or the queue tender's start, resume or clear with a few lines of its rounds
-(`start_lines`); turns asks it only while `rounds` is on turns' `start.order`, which the
-shipped list does not hold.
+(`start_lines`) and gives nothing for any other session. The row carries no
+`listed_only`, so turns asks it at every start: with `rounds` on turns' `start.order` in
+the list's place, and otherwise, as with the shipped list, which does not hold it, after
+the list's entries.
 """
 
 LISTENERS = (

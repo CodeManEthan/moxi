@@ -400,11 +400,30 @@ def test_a_turns_without_start_text_off_keeps_the_reminder(monkeypatch):
     assert listener.prompt(ev) == listener.REMINDER
 
 
+#: What every step of `lists` gets under `Unhurried`.
+UNHURRIED_S = 60.0
+
+
+class Unhurried:
+    """A clock for one `lists` answer in a test: every step gets `UNHURRIED_S`, so no cap
+    runs out on a busy machine and a step the test reads after is never skipped."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    def left(self):
+        return UNHURRIED_S
+
+    def cap(self, wait):
+        return UNHURRIED_S
+
+
 def test_with_memorys_text_off_the_start_still_writes_the_row_and_fire_the_ingest(
         monkeypatch, tmp_path):
     from moxi_memory import links
     from moxi_memory import start as starter
 
+    monkeypatch.setattr(listener, "_Clock", Unhurried)
     shop_dir = tmp_path / "work" / "shop"
     (shop_dir / ".git").mkdir(parents=True)
     fake = SimpleNamespace(caller_identity=lambda env=None: "planner")

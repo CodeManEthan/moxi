@@ -478,6 +478,9 @@ class Verdict:
     at: str
     #: Its answer to a done-when line, as its event holds it; None where it gives none.
     done_when: dict | None = None
+    #: For a render report: the mark of the set its judge read (`render_step.set_mark`),
+    #: None where the report names none.
+    set_mark: str | None = None
 
 
 #: The two states a `hold.marked` event gives: waiting on purpose, and so no longer.
@@ -1182,7 +1185,7 @@ def _verdict_recorded(state: State, event: dict) -> None:
         verdict=event.get("verdict"), step=event.get("step"),
         design=event.get("design"),
         stage=event.get("stage"), head=event.get("head"),
-        merge_base=event.get("merge_base"),
+        merge_base=event.get("merge_base"), set_mark=event.get("set"),
         model=event.get("model"), by=event.get("by"), report=event.get("report"),
         sha256=event.get("sha256"),
         findings=tuple(copy.deepcopy(one) for one in event.get("findings") or ()
@@ -1329,6 +1332,9 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "step.claimed": _kept,
     "step.worker": _kept,
     "build.placed": _kept,
+    "build.sending": _kept,
+    "build.sent": _kept,
+    "build.taken_in": _kept,
     "act.agent": _kept,
     "check.ran": _kept,
     "check.requested": _kept,

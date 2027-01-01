@@ -33,7 +33,8 @@ warning row for it. The other reasons are `its wrapper sent no launch; relaunch 
 launch is not in the launch log` and `its launch log could not be read`.
 
 `moxi install comms` puts the wrappers in the `moxi` tool's environment, and uv puts none
-of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/moxi-comms-codex" <identity>`.
+of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/moxi-comms-codex" <identity>`,
+or on Windows, in PowerShell, `& "$(uv tool dir)\moxi\Scripts\moxi-comms-codex.exe" <identity>`.
 The Claude wrapper also runs as `moxi comms claude`.
 
 A kind decides two things. One is the **wire**: how the adapter talks to its CLI, and so

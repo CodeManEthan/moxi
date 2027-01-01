@@ -42,7 +42,24 @@ rest) and the harness's (`--model`, `--permission-mode`, `--sandbox`, `--add-dir
 on). `moxi launcher catalog` lists every row this install offers, and marks the rows the
 launcher sets itself and the rows whose module is not installed. `moxi launcher catalog
 grok` (a plain harness, below) also marks the launcher rows a Grok launch doesn't take,
-each with why. `--name` is the
+each with why. Under each row it prints the values the row takes, or `for example:` where
+they are only suggestions, as a model's are; its shipped default; `yours:`, the value your
+`[defaults]` sets, when it sets one (the file is read, never written); `values here:`, the
+command that lists the values this computer has, such as `moxi projects list` for
+`project`, saying so when that module is not installed; and `can do harm:`, the values
+that grant the most. Each group ends with how many of its rows a preset can set here; a
+row the launcher sets itself, a retired one and one not offered here stay in the list
+with why, and are not counted. `moxi launcher catalog presets` lists the keys each kind of
+preset takes beside the rows, read from the definitions the preset check reads, each with
+the case it applies in: a seat's `home`; the `child.NAME` table of a seat, a project or
+`[defaults]`, and the two rows `[defaults]` refuses; every key of a child preset, its
+`report` table's, its own children and `slot` as a list, a key a fork leaves unused marked
+so; and a rotation entry's keys with those of its `limit` and `fork_base` tables, the two
+an older fork-base table set marked as accepted and ignored. A limit's `plan` lists the
+harnesses usage's own check takes, asked of usage as the list is printed; where usage is
+not installed or does not answer, it lists none and says why. `--json` adds each row's
+`label`, `group`, `danger`, `items`, `since` and `look_up` to what it gave before, and
+without a harness holds the keys of each kind of preset under `presets`. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
@@ -558,7 +575,10 @@ the row's pid is the harness's), keeps its own pid in the row's values as `waite
 writes the run's end to the launch log as an `ended` event (the exit status, or the
 signal on Linux and macOS, and the time). Ending the run (`moxi launcher queue remove
 --end`, or a child's end) ends the harness's tree with the core's tree ender
-(`moxi.proc.end_tree`), not the waiter, which then writes the end. `--max-budget-usd N` is
+(`moxi.proc.end_tree`), not the waiter, which then writes the end. While another process
+holds the launch log's lock, the waiter tries the end again for up to ten minutes, keeping
+the time the run ended; the run reads as running meanwhile. Past that it says in the run
+log, in one line, what it couldn't write, and the run reads lost. `--max-budget-usd N` is
 Claude's own dollar stop, offered in its headless mode only. A headless Codex launch runs
 under turns' Codex host, with no window, wherever the host can start (turns' `codex`
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
@@ -588,6 +608,24 @@ then fails included, records a
 `fork --json` and in the page server's answer for that launch (`/api/launches?request=`). Where
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
+
+**A slot knows the desktop it runs beside.** slots' server starts before the desktop
+does, so its environment holds none of the names by which a program finds the desktop,
+and a browser started in a slot then can't open the desktop's key store. On Linux each
+launch into a slot, a relaunch, a resume and a fork included, asks the user manager for
+them as they are at that moment (`systemctl --user show-environment`, read only, with a
+2 s limit): `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`,
+`KDE_FULL_SESSION`, `KDE_SESSION_VERSION`, `GNOME_DESKTOP_SESSION_ID` and
+`DBUS_SESSION_BUS_ADDRESS`. Each it holds wins over the launching process's value and the
+launch row's recorded one; where it names a desktop, any of them it doesn't hold is left
+out, so a desktop changed from KDE to GNOME doesn't leave both named. A value the launch,
+its preset or its account sets still wins. `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY`
+never come in from there, so git and ssh open no password window on your screen from a
+slot. Without systemd, on macOS and Windows, or when the manager doesn't answer in time,
+the launch goes on as before. Where the manager shows a screen but none of the desktop's
+names and the launch holds none either, the launch warns that a program in the slot may
+not find the desktop's key store. `moxi launcher preview` of a slot launch reads the
+names the same way, so it shows what the launch would give.
 
 **A comms name on the ACP target.** A launch on `--target acp` with `--identity` runs
 comms' ACP wrapper, `moxi comms acp --harness H --name N`, with `--scope`, each
@@ -3627,17 +3665,51 @@ own terminal. While it is on:
   `run --machine` reads the answer here, before the machine is reached.
 - An answer counts when it is a reply to the request itself that comms attributes as
   `verified`, written by the door's identity or by a name of comms' operator tier (never
-  by the agent that asked), after the request and to the agent that asked. Its first word
-  decides: `yes`, `y`, `yeah`, `yep`, `yup`, `allow`, `ok`, `okay` say yes; `no`, `n`,
-  `nope`, `nah`, `deny`, `refuse` say no, case and closing punctuation aside. A reply that
-  starts with neither is answered once: `not read as yes or no: reply starting with yes or
-  no`. A yes with a word anywhere in it that says no or wait is no answer either, and the
-  request goes on waiting: "Yeah, no, don't launch it", "Okay, no." and "ok wait" launch
-  nothing. Those words are the no words, `not`, `never`, `cannot`, any word in `n't`
-  (`don't`, and the common ones written without the apostrophe), `wait`, `waiting`,
-  `hold`, `hang`, `stop`, `cancel`, `abort`, `reject`, `decline`, `nevermind`, `later`,
-  `moment`, `minute`, `sec` and `second`. The launcher doesn't guess, so "yes, no problem"
-  isn't counted either: the reply is answered once, asking for a plain yes or a plain no.
+  by the agent that asked), after the request and to the agent that asked. Any clear yes
+  counts, such as "yes, no problem", "sure, go ahead" or "I agree"; the launcher reads a
+  reply by fixed lists, never by a guess, and what the lists don't know is asked again.
+  In this order:
+  1. Phrases that hold a no word and mean none are taken out first, as whole words, case
+     and the apostrophe's mark aside: "no problem", "no problem at all", "not a problem",
+     "no worries", "no worries at all", "no objection", "no objections", "no concerns",
+     "no need to wait", "don't wait", "why not", "I don't mind", "don't see why not".
+  2. Opening words that say nothing are passed over: "um", "uh", "oh", "well", "hey",
+     "alright", "right", "so", "I mean", "please".
+  3. A yes is what then starts with `yes`, `y`, `yeah`, `yep`, `yup`, `allow`, `ok` or
+     `okay`, or with "sure", "absolutely", "definitely", "certainly", "approved",
+     "agreed", "fine", "go ahead", "go for it", "do it", "launch it", "start it", "of
+     course", "sounds good", "sounds good to me", "looks good", "looks good to me", "I
+     agree", "I approve", "I'm fine with", "that's fine", "that works" or "please do",
+     each whole: "go" or "do" alone is none.
+  4. A yes with a word anywhere in what is left that says no or wait is no answer, and the
+     request goes on waiting: "Yeah, no, don't launch it", "sure, but wait" and "go
+     ahead, not yet" launch nothing. Those words are the no words, `not`, `never`,
+     `cannot`, any word in `n't` (`don't`, and the common ones written without the
+     apostrophe), `wait`, `waiting`, `hold`, `hang`, `stop`, `cancel`, `abort`, `reject`,
+     `decline`, `nevermind`, `later`, `moment`, `minute`, `sec` and `second`, and the
+     words that put off or drop, in all their forms: `postpone`, `delay`, `defer`,
+     `pause`, `skip`, `forget`, `drop`, `leave`, `hold off` and `put off` ("postponing",
+     "held off", "put it off"). They hold for every yes: "yes, skip it" is asked again.
+  5. What starts with `no`, `n`, `nope`, `nah`, `deny` or `refuse` says no.
+  6. A phrase of 1 alone, "no problem" or "why not", is asked again.
+  7. Where the first eight words alone would have read no answer, every word has to be a
+     known one: in a yes opened by a word or phrase of 3 past the first eight or by an
+     opening word of 2, and in any yes a phrase of 1 was taken out of. Beside the words
+     and phrases of 1 to 3 these are known: "it", "this", "that", "this one", "that
+     one", "them", "the", "a", "launch", "start", "run", "go", "ahead", "proceed", "now",
+     "and", "you", "can", "with", "by", "for", "me", "is", "good", "great", "perfect",
+     "thanks", "thank you", "agent", "session", "launcher". Any other word, or a
+     question mark anywhere, and the yes is asked again: a yes with a condition or a time
+     in it, such as "sure, if the tests pass", "launch it tomorrow" or "yes, I don't mind
+     if it slips", launches nothing. "sounds good, thanks" and "go ahead and launch it"
+     count.
+  8. A yes that starts with one of the first eight and holds no phrase of 1 is read as
+     before, but for the words of 4 that put off or drop: "yes, launch the reader for the
+     notes design" counts.
+  A reply that is no answer is answered once, saying why and what a clear yes looks like,
+  and the agent that asked is told too: the command it runs prints it, and the queue's
+  read tells it through comms. That answer is a reply in the request's thread that keeps
+  it open, and the request goes out with no reply cap, so a later reply can still count.
   The first counting reply decides, and the answer is written once; replies that did not
   count are named with the reason. A reply sent before the request stopped waiting counts
   when read later; one sent after that doesn't. comms gives the launcher the first 8
@@ -3647,8 +3719,10 @@ own terminal. While it is on:
 - **Your chat in the Claude apps has to quote you.** comms knows that the chat sent a
   reply, not whether you or the chat's model worded it. So the request tells the chat that
   only you can answer, and its reply counts only when it starts with yes or no and gives
-  your own words in quotation marks: `yes: "Yeah, launch it."`. Quoted words that say the
-  opposite don't count, nor does a yes when anything in the reply says no or wait. A bare
+  your own words in quotation marks: `yes: "Yeah, launch it."`. Your words are read as
+  above. Quoted words that say the opposite don't count, nor does a yes when anything in
+  the reply says no or wait, or when your words are a phrase of 1 alone or a yes that 7
+  asks again. A bare
   yes or no is no answer: the chat is told once per request to ask you and quote you, and
   the request goes on waiting. The words kept are the quoted ones, and the log and every
   command say `relayed by the chat as the user's words`. The same holds for each name in
@@ -3714,7 +3788,8 @@ message of yours, sent after the request, that says yes and nothing else.
 - A yes you typed to the agent counts when it quotes it with
   `moxi launcher answer ID yes --said "YOUR WORDS"`, and only in a Claude session the
   launcher can read: the words have to find a message you sent in that session at or
-  after the request, and that whole message has to say a plain yes. "Yes" quoted out of
+  after the request, and that whole message has to say a clear yes, read as above ("yes,
+  no problem" is one). "Yes" quoted out of
   "Yes, but wait until I've checked" isn't counted. A prompt you typed while the agent
   worked counts by when you typed it, so a yes typed before the request doesn't count,
   nor one whose sending time the record doesn't give.
@@ -3929,7 +4004,16 @@ its round, stage, step and brief digest, so an edited brief queues a new job and
 one is never queued twice. A row with a `command` and no brief (a step rounds runs as a
 command) is matched by its tip too: it adds a command job in the step's worktree, carrying
 the round step and notifying the round's lead, and a new tip queues a new one. A row whose
-tip can't be read, or whose command is empty, adds nothing. While a job of the same
+tip can't be read, or whose command is empty, adds nothing. A build row rounds places in
+the cloud (`place` `cloud`, with the `command` that sends it) adds that command as a
+command job in the same way, carrying the build step, and no agent's job: its brief goes
+to the cloud session, not to the job. It is matched by its placing too, so a placing that
+goes back here takes the waiting command out and queues the agent's job, and the other
+way round; one whose command is empty adds nothing. A build row with no `place`, which
+is how rounds gives a build placed here or a rounds that places nothing, is an agent's
+job as before. The command leaves the queue's command count at its first wait
+(`queue.run_waits_max`), so a cloud build that waits for its session holds no place in
+the count another command needs. While a job of the same
 round, stage and step is launching, running or continuing, no second one is added, even
 at a new tip. A job the pull made that has never run is removed once its row leaves the
 list, and queued again if it comes back. One that waits after a run is removed only when
@@ -3960,6 +4044,15 @@ doesn't offer `drive_due`, the notices go to the lead at the next tick, with the
 With rounds' drive switches off, a round job's notice still waits for the next tick, and
 its round gets a `drive.ended` record; a job with no round step is told at once, as
 before.
+
+A cloud build's command ends as any job carrying a build step: exit 0 is `done`, handed
+in by rounds' drive, and the stage's check follows as below; exit 75 queues the same job
+again by the re-queue rule, telling nobody; any other exit is `failed`, which the drive
+records, clearing the build's claim, and which is told to the job's notify name once.
+Where the command's run log holds the line it prints when its project's cloud takes no
+more builds (the line with `moxi rounds place PROJECT --cloud-open --record PTR`), the
+job's notify name is told that line as printed, in a notice of its own, at a `done` end
+rounds needs nobody for too.
 
 A job whose round step is a stage's `build`, `verify-build` or `check` step (any role,
 queued by you, the pull or a chain) and that ends `done` is read at the next tick, and so
@@ -5355,40 +5448,64 @@ relaunch or recycle still under way, no brief for a `go` launch that isn't `plai
 back at once.
 
 **The box on Home.** The shell's home opens on a box that starts a session. Type what the
-agent should do and press the button. The line above the
-box says where the session starts, a project, a folder or `Scratch`, a throwaway folder
-the launcher makes: it opens on the place you last launched in (after a launch in
-`Scratch`, which is not kept as a place, on the place before it), and its menu takes a
-typed folder path, lists your recent places, offers `Scratch` and, with projects
-installed, every projects row. The menu sorts them into tabs by kind: `One-offs`
-(`Scratch`; with notes, `+ New inbox folder` and the kept inbox folders, each with when it
-last changed; the folders launched in that are no project's; a typed path starting with
-`~`, `/` or a drive letter), `Projects` (rows of every kind but `topic` and `agent`),
-`Topics` (rows of kind `topic`, with notes) and `Agents` (agent homes, rows of kind
-`agent`; a seat is a preset and stays in the Seat preset palette). Each tab lists the rows
-launched in first, newest first, then the rest by key. Without projects the menu is
-One-offs' list alone, with no tabs. It opens on the tab of the place on the line. Tab and
-Shift+Tab, or the left and right arrows on an empty search, change tabs; the up and down
-arrows move, Enter picks and Esc closes. Typing searches the open tab by key, folder or
-slug, case folded, each tab's label counts the rows that match, and a search with no match
-names the tabs that have one. An empty Projects, Topics or Agents tab names the `moxi
-projects add` command that adds one. On a phone the menu fills the screen, titled `Where this launch
-goes`, with `Close`. The line's word follows the kind: `Project kestrel`, `Topic <key>`,
-`Agent <key>`, `One-off inbox/<slug>`, `Folder <path>` or `Scratch`. A topic or an agent
-home is picked as a project is: the launch names its key and starts in its folder. Picking
-an agent home sets no seat. When a running launch holds an agent home's key as its name,
-its row reads `running` with `Open`, matched by name as the Seat palette matches a seat;
-picked, the button stays a launch and a line under the box says it runs, with `Open`.
-`+ New inbox folder` sets the `inbox` row to a slug made from the box: today's date, then
-the first three words typed, lower-cased, each run of other characters one `-`, cut to
-notes' slug rule (an empty box gives the date alone; a slug already kept takes `-2`, `-3`
-and on), and a line under the box, `Inbox · notes makes inbox/<slug> at launch`, follows
-it as you type. The menu reads `GET /api/places` each time it opens: the places launched
-in, and, with projects, `listed`, every projects row as `{key, kind, root}`; with notes,
+agent should do and press the button. A button in the box, after the harness and model
+chip, says where the session works, with the agent on it beside, as `planner in kestrel`:
+a project, a folder, `inbox/<slug>`, or `Scratch`, a throwaway folder the launcher makes.
+The launch starts under the name beside the place, including when the last launch or the
+project's lead filled it in.
+A long folder is written with its dim middle shortened; the whole path is the button's
+title, and a screen reader hears `Where it works: Project kestrel, agent planner`. It opens
+on the place you last launched in (after a launch in `Scratch`, which is not kept as a
+place, on the place before it), or, on a Home that never launched, on the one project, on
+`Agent or project` with several, where the launch button stays off until one is picked,
+else on the home folder. Its menu is one list under headings, with a find field on top:
+`Agents` (the names `GET /api/agents` lists, in All agents' order; a name several presets
+start has a row per preset, saying which, as `seat preset planner-codex` or `project
+preset kestrel in kestrel`; an agent home, a projects row of kind `agent`, is reached
+through its agent, and one no agent holds stands by itself), `Projects` (rows of every kind
+but `topic` and `agent`), `Topics` (rows of kind `topic`, with notes), `Inbox` (with notes,
+`New inbox folder` and the kept inbox folders, each with when it last changed) and
+`Neither` (`Scratch`, the folders launched in that are no project's, and `Another folder`,
+which asks for a folder path in the find field). A group that can't be filled is left out:
+without projects there is no Projects or Topics, without notes no Topics or Inbox. Agents
+shows its first four names and every other group its first three rows, then a row such as
+`6 more projects` that shows the rest; the rows of one name are never parted, and the row
+in force, which has the tick, is shown past the cut too. Where the answer left older names
+out, Agents ends with `Older ones are in All agents`. Each group of places lists the rows
+launched in first, newest first, then the rest by key. Typing searches every group at once
+by name, key, folder, slug or preset, case folded, and shows every match; a typed path
+starting with `~`, `/` or a drive letter is offered first, under Neither, and a search with
+no match says to type a folder path. The up and down arrows move over every group, Enter
+picks, Shift+Enter opens a running agent's session and Esc closes, giving the focus back
+to the button; Tab goes on to the next control. On a phone the menu fills the screen,
+titled `Where this launch goes`, with `Close`. A pick starts nothing; only the launch
+button does. An agent picked puts into the box what All agents' Start would: a seat with
+its place, a project preset with its place under the row's name, an agent home's folder
+with its name, or, for a name only the launch log knows, its newest launch that can run
+again; it takes another agent's seat or preset off. A place picked keeps a seat on and
+takes a project preset off. A row whose preset has an error says `needs a fix`; one whose
+folder is gone says `folder missing` and can't be picked. A running agent says `running`
+with `Open`, which goes to the launcher's launch that holds the name, or, for a seat a
+session the launcher did not start holds, to that session in sessions where comms' roster
+names it, as the Seat palette's `Open` does; with neither known it has no `Open`. An empty
+Projects or Topics group names the `moxi projects add` command that adds one, and a read
+that failed says so in its group, the rest of the menu still usable. The button's wrapper
+keeps the place's word: `Project`, `Topic`, `Agent`, `One-off`, `Folder` or `Scratch`. A
+topic or an agent home is picked as a project is: the launch names its key and starts in
+its folder. When a running launch holds an agent home's key as its name, picked, the
+button stays a launch and a line under the box says it runs, with `Open`. `New inbox
+folder` sets the `inbox` row to a slug made from the box: today's date, then the first
+three words typed, lower-cased, each run of other characters one `-`, cut to notes' slug
+rule (an empty box gives the date alone; a slug already kept takes `-2`, `-3` and on), and
+the button says `inbox/<slug>`, following it as you type. The menu reads `GET /api/places`,
+the launches running now and `GET /api/agents` each time it opens: the places launched in,
+and, with projects, `listed`, every projects row as `{key, kind, root}`; with notes,
 `inbox`, the kept inbox folders as `{slug, path, modified}`; and `unread`, null, or why
 either list could not be read, that list then empty. Each `root` and `path` is marked a
-path, as a place's `cwd` is. A launch names only the place the line shows. With any preset
-set up, two triggers on the same line apply one: `Project preset` beside the place lists
+path, as a place's `cwd` is. A launch names only the place the button shows. The line
+above the box holds `From last launch` and the preset lists, and is not drawn while none
+of them is. With any preset
+set up, two triggers on that line apply one: `Project preset` at its left lists
 the project presets, by project and then by name, case folded, those that name no project
 last; `Seat preset` at the line's right end lists the seats by name. A trigger shows while
 its kind has a preset, one of its kind is applied, or the presets file has a problem of its
@@ -5441,7 +5558,7 @@ a palette fills the screen, with `Close`. While a seat is applied a line under t
 names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
 session the launcher did not start holds its name (with `Open` to that session where the
 roster names it), or `not running`. A project preset applies only when it is picked, and
-picking a project on the line takes off one picked before. A project on the line fills the
+picking a project in the place menu takes off one picked before. A project picked fills the
 comms name from its last launch, or with its lead's name when no launch there bound one.
 When that name is a seat's, the box applies that seat, as the name's own address does,
 whether the project was just picked or Home opened on the one used last: the seat shows on
@@ -5486,8 +5603,8 @@ a preset, the handoff shows again and goes. A handoff from the `+` stays when yo
 preset or copy a command, and goes after the launch that sent it, as a brief file does.
 An empty box with no handoff starts a session with no first turn. The `+` beside the chip
 takes a brief from a file instead, which turns the box off while it is set, takes a
-handoff from a file, and offers to continue your last session in the place on the line;
-with `Scratch` on the line there is none to continue. A continue sends the box's text as
+handoff from a file, and offers to continue your last session in the place the button
+names; with `Scratch` picked there is none to continue. A continue sends the box's text as
 the resume's brief, or the brief file while one is set, and the box empties once the
 resume starts, as after a launch. An empty box sends no brief and resumes the session
 with no first turn, a `go` session too, as a `plain` resume. A
@@ -5505,14 +5622,14 @@ the name an earlier project of the same key last launched under, and takes the p
 name you typed in Options or one the page's address gave, since that name was for what the
 line held before; a project added with no lead leaves such a name. What you typed in the
 box stays, and so does every other row you set. A lead that has a seat gets its seat, as
-any project on the line does. A box open on a session to resume or on an earlier launch
+any project picked does. A box open on a session to resume or on an earlier launch
 stays as it is. The box listens for the event projects' add form sends
 (`moxi-projects-added`) and imports nothing of projects; an event it can't read is passed
 over, and where projects is not installed none arrives.
 
 An address opens the same box on one thing and applies no preset, unless it names a
 seat's comms name, a preset, or a project that fills a seat's comms name, as a project
-picked on the line does. It sends nothing: only a press of the button does.
+picked in the place menu does. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5586,9 +5703,9 @@ A press of the button, or another preview, takes it away.
 
 **Cloud.** With cloud installed, the caret offers `Cloud` after headless: a Claude Code
 session on claude.ai, started from a link. The button then reads `Launch in the cloud`,
-and a press sends only the place on the line and the text in the box to cloud's start,
+and a press sends only the place picked and the text in the box to cloud's start,
 always for a link, never waiting on a session it starts itself. The row is dim, with the
-reason, while `Scratch` is on the line (a cloud session needs a project or a folder in a
+reason, while `Scratch` is picked (a cloud session needs a project or a folder in a
 git checkout) or a brief file is set (it starts from the box's text); picked before
 either, the button falls back to the default and comes back to `Cloud` once it's gone. Any
 other place is sent, and cloud refuses one it can't take. While `Cloud` is picked the
@@ -5601,7 +5718,7 @@ text, and nothing goes in the launch log, `Run again` or `Sessions`: the session
 claude.ai once you open the link and send the task.
 
 Where cloud can take a notes pick, a `Notes` line under the box opens cloud's choices for
-the project or folder on the line: its own notes first and picked, each one cloud can't
+the project or folder picked: its own notes first and picked, each one cloud can't
 give dim with its reason, and the button waits until they are read. A press sends only
 what you changed from cloud's default; the picks start there each time the box is drawn,
 and a move to another place picks its own notes again and keeps the other picks it can
@@ -5651,7 +5768,7 @@ the box's row is too narrow for everything on one line, the Tools chip leaves fi
 session, and both are off while `Cloud` is picked.
 
 Rows the form leaves at their shipped defaults are filled from the last launch of the
-seat, else the project, else the folder on the line; `From last launch` on the line
+seat, else the project, else the folder picked; `From last launch` on the line above the box
 names them, each with `Clear`. The comms identity filled is the one the newest launch
 there of the harness the form is drawn for bound (a project's include those made through
 its seats), even one comms now reports retired, whatever harness the last launch
@@ -6256,7 +6373,7 @@ line saying it couldn't be read.
 | `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
 | `moxi launcher presets remove seat\|project\|child NAME [--json]` | take one user preset out of the file; removing a child shadow reveals the shipped child |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
-| `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
+| `moxi launcher catalog [HARNESS \| presets] [--json]` | the flag rows this install offers, with their values, defaults and yours; with `presets`, the keys each kind of preset takes beside them |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
 | `moxi launcher handoffs [--key KEY] [--json]` | a key's handoffs, newest first, and which still wait; a `--key` in the folder of its newest launch |
 | `moxi launcher deliver REQUEST_ID --pid PID` | internal: the detached process that sends a launch's first turn |
@@ -6317,8 +6434,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm`, `recycle_on_expiry` and `handoff_before_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | the three rows are unavailable; no session reads as kept warm |
-| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu; a project added on the page shown in Home's box with its lead | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
-| notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
+| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects and Topics groups of Home's place menu and its agent homes; a project added on the page shown in Home's box with its lead | `cwd` paths and scratch launches only; the place menu holds Agents and Neither alone |
+| notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with the Inbox group of Home's place menu, `New inbox folder` and the kept inbox folders, and its Topics group | the launcher's own handoff folder; no `inbox` row, Inbox or Topics group |
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |
 | ui | Home's box, tool boxes, Sessions row, Queue row and Launches section, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |

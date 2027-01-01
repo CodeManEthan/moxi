@@ -6,7 +6,9 @@ no lock held while the user is asked:
 1. plan, with no lock: read the record and the live config, choose the port, check the
    provider's prerequisites and build the warning lines. An add that is already on and
    matches the live config stops here and changes nothing;
-2. confirm, with no lock;
+2. confirm, with no lock. A confirm that has `take` (a request's yes, `asking.RequestUse`)
+   uses its yes in step 3 once the plan there is the one confirmed, and `give_back`
+   frees it when the act then fails before it changed anything;
 3. lock and plan again: take the locks the plan needs, read again and plan again. When
    what the user confirmed differs, tunnel lets the locks go and asks once more; when
    only the locks differ (the act now touches a Cloudflare entry), it takes both without
@@ -270,13 +272,22 @@ class _Plan:
 
 
 class _Act:
-    """One act's records: the record before it and the last one it wrote."""
+    """One act's records: the record before it and the last one it wrote, and whether it
+    has begun to change anything."""
 
     def __init__(self, before: Record):
         self.before = before
         self.last: Record | None = None
+        self.changed = False
+
+    def changing(self) -> None:
+        """Say the act is about to change the record, a pending copy, Tailscale or
+        cloudflared. A call that fails half way may have made its change, so from here on
+        the act has changed something."""
+        self.changed = True
 
     def commit(self, entries: Mapping[str, Entry | None], **kw) -> Record:
+        self.changing()
         try:
             self.last = record.commit(entries, **kw)
         except StepFailed as exc:
@@ -305,7 +316,7 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
             locks.none_held()
             if not ask(list(current.lines)):
                 raise Refused("not confirmed; nothing was changed",
-                              "run it again and answer y, or add --yes")
+                              "run it again and answer y")
             asked = current.signature
         act: _Act | None = None
         try:
@@ -324,8 +335,16 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
                                    "run it again")
                     current = again
                     continue
+                take = getattr(ask, "take", None)
+                if take is not None:
+                    take(list(again.lines))
                 act = _Act(again.data["rec"])
                 return do(again, act)
+        except BaseException:
+            give_back = getattr(ask, "give_back", None)
+            if give_back is not None and (act is None or not act.changed):
+                give_back()
+            raise
         finally:
             if act is not None and act.last is not None:
                 changes.notify(act.before, act.last)
@@ -354,6 +373,7 @@ def _fail(act: _Act, ts: ts_.Tailscale, exc: BaseException, *, key: str, ports_:
     if pending is not None and now is not None and record.is_pending(pending):
         copy = record.read_copy(pending)
         if not ts_.parts(now, int(copy["port"])):
+            act.changing()
             record.rename_pending(pending)
     raise ApplyError(stderr, "moxi tunnel repair") from exc
 
@@ -442,7 +462,8 @@ def add(text: str, *, provider_name: str | None = None, port: int | None = None,
         entry = Entry(reach=target.reach, provider=name, host=host, port=choice.port,
                       target=loop, state=State.APPLYING, form=form)
         url = api.url(host, choice.port)
-        lines = [f"{key}: {ts_.verb(target.reach)} {url} to {ts_.proxy(loop)} "
+        lines = [warn.add_question(key, url, entry.exposure),
+                 f"{key}: {ts_.verb(target.reach)} {url} to {ts_.proxy(loop)} "
                  f"({entry.exposure})", *choice.lines, *place.lines(host, choice.port,
                                                                     replaced=choice.replace)]
         more, ct = warn.add_lines(provider=name, host=host, url=url, module=target.module,
@@ -536,6 +557,7 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
     notes = []
     if copy is not None:
         port = entry.port
+        act.changing()
         name = record.write_pending(port, copy)
         _step("replace-copy")
         entry = replace(entry, displaced=name)
@@ -548,10 +570,12 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
                   restore=old, kind="replace", pending=name)
         if ts_.parts(now, port) != copy["parts"]:
             act.commit({key: old})
+            act.changing()
             record.delete_pending(name)
             raise Busy(f"port {port}'s config changed after you confirmed; nothing was "
                        "changed", "run moxi tunnel add again")
         try:
+            act.changing()
             ts.remove_copy(copy)
             _step("replace-removed")
             now = ts.serve_config(fresh=True)
@@ -570,6 +594,7 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
                       f"{ts_.describe(left)}")
             act.commit({key: replace(entry, detail=detail)})
             raise ApplyError(detail, "moxi tunnel repair")
+        act.changing()
         record.rename_pending(name)
         record.event("replace", key, provider=ts.name, port=port, copy=name)
         _step("replace-renamed")
@@ -579,6 +604,7 @@ def _do_add(plan: _Plan, act: _Act) -> Outcome:
         act.commit({key: entry}, warned=warned, retire=d["retire"])
         _step("add-applying")
     try:
+        act.changing()
         ts.apply(entry)
         _step("add-applied")
         now = ts.serve_config(fresh=True)
@@ -622,7 +648,8 @@ def _plan_cloudflare(rec: Record, key: str, target: declare.Target, old: Entry |
                       f"moxi tunnel repair, or moxi tunnel remove {key}")
     entry = _cloudflare_entry(rec, key, target, prov, place, hostname, old=None)
     url = api.url(entry.host, entry.port)
-    lines = [f"{key}: Cloudflare {url} to {cf_.service(loop)} ({entry.exposure})",
+    lines = [warn.add_question(key, url, entry.exposure),
+             f"{key}: Cloudflare {url} to {cf_.service(loop)} ({entry.exposure})",
              *place.lines(entry.host, entry.port)]
     more, _ = warn.add_lines(provider="cloudflare", host=entry.host, url=url,
                              module=target.module, reach=target.reach,
@@ -711,6 +738,7 @@ def _plan_switch(rec: Record, key: str, target: declare.Target, old: Entry,
     url = api.url(entry.host, entry.port)
     lines.insert(0, f"{key}: switch {api.url(old.host, old.port)} ({old.provider}) to {url} "
                     f"({entry.provider}, {entry.exposure})")
+    lines.insert(0, warn.switch_question(key, old.provider, entry.provider))
     more, ct = warn.add_lines(provider=entry.provider, host=entry.host, url=url,
                               module=target.module, reach=target.reach,
                               exposure=entry.exposure, warned=rec.warned_ct)
@@ -766,6 +794,7 @@ def _do_add_cloudflare(plan: _Plan, act: _Act) -> Outcome:
     try:
         act.commit({key: entry}, retire=d["retire"])
         _step("cloudflare-applying")
+        act.changing()
         cf_.Cloudflare().apply(entry)
     except Exception as exc:  # noqa: BLE001 - every failure goes back whole
         _rollback(act, key, old, exc, kind="add", provider_name="cloudflare",
@@ -796,8 +825,10 @@ def _do_switch(plan: _Plan, act: _Act) -> Outcome:
     _step("switch-applying")
     try:
         if to_cloudflare:
+            act.changing()
             cf_.Cloudflare().apply(entry)
             if not d["gone"]:
+                act.changing()
                 ts.remove(old)
             _step("switch-removed")
             now = ts.serve_config(fresh=True)
@@ -805,6 +836,7 @@ def _do_switch(plan: _Plan, act: _Act) -> Outcome:
                 raise ApplyError(f"after the removal, port {old.port} still holds "
                                  f"{ts_.describe(ts_.parts(now, old.port))}")
         else:
+            act.changing()
             ts.apply(entry)
             _step("switch-applied")
             now = ts.serve_config(fresh=True)
@@ -867,12 +899,14 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
             _refuse_newer_cloudflare(rec)
         data = dict(rec=rec, key=key, old=old)
         if record.names_pending(old):
-            lines = [f"{key}: undo the replace on port {old.port} that has not finished; "
+            lines = [warn.remove_question(key, None),
+                     f"{key}: undo the replace on port {old.port} that has not finished; "
                      "nothing of it is live"]
             return _Plan(lines, ("undo", key, tuple(lines)), core, data=dict(data, kind="undo"))
         ts_old = record.old_tailscale(old)
         if forget:
-            lines = [f"{key}: forget {url}. Tunnel drops it from its record and leaves the "
+            lines = [warn.forget_question(key),
+                     f"{key}: forget {url}. Tunnel drops it from its record and leaves the "
                      "live config as it is."]
             if old.provider == "tailscale":
                 lines.append(f"Remove it by hand later with: {_hand_off(old)}")
@@ -881,7 +915,8 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
             return _Plan(lines, ("forget", key, tuple(lines)), core,
                          data=dict(data, kind="forget"))
         if old.provider == "cloudflare":
-            lines = [f"{key}: remove {url}", "Paired devices lose this address."]
+            lines = [warn.remove_question(key, url), f"{key}: remove {url}",
+                     "Paired devices lose this address."]
             data = dict(data, kind="remove-cloudflare")
             if ts_old is not None:
                 more = _plan_old_removal(key, ts_old)
@@ -900,7 +935,8 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
                           f"remove it by hand with {_hand_off(old)}, then moxi tunnel "
                           f"remove {key} --forget; or keep it with moxi tunnel remove "
                           f"{key} --forget")
-        lines = [f"{key}: remove {url}" + (" (its live config is already gone)" if gone
+        lines = [warn.remove_question(key, None if gone else url),
+                 f"{key}: remove {url}" + (" (its live config is already gone)" if gone
                                            else ""), "Paired devices lose this address."]
         return _Plan(lines, ("remove", key, gone, tuple(lines)), core,
                      data=dict(data, kind="remove", ts=prov, serve=serve, gone=gone))
@@ -979,6 +1015,7 @@ def _do_remove(plan: _Plan, act: _Act) -> Outcome:
         act.commit({key: replace(old, state=State.REMOVING)})
         _step("remove-removing")
         try:
+            act.changing()
             ts.remove(old)
             _step("remove-removed")
             now = ts.serve_config(fresh=True)
@@ -1006,6 +1043,7 @@ def _drop(act: _Act, key: str, old: Entry, *, kind: str, ts: ts_.Tailscale | Non
         if kind == "remove" and old.provider == "cloudflare":
             act.commit({key: replace(old, state=State.REMOVING)})
             _step("remove-removing")
+            act.changing()
             cf_.Cloudflare().remove(old)
     except StepFailed as exc:
         if exc.file:
@@ -1014,6 +1052,7 @@ def _drop(act: _Act, key: str, old: Entry, *, kind: str, ts: ts_.Tailscale | Non
         unit = exc.reason
     if ts is not None and ts_old is not None:
         try:
+            act.changing()
             ts.remove(ts_old)
             _step("remove-removed")
             now = ts.serve_config(fresh=True)
@@ -1068,15 +1107,18 @@ def _settle(name: str, ts: ts_.Tailscale, act: _Act, *, finishing: bool) -> str:
     key, entry = naming[0] if naming else (None, None)
     if now == copy["parts"]:
         if entry is None:
+            act.changing()
             record.delete_pending(name)
             return "deleted"
         if entry.state == State.REMOVING:
             act.commit({key: None})
+            act.changing()
             record.delete_pending(name)
             return "undone"
         if not finishing:
             return _hold(act, key, entry, port)
         try:
+            act.changing()
             ts.remove_copy(copy)
             serve = ts.serve_config(fresh=True)
         except Exception as exc:  # noqa: BLE001 - the entry keeps the failure
@@ -1085,12 +1127,14 @@ def _settle(name: str, ts: ts_.Tailscale, act: _Act, *, finishing: bool) -> str:
         now = ts_.parts(serve, port)
         if now:
             return _hold(act, key, entry, port)
+        act.changing()
         record.rename_pending(name)
         record.event("replace", key, provider=ts.name, port=port, copy=name)
         return "finished"
     own = (entry is not None and ts_.matches(serve, entry)
            and ts_.only_ours(serve, entry, hosts=[entry.host], targets=[entry.target]))
     if not now or own:
+        act.changing()
         record.rename_pending(name)
         if entry is not None and entry.state == State.REMOVING:
             act.commit({key: None})
@@ -1215,6 +1259,9 @@ def repair(*, ask: Confirm) -> Outcome:
         elif agree != "ok":
             lines.append(f"cloudflared: {why}: bring it into step with the record")
             acts.append(("step", agree, why))
+        if acts:
+            lines.insert(0, warn.repair_question(
+                sum(1 for one in acts if one[0] in ("act", "settle"))))
         signature = ("repair", tuple(acts), tuple(lines))
         data = dict(rec=rec, decls=decls, ts=ts, ct=ct_hosts, held=held)
         if not acts:
@@ -1392,6 +1439,7 @@ def _finish_switch_from_tailscale(act: _Act, ts: ts_.Tailscale | None, key: str,
         return (f"held: the old Tailscale entry on port {old.port} no longer matches what "
                 f"Moxi applied (fix: {_hand_off(old)}, then moxi tunnel repair)")
     try:
+        act.changing()
         ts.remove(old)
         if _hostport_present(ts.serve_config(fresh=True), old):
             raise ApplyError(f"port {old.port} still holds it after the removal")
@@ -1405,6 +1453,7 @@ def _cloudflare_step(act: _Act) -> None:
     """Repair's last act: the Cloudflare step, whether or not it changed a Cloudflare
     entry, so the file, the switch and the unit agree with the record after."""
     try:
+        act.changing()
         act.last = cf_.step()
     except StepFailed as exc:
         if exc.record is not None:
@@ -1419,6 +1468,7 @@ def _finish_remove(act: _Act, ts: ts_.Tailscale, key: str, e: Entry) -> str:
             return (f"held: its live config no longer matches what Moxi applied (fix: "
                     f"{_hand_off(e)}, then moxi tunnel remove {key} --forget)")
         try:
+            act.changing()
             ts.remove(e)
             if _hostport_present(ts.serve_config(fresh=True), e):
                 raise ApplyError(f"port {e.port} still holds it after the removal")
@@ -1500,6 +1550,7 @@ def _reapply(act: _Act, ts: ts_.Tailscale, key: str, e: Entry, spot: _Spot, *,
             warned = []
         _step("repair-applying")
         try:
+            act.changing()
             ts.apply(new)
             serve = ts.serve_config(fresh=True)
             if not ts_.matches(serve, new):
@@ -1542,11 +1593,13 @@ def _move(act: _Act, ts: ts_.Tailscale, key: str, e: Entry, new: Entry, *,
     _step("repair-moving")
     try:
         if live:
+            act.changing()
             ts.remove(e)
             if _hostport_present(ts.serve_config(fresh=True), e):
                 raise ApplyError(f"port {e.port} still holds it after the removal")
         act.commit({key: replace(new, state=State.APPLYING, applied_at=None)})
         _step("repair-moved")
+        act.changing()
         ts.apply(new)
         serve = ts.serve_config(fresh=True)
         if not ts_.matches(serve, new):

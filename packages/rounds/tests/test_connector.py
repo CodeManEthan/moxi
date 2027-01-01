@@ -389,7 +389,7 @@ def test_the_entry_is_named_for_rounds_and_declares_the_questions_section():
     provider = entry.load()
     assert provider is connector.PROVIDER and isinstance(provider, API.Provider)
     assert [tool.name for tool in provider.tools] == ["open_questions", "answer", "list_rounds",
-                                                   "show_round"]
+                                                   "show_round", "finished_rounds"]
     section = provider.section
     assert (section.kind, section.title) == ("questions", "Questions and decisions for you")
     assert API.section_problem(section) is None

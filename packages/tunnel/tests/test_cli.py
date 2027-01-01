@@ -41,15 +41,6 @@ def test_add_status_and_remove(alpha, tailscale, capsys):
     assert record.read().entries == {}
 
 
-def test_no_terminal_and_no_yes_refuses(alpha, tailscale, capsys, monkeypatch):
-    # Not the null device: on Windows `NUL` is a character device, which reads as a
-    # terminal.
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    code, _, err = run(capsys, "add", "alpha/gateway")
-    assert code == 3 and "no terminal" in err and "--yes" in err
-    assert tailscale.changes() == []
-
-
 def test_a_terminal_answer_of_no_refuses(alpha, tailscale, capsys, monkeypatch):
     class Tty:
         def isatty(self):
