@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Antigravity runs keep going when a timer fires while a background command is still
+  running.
 - Sessions' `window` block opens at a moment: with `at` (epoch seconds) and `kind` it
   shows the records around the moment, marks the nearest with a border, a tint and `The
   moment you opened` for a screen reader, scrolls to it once, and pages with `Show
