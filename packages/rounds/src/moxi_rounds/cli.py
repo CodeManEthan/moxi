@@ -5132,7 +5132,7 @@ def _declare_show(verbs) -> None:
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
             "ended, its numbers; to a person, with no launch stamp, each open build's "
-            "usual usage too. Nothing is recorded. A project's rounds are listed "
+            "usual usage too. Wakes the look that follows a go. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -5463,8 +5463,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
     from . import needs, quiet, write
 
     try:
+        if args.verb in {"find", "show"}:
+            from . import go_look
+
+            go_look.look()
         with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
+        if args.verb == "go":
+            from . import go_look
+
+            go_look.look()
         _say_closed(writes, sys.stdout)
         if code == 0 and args.verb in _WAKES_DRIVER:
             from . import driving

@@ -14,7 +14,7 @@ from pathlib import Path
 from moxi import config, files, modules, times
 from moxi.paths import Layout
 
-from . import acts, folders, ideas, log, queue_read, standing, step_workers, steps, write
+from . import acts, folders, ideas, log, queue_read, step_workers, steps, write
 from . import settings as own
 from .errors import BadArgument, Refused, RoundsError, Unmet
 
@@ -94,6 +94,23 @@ def jobs_of(read: queue_read.Read, name: str, step: str) -> tuple:
                  if queue_read.field(job, "round") == name
                  and not queue_read.field(job, "stage")
                  and queue_read.field(job, "step") == step)
+
+
+def open_job(jobs):
+    """Prefer a running job to any waiting or held job."""
+    opened = [row for row in reversed(jobs) if queue_read.is_open(row)]
+    return next((row for row in opened if queue_read.field(row, "state") in RUNNING),
+                opened[0] if opened else None)
+
+
+def ended_job(jobs, since: str, *, previous: str | None):
+    """The latest end that belongs to this request, after its predecessor."""
+    for job in reversed(jobs):
+        ended = queue_read.field(job, "ended_at")
+        if (not queue_read.is_open(job) and queue_read.field(job, "job_id") != previous
+                and (not ended or ended == since or queue_read.ended_after(job, since))):
+            return job
+    return None
 
 
 def last_try(state, step: str) -> Mapping:
@@ -216,6 +233,8 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     round_dir = home.round_dir(slug)
+    from . import standing
+
     origin = _origin(caller, chat)
     lines: list[str] = []
     claimed: str | None = None
@@ -242,12 +261,11 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
             return []
 
         jobs = jobs_of(read, name, DESIGN)
-        live_jobs = [row for row in reversed(jobs) if queue_read.is_open(row)]
-        job = next((row for row in live_jobs if queue_read.field(row, "state") in RUNNING),
-                   live_jobs[0] if live_jobs else None)
+        job = open_job(jobs)
         job_id = queue_read.field(job, "job_id")
         job_state = queue_read.field(job, "state")
         mark = mark_of(state, DESIGN)
+        prior = last_try(state, DESIGN)
         access = queue_access() if not here else None
         if job_state in RUNNING:
             line = f"Queue job {job_id} is running. Its session has yet to claim the design."
@@ -271,7 +289,9 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
                 line += f" Take it here: moxi rounds go {name} --here"
             lines.append(line)
             return []
-        if not here and mark and not jobs and access.reason is None:
+        ended = ended_job(jobs, (mark.at if mark else None) or state.started["at"],
+                          previous=prior.get("job"))
+        if not here and mark and claim is None and ended is None and access.reason is None:
             lines.append(queued_line(name))
             return []
         if read.how == queue_read.UNREADABLE:
@@ -279,7 +299,6 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
                 raise Refused([Unmet(read.reason, f"moxi rounds show {name}")])
             lines.append(_no_queue(name, read.reason))
             return []
-        prior = last_try(state, DESIGN)
         again = bool(view.events and any(e["type"] == "round.started" for e in view.events))
         brief = brief_for(state, name, round_dir, DESIGN, register=view.project_state,
                           fresh=bool(again and ((round_dir / BRIEF).exists() or prior)))
@@ -303,7 +322,8 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
             return [tried(DESIGN, "none", number=1, said=said)]
         lines.append(queued_line(name))
         return [worker_mark(state, DESIGN, brief=brief),
-                tried(DESIGN, "queue", number=1, said=said)]
+                tried(DESIGN, "queue", number=1, said=said,
+                      job=queue_read.field(jobs[-1], "job_id") if jobs else None)]
 
     try:
         with _take_here(name, here=here, wait_s=wait_s):

@@ -201,7 +201,8 @@ def test_quiet_claim_stops_counting_and_an_edited_design_revives_it(run_go):
     os.utime(design, (at_s, at_s))
     assert read("2026-01-02T12:30:00Z") == ["started, last sign 1 minute ago"]
     run_go.alive = False
-    assert read("2026-01-02T12:30:00Z") == ["go given, nobody on it"]
+    assert read("2026-01-02T12:30:00Z") == [
+        "go given, nobody on it (the design session ended)"]
 
 
 def test_show_and_list_read_the_same_go_standing(run_go, monkeypatch, capsys):

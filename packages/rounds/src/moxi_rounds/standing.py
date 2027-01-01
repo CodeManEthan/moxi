@@ -10,7 +10,7 @@ from pathlib import Path
 
 from moxi import modules, times
 
-from . import log, queue_read, settings as own, state as states, steps
+from . import going, log, queue_read, settings as own, state as states, steps
 from .errors import UnfencedTest
 
 # Rounds writes these itself. Their timestamps say nothing about the worker.
@@ -85,7 +85,9 @@ def claim_of(state, name: str, round_dir: Path, step: str, read: queue_read.Read
     """The latest claim after the go, with the launcher's answer or its last sign."""
     event = next((row for row in reversed(state.history)
                   if row["type"] == "step.claimed" and row["step"] == step), None)
-    if event is None or event["n"] <= state.started["n"] or not event.get("session"):
+    asked = going.last_try(state, step)
+    if (event is None or event["n"] <= max(state.started["n"], asked.get("n", 0))
+            or not event.get("session")):
         return None
     alive = _alive(event, name, read)
     if alive is not None:
@@ -96,28 +98,95 @@ def claim_of(state, name: str, round_dir: Path, step: str, read: queue_read.Read
     return Claim(event, alive, log.stamp(last_sign.timestamp()), quiet=quiet)
 
 
+def follows(state) -> bool:
+    """Whether the go's design still needs a result."""
+    return (state is not None and state.status == states.OPEN and bool(state.started)
+            and steps.one(state, steps.DESIGN) is not None
+            and not steps.is_settled(state, steps.DESIGN))
+
+
+@dataclass(frozen=True)
+class Work:
+    kind: str
+    line: str
+    claim: Claim | None = None
+    job: object = None
+    since: str | None = None
+
+
+def _claim_line(claim: Claim, now: str) -> str:
+    if claim.last_sign:
+        elapsed = datetime.fromisoformat(now) - datetime.fromisoformat(claim.last_sign)
+        minutes = max(0, int(elapsed.total_seconds() // 60))
+        unit = "minute" if minutes == 1 else "minutes"
+        return f"started, last sign {minutes} {unit} ago"
+    return (f"started, session {claim.event['session']} on it since "
+            f"{times.moment(claim.event['at'])}")
+
+
+def _running_since(job, read: queue_read.Read) -> str | None:
+    runs = queue_read.field(job, "run_ids") or ()
+    if not runs:
+        return None
+    return next((queue_read.field(row, "created_at") for row in read.launches
+                 if queue_read.field(row, "request_id") == runs[-1]), None)
+
+
+def work_of(state, name: str, round_dir: Path, read: queue_read.Read, *,
+            settings, now: str, access: going.Queue | None = None) -> Work:
+    """Read the holder, or why the design still needs one."""
+    claim = claim_of(state, name, round_dir, steps.DESIGN, read, settings=settings, now=now)
+    if claim is not None and claim.counts:
+        return Work("started", _claim_line(claim, now), claim=claim)
+    if claim is not None and claim.quiet and claim.last_sign:
+        return Work("quiet", "go given, nobody on it "
+                    f"(last sign {times.moment(claim.last_sign)})", claim=claim)
+
+    jobs = going.jobs_of(read, name, steps.DESIGN)
+    opened = going.open_job(jobs)
+    job_id = queue_read.field(opened, "job_id")
+    job_state = queue_read.field(opened, "state")
+    if job_state in going.RUNNING:
+        return Work("running", f"not started yet, job {job_id} runs and has yet to claim "
+                    "the design", job=opened, since=_running_since(opened, read))
+    if job_state == "held":
+        return Work("held", going.held_line(opened, job_id)
+                    + f" To lift the hold: moxi launcher queue release {job_id}", job=opened)
+
+    access = going.queue_access() if access is None else access
+    if read.how == queue_read.UNREADABLE:
+        return Work("unreadable", f"go given, {read.reason}")
+    if access.reason:
+        return Work("unavailable", f"not started yet, {access.reason}. "
+                    f"Take it here: moxi rounds go {name} --here", job=opened, claim=claim)
+
+    mark = going.mark_of(state, steps.DESIGN)
+    asked = going.last_try(state, steps.DESIGN)
+    since = (mark.at if mark else None) or asked.get("at") or state.started["at"]
+    if opened is not None:
+        return Work("waiting", "not started yet, every lane is busy", job=opened, since=since)
+
+    ended = going.ended_job(jobs, since, previous=asked.get("job"))
+    if ended is not None:
+        job_id = queue_read.field(ended, "job_id")
+        job_state = queue_read.field(ended, "state")
+        reason = queue_read.field(ended, "reason")
+        line = f"job {job_id} {job_state} without a design"
+        return Work("ended", line + (f" ({reason})" if reason else ""), job=ended, claim=claim)
+    if claim is not None:
+        return Work("dead", "go given, nobody on it (the design session ended)", claim=claim)
+    if mark is not None:
+        return Work("queued", "not started yet, the design is marked for the queue")
+    return Work("unasked", "go given, nobody on it")
+
+
 def of(state, name: str, round_dir: Path, *, settings=None, now: str | None = None,
        read: queue_read.Read | None = None) -> list[str]:
     """The lines about the go that show and the list read in common."""
     answers: list[str] = []
-    if (state is None or state.status != states.OPEN or not state.started
-            or steps.is_settled(state, steps.DESIGN)):
-        return answers
-    settings = own.load() if settings is None else settings
-    now = log.stamp() if now is None else now
-    read = queue_read.read(state.started["at"], launches=True) if read is None else read
-    claim = claim_of(state, name, round_dir, steps.DESIGN, read, settings=settings, now=now)
-    if claim is None or not claim.counts:
-        words = "go given, nobody on it"
-        if claim is not None and claim.last_sign:
-            words += f" (last sign {times.moment(claim.last_sign)})"
-        answers.append(words)
-    elif claim.last_sign:
-        at = datetime.fromisoformat(now) - datetime.fromisoformat(claim.last_sign)
-        minutes = max(0, int(at.total_seconds() // 60))
-        unit = "minute" if minutes == 1 else "minutes"
-        answers.append(f"started, last sign {minutes} {unit} ago")
-    else:
-        answers.append(f"started, session {claim.event['session']} on it since "
-                       f"{times.moment(claim.event['at'])}")
+    if follows(state):
+        settings = own.load() if settings is None else settings
+        now = log.stamp() if now is None else now
+        read = queue_read.read(state.started["at"], launches=True) if read is None else read
+        answers.append(work_of(state, name, round_dir, read, settings=settings, now=now).line)
     return answers

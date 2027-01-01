@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Follow a go when the queue or notice timer ticks, a session starts, or you run
+  `go` or `show`. Ask for a first job when a draft lane becomes available and show
+  where the queue job stands while it has yet to claim the design.
+
 - Show whether a design claim is live and when an unverified session last showed
   work. A quiet unverified claim expires after 30 minutes by default.
 

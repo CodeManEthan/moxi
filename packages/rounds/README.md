@@ -267,6 +267,11 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   The launcher confirms a queued run or a session it knows. For a session it cannot
   confirm, `show` and `list` give the last sign of work. The claim counts for three
   times `go.look_minutes` after that sign, 30 minutes by default.
+- **The look follows a go.** The launcher queue's minute tick, the rounds notice
+  timer, a session's start, and `go` and `show` can wake it, at most once a minute.
+  It asks for a first design job when a draft lane becomes available. `show` and
+  `list` show whether a job waits, is held, or runs while the design still has no
+  claim. With the queue off, they give the command to take the step here.
 - **Where an idea shows.** `list --ideas` lists it; it is in neither the open nor the
   ended listing, and the page leaves it out of both. `show` prints its entry (the
   person's newest words, how far it got, what's next) in place of a step, and `next`
