@@ -963,7 +963,9 @@ def test_on_windows_a_leftover_not_gone_within_the_grace_is_logged(tmp_path, cap
     leaves = """
         import os, subprocess, sys, time
         holder, marker = sys.argv[1:3]
-        subprocess.Popen([sys.executable, holder, marker, "600"])
+        # Off the run's pipes: on them it would hold `run` to its deadline.
+        subprocess.Popen([sys.executable, holder, marker, "600"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         while not os.path.exists(marker):
             time.sleep(0.02)
     """
@@ -977,7 +979,8 @@ def test_on_windows_a_leftover_not_gone_within_the_grace_is_logged(tmp_path, cap
             running_at_return = held.still_running()
         said = [record.getMessage() for record in caplog.records]
         if running_at_return:
-            assert any("1 running process" in line for line in said), said
+            # Two where the interpreter is a venv's: its launcher and the python it starts.
+            assert any("running process" in line for line in said), said
         assert len(held.handles) == 1
     finally:
         held.close()
@@ -993,7 +996,7 @@ def test_on_windows_a_process_started_as_the_run_ends_is_gone_when_it_returns(tm
         with open({str(pids_file)!r}, "a") as fh:
             while True:
                 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-                fh.write(f"{{child.pid}}\n")
+                fh.write(f"{{child.pid}}\\n")
                 fh.flush()
     """
     with pytest.raises(subprocess.TimeoutExpired):
