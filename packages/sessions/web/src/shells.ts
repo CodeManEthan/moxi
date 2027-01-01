@@ -15,6 +15,7 @@
 
 import { firstLine } from "./activity.ts";
 import type { LiveSession } from "./live.ts";
+import { withOlder } from "./views.ts";
 
 /** How a shell ended, or `open` while no end is recorded. */
 export type ShellStatus = "open" | "completed" | "failed" | "stopped" | "ended";
@@ -59,9 +60,20 @@ const finite = (value: unknown): number | null =>
   (typeof value === "number" && Number.isFinite(value) ? value : null);
 const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
-/** The read of `session`'s shells, relative to sessions' page or to turns' page alike. */
-export function shellsPath(harness: string, session: string): string {
-  return `api/shells?${new URLSearchParams({ harness, session })}`;
+/** The read of `session`'s shells, relative to sessions' page or to turns' page alike;
+ * with the older sessions' key when `older`, which only sessions' page sends. */
+export function shellsPath(harness: string, session: string, older = false): string {
+  return withOlder(`api/shells?${new URLSearchParams({ harness, session })}`, older);
+}
+
+/** The line for an older session whose shells could not all be read: part of its files is
+ * not on this disk, or the read was refused. It never reads as a session with none. */
+export const SHELLS_UNREAD = "Moxi couldn't read all of this session's background shells.";
+
+/** Whether the read of an older session's shells, `status` and the parsed `shells`, left
+ * some of them unread: a refusal, an answer that could not be read, or `complete` false. */
+export function shellsUnread(status: number, shells: Shells | null): boolean {
+  return status !== 200 || shells === null || !shells.complete;
 }
 
 /** Whether turns reads `live`'s running shells, their ids in its agent list and their
