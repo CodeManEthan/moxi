@@ -424,7 +424,8 @@ def test_the_go_is_recorded_as_a_ruling_and_round_started(rounds, session, capsy
     out = capsys.readouterr().out
     assert "nothing on this computer can start it by itself (the queue is off)" in out
     assert f"moxi rounds go {NAME} --here" in out
-    *_, ruled, went, request = events_of(rounds)
+    *_, ruled, went, request = [event for event in events_of(rounds)
+                               if event["type"] != "go.told"]
     assert request["type"] == "go.tried" and request["how"] == "none"
     assert ruled["type"] == "ruling.recorded" and ruled["id"] == "C1"
     assert ruled["said"] == "yes, build it" and ruled["said_from"] == "typed"
@@ -433,6 +434,20 @@ def test_the_go_is_recorded_as_a_ruling_and_round_started(rounds, session, capsy
     assert went["flow"] == "full"
     after = folded(rounds)
     assert after.status == state.OPEN and [one.id for one in after.rulings] == ["C1"]
+
+
+def test_go_takes_said_with_record_and_explains_it(rounds, session, capsys, monkeypatch):
+    monkeypatch.setattr(going, "queue_access", lambda: going.Queue("the queue is off",
+                                                                  enabled=False))
+    open_idea()
+    assert run_cli("go", "--help") == 0
+    assert "(--said TEXT [--record PTR] | --record PTR)" in " ".join(
+        capsys.readouterr().out.split())
+    assert run_cli("go", NAME) == 2
+    assert f"moxi rounds go {NAME} --said TEXT [--record PTR]" in capsys.readouterr().err
+    assert run_cli("go", NAME, "--said", "Yes, start.", "--record", POINTER) == 0
+    went = folded(rounds).started
+    assert (went["said"], went["record"], went["typed"]) == ("Yes, start.", POINTER, True)
 
 
 def test_a_second_go_without_a_worker_keeps_the_new_words(rounds, session, capsys,
@@ -457,7 +472,7 @@ def test_a_go_takes_what_the_projects_checklist_asks_and_names_the_go(
     capsys.readouterr()
     assert run_cli("go", NAME, "--said", "yes") == 3
     err = capsys.readouterr().err
-    assert f"moxi rounds go {NAME} --said TEXT --checklist LIST|none" in err
+    assert f"moxi rounds go {NAME} {ideas.GO_WORDS} --checklist LIST|none" in err
     assert "moxi rounds open" not in err
     assert folded(rounds).status == state.IDEA
 
@@ -724,7 +739,7 @@ def test_every_refusal_of_a_go_names_the_go_and_no_flag_it_lacks(
 
     assert run_cli("go", NAME, "--said", "yes", *flags) == 3
     err = capsys.readouterr().err
-    assert f"moxi rounds go {NAME} --said TEXT {fix}".rstrip() in err
+    assert f"moxi rounds go {NAME} {ideas.GO_WORDS} {fix}".rstrip() in err
     assert f"moxi rounds open {NAME}" not in err
     assert "--flow" not in err and "--asked" not in err
     assert folded(rounds).status == state.IDEA

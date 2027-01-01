@@ -63,6 +63,7 @@ AGENT = "agent"
 #: Who calls `idea` that nobody talks to (`unheard`).
 QUEUE_JOB = "a queue job"
 SUBAGENT = "a subagent"
+GO_WORDS = "(--said TEXT [--record PTR] | --record PTR)"
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,8 @@ def words(*, said: str | None, record: str | None, again: str,
     if said is None:
         raise BadArgument("the person's words are required, and nothing is written "
                           "without them",
-                          f"{again} --said TEXT, the words as the person said them, or "
-                          "--record comms:ID for a message that carries them")
+                          f"{again} --said TEXT [--record PTR], or use --record "
+                          "comms:ID for a message that carries the words")
     return Words(said=said, record=pointer(record=record, door=door, caller_=caller_,
                                            at=at), typed=typed)
 
@@ -338,7 +339,7 @@ def go(name: str, *, words_: Words | None, by: str, checklist=None, broken: str 
     name = f"{home.project}/{slug}"
     where = write.Where(home.project, home.rounds_dir, slug)
     round_dir = home.round_dir(slug)
-    again = f"moxi rounds go {name} --said TEXT"
+    again = f"moxi rounds go {name} {GO_WORDS}"
     if description is not None and not description.strip():
         raise BadArgument("--description is empty", f"{again} --description TEXT")
     flow = own.new_round_flow(settings, home.project)

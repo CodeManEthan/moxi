@@ -11,10 +11,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import config, files, modules, times
-from moxi.paths import Layout
+from moxi import files, modules, times
+from moxi.config import ConfigError
 
-from . import acts, folders, ideas, log, queue_read, step_workers, steps, write
+from . import acts, folders, ideas, log, paths, queue_read, step_workers, steps, write
 from . import settings as own
 from .errors import BadArgument, Refused, RoundsError, Unmet
 
@@ -42,16 +42,25 @@ def _launcher_command(*args):
         capture_output=True, text=True, timeout=10, check=True)
 
 
+def launch_at(job_id: str) -> str | None:
+    """The newest launch event in the queue's detailed job read."""
+    try:
+        found = json.loads(_launcher_command("queue", "show", job_id).stdout)
+        return next((one["at"] for one in reversed(found["events"])
+                     if one["kind"] == "launch"), None)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
 def queue_access() -> Queue:
     """Read the launcher's switch and the draft lanes from its preset listing."""
     if not modules.available("launcher"):
         return Queue(queue_read.NOT_INSTALLED_WORDS, enabled=False)
     try:
-        found = modules.load("launcher")
-        schema = config.schema_for(found)
-        if schema is None:
+        enabled = own.launcher_queue_enabled()
+        if enabled is None:
             return Queue("the queue's settings can't be read", enabled=False)
-        if not config.load("launcher", schema)["queue.enabled"]:
+        if not enabled:
             return Queue("the queue is off", enabled=False)
         found = json.loads(_launcher_command("presets", "list").stdout)
         lanes = found["rotation"]
@@ -59,8 +68,7 @@ def queue_access() -> Queue:
                for row in lanes):
             return Queue()
         return Queue("no queue lane takes design work")
-    except (OSError, ValueError, KeyError, TypeError, config.ConfigError,
-            subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, TypeError, ConfigError, subprocess.SubprocessError):
         return Queue("the queue's lanes can't be read")
 
 
@@ -70,7 +78,7 @@ def _take_here(name: str, *, here: bool, wait_s: float):
     if not here or not modules.available("launcher"):
         yield
         return
-    tick_lock = Layout("launcher").state_dir() / "queue.lock"
+    tick_lock = paths.launcher_queue_lock()
     try:
         with files.lock(tick_lock, timeout_s=wait_s):
             yield
@@ -319,7 +327,9 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
                     write.Entry("step.claimed", fields)]
         if access.reason is not None:
             lines.append(_no_queue(name, access.reason))
-            return [tried(DESIGN, "none", number=1, said=said)]
+            return ([worker_mark(state, DESIGN)] if mark else []) + [
+                tried(DESIGN, "none", number=1, said=said,
+                      job=queue_read.field(jobs[-1], "job_id") if jobs else None)]
         lines.append(queued_line(name))
         return [worker_mark(state, DESIGN, brief=brief),
                 tried(DESIGN, "queue", number=1, said=said,

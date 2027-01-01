@@ -114,6 +114,36 @@ class Work:
     since: str | None = None
 
 
+def request_number(state) -> int:
+    asked = going.last_try(state, steps.DESIGN)
+    return asked["number"] if asked.get("how") in {"queue", "here"} else 0
+
+
+def request_event(state) -> int:
+    return going.last_try(state, steps.DESIGN).get("n", state.started["n"])
+
+
+def notices(state):
+    """The notices since the latest request for a designer."""
+    after = request_event(state)
+    return [one for one in state.history if one["n"] > after and one["type"] == "go.told"]
+
+
+def stuck(state, name: str, round_dir: Path, *, settings, now: str) -> dict | None:
+    """The newest notice owed to the person while the design has no live claim."""
+    if not follows(state):
+        return None
+    entry = next((one for one in reversed(notices(state))
+                  if one["what"] == "stuck" and one.get("to") == []), None)
+    if entry is None:
+        return None
+    read = queue_read.read(state.started["at"], launches=True)
+    claim = claim_of(state, name, round_dir, steps.DESIGN, read, settings=settings, now=now)
+    if claim is not None and claim.counts:
+        return None
+    return {"round": name, "text": entry["message"], "at": entry["at"]}
+
+
 def _claim_line(claim: Claim, now: str) -> str:
     if claim.last_sign:
         elapsed = datetime.fromisoformat(now) - datetime.fromisoformat(claim.last_sign)
@@ -176,7 +206,8 @@ def work_of(state, name: str, round_dir: Path, read: queue_read.Read, *,
     if claim is not None:
         return Work("dead", "go given, nobody on it (the design session ended)", claim=claim)
     if mark is not None:
-        return Work("queued", "not started yet, the design is marked for the queue")
+        return Work("queued", "not started yet, the design is marked for the queue",
+                    since=since)
     return Work("unasked", "go given, nobody on it")
 
 

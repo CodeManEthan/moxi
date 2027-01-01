@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Retry a design job that ends before it produces a design. List late and stuck
+  design work and ring the go's linked chat. Mail to agents starts when comms can
+  report how it would deliver to each name before sending.
+
 - Follow a go when the queue or notice timer ticks, a session starts, or you run
   `go` or `show`. Ask for a first job when a draft lane becomes available and show
   where the queue job stands while it has yet to claim the design.

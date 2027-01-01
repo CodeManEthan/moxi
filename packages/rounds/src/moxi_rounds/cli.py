@@ -661,9 +661,12 @@ def _idea(args, out) -> int:
 
 
 def _declare_go(verbs) -> None:
+    from .ideas import GO_WORDS
+
     said = ("Record the person's go and ask for a worker. A second go asks again "
             "when nobody holds the step.")
-    parser = verbs.add_parser("go", help=said, description=said)
+    parser = verbs.add_parser("go", help=said,
+                              description=f"{said} Give the go with ROUND {GO_WORDS}.")
     parser.add_argument("round", metavar="ROUND", help="the idea, <project>/<slug>")
     _person_words(parser, "required with no --record that carries them")
     parser.add_argument("--checklist", metavar="LIST|none",
@@ -678,7 +681,8 @@ def _declare_go(verbs) -> None:
     parser.add_argument("--description", metavar="TEXT",
                         help="the line of a new round opened by this go")
     parser.add_argument("--here", action="store_true",
-                        help="claim the design for the session above this command")
+                        help="claim the design for the session above this command, "
+                             "with no words needed if the go is already recorded")
     _writes(parser)
 
 
