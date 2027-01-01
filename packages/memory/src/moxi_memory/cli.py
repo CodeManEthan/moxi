@@ -283,11 +283,17 @@ def _search(args, out, prog: str) -> int:
     except ValueError as exc:
         print(f"{prog} search: {exc}", file=sys.stderr)
         return codes.USAGE
+    def asked(*, counted: bool):
+        return searching.search(args.words, project=args.project, since=since,
+                                harness=args.harness, results=args.results,
+                                subagents=args.subagents, scratch=args.scratch,
+                                forks=args.forks, limit=args.limit, counted=counted)
+
     try:
-        result = searching.search(args.words, project=args.project, since=since,
-                                  harness=args.harness, results=args.results,
-                                  subagents=args.subagents, scratch=args.scratch,
-                                  forks=args.forks, limit=args.limit)
+        # the plain text shows the count only on a miss, so only a miss counts
+        result = asked(counted=args.json)
+        if not result.hits and result.rows is None:
+            result = asked(counted=True)
     except (searching.IndexMissing, searching.IndexUnreadable) as exc:
         scope = searching.old_session_scope()
         message = _missing_message(exc, searching.rebuilding(), scope)
