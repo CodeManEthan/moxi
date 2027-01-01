@@ -438,15 +438,20 @@ def _weigh(args, out, prog: str) -> int:
     return codes.OK
 
 
-def _asked(what: str, go, out, *, joins_removal: bool = False) -> None:
+#: `_asked` looks for a running rebuild itself.
+_LOOK = object()
+
+
+def _asked(what: str, go, out, *, joins_removal: bool = False, running=_LOOK) -> None:
     """Start the child that asks for `what` (`go()`, which returns its process id), and
     say what can be known without touching the writer lock: a running rebuild it is
     queued behind, or else a line true whether the child runs it now or waits for the
     ingest holding the lock. The rebuild is looked for before the child starts, so a
-    rebuild the child itself starts is never taken for one it waits behind. With
-    `joins_removal` the rebuild that takes old sessions out does it, which the running one
-    may be."""
-    running = searching.rebuilding()
+    rebuild the child itself starts is never taken for one it waits behind; a caller
+    that looked already passes what it found as `running`. With `joins_removal` the
+    rebuild that takes old sessions out does it, which the running one may be."""
+    if running is _LOOK:
+        running = searching.rebuilding()
     pid = go()
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
@@ -562,6 +567,13 @@ def _ingest(args, out, prog: str) -> int:
     return codes.OK
 
 
+#: What an ordinary rebuild drops, after "drops".
+_DROPS = ("each session whose transcript is gone from every folder of its harness, and only "
+          "when every folder of that harness answers it; until the rebuild ends, those "
+          "sessions stay searchable. A harness with a folder that doesn't answer keeps all "
+          "its sessions.")
+
+
 def _reindex(args, out, prog: str) -> int:
     from . import start
     from .old_sessions import ENABLE_LINE
@@ -573,11 +585,25 @@ def _reindex(args, out, prog: str) -> int:
         _check_pointer()
         is_lost = before is not None and _is_index_lost()
         joins = before is not None and _join_removal(relabel=args.relabel)
+        asked = not joins and _ask_rebuild(relabel=args.relabel)
     except _CantRead as exc:
         print(f"{prog} reindex: {exc}", file=sys.stderr)
         return codes.ERROR
+    running = searching.rebuilding()
     behind = _redact_behind()
     goes = joins and not is_lost
+    # Whether this rebuild is a version rebuild is decided when it runs, against the
+    # index the rebuild before it leaves: behind one going or asked for, the words say no
+    # more than holds whichever this one is.
+    after = None
+    if behind is not None and running is not None:
+        after = ("A rebuild is going already. If this one runs after it, rather than being "
+                 "it, it drops" if joins else
+                 "A rebuild is going already, and this one runs after it. If that one "
+                 "finishes, this one drops")
+    elif behind is not None and asked:
+        after = ("A rebuild is asked for already. If this one runs after it, rather than "
+                 "with it, it drops")
     if before is not None:
         _say_off(before, out)
         print(("The index in use is damaged or holds no index, so what memory held from "
@@ -588,7 +614,10 @@ def _reindex(args, out, prog: str) -> int:
                f"What memory holds from before {show(before)} stays.")
               + ("" if behind is not None or goes else
                  " A newer session whose file is gone leaves."), file=out)
-    if behind is not None and goes:
+    if after is not None:
+        print(f"{after} " + (_DROPS if before is None
+                             else "each newer session whose transcript is gone."), file=out)
+    elif behind is not None and goes:
         stored, now = behind
         print(f"The index's rows were stored under secrets' redact version {stored}, and "
               f"the installed secrets is version {now}, so this rebuild redacts every row it "
@@ -614,10 +643,7 @@ def _reindex(args, out, prog: str) -> int:
               "in any rebuild, unless its session also has a source it can't read. A later "
               f"`moxi memory reindex` drops what a rebuild drops today: {later}.", file=out)
     elif before is None:
-        print("A rebuild drops each session whose transcript is gone from every folder of "
-              "its harness, and only when every folder of that harness answers it; until "
-              "the rebuild ends, those sessions stay searchable. A harness with a folder "
-              "that doesn't answer keeps all its sessions.", file=out)
+        print(f"A rebuild drops {_DROPS}", file=out)
     for line in _last_run_lines():
         print(line, file=out)
     if args.relabel:
@@ -625,8 +651,34 @@ def _reindex(args, out, prog: str) -> int:
               "still exists; a session whose folder is gone keeps its label.", file=out)
     _asked("a relabel" if args.relabel else "a rebuild",
            start.start_waiting if joins else
-           lambda: start.start_rebuild(relabel=args.relabel), out, joins_removal=joins)
+           lambda: start.start_rebuild(relabel=args.relabel), out, joins_removal=joins,
+           running=running)
     return codes.OK
+
+
+def _ask_rebuild(*, relabel: bool) -> bool:
+    """Record the rebuild asked for now (a relabel with `relabel`), as its child records it
+    when it starts, so that one typed right after this finds it. Returns whether a rebuild
+    or a relabel was asked for already and hasn't begun. Raises `_CantRead` when the state
+    store can't be written."""
+    import sqlite3
+
+    from moxi import store
+
+    from . import state
+
+    try:
+        sc = state.connect()
+        try:
+            with store.transaction(sc):
+                waiting = state.read_request(sc)
+                state.ask(sc, "relabel" if relabel else "rebuild")
+        finally:
+            sc.close()
+    except (OSError, store.StoreError, sqlite3.Error, state.Late) as exc:
+        raise _CantRead(f"nothing was started. Memory's state store can't be written: "
+                        f"{exc}") from None
+    return waiting is not None and waiting.kind in ("rebuild", "relabel")
 
 
 def _join_removal(*, relabel: bool) -> bool:
