@@ -38,6 +38,14 @@
   before the page had read the last edit, it saved the template before that edit, closed
   the popup and left the old name in the title; it now waits, disabled, until that read
   answers.
+- A headless run's waiter, and a queued slot run's, no longer loses the run's end when
+  another process holds the launch log's lock just then: it tries the write again for up
+  to ten minutes, keeping the time the run ended, and the run reads as running meanwhile,
+  so a finished job is no longer taken for lost and run again. This holds for a plain
+  end, an end at the wall clock or past the stop, and a harness that couldn't be started.
+  Past that bound the waiter says in the run log, in one line, what it couldn't write,
+  and exits 75; a busy log when it then settles its job leaves the settling to the next
+  tick.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
