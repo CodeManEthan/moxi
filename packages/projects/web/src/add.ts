@@ -280,6 +280,7 @@ export class ProjectsAdd extends LitElement {
   #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
   #reviewing = false;
   #connected = 0;
+  #pointerPress: { done: Promise<void>; end: () => void } | null = null;
   #shown = (): void => {
     if (document.visibilityState === "visible") void this.#feed?.refresh();
   };
@@ -303,6 +304,7 @@ export class ProjectsAdd extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.#pointerPress?.end();
     this.#connected += 1;
     this.#browsing += 1;
     this.#rootLook.stop();
@@ -357,6 +359,40 @@ export class ProjectsAdd extends LitElement {
     const separator = this.#newDir?.separator ?? null;
     if (form.create && separator === null) return "";
     return rootOf(form, separator ?? "/");
+  }
+
+  /** Keep asynchronous updates from moving a control between pointerdown and click. */
+  #onPointerDown = (event: PointerEvent): void => {
+    if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)
+        || !event.target.closest("button, input, label") || event.target instanceof HTMLSelectElement) return;
+    this.#pointerPress?.end();
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    let end = (): void => {};
+    const done = new Promise<void>((resolve) => {
+      end = (): void => {
+        if (listeners.signal.aborted) return;
+        listeners.abort();
+        this.#pointerPress = null;
+        resolve();
+      };
+    });
+    const release = (next: PointerEvent): void => {
+      if (next.pointerId === event.pointerId) requestAnimationFrame(end);
+    };
+    this.#pointerPress = { done, end };
+    // The release can land outside the form. Let the browser finish the click before drawing.
+    window.addEventListener("pointerup", release, options);
+    window.addEventListener("pointercancel", release, options);
+    window.addEventListener("pointerout", (next) => {
+      if (next.relatedTarget === null) release(next);
+    }, options);
+    window.addEventListener("blur", end, { signal: listeners.signal });
+  };
+
+  protected override async scheduleUpdate(): Promise<void> {
+    while (this.#pointerPress !== null) await this.#pointerPress.done;
+    super.scheduleUpdate();
   }
 
   protected willUpdate(): void {
@@ -485,7 +521,8 @@ export class ProjectsAdd extends LitElement {
     const answer = this.#rootLook.answer(root);
     const otherLine = otherNameLine(form, answer, this.#keys);
     const own = ownQuestions(this.#preview.fields);
-    return html`<form data-state=${state} @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
+    return html`<form data-state=${state} @pointerdown=${this.#onPointerDown}
+      @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
       <h2>Add a project</h2>
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
       ${feed.failure !== null ? html`<p class="problem" data-line="failed">${failureLine(feed.failure)}</p>` : nothing}

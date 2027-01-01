@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The add form keeps controls in place during a click when a background update comes in.
 - Home's add window no longer closes at the hand-over (`moxi-projects-added`): the form
   sends `moxi-projects-add-ended` once per add, when everything the press started has
   ended, an add with no answer included, and the window closes then unless there are

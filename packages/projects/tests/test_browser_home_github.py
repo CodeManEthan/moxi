@@ -109,6 +109,36 @@ def test_ticked_private_is_picked_and_public_shows_the_checks_line(gh_shell, ui_
     expect(add.locator('[data-part="github-pick"]')).to_have_count(0)
 
 
+@pytest.mark.parametrize("choice", ["github", "public"])
+def test_a_form_update_during_a_press_keeps_the_github_click(gh_shell, ui_contexts, choice):
+    page, _dialog, add = _form(gh_shell, ui_contexts)
+    add.get_by_label("Where it goes", exact=True).fill("~/missing-project-parent")
+    expect(add.locator('[data-line="parent"]')).to_have_text(
+        "That folder doesn't exist yet. It will be made too.")
+    control = add.get_by_label("Also make a GitHub repo for it")
+    if choice == "public":
+        control.press("Space")
+        control = add.get_by_role("radio", name="Public", exact=True)
+    expect(control).to_be_in_viewport()
+    box = control.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    # Deliver the state from a refused default-folder save while the pointer is down.
+    # The extra lines shift controls below the parent field when the form redraws.
+    add.evaluate("""async form => {
+      form.defaultSaid = {
+        parent: form.form.parent.trim(),
+        tone: "error",
+        line: "Could not save the default folder. " + "The configuration is unavailable. ".repeat(8),
+      };
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }""")
+    page.mouse.up()
+    expect(control).to_be_checked()
+    expect(add.locator('[data-line="default"]')).to_contain_text("Could not save the default folder.")
+
+
 def test_a_name_the_account_has_says_so_and_holds_the_add(gh_shell, ui_contexts):
     gh_shell.gh.plan(repos=[f"{ACCOUNT}/robotics"])
     page, _dialog, add = _form(gh_shell, ui_contexts)
