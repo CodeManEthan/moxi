@@ -1387,3 +1387,34 @@ test("a row only the acp target takes is sent on it and not from a terminal", ()
   assert.equal("identity" in terminal.values || terminal.leave_out.includes("identity"), false);
 });
 
+
+// --- the button in the box that says where a launch works ----------------------------------------
+
+import { AGENT_OR_PROJECT, placeButton } from "../src/prompt-model.ts";
+
+test("the place button names the place, and an agent beside it, for the eye and for a screen reader", () => {
+  const home = "/home/alice";
+  const known = { listed: [{ key: "moxi", kind: "project", root: "/srv/moxi" }, { key: "planner", kind: "agent", root: "/a/planner" }],
+                  inbox: [] };
+  const face = (pick, agent = null, slug = "") => placeButton(pick, agent, home, known, slug);
+  assert.deepEqual(face({ kind: "project", key: "moxi" }),
+                   { icon: "project", lead: "", dim: "", name: "moxi", label: "Where it works: Project moxi", title: "moxi" });
+  assert.deepEqual(face({ kind: "project", key: "moxi" }, "planner"),
+                   { icon: "session", lead: "planner in ", dim: "", name: "moxi",
+                     label: "Where it works: Project moxi, agent planner", title: "moxi" });
+  assert.deepEqual(face({ kind: "project", key: "planner" }, "planner"),
+                   { icon: "session", lead: "", dim: "", name: "planner", label: "Where it works: Agent planner, agent planner",
+                     title: "planner" });
+  assert.deepEqual(face({ kind: "choose" }),
+                   { icon: "project", lead: "", dim: "", name: AGENT_OR_PROJECT, label: "Where it works: Agent or project", title: "" });
+  assert.equal(AGENT_OR_PROJECT, "Agent or project");
+  const inbox = face({ kind: "inbox" }, null, "2026-11-26-paint");
+  assert.deepEqual([inbox.icon, inbox.dim, inbox.name, inbox.title], ["home", "inbox/", "2026-11-26-paint", "inbox/2026-11-26-paint"]);
+  assert.equal(face({ kind: "scratch" }).name, "Scratch");
+  const deep = `/home/alice/${"d".repeat(30)}/${"e".repeat(30)}/${"f".repeat(30)}/leaf`;
+  const folder = face({ kind: "folder", path: deep });
+  assert.equal(folder.name, "leaf");
+  assert.ok(folder.dim.includes("…"));
+  assert.equal(folder.title, `~/${"d".repeat(30)}/${"e".repeat(30)}/${"f".repeat(30)}/leaf`);
+  assert.equal(folder.label, `Where it works: Folder ${folder.title}`);
+});

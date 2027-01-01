@@ -129,21 +129,36 @@ def test_word_before_the_launch_bound_keeps_it_open(made, word):
 
 
 def test_the_life_bound_starts_at_launched_and_caps_only_an_open_invocation(made):
-    invs, told = made()
+    now = [100.0]
+    invs, told = made(clock=lambda: now[0])
+
+    def at(when):
+        now[0] = when
+        with invs._lock:
+            invs._cond.notify_all()
+
     invs.register("i1", "sub", launch_s=1, life_s=0.2)
-    time.sleep(0.15)
-    assert invs.state("i1")["state"] == OPEN
+    at(100.15)
     invs.launched("i1", "launch-1")
-    time.sleep(0.1)
-    assert invs.state("i1")["state"] == OPEN
+    assert invs.get("i1").life_by == pytest.approx(100.35)
+    # A marker whose launch bound runs out in the same pass of the timer: once it is
+    # told, the timer has looked at i1 past 0.2 s from its register, and left it open.
+    invs.register("m1", "other", launch_s=0.1)
+    at(100.3)
     assert _until(lambda: told)
-    assert told[0].end == "capped" and "from launch" in told[0].reason
+    assert [i.id for i in told] == ["m1"] and invs.state("i1")["state"] == OPEN
+    at(100.4)
+    assert _until(lambda: len(told) == 2)
+    assert told[1].id == "i1"
+    assert told[1].end == "capped" and "from launch" in told[1].reason
 
     invs.register("i2", "sub", launch_s=1, life_s=0.1)
     invs.launched("i2", "launch-2")
     invs.accepted("i2")
-    time.sleep(0.2)
-    assert invs.state("i2")["state"] == IN_FLIGHT
+    invs.register("m2", "more", launch_s=0.5)
+    at(101.4)
+    assert _until(lambda: len(told) == 3)
+    assert told[2].id == "m2" and invs.state("i2")["state"] == IN_FLIGHT
 
 
 def test_a_renewed_life_bound_counts_its_whole_length_from_then(made):

@@ -2,18 +2,27 @@
 
     moxi tunnel status [--json] [--check]
     moxi tunnel add TARGET [--provider tailscale|cloudflare] [--port N] [--hostname H]
-                           [--replace] [--yes] [--json]
-    moxi tunnel remove TARGET [--forget] [--yes] [--json]
-    moxi tunnel repair [--yes] [--json]
+                           [--replace] [--yes] [--request ID] [--json]
+    moxi tunnel remove TARGET [--forget] [--yes] [--request ID] [--json]
+    moxi tunnel repair [--yes] [--request ID] [--json]
 
 TARGET is `<module>/<name>`, or the bare name when only one module declares it. Every act
-that changes a provider's config prints its warning lines and asks once, `[y/N]`; `--yes`
-answers yes and the lines are still printed. With no terminal and no `--yes` it refuses.
+that changes a provider's config prints its lines, a question first, and asks the person
+once. The person at their own terminal answers `[y/N]`, or `--yes` answers yes for them
+and the lines are still printed. For any other run `--yes` is read as nothing: the act
+changes nothing, asks the person through the launcher, prints the request's ID and exits
+75; after the person's yes the same command with `--request ID` acts. Where no request
+can be made (no launcher, or one older than interface 12, nobody to reach, words longer
+than the launcher takes) it exits 3 and names the command for the person to run at their
+own terminal. The check stops a slip and guides agents that follow their rules: any
+program of this user can still call the provider itself.
 
 Exit codes: 0 ok; 1 a provider command failed, its stderr shown unchanged; 2 usage; 3
 refused (a prerequisite is missing, the port is taken, no confirmation, a bad declaration,
-or for `repair` something left for the user); 75 a lock is busy, or what the act would do
-changed while it waited. With `--json` a failure prints `{"error": ..., "fix": ...}`.
+the person's no, a request out of time, used or for another plan, or for `repair`
+something left for the user); 75 a lock is busy, what the act would do changed while it
+waited, or a request waits for the person's answer. With `--json` a failure prints
+`{"error": ..., "fix": ...}`, and a waiting request adds `"request": ID`.
 
 `status --json` prints `{"targets": [...], "displaced": [...]}`: one object per declared
 or recorded target with `module`, `name`, `reach`, `exposure`, `provider`, `state`, `url`,
@@ -34,10 +43,12 @@ from moxi import exit as codes
 from moxi import files
 from moxi.config import ConfigError
 
-from . import acts
-from .errors import Refused, TunnelError
+from . import acts, asking
+from .errors import TunnelError
 
 _PROVIDERS = ("tailscale", "cloudflare")
+_YES = "answer yes, for the person at their own terminal; the lines still print"
+_REQUEST = "act on the person's yes to request ID, which this command asked for"
 
 
 def _port(text: str) -> int:
@@ -55,7 +66,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         prog=prog, description="Give a module's loopback service an address something off "
                                "the box can reach: Tailscale Serve for your own devices, "
                                "Tailscale Funnel for public callers, or a Cloudflare "
-                               "named tunnel for either.")
+                               "named tunnel for either. Only the person at their "
+                               "own terminal says yes to an act; any other run asks them "
+                               "through the launcher. The check stops a slip; any program "
+                               "of this user can still call the provider itself.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -76,7 +90,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--hostname", metavar="H", help="the hostname (Cloudflare only)")
     p.add_argument("--replace", action="store_true",
                    help="take over the port from config Moxi did not apply; a copy is kept")
-    p.add_argument("--yes", action="store_true", help="answer yes; the lines still print")
+    p.add_argument("--yes", action="store_true", help=_YES)
+    p.add_argument("--request", metavar="ID", help=_REQUEST)
     p.add_argument("--json", action="store_true", help="print JSON")
 
     p = verbs.add_parser("remove", help="turn a target off",
@@ -85,32 +100,33 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("target", metavar="TARGET")
     p.add_argument("--forget", action="store_true",
                    help="drop it from the record and leave the live config alone")
-    p.add_argument("--yes", action="store_true", help="answer yes; the lines still print")
+    p.add_argument("--yes", action="store_true", help=_YES)
+    p.add_argument("--request", metavar="ID", help=_REQUEST)
     p.add_argument("--json", action="store_true", help="print JSON")
 
     p = verbs.add_parser("repair", help="put every entry right that tunnel can",
                          description="Settle every pending replace, then re-apply missing, "
                                      "moved and half-done entries and move renamed ones to "
                                      "the machine's new name.")
-    p.add_argument("--yes", action="store_true", help="answer yes; the lines still print")
+    p.add_argument("--yes", action="store_true", help=_YES)
+    p.add_argument("--request", metavar="ID", help=_REQUEST)
     p.add_argument("--json", action="store_true", help="print JSON")
     return parser
 
 
+def _command(args) -> tuple[str, ...]:
+    """The act's command as the person runs it at their own terminal."""
+    return asking.command(args.verb, getattr(args, "target", None),
+                          provider=getattr(args, "provider", None),
+                          port=getattr(args, "port", None),
+                          hostname=getattr(args, "hostname", None),
+                          replace=getattr(args, "replace", False),
+                          forget=getattr(args, "forget", False), program=args.program)
+
+
 def _asker(args):
     out = sys.stderr if getattr(args, "json", False) else sys.stdout
-
-    def ask(lines: list[str]) -> bool:
-        for line in lines:
-            print(line, file=out)
-        if args.yes:
-            return True
-        if not (sys.stdin and sys.stdin.isatty()):
-            raise Refused("there is no terminal to confirm on", "add --yes")
-        print("Go ahead? [y/N] ", end="", file=out, flush=True)
-        return sys.stdin.readline().strip().lower() in ("y", "yes")
-
-    return ask
+    return asking.asker(_command(args), yes=args.yes, out=out, request=args.request)
 
 
 def _status(args, out) -> int:
@@ -169,9 +185,13 @@ def _repair(args, out) -> int:
 _VERBS = {"status": _status, "add": _add, "remove": _remove, "repair": _repair}
 
 
-def _fail(args, name: str, reason: str, fix: str | None, code: int) -> int:
+def _fail(args, name: str, reason: str, fix: str | None, code: int, *,
+          request: str | None = None) -> int:
     if getattr(args, "json", False):
-        print(json.dumps({"error": reason, "fix": fix}), file=sys.stdout)
+        got = {"error": reason, "fix": fix}
+        if request is not None:
+            got["request"] = request
+        print(json.dumps(got), file=sys.stdout)
     else:
         print(f"{name}: {reason}", file=sys.stderr)
         if fix:
@@ -185,10 +205,12 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tunnel") -> int
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
     name = f"{prog} {args.verb}"
+    args.program = tuple(prog.split())
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except TunnelError as exc:
-        return _fail(args, name, exc.reason, exc.fix, exc.exit_code)
+        return _fail(args, name, exc.reason, exc.fix, exc.exit_code,
+                     request=getattr(exc, "request", None))
     except files.LockTimeout as exc:
         return _fail(args, name, str(exc), "try again once it is done", exc.exit_code)
     except ConfigError as exc:

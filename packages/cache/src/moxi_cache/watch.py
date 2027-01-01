@@ -53,7 +53,9 @@ At each tick (`watch.tick_s`, 10 s by default):
    read was `unknown`. A store that won't open is logged once, the reads go on without
    one, so a model on a measured row reads `unknown`, and the next tick opens it again.
    A Codex session the host reported no folder for reads `unknown`, so its record has no
-   clock.
+   clock. Each read takes the time when it is made, not the tick's, and that time is the
+   record's `read_at`: a request made while a slow tick runs is not read as stamped in the
+   future, and a stamp still past its read by the skew limit is.
 3. It writes `RUNTIME/cache/clock/<session>.json` by atomic replace
    (`moxi.files.atomic_write`, in a private directory: `records`), with `seen_at` at this
    tick whether it read or not, `account`, the id of the session's account (below; null
@@ -719,7 +721,7 @@ class Watcher:
                 seen.account = named[live.session][1].id
             elif live.harness == CLAUDE:
                 self._place(live, seen)
-            self._observe(live, seen, now)
+            self._observe(live, seen)
             asks = self.asking(live.session, live.pid) if seen.started is not None else ()
             record = current[live.session] = make_record(
                 live.session, seen, now, warn_before=self.warn_before,
@@ -952,14 +954,14 @@ class Watcher:
         if hit is not None:
             seen.path, seen.root = Path(found.hits[0].source.path), hit.root
 
-    def _observe(self, live: Live, seen: Seen, now: float) -> None:
+    def _observe(self, live: Live, seen: Seen) -> None:
         """Find and stat one session's transcript or database; read its clock when it
-        changed."""
+        changed, at the time of that read."""
         if live.harness == OPENCODE:
-            self._observe_opencode(live, seen, now)
+            self._observe_opencode(live, seen)
             return
         if live.harness == CODEX:
-            self._observe_codex(live, seen, now)
+            self._observe_codex(live, seen)
             return
         self._locate(live, seen)
         stat = None
@@ -970,24 +972,26 @@ class Watcher:
             except OSError:
                 stat = None
         if seen.clock is None or stat != seen.stat or seen.clock.kind == UNKNOWN:
-            clock = self.read(CLAUDE, live.session, now=now, projects_root=seen.root)
-            self._took(seen, clock, stat, now)
+            at = self.now()
+            clock = self.read(CLAUDE, live.session, now=at, projects_root=seen.root)
+            self._took(seen, clock, stat, at)
 
     @staticmethod
     def _took(seen: Seen, clock: Clock, stat, now: float) -> None:
         seen.clock, seen.stat, seen.read_at, seen.unread_ticks = clock, stat, now, 0
         seen.last_request = now - clock.age_s if clock.age_s is not None else None
 
-    def _observe_opencode(self, live: Live, seen: Seen, now: float) -> None:
+    def _observe_opencode(self, live: Live, seen: Seen) -> None:
         """Stat one OpenCode session's database; read its clock with the host's report
         when the database or the report changed, the last read was `unknown`, or it has
         not read for `OPENCODE_EVERY - 1` ticks."""
         stat = (live.cache_source, live.agent_model, database_stat(live.cache_source))
         if (seen.clock is None or stat != seen.stat or seen.clock.kind == UNKNOWN
                 or seen.unread_ticks >= OPENCODE_EVERY - 1):
-            clock = self.read(OPENCODE, live.session, now=now,
+            at = self.now()
+            clock = self.read(OPENCODE, live.session, now=at,
                               cache_source=live.cache_source, agent_model=live.agent_model)
-            self._took(seen, clock, stat, now)
+            self._took(seen, clock, stat, at)
         else:
             seen.unread_ticks += 1
 
@@ -1024,7 +1028,7 @@ class Watcher:
         if found.found:
             seen.path = Path(found.hits[0].source.path)
 
-    def _observe_codex(self, live: Live, seen: Seen, now: float) -> None:
+    def _observe_codex(self, live: Live, seen: Seen) -> None:
         """Find and stat one Codex session's rollout; read its clock with the reported
         folder and the read-only drift store when the session is new, the rollout, the
         folder or the drift record changed, or the last read was `unknown`."""
@@ -1035,9 +1039,10 @@ class Watcher:
         stat = (live.cache_source, None if seen.path is None else str(seen.path), rollout,
                 drift)
         if seen.clock is None or stat != seen.stat or seen.clock.kind == UNKNOWN:
-            clock = self.read(CODEX, live.session, now=now, cache_source=live.cache_source,
+            at = self.now()
+            clock = self.read(CODEX, live.session, now=at, cache_source=live.cache_source,
                               store=store)
-            self._took(seen, clock, stat, now)
+            self._took(seen, clock, stat, at)
 
 
 # --- running it ---------------------------------------------------------------------------

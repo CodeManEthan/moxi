@@ -1188,3 +1188,40 @@ def test_a_slot_list_is_kept_as_slot_numbers():
 def test_a_slot_list_of_anything_but_slot_numbers_is_refused(bad):
     got = refused({**RUNS, "slot": bad})
     assert got.code == "child-key" and "slot numbers" in got.problem
+
+
+@pytest.mark.parametrize(("key", "value", "problem"), [
+    ("status", "always", "status must be 'parent-tools'"),
+    ("status", 1, "status must be 'parent-tools'"),
+    ("status_label", "seven words is far too many words", "status_label must be at most "
+     "six words of letters, digits, - and _"),
+    ("status_label", 3, "status_label must be at most six words of letters, digits, - "
+     "and _"),
+    ("status_tags", ["two words"], "status_tags must be a list of single words of "
+     "letters, digits, - and _"),
+    ("status_tags", "word", "status_tags must be a list of single words of letters, "
+     "digits, - and _"),
+    ("slot", [0], "slot as a list must hold slot numbers (1-999)"),
+    ("slot", [], "slot as a list must hold slot numbers (1-999)"),
+])
+def test_the_status_keys_and_a_slot_list_are_refused_with_their_own_words(key, value,
+                                                                          problem):
+    got = refused({**RUNS, key: value})
+    assert (got.code, got.problem) == ("child-key", problem)
+    hint = "write it as slot = [18, 19] in child.probe" if key == "slot" else \
+        f"fix {key} in child.probe"
+    assert got.hint == hint
+
+
+def test_the_status_keys_are_child_keys_each_with_a_check_of_its_own():
+    for key in (children.STATUS, children.STATUS_LABEL, children.STATUS_TAGS):
+        assert children.KEYS[key].check is not None
+    taken = check({**RUNS, "status": "parent-tools", "status_label": "the reviewer",
+                   "status_tags": ["done", "found-2"], "slot": [18, "19"]})
+    assert taken.settings["status"] == "parent-tools"
+    assert taken.settings["status_label"] == "the reviewer"
+    assert taken.settings["status_tags"] == ["done", "found-2"]
+    assert taken.settings["rows"]["slot"] == ["18", "19"]
+    plain = check(RUNS)
+    assert (plain.settings["status"], plain.settings["status_label"],
+            plain.settings["status_tags"]) == ("", "", [])

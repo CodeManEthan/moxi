@@ -3257,6 +3257,68 @@ def test_a_rebuild_after_a_redact_change_with_the_switch_off_says_it_drops_none(
     assert "drops today: each newer session" in out
 
 
+def first_child_takes_its_request():
+    sc = state.connect()
+    try:
+        assert state.take_request(sc).kind == "rebuild"
+    finally:
+        sc.close()
+
+
+def test_two_reindex_typed_back_to_back_with_the_switch_off_say_what_each_drops(
+        moment_past, spawned, capsys):
+    """Neither child has run when the second is typed: it may run after the version
+    rebuild, as an ordinary one."""
+    index_with(first_read=1, **{index.REDACT_VERSION_KEY: 1})
+    turn_switch(on=False)
+    _, out1, _ = memory(capsys, "reindex")
+    code, out, _ = memory(capsys, "reindex")
+    assert "It drops no session" in out1 and "already" not in out1
+    assert code == 0 and len(spawned) == 2 and "stays.\n" in out
+    assert "drops no session" not in out and "it keeps those rows" not in out
+    assert ("A rebuild is asked for already. If this one runs after it, rather than with "
+            "it, it drops each newer session whose transcript is gone.") in out
+
+
+def test_reindex_typed_while_a_rebuild_runs_with_the_switch_off_says_it_comes_after(
+        moment_past, spawned, capsys):
+    index_with(first_read=1, **{index.REDACT_VERSION_KEY: 1})
+    turn_switch(on=False)
+    memory(capsys, "reindex")
+    first_child_takes_its_request()
+    with files.lock(index.rebuild_lock_path()):
+        code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and "stays.\n" in out and "drops no session" not in out
+    assert ("A rebuild is going already, and this one runs after it. If that one "
+            "finishes, this one drops each newer session whose transcript is gone.") in out
+
+
+def test_reindex_typed_once_the_version_rebuild_is_through_with_the_switch_off(
+        moment_past, spawned, capsys):
+    index_with(first_read=1, **{index.REDACT_VERSION_KEY: 1})
+    turn_switch(on=False)
+    memory(capsys, "reindex")
+    run("rebuild")
+    code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and "redact version" not in out and "already" not in out
+    assert "stays. A newer session whose file is gone leaves." in out
+
+
+def test_reindex_that_joins_a_removal_while_a_rebuild_runs_says_no_more_than_holds(
+        moment_past, monkeypatch, spawned, capsys):
+    """The running rebuild may be the removal, which then does this one too, or one before
+    it."""
+    newer_without_file(moment_past)
+    make_versioned(monkeypatch)
+    with files.lock(index.rebuild_lock_path()):
+        code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and "goes, since you asked for that; newer sessions stay." in out
+    assert "drops no session" not in out and "redacts every row it keeps again" not in out
+    assert ("A rebuild is going already. If this one runs after it, rather than being it, "
+            "it drops each newer session whose transcript is gone.") in out
+    assert spawned == [["--waiting"]]
+
+
 def test_reindex_after_a_redact_change_says_what_a_removal_takes_and_keeps(
         moment_past, monkeypatch, capsys):
     """Both at once: each sentence holds for what the index has after it."""

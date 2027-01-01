@@ -109,12 +109,14 @@ package name stops it there, before any step runs. Then, in order:
    or, for one that defines none, the page files that import it, and as the routes
    under `/m/<member>` the changed lines of its page server name (its whole route when
    they name none): every other package's browser test file that names one is picked. Such a
-   package's files run with their browser tests, as its suite would. After the suites,
-   a browser test file that reads the change and that the tip of the base (`main`,
-   `--base`, or `--target`) holds while this tree lacks it, or holds an older form of
-   it, is named, `moxi-dev check: main holds <package>/<file>, which reads ...; merge
-   main, then check again`, and fails the check (`behind:` on the summary line); a tip
-   that can't be read here is said and fails nothing. The merge queue's wider check
+   package's files run with their browser tests, as its suite would. Before the first
+   suite, and again after the suites for a tip that moved while they ran, a browser
+   test file that reads the change and that the tip of the base (`main`, `--base`, or
+   `--target`) holds while this tree lacks it, or holds an older form of it, is named,
+   `moxi-dev check: main holds <package>/<file>, which reads ...; merge main, then
+   check again`, and fails the check (`behind:` on the summary line); one named before
+   the first suite ends the check there. A tip that can't be read here is said and
+   fails nothing. The merge queue's wider check
    covers the core's
    dependents, the tests of the core and moxi-dev, the rest of other packages' browser
    tests, and reads the source does not show.
@@ -370,8 +372,9 @@ The receipt. `--part K/2 --receipt PATH` runs one of the two parts of a check: t
 plan as the check without it (the pick, the dependent files, the whole-tree steps, the
 stamps and the lint), with every suite and every session of dependent files given the
 kit's `MOXI_TEST_PART=K/2` (`moxi_dev.testing`, Selection), so each keeps every second
-test of what the rest of its selection leaves, in pytest's own collected order, from the
-Kth on. The two parts of one tree, base and selection hold each test of the check once.
+test of what the rest of its selection leaves, the timed hold the last of it, in pytest's
+own collected order, from the Kth on: a held timed test is in neither part, and each part
+holds back the same ones. The two parts of one tree, base and selection hold each test of the check once.
 Nothing stands on a line pass (`MOXI_ROUNDS_PASSED` is not read), and the check keeps no
 durations record and reads no delta: a part's times are not the commit's. `--part`
 takes `1/2` or `2/2` and needs `--receipt`, `--receipt` needs `--part`, and neither goes
@@ -396,7 +399,7 @@ tiers, the findings, the tiers left out, the marker expression, null for the pac
 own `-m`, the part, the tiers and the timed hold) and `browser` (`run`, `left out` when
 Chromium can't start, or null when the session runs no browser tests); and, once it
 ends, from what the kit says in its durations file (`durations.load_part`): `collected`
-(the tests before the cut), `digest` (the SHA-256 of the UTF-8 JSON array of their ids
+(the tests before the cut, the held ones not among them), `digest` (the SHA-256 of the UTF-8 JSON array of their ids
 in order), `selected`, `ran`, `omitted` (the tests of a tier left out), `agree` (every
 xdist worker collected the same), `empty` (the half proves empty, below), `exit` and
 `cut` (ended at its bound, `exit` null). `complete` is true only when every session of
@@ -408,8 +411,10 @@ reads in `exit`.
 
 A session whose pytest ends with exit 5 (no test) passes as `none` under `--part` when
 its collection proves an empty half: one test or more collected before the cut, none
-selected, and the stride of K/2 giving this part none. Without that proof exit 5 is
-what it is in every other check.
+selected, and the stride of K/2 giving this part none; or none collected before the cut
+and none selected in a run that held one timed test or more (`durations.load_held`), so
+the hold left the session no test in either part, as it leaves the whole check none.
+Without that proof exit 5 is what it is in every other check.
 """
 
 from __future__ import annotations
@@ -1320,17 +1325,22 @@ def session_entry(package: Package, role: str, files: Sequence[str],
             "omitted": {}, "agree": True, "empty": False, "exit": None, "cut": False}
 
 
-def empty_half(found: Mapping[str, object] | None, part: tuple[int, int] | None) -> bool:
+def empty_half(found: Mapping[str, object] | None, part: tuple[int, int] | None,
+               held: Sequence[str] = ()) -> bool:
     """Whether a run's collection (`durations.load_part`) proves that `part` of it holds
-    no test: a collection of one test or more, the run's part, and none selected where
-    the stride of K/N gives none."""
+    no test: the run's part, none selected, and either a collection of one test or more
+    where the stride of K/N gives none, or an empty collection in a run that `held` one
+    timed test or more (`durations.load_held`), the hold having taken every test."""
     if found is None or part is None or not found.get("agree"):
         return False
     collected, selected = found.get("collected"), found.get("selected")
     k, n = part
-    return (isinstance(collected, int) and collected > 0 and selected == 0
-            and found.get("part") == f"{k}/{n}" and found.get("digest") is not None
-            and len(range(k - 1, collected, n)) == 0)
+    if isinstance(collected, bool) or not isinstance(collected, int) or selected != 0 \
+            or found.get("part") != f"{k}/{n}" or found.get("digest") is None:
+        return False
+    if collected == 0:
+        return bool(held)
+    return collected > 0 and len(range(k - 1, collected, n)) == 0
 
 
 def _commit(root: Path) -> str:
@@ -1624,8 +1634,11 @@ class _Steps:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
         the result; True when all passed. Outside `--full` a failed static step stops the
         check before the stamps, and a failed lint before the suites; a step it never
-        reaches reads `not run`. Without `whole_tree` (`--package`) the lock, the static
-        steps, the stamps and the web compare are left out and read `not run`. Once the
+        reaches reads `not run`. A reader test the tip of the base holds and this tree
+        lacks, or holds in an older form (`main_readers`), stops the check before the
+        suites, and the tip is read again after them. Without `whole_tree` (`--package`)
+        the lock, the static steps, the stamps and the web compare are left out and read
+        `not run`. Once the
         suites have run it sets `is_bound_only`: every failure was a package's run ended
         at its bound."""
         root, run, result = self.root, self.run, self.result
@@ -1669,6 +1682,11 @@ class _Steps:
                    if package.dir not in self.standing or package.dir in self.listing]
         added: dict[str, list[readers.File]] = {}
         if self.add_readers and self.changed:
+            if not self.main_readers(chosen):
+                print("moxi-dev check: the tip of the base holds a reader test this tree "
+                      "lacks or holds in an older form, so the check runs no tests",
+                      flush=True)
+                return False
             for one in page_readers.every(root, self.packages, chosen, self.changed,
                                           base=self.base):
                 added.setdefault(one.package, []).append(one)
@@ -1838,7 +1856,7 @@ class _Steps:
                       f"moxi_dev.testing, so --finding can't choose them", flush=True)
                 passed = False
             elif code == NO_TESTS and (self.findings or held or files
-                                       or empty_half(found, self.part)):
+                                       or empty_half(found, self.part, held)):
                 passed = None
             suite_results = result.reader_suites if reader_files else result.suites
             suite_results.append((package.dir, passed, time.monotonic() - began))
@@ -1849,7 +1867,7 @@ class _Steps:
                 runs[package.dir] = (passed, tests)
             result.timed += len(held)
             if self.receipt is not None and self.receipt.sessions is not None:
-                self.ended(self.receipt.sessions[at], code, found)
+                self.ended(self.receipt.sessions[at], code, found, held)
                 self.receipt.write(result)
         if self.findings and not ran and ok:
             names = ", ".join(self.findings)
@@ -1912,15 +1930,16 @@ class _Steps:
                     "tiers": suite_tiers(self.changed) or "plain", "timed": "hold"}
         return session_entry(package, role, files, selector, browser)
 
-    def ended(self, entry: dict, code: int | None, found: Mapping[str, object] | None
-              ) -> None:
+    def ended(self, entry: dict, code: int | None, found: Mapping[str, object] | None,
+              held: Sequence[str] = ()) -> None:
         """Complete a receipt's `entry` for a session that ended with `code` (None: cut at
-        its bound), from what its run said of its collection (`durations.load_part`)."""
+        its bound), from what its run said of its collection (`durations.load_part`) and
+        the timed tests it held back (`durations.load_held`)."""
         entry.update(exit=code, cut=code is None)
         if found is not None:
             entry.update({name: found.get(name) for name in
                           ("collected", "digest", "selected", "ran", "omitted", "agree")})
-            entry["empty"] = empty_half(found, self.part)
+            entry["empty"] = empty_half(found, self.part, held)
 
     def suite_workers(self, package: Package) -> list[str]:
         """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`

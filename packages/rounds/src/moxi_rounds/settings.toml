@@ -109,13 +109,22 @@ read = "use"
 label = "Build worktrees folder"
 line = "Each as <repo>/<branch> under it. Not set: rounds' data directory."
 
+[tracked_projects]
+type = "list"
+items = "str"
+default = []
+doc = "The keys of the projects tracked with rounds, matched in any case: a round opened in one of them with no flow named follows the flow track, unless the project's own table sets flow. In a project whose small_fixes is grouped, track has no design step, so a round there opens only by a group or with --broken and --proof, as at fix, and an opening that marks a checklist item steps the round up as at fix. moxi config set rounds tracked_projects --add KEY adds one; projects' add asks, and a removed project's key goes."
+read = "use"
+label = "Projects tracked with rounds"
+line = "A round opened in one of these follows the flow track unless the project sets another."
+
 [defaults.flow]
 type = "string"
 default = "full"
-doc = "The flow a round opens with when none is named."
+doc = "The flow a round opens with when none is named, the project's own table sets none and the project is not in tracked_projects."
 read = "use"
 label = "A new round's flow"
-line = "When none is named."
+line = "When none is named, the project sets none and isn't tracked."
 
 [defaults.dir]
 type = "string"
@@ -554,6 +563,15 @@ read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."
 
+[notices.chat_quiet_minutes]
+type = "int"
+default = 0
+doc = "Minutes a chat app identity of comms' connector must be quiet, counted from the later of its last completed call and the last mail handed to it, with no call in flight, before the notice pass lets go of every question it holds whose text was handed to it. Each question stays open on the operator's list, and each agent that put one is told once, in one message for that agent's questions. One quiet spell lets go once. Read only while notices.timer is true, by the pass every 15 minutes, so a release comes up to 15 minutes after the time is up. Needs comms' interface 16. 0 lets nothing go by quiet. At least 0."
+read = "use"
+label = "Minutes of chat quiet before its questions go back"
+line = "0 lets nothing go by quiet. Read only while the notice timer runs."
+unit = "minutes"
+
 [drive.per_tick]
 type = "int"
 default = 4
@@ -760,3 +778,20 @@ doc = "Per-project tables, [projects.<key>]: any key of defaults, including batc
 read = "use"
 label = "Each project's own settings"
 line = "Per-project settings for builds, checks and landings. Set ci.cancel_landed_runs to free runners from landed batches while the queue is busy."
+
+[asking.held_max]
+type = "int"
+default = 0
+doc = "The most questions a chat app identity of comms' connector holds: past it, the oldest it has had a completed call to act on since their text was handed to it are let go until it holds this many, or none of them is left to let go. Each question stays open on the operator's list, and each agent that put one is told once, in one message for that agent's questions. Checked at each put, after each completed call of the chat and on the notice pass. Needs comms' interface 16. 0 lets nothing go by count. At least 0."
+read = "use"
+label = "Most questions a chat app holds"
+line = "0 lets nothing go by count."
+unit = "questions"
+
+[asking.set_aside]
+type = "bool"
+default = false
+doc = "Whether the answer tool of the Moxi connector takes the kind set-aside: with the operator's exact words in said, one entry per question, it ends every chat app's hold of each named question, which stays open on the operator's list for any agent to put again; it parks and answers nothing. Each agent that put one is told once, in one message for the call. A question no chat app holds is left as it is. Off, the kind is refused."
+read = "use"
+label = "Let the operator set questions aside"
+line = "Off, the answer tool refuses set-aside."

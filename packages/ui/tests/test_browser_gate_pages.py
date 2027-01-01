@@ -496,9 +496,19 @@ def _paired(page, shell, name: str) -> str:
     return device
 
 
-def _revoke(shell, device: str) -> None:
+#: The sign-in page a page whose session ended goes to by itself, and the same page once it
+#: has taken its `n` off.
+_ENDED = re.compile(r"/signin(\?n=[0-9a-f]+)?$")
+
+
+def _revoke(page, shell, device: str) -> None:
+    """Revokes `device` and waits until `page`, signed in as it, has gone to the sign-in
+    page by itself: the revoke ends the page's session, its stream with it, and the stream
+    opened again is refused, so the page moves. A test that left the page sooner would meet
+    that move in its own next navigation."""
     status, data = shell.session().post("/m/ui/api/gateway/revoke", {"id": device})
     assert status == 200, data
+    page.wait_for_url(_ENDED)
 
 
 @pytest.mark.parametrize("width", WIDTHS)
@@ -514,7 +524,7 @@ def test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap(gate
     shell, _bridge = gate
     page, errors = phone(width)
     name = f"removed before a tap at {width}"
-    _revoke(shell, _paired(page, shell, name))
+    _revoke(page, shell, _paired(page, shell, name))
     # The signed-in page the revoke ended is left first: what it reports isn't the sign-in's.
     page.goto("about:blank")
     errors.clear()
@@ -536,7 +546,7 @@ def test_a_removed_passkey_shows_the_removed_screen_from_finishs_reason(ui_brows
     shell, _bridge = gate
     page, _ = phone()
     _authenticator(page)
-    _revoke(shell, _paired(page, shell, "removed at its tap"))
+    _revoke(page, shell, _paired(page, shell, "removed at its tap"))
     # With no cookie, begin can't say it: the passkey's finish does.
     page.context.clear_cookies()
     page.goto("/signin")

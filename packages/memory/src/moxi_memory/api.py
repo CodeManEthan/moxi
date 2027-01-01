@@ -1,21 +1,28 @@
-"""memory's interfaces 2 to 5, the module other Moxi modules reach
+"""memory's interfaces 2 to 6, the module other Moxi modules reach
 (`moxi_memory.api`). Interface 3 is interface 2 and `export`. Interface 4 is interface 3
 and `weigh`, `note` and `Weighing`. Interface 5 is interface 4 and a seat on a memory
 snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
 `SnapshotRefused` and `SNAPSHOT_ENV`, with the seat's optional OS sandbox:
 `sandbox_rules`, `probe_sandbox`, `record_sandbox_launch`, `SandboxRules`,
-`SandboxProbe` and `SNAPSHOT_SANDBOXED_ENV`.
+`SandboxProbe` and `SNAPSHOT_SANDBOXED_ENV`. Interface 6 is interface 5 and `search`'s
+`counted`, `timeout_s` and `should_stop`, with `Result.partial` and `SearchStopped`.
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
-  subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
-  sessions. A `Result` holds `hits` (each a `Hit`; the hits holding every word come
-  first), `rows` (how many rows were searched), `filling` (a `Filling` while the first
+  subagents=False, scratch=False, forks=False, limit=10, counted=True, timeout_s=None,
+  should_stop=None) -> Result`: search past sessions. A `Result` holds `hits` (each a
+  `Hit`; the hits holding every word come first; a hit's `project` is the session
+  table's label, or the row's own where the table gives none), `rows` (how many rows were
+  searched; None with `counted=False`), `filling` (a `Filling` while the first
   full read hasn't finished, else None), `rebuilding` (the start time of a running
   rebuild, else None), `unread` (the archive folders no walk has listed whole yet, whose
   sessions are not in the results) and `widened` (whether hits holding only some of the
-  words were added to fill the list; each such hit's `every_word` is False).
+  words were added to fill the list; each such hit's `every_word` is False). With
+  `timeout_s` it returns what it read in that time, `partial` true, and never raises
+  for lateness (see `Result`); once `should_stop` says yes it raises `SearchStopped`.
 * `status() -> Status`: the index, its reads, a running rebuild, the session table, and
   each folder of each harness as the last run found it.
+* `SearchStopped`: what `search` raises when its `should_stop` said yes; no kind of
+  `IndexUnreadable`.
 * `IndexMissing` and `IndexUnreadable`: what `search` raises when there is no index to
   read, or one that can't be read. A search never answers those with an empty list.
   `StateUnreadable`, a kind of `IndexUnreadable`, says the index reads but memory's
@@ -78,7 +85,7 @@ from __future__ import annotations
 
 from .export import Exported, export
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
-from .search import Filling, Hit, Result, cut, search
+from .search import Filling, Hit, Result, SearchStopped, cut, search
 from .snapshot import Refused as SnapshotRefused
 from .snapshot_sandbox import (SNAPSHOT_SANDBOXED_ENV, SandboxProbe, SandboxRules,
                                probe_sandbox, record_sandbox_launch, sandbox_rules)
@@ -88,8 +95,8 @@ from .status import Status, status
 from .weigh import Weighing, note, weigh
 
 __all__ = ["search", "Result", "Hit", "Filling", "status", "Status", "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "cut", "export", "Exported", "weigh",
-           "Weighing", "note", "snapshot_plan", "make_snapshot_run", "SnapshotPlan",
-           "SnapshotRun", "SnapshotRefused", "SNAPSHOT_ENV", "sandbox_rules",
-           "probe_sandbox", "record_sandbox_launch", "SandboxRules", "SandboxProbe",
-           "SNAPSHOT_SANDBOXED_ENV"]
+           "IndexUnreadable", "StateUnreadable", "SearchStopped", "cut", "export",
+           "Exported", "weigh", "Weighing", "note", "snapshot_plan", "make_snapshot_run",
+           "SnapshotPlan", "SnapshotRun", "SnapshotRefused", "SNAPSHOT_ENV",
+           "sandbox_rules", "probe_sandbox", "record_sandbox_launch", "SandboxRules",
+           "SandboxProbe", "SNAPSHOT_SANDBOXED_ENV"]

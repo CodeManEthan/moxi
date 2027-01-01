@@ -4,6 +4,13 @@
 
 - In a `.moxi-box` the kit rounds a table's last child at the bottom, so an open or
   tinted last row keeps the box's rounded bottom corners.
+- The phone gateway no longer takes a devices file it can't read for an empty one. On
+  Windows a read meets the file while a pairing, sign-in or revoke replaces it, and the
+  2 s look then signed every phone out; the read is now tried again, the sessions are
+  kept for up to 10 seconds while the file stays unread, and no pairing or sign-in is
+  accepted until it can be read (a 503 with `{"reason": "unread"}`, said on the phone's
+  page). The desk's list of phones, `moxi ui gateway devices` and `revoke`, and the
+  doctor say the file can't be read instead of showing no devices.
 - Module layout checks and `ui_render` require `allow_desk_line=True` to accept the phone's desk line.
 - On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
   it why not. A session that ends while a page is open goes there too, past a page that
@@ -21,6 +28,16 @@
   phone's. The Modules page's value gives each module's row `has_phone_page` and
   `has_phone_acts`, worked out from it and from what the gateway reaches, and ui's own
   page says `[]`.
+- `moxi ui gateway enable` and `disable`, run by the operator at their own terminal, add and
+  remove the `ui/gateway` tunnel entry in their own process: tunnel's lines, then one
+  question; `disable` no longer asks a second time. Any other run still goes through `moxi
+  tunnel add` or `moxi tunnel remove`, and the command exits with its code; `disable` with no
+  terminal now runs the child too, where it printed the command and exited 0. A no to the
+  add puts back the switch and the shell `enable` turned on itself; a plan tunnel changed
+  after the answer is refused with exit 75 and asked nothing more; a run that isn't the
+  operator's goes to the child whether or not it has a terminal, and the child's refusal is
+  followed by the command for the operator; beside a tunnel without interface 2 the operator's
+  removal goes through the child as before.
 - The phone's offline page shows when Moxi last answered as a row between rules, the
   key on the left and the day and time on the right, and leaves the row out when it
   isn't known. The retry line sits close under `Try again`, and a last line says that

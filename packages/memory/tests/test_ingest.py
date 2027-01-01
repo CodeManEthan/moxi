@@ -856,6 +856,39 @@ def test_a_trigger_walk_records_nothing_and_an_asked_walk_does(monkeypatch):
         ingest.main(["--rebuild", "--asked"])
 
 
+class TestBeforeSetup:
+    """Memory was never set up here: a child reads nothing, and one run for work someone
+    asked for says so and exits non-zero."""
+
+    @pytest.fixture
+    def memory_is_set_up(self, monkeypatch):
+        from moxi import modules
+
+        monkeypatch.setattr(modules, "setup_ran", lambda module: False)
+
+    @pytest.mark.parametrize("args", [["--rebuild"], ["--relabel"], ["--all"],
+                                      ["--walk", "--asked"]])
+    def test_an_asked_run_exits_non_zero_and_names_the_setup(self, args, capsys):
+        corpus()
+        assert ingest.main(args) == ingest.NOT_SET_UP_EXIT != 0
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "isn't set up here yet" in err
+        assert "moxi install memory --setup-only" in err
+        assert index.current() is None and old_sessions.read_moment() is None
+
+    @pytest.mark.parametrize("args", [["--walk"], ["--waiting"],
+                                      ["--turn", "claude", "s1"], ["--gone", "claude", "s1"]])
+    def test_a_start_moxi_makes_stays_quiet_and_exits_zero(self, args, capsys, monkeypatch):
+        monkeypatch.setattr(start, "spawn", lambda args: pytest.fail("a child was started"))
+        corpus()
+        assert ingest.main(args) == 0
+        out, err = capsys.readouterr()
+        assert "isn't set up here yet" in out
+        assert err == ""
+        assert index.current() is None
+
+
 # -- the starters ----------------------------------------------------------------------
 
 @pytest.mark.skipif(sys.platform == "win32", reason=(

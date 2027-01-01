@@ -38,6 +38,15 @@ end after 12 hours unused or 7 days old, at sign-out, when their device is revok
 stale, and when the gateway turns off or its profile is rebuilt for a new port, host or
 provider. At most 4 per device and 16 in all, the least recently used evicted first.
 
+A device file that is there and can't be read (a read refused while another thread or
+process replaces it, or content that isn't a devices file) is never taken for an empty one.
+The tick keeps every session while it lasts, for at most `UNREAD_KEEP_S` from the first
+look that failed, and looks again each tick; past that every session ends, and the log says
+why once for the spell. While it lasts no pairing and no sign-in is accepted: a pairing's
+begin and finish and a sign-in's finish answer 503 with `{"reason": "unread"}` and spend
+nothing, so the phone can try again. A revoke at the desk ends the device's sessions at
+once whatever the file's state.
+
 The shell remembers, in memory, the id hashes of the sessions a revoke ended: at most
 `ENDED_LIMIT`, each for `MAX_AGE`. Only those make a sign-in begin say `removed`. A
 session that ended any other way (its age, idleness, a sign-out, a stale device, a device
@@ -81,13 +90,13 @@ from ..router import NAVIGATION
 from ..session import SessionStore, Static, admitted, cookie_ids, key_of, person_mark
 from . import pairing, passkeys
 from .address import Kept
-from .devices import Device, Devices, Full
+from .devices import Device, Devices, Full, Unread
 from .listener import Parts
 
 __all__ = ["COOKIE", "DURABLE", "ENDED_LIMIT", "EVENTS", "IDLE", "LIMIT", "MAX_AGE",
            "NAVIGATION_HEADER",
-           "OPEN_PATHS", "PAGES", "PER_DEVICE", "REFUSALS", "Access", "is_navigation", "origin",
-           "session_hash", "signin_redirect"]
+           "OPEN_PATHS", "PAGES", "PER_DEVICE", "REFUSALS", "UNREAD_KEEP_S", "Access",
+           "is_navigation", "origin", "session_hash", "signin_redirect"]
 
 _log = logging.getLogger("moxi.ui.gateway")
 
@@ -102,6 +111,9 @@ PER_DEVICE = 4
 LIMIT = 16
 #: At most this many sessions a revoke ended are remembered.
 ENDED_LIMIT = 64
+#: While the device file can't be read, the tick keeps the sessions this long, in seconds,
+#: from the first look that failed.
+UNREAD_KEEP_S = 10.0
 
 PAIR_PAGE = "/pair"
 SIGNIN_PAGE = "/signin"
@@ -203,6 +215,11 @@ def _headers(extra: Iterable[tuple[str, str]]) -> list[tuple[bytes, bytes]]:
 
 def _plain(status: int) -> Static:
     return status, _headers([("Content-Length", "0")]), b""
+
+
+def _unread() -> Static:
+    """The answer to a pairing or a sign-in while the device file can't be read."""
+    return _json(503, {"reason": "unread"})
 
 
 def _json(status: int, value: Any) -> Static:
@@ -310,6 +327,10 @@ class Access:
         #: The sessions a revoke ended, id hash to when the note of it ends, oldest first.
         self._removed: dict[str, float] = {}
         self._removed_lock = threading.Lock()
+        #: When the tick first failed to read the device file in this spell, or None while
+        #: it reads; and whether the spell's end of the sessions was logged.
+        self._unread_since: float | None = None
+        self._unread_told = False
         self._routes: dict[tuple[str, str], Callable[..., Awaitable[Static]]] = {
             ("POST", PAIR_CHECK): self._pair_check,
             ("POST", PAIR_BEGIN): self._pair_begin,
@@ -414,7 +435,7 @@ class Access:
         """Mark stale the devices of the address the gateway just left."""
         try:
             marked = self.devices.stale_of(old.host, old.provider)
-        except (OSError, ValueError):
+        except (OSError, Unread):
             _log.exception("the gateway's devices can't be marked stale")
             return
         if marked:
@@ -430,9 +451,16 @@ class Access:
                 marked = self.devices.stale_unless(kept.host, kept.provider)
                 if marked:
                     self.audit("mark-stale", {"devices": marked})
+        except Unread:
+            pass  # the read below meets it too
         except (OSError, ValueError):
             _log.exception("the gateway's devices can't be marked stale")
-        devices, removed = self.devices.read()
+        try:
+            devices, removed = self.devices.read()
+        except Unread as unread_exc:
+            self._on_unread(unread_exc)
+            return
+        self._unread_since, self._unread_told = None, False
         live = {d.id for d in devices if not d.stale}
         revoked = {entry.device for entry in removed}
         self.store.end_owners(
@@ -440,15 +468,39 @@ class Access:
             on_dropped=lambda dropped: self._note_removed(
                 id_hash for id_hash, owner in dropped if owner in revoked))
 
+    def _on_unread(self, unread_exc: Unread) -> None:
+        """A look that couldn't read the device file: keep the sessions until
+        `UNREAD_KEEP_S` from the spell's first such look, then end them all."""
+        now = self.clock()
+        if self._unread_since is None:
+            self._unread_since = now
+        if now - self._unread_since < UNREAD_KEEP_S:
+            return
+        if not self._unread_told:
+            self._unread_told = True
+            _log.warning("every phone's session ends: %s for %d s", unread_exc,
+                         round(now - self._unread_since))
+        self.store.end_owners(lambda owner: True)
+
     def revoke(self, device_id: str) -> bool:
-        """Delete a device and end its sessions at once (the desktop's revoke)."""
-        if not self.devices.revoke(device_id):
+        """Delete a device and end its sessions at once (the desktop's revoke). When the
+        device file can't be read the sessions still end at once, as revoked, and the
+        `Unread` (or the refused write's `OSError`) is raised: the file keeps the device."""
+        try:
+            done = self.devices.revoke(device_id)
+        except (OSError, Unread):
+            self._end_revoked(device_id)
+            raise
+        if not done:
             return False
+        self._end_revoked(device_id)
+        self.audit("revoke", {"device": device_id})
+        return True
+
+    def _end_revoked(self, device_id: str) -> None:
         self.store.end_owners(
             lambda owner: owner == device_id,
             on_dropped=lambda dropped: self._note_removed(id_hash for id_hash, _ in dropped))
-        self.audit("revoke", {"device": device_id})
-        return True
 
     def _note_removed(self, id_hashes: Iterable[str]) -> None:
         """Remember that a revoke ended these sessions. Called under the store's lock, so
@@ -524,6 +576,10 @@ class Access:
 
     def _begin_pairing(self, code: object, name: str) -> Static:
         kept = self._where()
+        try:
+            self.devices.read()
+        except Unread:
+            return _unread()
         person = self.tickets.redeem_with_person(code)
         if person is None:
             return self._refuse("pairing", PAIR_BEGIN)
@@ -541,6 +597,10 @@ class Access:
 
     def _finish_pairing(self, pairing_id: object, credential: dict | None) -> Static:
         kept = self._where()
+        try:
+            listed = self.devices.all()
+        except Unread:
+            return _unread()
         state = self.pairings.take(pairing_id)
         if state is None:
             return self._refuse("pairing", PAIR_FINISH)
@@ -552,8 +612,7 @@ class Access:
             except passkeys.Refused as refused_exc:
                 _log.info("a pairing's passkey was refused: %s", refused_exc)
                 return self._refuse(refused_exc.code, PAIR_FINISH)
-        replaces = next((d for d in self.devices.all()
-                         if d.stale and d.name == state.name), None)
+        replaces = next((d for d in listed if d.stale and d.name == state.name), None)
         try:
             device = self.devices.add(
                 name=state.name, credential=made.credential if made else None,
@@ -563,6 +622,8 @@ class Access:
                 replaces=replaces.id if replaces else None, person=state.person)
         except Full as full_exc:
             return _json(409, {"error": str(full_exc)})
+        except Unread:
+            return _unread()
         if replaces is not None:
             self.audit("re-pair", {"device": device.id, "replaces": replaces.id,
                                    "passkey": made is not None})
@@ -591,7 +652,10 @@ class Access:
         expires = self.challenges.expiry(challenge)
         if expires is None:
             return self._refuse("challenge", SIGNIN_FINISH)
-        devices, removed = self.devices.read()
+        try:
+            devices, removed = self.devices.read()
+        except Unread:
+            return _unread()
         device = next((d for d in devices if d.credential == credential_id), None)
         if device is None:
             if any(entry.credential == credential_id for entry in removed):
@@ -615,7 +679,7 @@ class Access:
             return self._refuse("challenge", SIGNIN_FINISH, device=device.id)
         try:
             self.devices.used(device.id, asserted.sign_count)
-        except (OSError, ValueError):
+        except (OSError, Unread):
             _log.exception("device %s's sign-in can't be noted", device.id)
         return self._sign_in(device)
 

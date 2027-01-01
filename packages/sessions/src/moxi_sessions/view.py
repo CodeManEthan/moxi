@@ -40,7 +40,9 @@ make rows of them. `last` is sessions' `window`: the last turns. `around` reads 
 forward and keeps the turns around a time: the turn that holds it (the newest turn that
 started at or before it, else the first), up to half the rest before it and the others
 after, with more before when the session ends first. `whole` is every record. Each gives a
-`Shown`, whose rows come from the source's one snapshot. A turn is a run of records of one
+`Shown`, whose rows come from the source's one snapshot. `records_around` counts records
+instead of turns: the record nearest a time, with the records before and after it, as a
+`Moment`. A turn is a run of records of one
 turn id, as `window` counts it; records whose turn the harness did not say join the run
 they fall in. An Antigravity turn runs from a user message to just before the next
 instead, its records' turn id being their step (`moxi_sessions.read.opens_turn`).
@@ -558,6 +560,92 @@ def around(source: Any, at: float, turns: int, redact: Redact | None = None, *,
                  earlier=read.earlier, later=read.later)
 
 
+#: The most records `records_around` returns on either side of the moment.
+AROUND_MAX = 480
+#: How many records it returns on either side unless asked.
+AROUND_DEFAULT = 30
+#: The kinds of a moment: a message of a role that isn't thinking, a tool call, a result.
+MOMENT_KINDS = ("user", "assistant", "tool", "result")
+
+
+def _of_kind(record: Record, kind: str | None) -> bool:
+    if kind in ("user", "assistant"):
+        return (record.kind == "message" and record.role == kind
+                and record.reasoning is not True)
+    if kind == "tool":
+        return record.kind == "tool_call"
+    if kind == "result":
+        return record.kind == "tool_result"
+    return False
+
+
+@dataclass
+class Moment:
+    """The records around a moment, oldest first, as `records_around` reads them:
+    `records[here]` is the record nearest the moment, `has_earlier` and `has_later` say
+    whether the session has more records on that side than these, and `header_of` is as
+    `Shown` says."""
+
+    records: list[Record]
+    here: int
+    header_of: Callable[[], Any]
+    has_earlier: bool = False
+    has_later: bool = False
+
+
+def records_around(source: Any, at: float, kind: str | None = None,
+                   earlier: int = AROUND_DEFAULT, later: int = AROUND_DEFAULT
+                   ) -> Moment | None:
+    """The records around the time `at` (epoch seconds), read forward and counted as
+    records, not turns; None when no record of the session has a time.
+
+    The record nearest `at` is the one whose time is closest to it; of several equally
+    close, the first of `kind` (one of `MOMENT_KINDS`), else the first. Up to `earlier`
+    records before it and `later` after it come with it, each at most `AROUND_MAX`. The
+    read goes on until `AROUND_MAX` + 1 records after the nearest so far, whatever was
+    asked, so the same record is the nearest for every `earlier` and `later`."""
+    from .read import records
+
+    earlier = max(0, min(earlier, AROUND_MAX))
+    later = max(0, min(later, AROUND_MAX))
+    before: deque[Record] = deque(maxlen=AROUND_MAX)
+    after: list[Record] = []
+    nearest: Record | None = None
+    gap = matched = False
+    distance = 0.0
+    passed = 0
+    with records(source) as read:
+        header = read.header
+        for record in read:
+            closer = False
+            if fits(record.time, FLOAT):
+                off = abs(record.time - at)
+                closer = (nearest is None or off < distance
+                          or off == distance and not matched and _of_kind(record, kind))
+            if not closer:
+                if nearest is None:
+                    passed += 1
+                    before.append(record)
+                    continue
+                after.append(record)
+                if len(after) > AROUND_MAX:
+                    break
+                continue
+            if nearest is not None:
+                for kept in (nearest, *after):
+                    passed += 1
+                    before.append(kept)
+            nearest, after = record, []
+            distance, matched = abs(record.time - at), _of_kind(record, kind)
+            gap = passed > len(before)
+    if nearest is None:
+        return None
+    first = len(before) - min(earlier, len(before))
+    kept_before = list(before)[first:]
+    return Moment(kept_before + [nearest] + after[:later], len(kept_before), lambda: header,
+                  has_earlier=gap or first > 0, has_later=len(after) > later)
+
+
 def whole(source: Any, redact: Redact | None = None, *,
           outputs: Outputs | None = None) -> Shown:
     """Every record of the session, as rows read one at a time. The source stays open
@@ -753,8 +841,10 @@ def lines(row: Mapping[str, Any]) -> list[str]:
 
 
 __all__ = ["TEXT_MAX", "SETS", "OUTPUT_KEEP_CHARS", "WITHHELD_SECRET", "WITHHELD_UNSEEN",
-           "Outputs", "Redact", "Redactor", "SecretPath", "Shown", "Turns", "around",
+           "AROUND_DEFAULT", "AROUND_MAX", "MOMENT_KINDS", "Moment", "Outputs", "Redact",
+           "Redactor", "SecretPath", "Shown", "Turns", "around",
            "cut_message", "cut_output",
            "cut_text",
-           "header_row", "last", "lines", "redactor", "summary", "turns_around",
+           "header_row", "last", "lines", "records_around", "redactor", "summary",
+           "turns_around",
            "turns_last", "view_row", "whole"]

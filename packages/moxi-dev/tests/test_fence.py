@@ -397,7 +397,7 @@ def test_swallows_the_real_place_refusal():
 
 @DEV_MEMBERS
 def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
-        pytester, tmp_path):
+        pytester, tmp_path, tmp_path_factory):
     shutil.copytree(COPIED_NO_CONFTEST, pytester.path, dirs_exist_ok=True)
     stand_in = tmp_path / "stand-in"
     env = _stand_in_start_env(stand_in)
@@ -407,16 +407,24 @@ def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
     (config_dir / "presets.toml").write_bytes(b"[defaults]\neffort = 'low'\n")
     before = _tree_bytes(stand_in)
 
+    # The inner runs' temp folders sit at the top of this session's: one under this
+    # test's own long folder puts the memory lock an inner test writes past Windows'
+    # 260 characters.
+    base = tmp_path_factory.getbasetemp()
+    fenced_dir = tmp_path_factory.mktemp("f")
     with mock.patch.dict(os.environ, env, clear=True):
         fenced = pytester.runpytest_subprocess("-p", "no:cacheprovider",
-                                               "--basetemp", str(pytester.path / "fenced"))
+                                               "--basetemp", str(fenced_dir))
     fenced.assert_outcomes(passed=2)
     assert _tree_bytes(stand_in) == before
+    # Every path the inner run left, counted from the session's temp folder, leaves
+    # 120 characters of Windows' 260 for the temp folder itself.
+    assert max(len(str(path.relative_to(base))) for path in fenced_dir.rglob("*")) <= 140
 
     without_plugin = {**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     with mock.patch.dict(os.environ, without_plugin, clear=True):
         refused_run = pytester.runpytest_subprocess(
-            "-p", "no:cacheprovider", "--basetemp", str(pytester.path / "unfenced"),
+            "-p", "no:cacheprovider", "--basetemp", str(tmp_path_factory.mktemp("u")),
             "-k", "incident_s_writes")
     refused_run.assert_outcomes(failed=1, deselected=1)
     text = refused_run.stdout.str()

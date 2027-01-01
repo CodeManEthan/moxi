@@ -222,7 +222,11 @@ request, takes no lock and reads no transcript.
 
 **Before memory's setup.** A child first settles when memory was set up here
 (`moxi_memory.old_sessions.settle`). Where setup hasn't run and nothing shows an earlier
-memory, it does nothing either: setup starts the first read.
+memory, it does nothing either: setup starts the first read. A child that runs work someone
+asked for (`--walk --asked`, `--all`, `--rebuild`, `--relabel`) then says so on stderr,
+naming `moxi install memory --setup-only`, and exits `NOT_SET_UP_EXIT`, so a script that
+asked for it doesn't take it for done; a trigger's child (a turn's, a `gone`'s, the
+timer's plain `--walk`) and a `--waiting` one say it on stdout and exit 0.
 
 **Old sessions left out.** With config `ingest.old_sessions` off, `run` gives the child the
 time memory was set up here (`not_before`), whatever its mode. `rows.convert`, which makes
@@ -320,6 +324,11 @@ MAX_DEPTH = 16
 FORK_LOG_SLACK_S = 60.0
 #: How a probe of sessions' `find` that couldn't read its root begins.
 UNREADABLE_PROBE = "unreadable"
+#: The exit code of a child run for work someone asked for that did nothing because
+#: memory's setup hasn't run here.
+NOT_SET_UP_EXIT = 3
+#: The command that sets memory up, named when such a child exits.
+SETUP_COMMAND = "moxi install memory --setup-only"
 
 
 @dataclass
@@ -3052,11 +3061,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not report.busy:
         doctor.clear(settings.MODULE, RECORD)
+    if report.not_set_up and (args.asked or mode in state.KINDS and mode not in TRIGGERS):
+        print(f"moxi-memory-ingest: {report.line()}; set memory up with: {SETUP_COMMAND}",
+              file=sys.stderr)
+        return NOT_SET_UP_EXIT
     print(report.line())
     return 0
 
 
-__all__ = ["MAX_BYTES", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "WHOLE_READ", "Report",
+__all__ = ["MAX_BYTES", "NOT_SET_UP_EXIT", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "WHOLE_READ", "Report",
            "Role", "Ingest", "Writerless", "is_gone", "key_range", "reader_is_right", "source_key",
            "split_key",
            "imported", "not_read", "readable_now", "writerless", "rebuild", "run", "main"]
