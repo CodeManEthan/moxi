@@ -1,0 +1,22 @@
+{
+  "tip": "05907bead829b62ccf464dc845b6dea14b98b662",
+  "base": "cb0340c765781b159cb203a2b050484eb4f98d5f",
+  "command": "uv run --locked moxi-dev check --base cb0340c765781b159cb203a2b050484eb4f98d5f",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_terminal_grok.py::test_a_turn_whose_end_the_dead_client_missed_ends_with_the_next_list"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 46
+  },
+  "duration_s": 1353,
+  "notes": "Check exit 1 only from one turns test that passed its rerun alone (flaky); all static steps and reader suites passed. git 2.43.0 (git-core PPA blocked); browser tests ran.",
+  "failure_text": {
+    "packages/turns/tests/test_terminal_grok.py::test_a_turn_whose_end_the_dead_client_missed_ends_with_the_next_list": "        assert put(running).code == \"no-answer\"\n        running.host.on_restart = running._restart_after\n        running._restart_after(0)\n        until(lambda: _turns(heard) == [\"TurnStarted\", \"TurnEnded\"], what=\"the turn's end\")\n>       assert put(running).state == \"can\"\nE       AssertionError: assert 'refused' == 'can'\nE         \nE         - can\nE         + refused\n\ntests/test_terminal_grok.py:1229: AssertionError"
+  }
+}
