@@ -434,8 +434,7 @@ def but_needs_and_if(block: str) -> str:
     return "\n".join(lines)
 
 
-#: ci.yml's rounds-windows limit and the bound of its `third` and `rest` legs: they
-#: outgrew the hour that queue.yml's twin keeps.
+#: The Windows rounds job limit and the bound of its `third` and `rest` legs.
 ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6000"}
 #: How long a slow Windows runner took before rounds' tests started: about 6 minutes
 #: in main's full run of 2026-12-29.
@@ -452,17 +451,6 @@ def but_comments(block: str) -> str:
                      if not line.lstrip().startswith("#"))
 
 
-def but_rest_s_room(block: str) -> str:
-    """ci.yml's rounds-windows block as queue.yml's twin has it, its comments left out:
-    the hour's limit and the hour's bound for `third` and `rest` put back."""
-    out = but_comments(block)
-    out = out.replace(f"    timeout-minutes: {ROUNDS_WINDOWS_ROOM['limit']}\n",
-                      "    timeout-minutes: 60\n", 1)
-    room = f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"'
-    assert out.count(room) == 2
-    return out.replace(room, 'MOXI_TEST_SUITE_BOUND_S: "3240"')
-
-
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     ci, queue = jobs("ci.yml"), jobs("queue.yml")
     for key in ("pick", "web", "browser", EVERY_PART):
@@ -474,7 +462,7 @@ def test_queue_s_shared_jobs_are_ci_s_line_for_line():
         assert queue[key] != ci[key], key
         mine, twin = queue[key], ci[key]
         if key == "rounds-windows":
-            mine, twin = but_comments(mine), but_rest_s_room(twin)
+            mine, twin = but_comments(mine), but_comments(twin)
         assert but_needs_and_if(mine) == but_needs_and_if(twin), key
     # web needs no pick and runs on all three systems.
     assert "needs:" not in ci["web"]
@@ -1954,29 +1942,24 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
             assert bound is not None and int(bound.group(1)) <= limit
 
 
-def test_rounds_windows_long_legs_have_room_past_the_hour_in_the_full_run_alone():
-    # The full run's `rest` leg outgrew the hour, and then its two hours: on a slow
-    # runner it was cut at 96 % of its tests, so `third` takes part of its files.
-    ci, queue = jobs("ci.yml")["rounds-windows"], jobs("queue.yml")["rounds-windows"]
-    assert setting(ci, "timeout-minutes") == ROUNDS_WINDOWS_ROOM["limit"]
-    assert int(ROUNDS_WINDOWS_ROOM["limit"]) >= 110
-    assert setting(queue, "timeout-minutes") == "60"
+@pytest.mark.parametrize("name", ["ci.yml", "queue.yml"])
+def test_rounds_windows_long_legs_have_room_past_the_hour(name):
+    block = jobs(name)["rounds-windows"]
+    limit = int(setting(block, "timeout-minutes"))
     # A long leg's own bound ends its run with time to spare after a slow setup, so the
     # check names what failed and the evidence step runs: with the bound at the limit
     # less 6 minutes, pytest's late start put it past the job's limit, which cut the job.
-    assert int(ROUNDS_WINDOWS_ROOM["rest"]) + 2 * ROUNDS_WINDOWS_SETUP_S <= int(
-        ROUNDS_WINDOWS_ROOM["limit"]) * 60
-    for name, block in (("ci.yml", ci), ("queue.yml", queue)):
-        bounds = {}
-        for step in steps(block):
-            leg = re.search(r"^        if: matrix\.leg == '(\w+)'$", step, re.MULTILINE)
-            bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', step,
-                              re.MULTILINE)
-            if leg and bound:
-                bounds[leg.group(1)] = bound.group(1)
-        rest = ROUNDS_WINDOWS_ROOM["rest"] if name == "ci.yml" else "3240"
-        assert bounds == {"first": "3240", "second": "3240", "third": rest, "rest": rest}, \
-            name
+    rest = ROUNDS_WINDOWS_ROOM["rest"]
+    bounds = {}
+    for step in steps(block):
+        leg = re.search(r"^        if: matrix\.leg == '(\w+)'$", step, re.MULTILINE)
+        bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', step,
+                          re.MULTILINE)
+        if leg and bound:
+            bounds[leg.group(1)] = bound.group(1)
+    assert (limit, bounds) == (int(ROUNDS_WINDOWS_ROOM["limit"]),
+                               {"first": "3240", "second": "3240", "third": rest, "rest": rest})
+    assert int(rest) + 2 * ROUNDS_WINDOWS_SETUP_S <= limit * 60
 
 
 def test_rounds_macos_rest_leg_has_room_for_a_slow_runner():

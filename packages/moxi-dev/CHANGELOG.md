@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Windows landing checks for rounds allow two hours, with 100 minutes of test
+  time each for the third and rest legs.
+
 - The root license checks out with LF even when Git uses `core.autocrlf`, so
   the generated package's license matches it byte for byte.
 
