@@ -148,8 +148,7 @@ def ended(child) -> bool:
 @pytest.fixture
 def own_shell(ui_shells):
     """`ui_shells` for a test that needs a shell of its own: each shell it starts is done
-    with its launches (`done_with`) and stopped with its page servers when the test ends.
-    `ui_shells` alone stops its shells only when the module ends."""
+    with its launches (`done_with`) and stopped with its page servers when the test ends."""
     with ExitStack() as stack:
         def start(**options):
             shell = stack.enter_context(kit.for_the_test(ui_shells(**options)))
