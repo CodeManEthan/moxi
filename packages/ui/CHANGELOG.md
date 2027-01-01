@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ui_shells` stops the shells and page servers a test starts after its browser contexts
+  close. Shells started during wider fixture setup stop at module teardown.
 - For module authors: every test shell puts a `gh` signed in nowhere among its stand-ins,
   so no page server under it runs the machine's own `gh` or reaches GitHub; a test's own
   `gh` first on the PATH still wins. `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms
