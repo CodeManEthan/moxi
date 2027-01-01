@@ -4,7 +4,8 @@ Every setting, environment variable and file location Moxi comms reads, in one p
 The commands run as `moxi comms <verb>`; the internal entry points are
 `moxi-comms-daemon`, `moxi-comms-claude` and the like; the Python package is
 `moxi_comms`. `moxi install comms` puts the entry points in the `moxi` tool's environment,
-and uv puts none of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/<script>"`.
+and uv puts none of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/<script>"`,
+or on Windows, in PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
 Most installs set nothing at all. With no config file and no variables, comms runs on
 the `local` backend. `moxi install comms` provisions it (the operator identity) before
@@ -18,7 +19,7 @@ first start does both instead.
 
 comms keeps its files in its own five directories under Moxi's roots:
 
-| directory | default | holds |
+| directory | default on Linux and macOS | holds |
 |---|---|---|
 | DATA/comms | `~/.local/share/moxi/comms/` | `cards/` |
 | STATE/comms | `~/.local/state/moxi/comms/` | `comms.db`, `tokens/`, `codex/`, `opencode/`, `logs/` |
@@ -26,10 +27,15 @@ comms keeps its files in its own five directories under Moxi's roots:
 | CACHE/comms | `~/.cache/moxi/comms/` | `message-files/`: message files of sessions with no scratch folder of the launcher's, each removed once it is sent, or after a day |
 | RUNTIME/comms | `$XDG_RUNTIME_DIR/moxi/comms/` | `daemon.sock`, each adapter's claim socket (`claim-<key>.sock`), session directories, `opencode/` launch files |
 
-With no `XDG_RUNTIME_DIR` and no `MOXI_COMMS_RUNTIME_DIR`, the runtime root is under the
-state root, `runtime/`. State and cache directories left under a host folder by an older
-layout (`~/.local/state/moxi/<host>/comms/`) are read where they are; a later release of
-moxi moves them. `moxi paths comms` prints every directory.
+On Windows, DATA, STATE, CACHE and RUNTIME are `moxi\data`, `moxi\state`, `moxi\cache` and
+`moxi\runtime` in your local application data folder, usually `%LOCALAPPDATA%`. CONFIG is
+`moxi\config` in the roaming one, usually `%APPDATA%`. The sockets are named pipes there,
+not files.
+
+On Linux and macOS, with no `XDG_RUNTIME_DIR` and no `MOXI_COMMS_RUNTIME_DIR`, the runtime
+root is under the state root, `runtime/`. State and cache directories left under a host
+folder by an older layout (`~/.local/state/moxi/<host>/comms/`) are read where they are; a
+later release of moxi moves them. `moxi paths comms` prints every directory.
 
 `comms.db` is comms' one store: the record of messages, each name's waiting mail and
 cursor, the binding history and the session spans, the identities and the reserved
@@ -126,7 +132,7 @@ person_answers = "require"            # require or off
 | `[policy] labels` | `{}` | | send-only identities by qualified name, each mapped to the words the send and reply verbs use when they refuse it as a recipient. Without a label it is "a send-only identity". |
 | `[provision] operator` | `operator` | | the human's identity name, provisioned at first start |
 | `[delivery] expiry` | `24h` | `MOXI_COMMS_DELIVERY_EXPIRY` | how long a sent message may wait undelivered before it is dropped, when the send names no `--expires`: a whole number with `s`, `m`, `h` or `d` (`30m`, `6h`, `3d`), or `never`. The send verb writes the expiry on the message's first line, so a change touches only later sends. Nothing goes back to the sender when a message expires; `moxi comms explain` says `expired`. Read at each send. |
-| `[cache] required` | `false` | | makes the daemon refuse to start when the cache module is absent or broken (`moxi install comms --with cache` installs it), so the cold-send hold cannot switch off without a word. With it on, a send whose read finds the cache module absent under a running daemon is refused `cache-unread` (exit 75), read at each send. With this off, an absent or broken cache makes every agent read as having no cache: its mail goes at once and the send reports it `unchecked`. Read at the daemon's start, and at each send. |
+| `[cache] required` | `false` | | makes the daemon refuse to start when the cache module is absent or broken (`moxi install comms --with cache` installs it, once the moxi-cache version it asks for is on PyPI), so the cold-send hold cannot switch off without a word. With it on, a send whose read finds the cache module absent under a running daemon is refused `cache-unread` (exit 75), read at each send. With this off, an absent or broken cache makes every agent read as having no cache: its mail goes at once and the send reports it `unchecked`. Read at the daemon's start, and at each send. |
 | `[mcp] enabled` | `true` | | serve comms' tools to sessions over MCP, from the daemon, on `127.0.0.1`. Off, the daemon loads nothing of the MCP libraries and launches get no tools. On, a launch gets them where its agent needs them: it asks with `--comms-tools`, its shell can't send, or that can't be told (README, "Which sessions get comms' tools"); every other launch sends from its shell. Read at the daemon's start; launches follow what the running daemon serves, not the file. |
 | `[mcp] port` | `8450` | | the loopback port the tools are served on, 1 to 65535. The address is always `127.0.0.1`. Read at the daemon's start; a launch uses the address the running daemon answers. |
 | `[connector] identity` | `claude-app` | | the default name comms' tools in a chat app send and receive as, through the connector: a call that passes no `identifier`, or one that names no listed name, acts for it. A global name, provisioned as a standing name when the connector starts them; never the operator's name. While `identities` lists names it must be a Moxi identifier too. While the connector module is installed, only the connector binds it: a session of another kind that asks for it is refused, and its mail waits. Read at the connector's start, and by the daemon at each bind. |
@@ -230,7 +236,7 @@ version, put it first on PATH. The OpenCode wrapper's bind wait is fixed; it has
 
 | variable | | what it does |
 |---|---|---|
-| `MOXI_COMMS_OPERATOR` | public | set in your own terminal to send as the operator, the human. Its value is the operator's user id, which `moxi-comms-provision` and the daemon's first-start log line print. The lane also needs the operator token in the store. No session inherits it: the comms wrappers and the launcher take it out of the environment they start. A shell that also carries `MOXI_COMMS_NAME`, or that runs inside an agent's session, is refused, except where that session's claim holder answers that the shell is inside it: the send then goes out as that session's name, the stamp is ignored, and the command says so. `moxi comms whoami` prints `operator` where the lane would send. The page's send box reads it from the page server's environment, and without it sends as the one operator comms' directory holds (see the README's "Who the page's send box trusts"). |
+| `MOXI_COMMS_OPERATOR` | public | set in your own terminal to send as the operator, the human. Its value is the operator's user id, `pr-` included, which `moxi install comms` prints on its `operator:` line each time it runs (`moxi install comms --setup-only` prints it and installs nothing). The lane also needs the operator token in the store. No session inherits it: the comms wrappers and the launcher take it out of the environment they start. A shell that also carries `MOXI_COMMS_NAME`, or that runs inside an agent's session, is refused, except where that session's claim holder answers that the shell is inside it: the send then goes out as that session's name, the stamp is ignored, and the command says so. `moxi comms whoami` prints `operator` where the lane would send. The page's send box reads it from the page server's environment, and without it sends as the one operator comms' directory holds (see the README's "Who the page's send box trusts"). |
 | `MOXI_COMMS_SECRET_<KEY>` | public | the `env` step of the credential chain. `<KEY>` is the secret id upper-cased, with every run of non-alphanumerics folded to one underscore: `comms/operator/token` reads `MOXI_COMMS_SECRET_COMMS_OPERATOR_TOKEN`. |
 | `MOXI_COMMS_MOCK_BACKEND` | test | the JSON store of the `mock` backend |
 | `CLAUDE_CONFIG_DIR` | Claude Code's | where a reader finds Claude Code's transcripts (`projects/` in it); default `~/.claude` |

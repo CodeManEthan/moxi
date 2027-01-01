@@ -14,8 +14,12 @@
 //
 // Only sessions' page reads an older session, one that only a folder kept for older
 // sessions holds (`asksOlder`, `OlderAsk`): when its first read of the turns is refused it
-// asks once more with the older sessions' key, and once that answers every later read of
-// the opening carries it. The window block and every other place ask as always.
+// asks once more with `archived` set in its `Ask`, and once that answers every later read
+// of the opening carries it through the `Ask`. The window block and every other place ask as always.
+//
+// Read around a moment (`Ask.at`), the records are counted, not turned: the record of the
+// moment carries `data-here` and the words `The moment you opened` for a screen reader, and
+// what each side offers past the records is the component's (`momentLine`).
 //
 // What selecting a subagent or the parent session does is the component's: the page
 // navigates to its route, the block opens it in place. The page also draws its own header
@@ -28,13 +32,14 @@ import { api, times } from "/m/ui/client.js";
 import { Feed, failureWhy, parseListing, parseWindow, refusedText } from "./feed.ts";
 import type { Listing, Row, WindowAnswer } from "./feed.ts";
 import {
-  headerFields, headingOf, keepEarlier, listingView, OlderAsk, pages, parentOf, routeOf, subagentsPath, textView,
-  unknownLine, windowPath, windowView,
+  HERE_LINE, headerFields, headingOf, keepEarlier, listingView, OlderAsk, pages, parentOf, routeOf, subagentsPath,
+  textView, unknownLine, windowPath, windowView,
 } from "./views.ts";
-import type { EntryView, Field, Item, Pages, Target } from "./views.ts";
+import type { Ask, EntryView, Field, Item, Pages, Target } from "./views.ts";
 
 export abstract class SessionView extends LitElement {
   #target: Target | null = null;
+  #ask: Ask = {};
   #window: Feed<WindowAnswer> | null = null;
   #listing: Feed<Listing> | null = null;
   /** The opening's ask for an older session; null where the view never asks for one. */
@@ -77,9 +82,10 @@ export abstract class SessionView extends LitElement {
     return false;
   }
 
-  /** Whether the open session's reads carry the older sessions' key. */
+  /** Whether the open session's reads carry `archived`: it was opened with it, or the
+   * page's ask once more found it among the older sessions. */
   protected get isOlder(): boolean {
-    return this.#older?.older === true;
+    return this.#ask.archived === true;
   }
 
   /** The open session was found among the older ones: the reads made without the key are
@@ -89,31 +95,42 @@ export abstract class SessionView extends LitElement {
     this.requestUpdate();
   }
 
-  /** Shows `target`, read afresh; null shows none. `older` opens it as an older session
-   * from the start, as the page's pane does under an older session's page. */
-  protected openSession(target: Target | null, { older = false }: { older?: boolean } = {}): void {
+  /** What the open session's reads ask besides the session. */
+  protected get ask(): Ask {
+    return this.#ask;
+  }
+
+  /** Shows `target`, read afresh with what `ask` asks (`archived` among it, which each
+   * read of the window and the subagents then sends); null shows none. Where the view
+   * asks for older sessions (`asksOlder`), an opening without `archived` asks once more
+   * with it when its turns are refused; one with it is an older session from the start,
+   * as the page's pane is under an older session's page. */
+  protected openSession(target: Target | null, ask: Ask = {}): void {
     this.#close();
     this.#target = target;
+    this.#ask = { ...ask };
     this.#older = null;
-    if (target !== null && (older || this.asksOlder)) {
+    if (target !== null && this.asksOlder) {
       // A later opening's reads are not this one's: a find that comes late changes nothing.
-      const ask: OlderAsk = new OlderAsk(() => {
-        if (this.#older === ask) this.olderFound();
-      }, { kept: older });
-      this.#older = ask;
+      const older: OlderAsk = new OlderAsk(() => {
+        if (this.#older !== older) return;
+        this.#ask = { ...this.#ask, archived: true };
+        this.olderFound();
+      }, { kept: ask.archived === true });
+      this.#older = older;
     }
     this.#latest = null;
     this.#earlier = [];
     this.#pagingLine = null;
     this.#expanded = new Set();
     if (target !== null) {
-      const ask = this.#older;
-      const read = (older: boolean) => api("sessions", windowPath(target, null, older));
-      this.#window = new Feed<WindowAnswer>(() => (ask !== null ? ask.read(read) : read(false)), parseWindow,
-                                            () => this.#windowRead());
+      const older = this.#older;
+      const send = (asked: Ask) => api("sessions", windowPath(target, null, asked));
+      this.#window = new Feed<WindowAnswer>(() => (older !== null ? older.read(this.#ask, send) : send(this.#ask)),
+                                            parseWindow, () => this.#windowRead());
       // A Claude Code subagent's listing would be its parent's; it lists none of its own.
       if (target.agent === null) {
-        this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target, this.isOlder)), parseListing,
+        this.#listing = new Feed<Listing>(() => api("sessions", subagentsPath(target, this.#ask)), parseListing,
                                           () => this.requestUpdate());
       }
       this.refreshSession();
@@ -126,6 +143,15 @@ export abstract class SessionView extends LitElement {
   protected refreshByHand(): void {
     this.#older?.again();
     this.refreshSession();
+  }
+
+  /** Reads the open session's records again with `ask` in place of what was asked; the
+  * records read so far stay drawn until the new ones come. An older session's reads keep
+  * `archived`. */
+  protected askAgain(ask: Ask): void {
+    if (this.#target === null) return;
+    this.#ask = this.isOlder ? { ...ask, archived: true } : { ...ask };
+    void this.#window?.refresh();
   }
 
   /** Reads the session's routes again. */
@@ -164,7 +190,7 @@ export abstract class SessionView extends LitElement {
     this.#pagingLine = null;
     this.requestUpdate();
     try {
-      const answer = await api("sessions", windowPath(target, before, this.isOlder));
+      const answer = await api("sessions", windowPath(target, before, this.#ask));
       if (this.#window !== window) return;
       const value = answer.status === 200 ? parseWindow(answer.data) : null;
       if (value !== null) {
@@ -247,6 +273,12 @@ export abstract class SessionView extends LitElement {
     ${this.renderSubagents()}`;
   }
 
+  /** What is drawn past the records on `side` of a read around a moment; null draws
+   * nothing. */
+  protected momentLine(_answer: WindowAnswer, _side: "earlier" | "later"): unknown {
+    return null;
+  }
+
   /** The line drawn where the turns reach the session's start, in place of the view's own;
    * null keeps the view's own. */
   protected startLine(_target: Target): string | null {
@@ -259,6 +291,8 @@ export abstract class SessionView extends LitElement {
     const parent = parentOf(answer, target);
     const shown = pages(answer, this.#earlier);
     const start = shown.startLine !== null ? this.startLine(target) ?? shown.startLine : null;
+    const earlierLine = this.momentLine(answer, "earlier");
+    const laterLine = this.momentLine(answer, "later");
     const parentLink = (field: Field) => parent !== null && field.value === parent.session
       ? html`<a href=${`/m/sessions/${routeOf(parent)}`} data-action="parent-link" @click=${(event: MouseEvent) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -275,18 +309,21 @@ export abstract class SessionView extends LitElement {
       <div class="bar" data-part="earlier">
         ${shown.hasEarlier && shown.before !== null ? html`<button type="button" data-action="earlier"
           ?disabled=${this.#paging} @click=${() => void this.#readEarlier(shown.before as string)}>Earlier turns</button>` : nothing}
+        ${earlierLine ?? nothing}
         ${start !== null ? html`<span class="dim" data-line="start">${start}</span>` : nothing}
         ${shown.limitLine !== null ? html`<span class="warn" data-line="limit">${shown.limitLine}</span>` : nothing}
         ${this.#pagingLine !== null ? html`<span class="problem" data-line="earlier" role="status">${this.#pagingLine}</span>` : nothing}
       </div>
       ${shown.items.length ? this.renderRecords(shown, [...this.#earlier, answer].flatMap((page) => page.records))
-        : html`<p class="dim" data-line="no-records">No records in these turns.</p>`}`;
+        : html`<p class="dim" data-line="no-records">No records in these turns.</p>`}
+      ${laterLine !== null ? html`<div class="bar" data-part="later">${laterLine}</div>` : nothing}`;
   }
 
   /** The records of `shown`, read as `rows` (one per item), oldest first. */
   protected renderRecords(shown: Pages, _rows: readonly Row[]): unknown {
+    const here = shown.here !== null ? shown.items[shown.here]?.key ?? null : null;
     return html`<ol data-part="records" aria-label="Records, oldest first">
-      ${repeat(shown.items, (item) => item.key, (item) => this.renderItem(item))}</ol>`;
+      ${repeat(shown.items, (item) => item.key, (item) => this.renderItem(item, null, item.key === here))}</ol>`;
   }
 
   /** A record's word for what went wrong, in the heavier weight, before its line. */
@@ -294,16 +331,19 @@ export abstract class SessionView extends LitElement {
     return word !== null ? html`<strong class="word" data-line="word">${word}</strong> ` : nothing;
   }
 
-  /** One record, drawn as its own line; `label` in place of its own for a message. */
-  protected renderItem(item: Item, label: string | null = null) {
+  /** One record, drawn as its own line; `label` in place of its own for a message. `here`
+   * marks it as the record of the moment. */
+  protected renderItem(item: Item, label: string | null = null, here = false) {
     const unknown = unknownLine(item.unknown) ?? nothing;
+    const marked = here ? "true" : nothing;
+    const said = here ? html`<span class="sr-only" data-line="here">${HERE_LINE}</span>` : nothing;
     switch (item.type) {
       case "message": {
         const open = this.#expanded.has(item.key);
         const text = textView(item.row, open);
         return html`<li class="msg" data-kind="message" data-key=${item.key} data-role=${item.role}
-          data-reasoning=${item.reasoning ? "true" : "false"} title=${unknown}>
-          <div class="who">${this.#word(item.word)}<span>${label ?? item.label}</span>${item.tags.map((tag) => html`<span class="tag">${tag}</span>`)}</div>
+          data-reasoning=${item.reasoning ? "true" : "false"} data-here=${marked} title=${unknown}>
+          ${said}<div class="who">${this.#word(item.word)}<span>${label ?? item.label}</span>${item.tags.map((tag) => html`<span class="tag">${tag}</span>`)}</div>
           ${text.shown !== null ? html`<p class="text" data-line="text">${text.shown}</p>`
             : html`<p class="dim" data-line="text">(hidden)</p>`}
           ${text.long ? html`<p><button type="button" class="link" data-action="expand" aria-expanded=${open ? "true" : "false"}
@@ -312,16 +352,16 @@ export abstract class SessionView extends LitElement {
         </li>`;
       }
       case "call":
-        return html`<li class="line call" data-kind="tool_call" title=${unknown}><code>${item.line}</code></li>`;
+        return html`<li class="line call" data-kind="tool_call" data-here=${marked} title=${unknown}>${said}<code>${item.line}</code></li>`;
       case "result":
         return html`<li class="line result" data-kind="tool_result" data-error=${item.error ? "true" : "false"}
-          title=${unknown}>${this.#word(item.word)}${item.line}</li>`;
+          data-here=${marked} title=${unknown}>${said}${this.#word(item.word)}${item.line}</li>`;
       case "rule":
-        return html`<li class="rule" data-kind="marker" data-marker=${item.marker} title=${unknown}><span>${this.#word(item.word)}${item.line}</span></li>`;
+        return html`<li class="rule" data-kind="marker" data-marker=${item.marker} data-here=${marked} title=${unknown}>${said}<span>${this.#word(item.word)}${item.line}</span></li>`;
       case "request":
-        return html`<li class="line request" data-kind="request" title=${unknown}>${item.line}</li>`;
+        return html`<li class="line request" data-kind="request" data-here=${marked} title=${unknown}>${said}${item.line}</li>`;
       default:
-        return html`<li class="line note" data-kind="note" title=${unknown}>${item.line}</li>`;
+        return html`<li class="line note" data-kind="note" data-here=${marked} title=${unknown}>${said}${item.line}</li>`;
     }
   }
 

@@ -303,7 +303,7 @@ def test_a_send_to_a_cold_recipient_is_posted_and_held(rig):
     lines = out.splitlines()
     assert lines[0] == f"sent {posted(rig)[0].id} to reviewer@proj-a in #names"
     assert re.fullmatch(r"held: reviewer@proj-a's cache went cold 1h10m ago \(last turn "
-                        r"[A-Za-z0-9: ]+\)\.", lines[1]), lines[1]
+                        r"[A-Za-z0-9: -]+\)\.", lines[1]), lines[1]
     assert lines[2:] == [HELD_LAST]
     (msg,) = posted(rig)
     wait_until(lambda: msg.id in held_of(rig))
@@ -327,7 +327,7 @@ def test_a_small_context_is_held_like_any_other(rig):
     code, out = send(rig, REVIEWER_Q)
     assert code == 0 and len(posted(rig)) == 1
     assert re.fullmatch(r"held: reviewer@proj-a's cache went cold 12m ago \(last turn "
-                        r"[A-Za-z0-9: ]+\)\.", held_line(out)), out
+                        r"[A-Za-z0-9: -]+\)\.", held_line(out)), out
 
 
 def test_warm_and_fresh_go_through_silently(rig):
@@ -1078,7 +1078,7 @@ def test_a_flagged_send_to_a_cold_recipient_says_it_is_cold_too(rig):
     assert code == 0, out
     lines = out.splitlines()
     assert re.fullmatch(r"held: reviewer@proj-a's cache went cold 1h10m ago \(last turn "
-                        r"[A-Za-z0-9: ]+\)\.", lines[1]), out
+                        r"[A-Za-z0-9: -]+\)\.", lines[1]), out
     assert lines[2] == cli.HELD_NOTE.format(name=REVIEWER_Q), out
 
 

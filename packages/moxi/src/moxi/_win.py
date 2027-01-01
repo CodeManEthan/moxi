@@ -28,7 +28,9 @@ calls it needs when first called, so importing this module costs nothing anywher
   the process holding it dies. Made with `memory_mib`, its processes together may commit
   no more than that, and the first commit past it ends the whole job. `Job.start` starts
   a process inside one, suspended until the job holds it; `Job.cpu_s()` is the CPU time
-  of every process the job has held, and `Job.running()` how many of them still run.
+  of every process the job has held, and `Job.running()` how many of them the job still
+  counts. `Job.end(timeout_s)` terminates the job and waits until the processes it held
+  are gone, within that bound, and says whether they were (`JobEnd`).
 - `job_cpu_s(name)` is that CPU time for a named job the calling process is in.
 - `cap_job_name(kind, pid)` names the job a memory cap puts process `pid` in;
   `cap_root_name()` names a cell that holds that pid (`Job.name_root`), for the cap's
@@ -101,6 +103,8 @@ _STOP_KEY = 2
 #: STATUS_NO_MEMORY.
 MEMORY_EXIT = 0xC0000017
 _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+_ERROR_MORE_DATA = 234
 _JOB_OBJECT_QUERY = 0x0004
 _PAGE_READWRITE = 0x04
 _FILE_MAP_WRITE = 0x0002
@@ -873,9 +877,10 @@ def close_handle(handle: int) -> None:
 
 class Job:
     """A Job Object. `assign(pid)` puts a process in it (the processes it starts later
-    join too); `start(args)` starts a process inside it; `terminate()` ends every process
-    in it; `cpu_s()` reads the CPU time its processes used; `running()` reads how many
-    of them still run; `close()` lets go of it.
+    join too); `start(args)` starts a process inside it; `terminate()` starts the end of
+    every process in it; `end(timeout_s)` terminates it and waits until those processes
+    are gone; `cpu_s()` reads the CPU time its processes used; `running()` reads how many
+    of them the job counts; `close()` lets go of it.
 
     With `kill_on_close=True` every process in the job is ended when the job's last handle
     closes: on `close()`, when this object is garbage collected, or when this process dies.
@@ -1039,14 +1044,36 @@ class Job:
         return _job_cpu_s(self._handle)
 
     def running(self) -> int:
-        """How many processes in the job are still running: its accounting's
-        `ActiveProcesses`, which a process leaves once it has exited. `terminate()` only
-        starts its processes' ending, so this reads 0 only once they are gone."""
+        """How many processes the job counts as active: its accounting's
+        `ActiveProcesses`. It says nothing of their end after `terminate()`: the job
+        stops counting a process it terminates at once, while the process may run on for
+        a while (`end` waits for that)."""
         return _job_accounting(self._handle).ActiveProcesses
 
+    def pids(self) -> list[int]:
+        """The ids of the processes the job holds now (`JobObjectBasicProcessIdList`)."""
+        return _job_pids(self._handle)
+
     def terminate(self, exit_code: int = 1) -> None:
+        """Start the end of every process in the job: they may run on for a while."""
         if self._handle and not _bind().TerminateJobObject(self._handle, exit_code):
             raise _error("TerminateJobObject")
+
+    def end(self, timeout_s: float, exit_code: int = 1) -> JobEnd:
+        """Terminate the job and wait until every process it held is gone, within
+        `timeout_s` seconds all told, and say whether they were (`JobEnd`).
+
+        A wait handle on each process is taken before the terminate, from the job's list
+        of process ids, which is read again until it shows no process not seen yet (and
+        once more after the terminate): a process started while the list is read is
+        waited for too. A process gone before its handle is taken counts as gone; one this
+        account may not open is not waited for, and `JobEnd.unopened` names it. A list that
+        can't be read is `JobEnd.error`: what was found by then is still waited for. A
+        terminate that fails raises `OSError`. Every handle taken is closed on every path.
+        A closed job ends nothing and returns at once."""
+        if not self._handle:
+            return JobEnd((), (), None)
+        return _end_listed(_JobCalls(self), timeout_s, exit_code)
 
     def close(self) -> None:
         port, self._port = self._port, None
@@ -1086,6 +1113,152 @@ def _job_accounting(handle):
                                          ctypes.byref(info), ctypes.sizeof(info), None):
         raise _error("QueryInformationJobObject")
     return info
+
+
+def _job_pids(handle) -> list[int]:
+    """The ids of the processes job `handle` holds. The list is read into room for as
+    many ids as the job says it holds, again while that grows between two reads: a list
+    cut short fails (ERROR_MORE_DATA) or holds fewer ids than the job says it holds."""
+    api = _bind()
+    ctypes = api.ctypes
+    room = 16
+    while True:
+        class PidList(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST with `room` ids
+            _fields_ = [("NumberOfAssignedProcesses", api.w.DWORD),
+                        ("NumberOfProcessIdsInList", api.w.DWORD),
+                        ("ProcessIdList", ctypes.c_size_t * room)]
+
+        info = PidList()
+        if api.QueryInformationJobObject(handle, _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+                                         ctypes.byref(info), ctypes.sizeof(info), None):
+            listed = min(int(info.NumberOfProcessIdsInList), room)
+            if listed < room or int(info.NumberOfAssignedProcesses) <= room:
+                return [int(pid) for pid in info.ProcessIdList[:listed]]
+        else:
+            code = ctypes.get_last_error()
+            if code != _ERROR_MORE_DATA:
+                raise _error("QueryInformationJobObject", code)
+        room = max(room * 2, int(info.NumberOfAssignedProcesses) + 8)
+
+
+class JobEnd(tuple):
+    """What `Job.end` found: `left`, the ids of the processes it held a handle on that
+    were not gone within its bound; `unopened`, those this account may not open, whose
+    end it could not wait for; `error`, the `OSError` of a list of the job's processes
+    that could not be read, or None. `gone` is whether every process was seen gone."""
+
+    __slots__ = ()
+
+    def __new__(cls, left: tuple[int, ...], unopened: tuple[int, ...],
+                error: OSError | None):
+        return super().__new__(cls, (tuple(left), tuple(unopened), error))
+
+    @property
+    def left(self) -> tuple[int, ...]:
+        return self[0]
+
+    @property
+    def unopened(self) -> tuple[int, ...]:
+        return self[1]
+
+    @property
+    def error(self) -> OSError | None:
+        return self[2]
+
+    @property
+    def gone(self) -> bool:
+        return not self.left and not self.unopened and self.error is None
+
+
+class _JobCalls:
+    """The Windows calls `_end_listed` makes for one job."""
+
+    def __init__(self, job: Job):
+        self.job = job
+
+    def pids(self) -> list[int]:
+        return self.job.pids()
+
+    def open(self, pid: int) -> int | None:
+        """A wait handle on `pid`, or None where it may not be opened. A pid that names
+        no process, or now names one outside the job (its process ended and the pid was
+        given again), raises `ProcessLookupError`."""
+        handle = wait_handle(pid)
+        if handle is None:
+            return None
+        api = _bind()
+        inside = api.w.BOOL()
+        if api.IsProcessInJob(handle, self.job._handle, api.ctypes.byref(inside)) \
+                and not inside.value:
+            api.CloseHandle(handle)
+            raise ProcessLookupError(f"process {pid} is not in the job")
+        return handle
+
+    def terminate(self, exit_code: int) -> None:
+        self.job.terminate(exit_code)
+
+    def wait(self, handle: int, timeout_ms: int) -> bool:
+        return wait_process(handle, timeout_ms)
+
+    def close(self, handle: int) -> None:
+        close_handle(handle)
+
+
+def _end_listed(calls, timeout_s: float, exit_code: int) -> JobEnd:
+    """`Job.end` through `calls`, which lists the job's pids, opens a wait handle on one
+    (None where it may not; `ProcessLookupError` where it is gone), terminates the job,
+    waits on a handle for some milliseconds and closes one: the decisions are here, the
+    Windows calls in `_JobCalls`."""
+    import math
+    import time
+
+    deadline = time.monotonic() + max(timeout_s, 0.0)
+    held: dict[int, int] = {}
+    seen: set[int] = set()
+    unopened: list[int] = []
+    error: list[OSError] = []
+
+    def gather() -> None:
+        # Read the list until it shows no process not seen yet, or the bound has passed.
+        while not error:
+            try:
+                fresh = [pid for pid in calls.pids() if pid not in seen]
+            except OSError as exc:
+                error.append(exc)
+                return
+            if not fresh:
+                return
+            for pid in fresh:
+                seen.add(pid)
+                try:
+                    handle = calls.open(pid)
+                except ProcessLookupError:
+                    continue            # gone already
+                if handle is None:
+                    unopened.append(pid)
+                else:
+                    held[pid] = handle
+            if time.monotonic() >= deadline:
+                return
+
+    try:
+        gather()
+        calls.terminate(exit_code)
+        gather()
+        left = []
+        for pid, handle in held.items():
+            remaining_ms = math.ceil(max(deadline - time.monotonic(), 0.0) * 1000)
+            try:
+                if not calls.wait(handle, remaining_ms):
+                    left.append(pid)
+            except OSError as exc:
+                left.append(pid)
+                if not error:
+                    error.append(exc)
+        return JobEnd(tuple(left), tuple(unopened), error[0] if error else None)
+    finally:
+        for handle in held.values():
+            calls.close(handle)
 
 
 def _job_cpu_s(handle) -> float:

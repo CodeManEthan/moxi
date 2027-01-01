@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi_dev.testing import PROC_WAIT_S
+from test_app_holds import Teller, wait_for_sender
 from test_page_acts import ROUND, PROJECT, kit  # noqa: F401 -- fixture
 
 from moxi import cli, times as moxi_times
@@ -73,14 +75,15 @@ def test_answer_is_served_by_default_and_is_a_write_tool(kit):  # noqa: F811
     assert "when a lead can be told" in tool.description
     answer = tool.input_schema["properties"]["answers"]["items"]["properties"]
     assert answer["kind"]["enum"] == [
-        "pick", "accept", "reject", "on", "off", "park", "unpark", "done", "answered-by",
-        "words", "correct", "explain"]
+        "pick", "accept", "reject", "on", "off", "park", "unpark", "done", "set-aside",
+        "answered-by", "words", "correct", "explain"]
     assert "Required for pick" in answer["choice"]["description"]
     assert "Required for answered-by" in answer["ruling"]["description"]
     assert "Required for words, correct, and explain" in answer["words"]["description"]
     assert "what the user said" in answer["said"]["description"]
     names = [one.name for one in provider.tools]
-    assert names == ["open_questions", "answer", "list_rounds", "show_round"]
+    assert names == ["open_questions", "answer", "list_rounds", "show_round",
+                     "finished_rounds"]
 
 
 def test_a_pick_is_recorded_through_the_connector_door(kit):  # noqa: F811
@@ -863,3 +866,147 @@ def test_every_command_the_connector_prints_is_taken_and_the_rest_say_why(kit): 
     [once] = [one for one in receipts if not one.get("command")]
     assert once["item"] == flow and corrections.kind_of("flow:full").again is False
     assert once["reason"].startswith(f"{flow} is a change of flow") and once["reason"] in message
+
+
+# -- set-aside -------------------------------------------------------------------------------
+
+def held_by_the_app(item, message_id, by="asker-1"):
+    from moxi_rounds import asks
+
+    asks.put(ROUND, item, record=f"comms:{message_id}", by=by, to=["claude-app"])
+
+
+def the_chat():
+    """comms as set-aside reads it: the names a chat app acts as, and no teller."""
+    return SimpleNamespace(chat_activity=lambda ids=(): SimpleNamespace(
+        identities=("claude-app",)))
+
+
+def test_set_aside_is_refused_while_its_setting_is_off(kit, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    held_by_the_app("Q1", 7001)
+    result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside",
+                               "said": "skip it"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused"
+    assert f"{ROUND} Q1: refused: {connector.SET_ASIDE_OFF}" in result.text
+    assert "turned off here" in receipt["reason"] and "stays open" in receipt["reason"]
+    assert app_holds.read_journal() == []
+
+
+def test_set_aside_ends_the_apps_hold_and_leaves_the_question_open(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    held_by_the_app("Q1", 7002, by="first-agent")
+    held_by_the_app("Q2", 7003, by="first-agent")
+    before = len(events())
+    comms = Comms()
+
+    result = answer(comms, [
+        {"item": f"{ROUND} Q1", "kind": "set-aside", "said": "skip that one"},
+        {"item": f"{ROUND} Q2", "kind": "set-aside", "said": "and that"},
+        {"item": f"{ROUND} Q3", "kind": "set-aside", "said": "this too"}])
+    wait_for_sender()
+
+    receipts = result.structured["receipts"]
+    assert [one["state"] for one in receipts] == ["recorded", "recorded", "ignored"]
+    assert f"{ROUND} Q1: {connector.SET_ASIDE_DONE}" in result.text
+    assert f"{ROUND} Q3: {connector.SET_ASIDE_IGNORED}" in result.text
+    (row,) = app_holds.read_journal()
+    assert row["reason"] == app_holds.SET_ASIDE
+    assert row["said"] == {f"{ROUND}:Q1": "skip that one", f"{ROUND}:Q2": "and that"}
+    assert row["record"].startswith("page:connector/")
+    assert row["putters"] == {"first-agent": [f"{ROUND}:Q1", f"{ROUND}:Q2"]}
+    assert len(events()) == before and comms.sent == []
+    assert app_holds.held(["claude-app"]) == []
+
+
+def test_set_aside_needs_the_users_words(kit, write_config):  # noqa: F811
+    write_config("[asking]\nset_aside = true\n")
+    held_by_the_app("Q1", 7004)
+
+    result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused" and "exact words" in receipt["reason"]
+
+
+def test_set_aside_answers_before_its_messages_are_sent(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    write_config("[asking]\nset_aside = true\n")
+    teller = Teller()
+    monkeypatch.setattr(app_holds, "comms_api", lambda: teller)
+    held_by_the_app("Q1", 7010, by="first-agent")
+    held_by_the_app("Q2", 7013, by="second-agent")
+    sending, go = Event(), Event()
+    tell = teller.tell
+
+    def slow(*args, **kwargs):
+        sending.set()
+        assert go.wait(PROC_WAIT_S)
+        return tell(*args, **kwargs)
+
+    def skip(item):
+        return answer(Comms(), [{"item": f"{ROUND} {item}", "kind": "set-aside",
+                                 "said": "skip it"}])
+
+    monkeypatch.setattr(teller, "tell", slow)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(skip, "Q1")
+        try:
+            assert sending.wait(PROC_WAIT_S)
+            sender = app_holds._sender
+            assert sender is not None
+            for finished in (result, pool.submit(skip, "Q2")):
+                [receipt] = finished.result(timeout=PROC_WAIT_S / 2).structured["receipts"]
+                assert receipt["state"] == "recorded"
+            assert app_holds._sender is sender and teller.posted == []
+        finally:
+            go.set()
+    wait_for_sender()
+
+    assert [to for _key, to, _text in teller.posted] == ["first-agent", "second-agent"]
+
+
+def test_a_set_aside_that_cant_lock_the_record_says_it_was_not_taken(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    monkeypatch.setattr(app_holds.set_aside, "__kwdefaults__",
+                        {**app_holds.set_aside.__kwdefaults__, "timeout_s": 0.05})
+    held_by_the_app("Q1", 7011)
+
+    with app_holds._APPENDING:
+        result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside",
+                                   "said": "skip it"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused" and "not set aside" in receipt["reason"]
+    assert app_holds.read_journal() == []
+    assert len(app_holds.held(["claude-app"])) == 1
+
+
+def test_two_names_of_one_moved_question_are_one_entry(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds, moving
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", the_chat)
+    held_by_the_app("Q3", 7012)
+    moved = moving.move(PROJECT, f"{ROUND}:Q3", record="comms:21", by="atlas-lead")
+
+    result = answer(Comms(), [
+        {"item": f"{ROUND} Q3", "kind": "set-aside", "said": "skip it"},
+        {"item": f"{PROJECT} {moved.id}", "kind": "set-aside", "said": "that one"}])
+
+    assert result.refusal == "one-entry-per-item"
+    assert app_holds.read_journal() == []

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A session whose last request came while a slow tick of the Watcher ran keeps its clock:
+  each session is read at the time of its own read, and that time is its record's
+  `read_at`, so a stamp made during the tick no longer reads as one from the future and
+  the timer goes on asking about it. A stamp past its read by more than the skew limit
+  still reads `future-stamp`.
 - An OpenCode 2 session has a clock: cache reads it from OpenCode 2's store through
   sessions, its last request the newest assistant message's (not a compaction's or a
   child session's), counted from that message's creation. Rows that are neither a user

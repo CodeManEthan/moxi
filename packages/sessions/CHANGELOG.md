@@ -18,6 +18,20 @@
   configured archive folders, with its count, `Show`, the sessions a program started
   and a line for each folder that is being read, isn't answering or couldn't be read
   whole. `/api/archived` counts each folder's sessions under the request's filters.
+- Sessions' `window` block opens at a moment: with `at` (epoch seconds) and `kind` it
+  shows the records around the moment, marks the nearest with a border, a tint and `The
+  moment you opened` for a screen reader, scrolls to it once, and pages with `Show
+  earlier` and `Show later` up to 480 records a side, then `Open in Sessions for the
+  rest`. `/api/window` takes `at`, `kind`, `earlier` and `later` and answers `here` and
+  `has_later` (`view.records_around`). Without `at` both answer as before.
+- The `window` block says why a transcript can't be shown and sends its page
+  `moxi-window-state` with `{state, line}`: `shown`, `missing`, `offline` or
+  `unreadable`. `/api/window?with_state=1` answers those as a 200 with `state` and
+  `line`; without it they stay 422s.
+- The `window` block's `agent` opens a subagent where its harness keeps it, as the
+  session itself for a harness whose subagents are sessions of their own, and its new
+  `archived` attribute looks in archive folders too, with `?archived=1` on `Open in
+  Sessions` when the answer came from one.
 - When an older session's file is marked as not downloaded and cannot be read, the
   Sessions page and `moxi sessions read` say how to make it available offline.
 - Serve older sessions from configured archive folders on opted-in Sessions page
@@ -154,6 +168,11 @@
   problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
   opened row shows the row's own message from the start, before the session's read answers
   and when it fails. The empty list is the kit's empty state.
+## 0.2.14 (2026-12-29)
+
+- Tests only: the test of a pull's environment leaves the core's own test-fence name
+  (`MOXI_REAL_PLACES`) out of the `MOXI_` names it compares, so it passes in a run against
+  the installed wheel. Nothing shipped changes.
 
 ## 0.2.13 (2026-12-24)
 

@@ -15,7 +15,10 @@ machine can't see it (a cloud session), run once by whoever starts that builder:
 records that the building began, in the role of the flow's `build` step
 (`usual_time.builder_role`), with `harness` and `session` None, `sole` false and no
 `launch`, looks for no session and starts no settler. A `role` other than the build
-step's is refused, naming that role. Its line says it was made with no session.
+step's is refused, naming that role. Its line says it was made with no session. With
+`cloud`, the link of the cloud session the build was sent to, the claim names it and
+carries the launcher's request id where one is stamped, so the queue run that sent the
+build releases it as it ends.
 
 `claim_step(name, step, role=...)` claims a round's own step (`design`, `verify-design`,
 `retro`, and so on) with no stage, writing `step.claimed` with the step, its role from
@@ -144,7 +147,7 @@ def claim(name: str, stage: str, *, by: str, role: str | None = None,
           caller_: acts.Caller | None = None, act: str | None = None,
           launch: object = _READ_LAUNCH, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
-          no_session: bool = False) -> Claimed:
+          no_session: bool = False, cloud: str | None = None) -> Claimed:
     """Record that the agent running this command works on the open build of `stage`
     in the round `name`, as `role` (`builder` when None). `by` is the event's actor;
     `caller_` stands in for the session turns finds (`acts.caller`), `act` for a new
@@ -155,10 +158,16 @@ def claim(name: str, stage: str, *, by: str, role: str | None = None,
 
     With `no_session` it records the claim for a builder elsewhere: in the role of the
     flow's `build` step (refused for another `role`), with no session, no `launch`,
-    `caller_` and `launch` unread and no settler started."""
+    `caller_` and `launch` unread and no settler started; with `cloud` too, the session's
+    link, it names that link and carries `launch` as it is read with a session."""
     if no_session:
+        launch_val = None
+        if cloud is not None:
+            launch_val = acts.launch_id() if launch is _READ_LAUNCH else (
+                launch.strip() if isinstance(launch, str) and launch.strip() else None)
         return _claim_for_elsewhere(name, stage, by=by, role=role, act=act,
-                                    settings=settings, wait_s=wait_s, at=at)
+                                    settings=settings, wait_s=wait_s, at=at,
+                                    launch=launch_val, cloud=cloud)
     role = BUILDER if role is None else role
     if not isinstance(role, str) or not role.strip():
         raise BadArgument("--role names no role", "give one: --role builder")
@@ -205,7 +214,8 @@ def claim(name: str, stage: str, *, by: str, role: str | None = None,
 
 def _claim_for_elsewhere(name: str, stage: str, *, by: str, role: str | None,
                          act: str | None, settings, wait_s: float,
-                         at: str | None) -> Claimed:
+                         at: str | None, launch: str | None = None,
+                         cloud: str | None = None) -> Claimed:
     """`claim` with `no_session`: the build step's role, no session, no settler."""
     if role is not None and (not isinstance(role, str) or not role.strip()):
         raise BadArgument("--role names no role", "give the build step's role, or leave "
@@ -233,6 +243,10 @@ def _claim_for_elsewhere(name: str, stage: str, *, by: str, role: str | None,
             "stage": stage, "build": open_build_id(view.state, stage),
             "role": resolved["role"], "harness": None, "session": None, "act": act,
             "sole": False}
+        if launch is not None:
+            fields["launch"] = launch
+        if cloud is not None:
+            fields["cloud"] = cloud
         return write.Entry("build.claimed", fields)
 
     written = write.record(
@@ -240,7 +254,7 @@ def _claim_for_elsewhere(name: str, stage: str, *, by: str, role: str | None,
         gates=[open_build, build_role], event=event, wait_s=wait_s, at=at)
     one = written.events[-1]
     return Claimed(name=name, stage=stage, build=one["build"], role=one["role"],
-                   caller=acts.NO_SESSION, act=act, event=one, launch=None,
+                   caller=acts.NO_SESSION, act=act, event=one, launch=launch,
                    failed=written.failed, no_session=True)
 
 

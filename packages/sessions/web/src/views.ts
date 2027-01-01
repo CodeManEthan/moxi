@@ -1,7 +1,7 @@
 // What sessions' page and window block show for each state of their data, worked out with
 // no DOM so the Node tests can read it. Every string here goes into the page as text.
 
-import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
+import type { Entry, Failure, Header, Listing, Row, WindowAnswer, WindowState } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
 import type { ApiResult, Times } from "/m/ui/client.js";
 
@@ -67,6 +67,13 @@ export const AGENT_OWN_SESSION = "Only a Claude Code, Muse Code or Copilot subag
 /** The harnesses whose subagent opens under its parent's session, by its agent id. */
 export const UNDER_PARENT: readonly string[] = ["claude", "muse", "copilot"];
 
+/** Where the subagent `agent` of `session` is read, as its harness keeps it: under its
+ * parent's session for a harness in `UNDER_PARENT`, else as a session of its own, by its
+ * id. */
+export function subagentTarget(harness: Harness, session: string, agent: string): Target {
+  return UNDER_PARENT.includes(harness) ? { harness, session, agent } : { harness, session: agent, agent: null };
+}
+
 /** The route `route` (the part of the URL after `/m/sessions/`) names: `""` for the
  * list, `<harness>/<session>`, or `<harness>/<session>/<agent>` for a harness in
  * `UNDER_PARENT`. Each part is
@@ -103,36 +110,95 @@ export function routeOf(target: Target): string {
 export const OLDER_KEY = "archived";
 export const OLDER_ASKED = "1";
 
-/** `path` with the older sessions' key when `older`, else as it is. */
+/** `path` with the older sessions' key when `older`, else as it is: for the reads that
+ * take no `Ask`, the session's facts (`/api/session`), its shells and its head. */
 export function withOlder(path: string, older: boolean): string {
   if (!older) return path;
   return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams({ [OLDER_KEY]: OLDER_ASKED })}`;
 }
 
+/** What a read of a session asks besides the session. */
+export interface Ask {
+  /** Look in archive folders too when no live folder has the session (`archived=1`). */
+  archived?: boolean;
+  /** Answer a transcript that can't be shown with its state (`with_state=1`). */
+  withState?: boolean;
+  /** The moment to read around, epoch seconds, in place of the last turns. */
+  at?: number | null;
+  /** The kind of record the moment is, of `MOMENT_KINDS`. */
+  kind?: MomentKind | null;
+  /** With `at`: how many records before and after it, `MOMENT_DEFAULT` each unless set. */
+  earlier?: number;
+  later?: number;
+}
+
+/** The kinds of record a moment can be: a person's or a model's message, a tool call, a
+ * tool result. */
+export const MOMENT_KINDS = ["user", "assistant", "tool", "result"] as const;
+export type MomentKind = (typeof MOMENT_KINDS)[number];
+export const isMomentKind = (value: unknown): value is MomentKind =>
+  typeof value === "string" && (MOMENT_KINDS as readonly string[]).includes(value);
+/** The records a moment's read takes on either side unless asked; `Show earlier` and
+ * `Show later` each ask for `MOMENT_STEP` more on their side, up to `MOMENT_MAX`. */
+export const MOMENT_DEFAULT = 30;
+export const MOMENT_STEP = 60;
+export const MOMENT_MAX = 480;
+/** What a screen reader hears on the record of the moment. */
+export const HERE_LINE = "The moment you opened";
+/** The line on a side that reached `MOMENT_MAX` with more to come. */
+export const REST_LINE = "Open in Sessions for the rest";
+
+/** What one side of a moment's records offers: `more` (Show earlier or Show later), `rest`
+ * (it reached `MOMENT_MAX`, with more to come), or null (the session has no more there). */
+export type MomentSide = "more" | "rest" | null;
+
+/** What each side of `answer`, read around a moment as `ask` asked, offers. */
+export function momentSides(answer: WindowAnswer, ask: Ask): { earlier: MomentSide; later: MomentSide } {
+  const side = (more: boolean, asked: number | undefined): MomentSide =>
+    !more ? null : (asked ?? MOMENT_DEFAULT) >= MOMENT_MAX ? "rest" : "more";
+  return { earlier: side(answer.has_earlier, ask.earlier), later: side(answer.has_later === true, ask.later) };
+}
+
+/** `ask` with `MOMENT_STEP` more records on `side`, up to `MOMENT_MAX`. */
+export function askMore(ask: Ask, side: "earlier" | "later"): Ask {
+  return { ...ask, [side]: Math.min(MOMENT_MAX, (ask[side] ?? MOMENT_DEFAULT) + MOMENT_STEP) };
+}
+
 /** `/api/window`'s query for `target`, with `before` for the turns before an earlier
- * answer, and with the older sessions' key when `older`. */
-export function windowPath(target: Target, before: string | null = null, older = false): string {
+ * answer, and what `ask` asks. */
+export function windowPath(target: Target, before: string | null = null, ask: Ask = {}): string {
   const query = new URLSearchParams({ harness: target.harness, session: target.session });
   if (target.agent !== null) query.set("agent", target.agent);
   if (before !== null) query.set("before", before);
-  return withOlder(`api/window?${query}`, older);
+  if (typeof ask.at === "number") {
+    query.set("at", String(ask.at));
+    if (ask.kind !== undefined && ask.kind !== null) query.set("kind", ask.kind);
+    if (ask.earlier !== undefined) query.set("earlier", String(ask.earlier));
+    if (ask.later !== undefined) query.set("later", String(ask.later));
+  }
+  if (ask.archived === true) query.set(OLDER_KEY, OLDER_ASKED);
+  if (ask.withState === true) query.set("with_state", "1");
+  return `api/window?${query}`;
 }
 
-/** `/api/subagents`' query for `target`'s session, with the older sessions' key when
- * `older`. */
-export function subagentsPath(target: Target, older = false): string {
-  return withOlder(`api/subagents?${new URLSearchParams({ harness: target.harness, session: target.session })}`, older);
+/** `/api/subagents`' query for `target`'s session, looking in archive folders too when
+ * `ask` says `archived`. */
+export function subagentsPath(target: Target, ask: Ask = {}): string {
+  const query = new URLSearchParams({ harness: target.harness, session: target.session });
+  if (ask.archived === true) query.set(OLDER_KEY, OLDER_ASKED);
+  return `api/subagents?${query}`;
 }
 
 /**
  * One opening of a session on sessions' page, and whether its reads carry the older
  * sessions' key.
  *
- * A read is asked as always. When the page server refuses it (a 422: no folder it reads
+ * A read is asked as always, with the `Ask` the view holds. When the page server refuses it (a 422: no folder it reads
  * for the list has the session), it is asked once more with the key, once per opening:
  * the opening itself and each press on `Refresh` (`again`), never a later read on a
- * timer. When that one answers, the session is an older one: every later read carries
- * the key, and `found` is called so that the reads made without it are made again. When it
+ * timer. The ask once more is the same `Ask` with `archived` set. When that one answers,
+ * the session is an older one: every later read carries `archived`, and `found` is called
+ * so that the view sets it in its own `Ask` and the reads made without it are made again. When it
  * is refused too, its own sentence stands, also for the later reads refused without the
  * key; any other answer (an older server's 400, which knows no such key) keeps the first
  * refusal. `kept` starts an opening that already knows the session is an older one.
@@ -165,17 +231,19 @@ export class OlderAsk {
     if (!this.#older) this.#again = true;
   }
 
-  /** One read through `ask`, which asks with the key when given true. */
-  async read(ask: (older: boolean) => Promise<ApiResult>): Promise<ApiResult> {
-    if (this.#older) return ask(true);
-    const first = await ask(false);
+  /** One read of `ask` through `send`, with `archived` set in it once the session is an
+   * older one, or for the ask once more. */
+  async read(ask: Ask, send: (ask: Ask) => Promise<ApiResult>): Promise<ApiResult> {
+    const keyed: Ask = { ...ask, archived: true };
+    if (this.#older) return send(keyed);
+    const first = await send(ask);
     if (first.status !== 422) {
       if (first.status === 200) this.#refused = null;
       return first;
     }
     if (!this.#again) return this.#refused ?? first;
     this.#again = false;
-    const second = await ask(true);
+    const second = await send(keyed);
     if (second.status === 200) {
       this.#older = true;
       this.#refused = null;
@@ -188,6 +256,13 @@ export class OlderAsk {
     }
     return first;
   }
+}
+
+/** The sessions page's route that opens what `answer` shows of `target`: with
+ * `?archived=1` when the answer came from an archive folder. */
+export function openRoute(target: Target, answer: WindowAnswer | null): string {
+  const route = routeOf(target);
+  return typeof answer?.archive_root === "string" && answer.archive_root !== "" ? `${route}?archived=1` : route;
 }
 
 // -- numbers and times ----------------------------------------------------------------------
@@ -468,9 +543,10 @@ export function unknownLine(unknown: string[]): string | null {
 /** The window as it is drawn. */
 export interface WindowView {
   /** `loading`, `up`, `refused` (the page server said why it can't read this session),
-   * `failed` (the read failed; the last window read is kept), or `gone` (sessions went
-   * away; nothing is drawn). */
-  state: "loading" | "up" | "refused" | "failed" | "gone";
+   * `missing`, `offline` or `unreadable` (asked with its state, the page server said why
+   * the transcript can't be shown), `failed` (the read failed; the last window read is
+   * kept), or `gone` (sessions went away; nothing is drawn). */
+  state: "loading" | "up" | "refused" | "missing" | "offline" | "unreadable" | "failed" | "gone";
   answer: WindowAnswer | null;
   line: string | null;
 }
@@ -478,9 +554,36 @@ export interface WindowView {
 export function windowView(data: FeedState<WindowAnswer>): WindowView {
   if (data.gone) return { state: "gone", answer: null, line: null };
   if (data.refused !== null) return { state: "refused", answer: null, line: data.refused };
-  if (data.failure !== null) return { state: "failed", answer: data.value, line: data.failure.why };
+  const said = data.value?.state;
+  if (data.failure === null && said !== undefined && said !== "shown") {
+    return { state: said, answer: null, line: data.value?.line ?? null };
+  }
+  if (data.failure !== null) {
+    return { state: "failed", answer: said !== undefined && said !== "shown" ? null : data.value, line: data.failure.why };
+  }
   if (data.loading || data.value === null) return { state: "loading", answer: null, line: null };
   return { state: "up", answer: data.value, line: null };
+}
+
+/** What the window block tells its page of the transcript: its state, and sessions' line
+ * for all but `shown`. */
+export interface StateSaid {
+  state: WindowState;
+  line: string | null;
+}
+
+/** The state the block tells its page, or null while there is none to tell (the first
+ * read, or sessions gone). A refusal is `unreadable` with its reason, and so is a failed
+ * read with no window read before it; a failed read keeps the state of the window kept. */
+export function stateSaid(data: FeedState<WindowAnswer>): StateSaid | null {
+  if (data.gone) return null;
+  if (data.refused !== null) return { state: "unreadable", line: data.refused };
+  const value = data.value;
+  if (value === null) {
+    return data.failure !== null ? { state: "unreadable", line: data.failure.why } : null;
+  }
+  const state = value.state ?? "shown";
+  return { state, line: state === "shown" ? null : value.line ?? null };
 }
 
 /** The records of the newest window and the earlier pages read before it (oldest page
@@ -493,6 +596,9 @@ export interface Pages {
   limitLine: string | null;
   /** The line for a window that reaches the session's first record, else null. */
   startLine: string | null;
+  /** The place in `items` of the record of the moment a read around one names; null for
+   * any other read. */
+  here: number | null;
 }
 
 export const LIMIT_LINE = "The read stopped at its size limit, so the oldest turn shown may be cut short.";
@@ -516,6 +622,7 @@ export function pages(latest: WindowAnswer, earlier: WindowAnswer[]): Pages {
     before: oldest.has_earlier ? oldest.before : null,
     limitLine: oldest.ended === "limit" ? LIMIT_LINE : null,
     startLine: !oldest.has_earlier ? START_LINE : null,
+    here: earlier.length === 0 && typeof latest.here === "number" && latest.here < items.length ? latest.here : null,
   };
 }
 

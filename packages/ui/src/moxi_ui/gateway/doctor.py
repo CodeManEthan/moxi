@@ -81,6 +81,7 @@ class Facts:
     hold: int | None = None
     held: dict[str, Any] | None = None
     devices: list[Any] = field(default_factory=list)
+    devices_problem: str | None = None
     uid_found: bool = True
     starts: str | None = None
     unit: Any = None
@@ -198,7 +199,7 @@ def read_facts(*, env: Any = None) -> Facts:
     """Read what the rows need, from files and settings only."""
     from .. import config
     from .audit import last_held
-    from .devices import Devices
+    from .devices import Devices, Unread
     from .listener import extra_installed, read_tunnel
     from .mount import read_acts
     from .provider import checks, provider_uid
@@ -242,7 +243,10 @@ def read_facts(*, env: Any = None) -> Facts:
             and (_at(held.get("at")) or 0) >= started
             and (facts.kind != "tcp" or facts.hold is None)):
         facts.held = held
-    facts.devices = Devices.of(facts.state_dir).all()
+    try:
+        facts.devices = Devices.of(facts.state_dir).all()
+    except Unread as exc:
+        facts.devices_problem = str(exc)
     address = facts.address
     if checks(system) and address is not None and address != REFUSED:
         facts.uid_found = provider_uid(address.provider) is not None
@@ -395,6 +399,10 @@ def _own_warns(facts: Facts) -> list[_Issue]:
     if address.exposure == "internet":
         out.append(_Issue("the address is reachable from the internet",
                           "The phone gateway's address is reachable from the internet"))
+    if facts.devices_problem:
+        out.append(_Issue(f"{facts.devices_problem}; no phone can pair or sign in until it "
+                          "can",
+                          "The phone gateway can't read its list of paired devices"))
     stale = [d for d in facts.devices if d.stale]
     if stale:
         out.append(_Issue(f"{len(stale)} paired device{'s' if len(stale) != 1 else ''} stale "
@@ -433,9 +441,10 @@ def gateway_row(facts: Facts) -> Row:
     warns = _warns(facts)
     if address is not None and address != REFUSED:
         count = len(facts.devices)
+        counted = ("the devices unknown" if facts.devices_problem
+                   else f"{count} device{'s' if count != 1 else ''}")
         detail = (f"on at {address.url} (outside port {address.port}), endpoint "
-                  f"{facts.endpoint}, {count} device{'s' if count != 1 else ''}, the "
-                  f"phone's acts {_acts_text(facts)}")
+                  f"{facts.endpoint}, {counted}, the phone's acts {_acts_text(facts)}")
     else:
         detail = f"endpoint {facts.endpoint}"
     if warns:

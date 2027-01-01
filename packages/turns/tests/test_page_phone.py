@@ -81,6 +81,9 @@ PRINTED = {
 def gateway():
     """A gateway-mode shell, the phone paired with it, and turns' runtime root in it."""
     kit = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
+    # What ui's gateway needs before a phone can pair: turns' own test install has none of it.
+    for needed in ("cryptography", "webauthn", "moxi_tunnel"):
+        pytest.importorskip(needed, reason=f"{needed} is not installed")
     with short_dir("tp-") as home:
         shell = kit.gateway_shell(home)
         root = Layout("turns").runtime_dir(shell.env).parent

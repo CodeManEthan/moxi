@@ -161,7 +161,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "parked_running": [],
         "levels": [],
         "kinds_ruled": [],
-        "ended": None, "broken": None}
+        "ended": None, "broken": None, "asked": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
     assert [one["name"] for one in api.rounds("proj-b")["rounds"]] == [C]

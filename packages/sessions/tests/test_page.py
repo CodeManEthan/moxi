@@ -213,7 +213,8 @@ def test_the_page_declares_its_reads_and_one_gateway_read():
     assert not any(r["stream"] or r["confirmed"] for r in routes.values())
     assert set(routes["/api/phone"]["returns"]) == {"shape"}
     assert set(routes["/api/window"]["query"]) == {"archived", "harness", "session", "agent", "turns",
-                                                  "before"}
+                                                  "before", "at", "kind", "earlier", "later",
+                                                  "with_state"}
     assert set(routes["/api/subagents"]["query"]) == {"archived", "harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
         "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"]
@@ -284,7 +285,10 @@ def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     block = module.COMPONENTS["window"]
     assert block["place"] == "block" and not block.get("home", False)
     attrs = block["attributes"]
-    assert set(attrs) == {"harness", "session", "agent"}
+    assert set(attrs) == {"harness", "session", "agent", "at", "kind", "archived"}
+    assert attrs["archived"]["type"] == "bool" and not attrs["archived"].get("required", False)
+    assert attrs["at"]["type"] == "string" and not attrs["at"].get("required", False)
+    assert attrs["kind"]["values"] == ["user", "assistant", "tool", "result"]
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
                                            "antigravity", "pi", "copilot", "chat"],
@@ -519,6 +523,259 @@ def test_a_before_naming_no_opencode_message_is_refused(roots):
     said = refused("/api/window", f"harness=opencode&session={s.id}&before=msg_nothing")
     assert "names no message" in said
     assert "empty" in refused("/api/window", f"harness=opencode&session={s.id}&before=")
+
+
+# -- around a moment ------------------------------------------------------------------------
+
+def _calls(root: Path, n: int, *, step: float = 1.0) -> ClaudeTranscript:
+    """One turn of `n` tool calls, each with its result, a record a second."""
+    t = ClaudeTranscript(root, step=step)
+    t.user("look at every file")
+    req = t.request()
+    for i in range(n):
+        call = req.tool_use("Read", {"file_path": f"/work/project/f{i}.md"})
+        t.tool_result(call, f"file {i}")
+    req.text("read them all")
+    return t
+
+
+def _whole(harness: str, session: str) -> list[dict]:
+    return _plain(window(harness, session, "&turns=50")["records"])
+
+
+def _keys(rows: list[dict]) -> list[tuple]:
+    return [(row["at"].get("offset"), row["at"].get("id"), row["kind"], row["raw_kind"])
+            for row in rows]
+
+
+def _plain(rows: list[dict]) -> list[dict]:
+    """The rows without their line numbers, which a backward read doesn't know."""
+    return [{**row, "at": {k: v for k, v in row["at"].items() if k != "line"}}
+            for row in rows]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_at_reads_the_records_around_the_moment_counted_as_records(harness, roots):
+    if harness == "claude":
+        claude_turns(roots["claude"], 3).write()
+        session = SESSION
+    elif harness == "codex":
+        codex_turns(roots["codex"], 3).write()
+        session = THREAD
+    else:
+        db, s = opencode_turns(roots["opencode"], 3)
+        db.write()
+        session = s.id
+    whole = _whole(harness, session)
+    timed = [i for i, row in enumerate(whole) if isinstance(row.get("time"), (int, float))]
+    mid = timed[len(timed) // 2]
+    body = window(harness, session, f"&at={whole[mid]['time']}&earlier=2&later=3")
+    rows, here = _keys(body["records"]), body["here"]
+    keys = _keys(whole)
+    assert body["records"][here]["time"] == whole[mid]["time"]
+    first = keys.index(rows[0])
+    # A backward read and a forward one can word a record differently (a Codex request's
+    # turn), so the records are matched by where they were read.
+    assert rows == keys[first:first + len(rows)] and here <= 2
+    assert len(rows) - here - 1 <= 3
+    assert body["has_earlier"] is (first > 0)
+    assert body["has_later"] is (first + len(rows) < len(whole))
+    assert not {"turns", "before", "ended"} & set(body)
+
+
+def test_a_turn_longer_than_the_window_is_cut_to_the_records_asked_for(roots):
+    t = _calls(roots["claude"], 100)
+    t.write()
+    whole = _whole("claude", SESSION)
+    assert len(whole) > 200
+    at = whole[101]["time"]
+    body = window("claude", SESSION, f"&at={at}&earlier=5&later=5")
+    assert len(body["records"]) == 11 and body["here"] == 5
+    assert _plain(body["records"]) == whole[96:107]
+    assert body["has_earlier"] is True and body["has_later"] is True
+
+
+def test_short_turns_give_records_across_several_turns(roots):
+    claude_turns(roots["claude"], 5).write()
+    whole = _whole("claude", SESSION)
+    at = next(row["time"] for row in whole if row.get("text") == "turn 2")
+    body = window("claude", SESSION, f"&at={at}")
+    # 30 on either side holds the whole session.
+    assert _plain(body["records"]) == whole
+    assert body["records"][body["here"]]["text"] == "turn 2"
+    assert body["has_earlier"] is False and body["has_later"] is False
+
+
+@pytest.mark.parametrize("kind, wanted", [
+    ("user", ("message", "user")), ("assistant", ("message", "assistant")),
+    ("tool", ("tool_call", None)), ("result", ("tool_result", None)),
+])
+def test_of_several_records_of_one_time_the_first_of_the_kind_is_here(kind, wanted, roots):
+    t = ClaudeTranscript(roots["claude"], step=0.0)
+    t.user("before")
+    req = t.request()
+    req.thinking("hmm")
+    call = req.tool_use("Read", {"file_path": "/work/project/a.md"})
+    t.tool_result(call, "a")
+    req.text("after")
+    t.write()
+    body = window("claude", SESSION, f"&at={t.clock}&kind={kind}")
+    row = body["records"][body["here"]]
+    assert (row["kind"], row.get("role")) == wanted
+    assert row.get("reasoning") is not True
+    # Without a kind, the first of the equally close.
+    plain = window("claude", SESSION, f"&at={t.clock}")
+    assert plain["here"] == 0
+
+
+def test_both_ends_of_a_session(roots):
+    t = _calls(roots["claude"], 10)
+    t.write()
+    whole = _whole("claude", SESSION)
+    start = window("claude", SESSION, f"&at={whole[0]['time'] - 1000}&earlier=4&later=4")
+    assert start["here"] == 0 and _plain(start["records"]) == whole[:5]
+    assert start["has_earlier"] is False and start["has_later"] is True
+    timed = [row for row in whole if isinstance(row.get("time"), (int, float))]
+    end = window("claude", SESSION, f"&at={timed[-1]['time'] + 1000}&earlier=4&later=4")
+    assert end["records"][end["here"]]["time"] == timed[-1]["time"]
+    assert _plain(end["records"]) == whole[-len(end["records"]):]
+    assert end["has_later"] is False and end["has_earlier"] is True
+
+
+def test_earlier_and_later_stop_at_480_each(roots):
+    t = _calls(roots["claude"], 600)
+    t.write()
+    whole = _whole("claude", SESSION)
+    mid = 600
+    body = window("claude", SESSION, f"&at={whole[mid]['time']}&earlier=480&later=480")
+    assert len(body["records"]) == 961 and body["here"] == 480
+    assert _plain(body["records"]) == whole[mid - 480:mid + 481]
+    assert body["has_earlier"] is True and body["has_later"] is True
+    for side in ("earlier", "later"):
+        status, _ = get("/api/window", f"harness=claude&session={SESSION}&at=1&{side}=481")
+        assert status == 400
+
+
+def test_here_is_the_same_record_on_every_page(roots):
+    t = ClaudeTranscript(roots["claude"])
+    at = t.clock + 5000.0
+    t.clock = at + 10.0
+    t.user("near, not nearest")
+    t.clock = at + 2000.0
+    req = t.request()
+    for i in range(100):
+        call = req.tool_use("Read", {"file_path": f"/work/project/f{i}.md"})
+        t.tool_result(call, f"file {i}")
+    t.clock = at
+    t.user("the moment")
+    t.clock = at + 3000.0
+    t.user("later on")
+    t.write()
+    texts = []
+    for earlier, later in ((0, 0), (5, 5), (60, 60), (480, 480)):
+        body = window("claude", SESSION, f"&at={at}&earlier={earlier}&later={later}")
+        texts.append(body["records"][body["here"]].get("text"))
+        assert len(body["records"]) - body["here"] - 1 <= later
+    assert texts == ["the moment"] * 4
+
+
+def test_a_session_with_no_times_answers_as_without_at(roots):
+    t = claude_turns(roots["claude"], 2)
+    t.lines = [json.dumps({k: v for k, v in json.loads(line).items() if k != "timestamp"})
+               for line in t.lines]
+    t.write()
+    body = window("claude", SESSION, "&at=1793354400&kind=user")
+    plain = window("claude", SESSION)
+    assert body == plain and "here" not in body and body["turns"] == 5
+
+
+def test_without_at_the_window_answers_as_before(roots):
+    claude_turns(roots["claude"], 3).write()
+    body = window("claude", SESSION, "&turns=2")
+    assert {"turns", "before", "ended", "has_earlier"} <= set(body)
+    assert "here" not in body and "has_later" not in body
+
+
+@pytest.mark.parametrize("extra, said", [
+    ("&at=1793354400&turns=2", "no turns or before"),
+    ("&at=1793354400&before=0", "no turns or before"),
+    ("&kind=user", "go with at"),
+    ("&earlier=3", "go with at"),
+    ("&later=3", "go with at"),
+    ("&at=1793354400&earlier=-1", "0 or more"),
+    ("&at=soon", "epoch seconds"),
+])
+def test_at_with_turns_or_before_and_its_keys_without_at_are_refused(extra, said, roots):
+    claude_turns(roots["claude"], 1).write()
+    assert said in refused("/api/window", f"harness=claude&session={SESSION}{extra}")
+
+
+# -- with its state -------------------------------------------------------------------------
+
+def test_with_state_a_shown_window_is_the_same_answer_with_its_state(roots):
+    claude_turns(roots["claude"], 2).write()
+    plain = window("claude", SESSION)
+    body = window("claude", SESSION, "&with_state=1")
+    assert body.pop("state") == "shown" and body == plain
+    moment = window("claude", SESSION, f"&with_state=1&at={plain['records'][0]['time']}")
+    assert moment["state"] == "shown" and moment["here"] == 0
+
+
+def test_with_state_a_session_nowhere_sessions_reads_is_missing(roots):
+    claude_turns(roots["claude"], 1).write()
+    assert "was found" in refused("/api/window", "harness=claude&session=nothing")
+    body = window("claude", "nothing", "&with_state=1")
+    assert body["state"] == "missing" and body["line"] == pagehandlers.MISSING_LINE
+    assert body["session"] == "nothing" and body["agent"] is None
+    assert "records" not in body and "header" not in body
+
+
+def _unlistable(root):
+    """A file where the harness's folder goes, so the folder can't be listed, for any
+    user on any system."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.write_text("", encoding="utf-8")
+    return (f"{root} couldn't be read, so Moxi couldn't look there: not a directory "
+            "(absent or unmounted?).")
+
+
+def test_with_state_a_live_root_that_cant_be_read_is_unreadable_with_why(roots):
+    why = _unlistable(roots["claude"])
+    said = refused("/api/window", "harness=claude&session=nothing")
+    assert said.startswith("no claude session nothing was found (") and why not in said
+    body = window("claude", "nothing", "&with_state=1")
+    assert body["state"] == "unreadable" and body["line"] == why
+    assert body["session"] == "nothing" and "records" not in body
+
+
+def test_with_state_a_subagent_the_listing_lacks_is_missing(roots):
+    t = claude_turns(roots["claude"], 1)
+    sub = t.subagent("child1")
+    sub.user("hi")
+    t.write()
+    assert "has no subagent" in refused("/api/window",
+                                        f"harness=claude&session={SESSION}&agent=other")
+    body = window("claude", SESSION, "&agent=other&with_state=1")
+    assert body["state"] == "missing" and body["agent"] == "other"
+    assert body["line"] == pagehandlers.MISSING_LINE
+
+
+def test_with_state_a_compressed_rollout_is_unreadable_with_why(roots):
+    r = codex_turns(roots["codex"], 1)
+    r.path = r.path.with_name(r.path.name + ".zst")
+    r.write()
+    said = refused("/api/window", f"harness=codex&session={THREAD}")
+    body = window("codex", THREAD, "&with_state=1")
+    assert body["state"] == "unreadable" and body["line"] == said
+    assert "records" not in body
+
+
+def test_with_state_a_wrong_ask_is_still_refused(roots):
+    claude_turns(roots["claude"], 1).write()
+    assert "go with at" in refused(
+        "/api/window", f"harness=claude&session={SESSION}&kind=user&with_state=1")
+    status, _ = get("/api/window", f"harness=claude&session={SESSION}&with_state=yes")
+    assert status == 400
 
 
 def test_turns_below_one_is_refused_and_over_its_max_is_a_400(roots):
@@ -1384,6 +1641,72 @@ def test_offline_archive_says_whether_the_index_has_the_session(older, empty):
         unknown = refused("/api/window", "harness=claude&session=unknown&archived=1")
         assert "no claude session unknown was found" in unknown
         assert f"{older} isn't answering, so Moxi couldn't look there." in unknown
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_with_state_an_offline_archive_is_offline_with_the_refusals_words(older, empty):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def answer(root, **kwargs):
+        return core_archives.ArchiveAnswer(root, ok=empty, empty=empty)
+
+    query = f"harness=claude&session={t.session_id}&archived=1&with_state=1"
+    with core_archives.held_tests(stand_in=answer):
+        kept = read("/api/window", query)
+        unknown = read("/api/window", "harness=claude&session=unknown&archived=1&with_state=1")
+    assert kept["state"] == "offline" and "records" not in kept
+    assert kept["line"] == (
+        f"{older} isn't answering. The session is kept there; try again when it is back.")
+    assert unknown["state"] == "offline"
+    assert f"{older} isn't answering, so Moxi couldn't look there." in unknown["line"]
+
+
+def test_with_state_an_archived_session_is_shown_and_one_nowhere_is_missing(older, roots):
+    roots["claude"].mkdir(parents=True)
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+    with core_archives.held_tests(stand_in=_answers):
+        shown = read("/api/window", f"harness=claude&session={t.session_id}&archived=1"
+                     "&with_state=1")
+        missing = read("/api/window", "harness=claude&session=unknown&archived=1&with_state=1")
+    assert shown["state"] == "shown" and shown["archive_root"] == str(older)
+    assert _texts(shown) and "line" not in shown
+    assert missing["state"] == "missing" and missing["line"] == pagehandlers.MISSING_LINE
+
+
+def test_with_state_an_unreadable_live_root_and_no_archive_holding_it_is_unreadable(
+        older, roots):
+    why = _unlistable(roots["claude"])
+    older.mkdir()
+    query = "harness=claude&session=unknown&archived=1"
+    with core_archives.held_tests(stand_in=_answers):
+        said = refused("/api/window", query)
+        body = read("/api/window", query + "&with_state=1")
+    assert said.startswith("no claude session unknown was found (") and why not in said
+    assert body["state"] == "unreadable" and body["line"] == why and "records" not in body
+
+    def offline(root, **kwargs):
+        return core_archives.ArchiveAnswer(root, ok=False)
+
+    with core_archives.held_tests(stand_in=offline):
+        body = read("/api/window", query + "&with_state=1")
+    assert body["state"] == "offline"
+    assert f"{older} isn't answering, so Moxi couldn't look there." in body["line"]
+
+
+def test_with_state_an_unreadable_live_root_opens_what_an_archive_holds(older, roots):
+    _unlistable(roots["claude"])
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+    with core_archives.held_tests(stand_in=_answers):
+        shown = read("/api/window", f"harness=claude&session={t.session_id}&archived=1"
+                     "&with_state=1")
+    assert shown["state"] == "shown" and shown["archive_root"] == str(older)
+    assert _texts(shown) and "line" not in shown
 
 
 def test_archived_list_passes_shared_prompt_matches(older, monkeypatch):

@@ -657,6 +657,7 @@ def local_tz(monkeypatch):
         time.tzset()
 
     yield _set
+    monkeypatch.delenv("TZ", raising=False)
     time.tzset()
 
 

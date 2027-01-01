@@ -435,12 +435,16 @@ runs; `moxi-dev check` sets them for each suite, and a contributor may set them 
 - `MOXI_TEST_PART=k/n` (n of 1 or more, k from 1 to n) keeps every nth test of what the
   rest of the selection, the run's own `-m` and `-k` and `MOXI_TEST_TIMED` leave, in
   collected order, from the kth on: the n parts of one collection hold each of its tests
-  once, and every xdist worker keeps the same ones. A part left with no test ends the
-  run with pytest's exit code 5. CI's browser jobs run a package's browser tests split
+  once, and every xdist worker keeps the same ones. The cut is the last of the
+  selection, made in the same hook just after the timed split, so a test that
+  `MOXI_TEST_TIMED` held back is in no part and every part holds back the same tests. A
+  part left with no test ends the run with pytest's exit code 5; so does every part of
+  a run whose tests the timed split held back all. CI's browser jobs run a package's browser tests split
   so, and `moxi-dev check --part K/2` runs every session so; `MOXI_TEST_SHARD`, the
   pre-check's split by node-id hash, is another variable. A run under a part says what
   it collected in its durations file's `part` entry (Durations): `part`, `collected`
-  (the tests before the cut, what the rest of the selection left), `digest`
+  (the tests before the cut, what the rest of the selection left, the held tests not
+  among them), `digest`
   (`collection_digest`: the SHA-256 of the UTF-8 JSON array of their ids in collected
   order, the same in every part of one collection), `selected` (the tests the part
   kept), `omitted` (for each tier `MOXI_TEST_LEAVE_OUT` names, the collected tests that
@@ -1616,9 +1620,8 @@ def pytest_configure(config: pytest.Config) -> None:
     # Per run, from the environment this pytest started with; a pytest run inside a
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
-    # Registered first, so it runs after the timed split, the last of the selection.
-    config.pluginmanager.register(_Part(), "moxi-dev-part")
-    config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
+    # The last of the selection: the timed split, then the part, in one hook.
+    config.pluginmanager.register(_LastSelection(), "moxi-dev-last-selection")
     config.pluginmanager.register(_ShardCount(), "moxi-dev-shard-count")
     asked = idle(os.environ)
     if asked is not None:
@@ -1977,28 +1980,38 @@ def collection_digest(ids: Sequence[str]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-class _TimedSplit:
-    """Holds the `timed` tests back, or keeps only them (module doc, Selection)."""
+class _LastSelection:
+    """The last of the selection (module doc, Selection): the timed tests held back or
+    kept alone, then the part cut from what that leaves. Both are made in this one hook,
+    in that order, so no order of registration or of other plugins can put the cut
+    before the hold."""
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: pytest.Config,
                                       items: list[pytest.Item]) -> None:
         # trylast: after the kit's own selection and after pytest's -m and -k, so what is
-        # held is what this run would otherwise have run.
-        chosen = config.stash.get(_SELECTION, None)
-        if chosen is None or not chosen.timed:
-            return
-        timed = [item for item in items if item.get_closest_marker(TIMED)]
-        rest = [item for item in items if not item.get_closest_marker(TIMED)]
-        keep, dropped = (rest, timed) if chosen.timed == "hold" else (timed, rest)
-        if dropped:
-            config.hook.pytest_deselected(items=dropped)
-            items[:] = keep
-        if chosen.timed == "hold":
-            held = [item.nodeid for item in timed]
-            config.stash[_HELD] = held
-            if hasattr(config, "workeroutput"):
-                config.workeroutput[_HELD_KEY] = held
+        # held is what this run would otherwise have run, and the parts split what it runs.
+        _split_timed(config, items)
+        _cut_part(config, items)
+
+
+def _split_timed(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Hold the `timed` tests back, or keep only them, in `items` (module doc,
+    Selection)."""
+    chosen = config.stash.get(_SELECTION, None)
+    if chosen is None or not chosen.timed:
+        return
+    timed = [item for item in items if item.get_closest_marker(TIMED)]
+    rest = [item for item in items if not item.get_closest_marker(TIMED)]
+    keep, dropped = (rest, timed) if chosen.timed == "hold" else (timed, rest)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = keep
+    if chosen.timed == "hold":
+        held = [item.nodeid for item in timed]
+        config.stash[_HELD] = held
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[_HELD_KEY] = held
 
 
 def _early_part_write(path: Path, found: Mapping[str, object]) -> None:
@@ -2018,35 +2031,31 @@ def _early_part_write(path: Path, found: Mapping[str, object]) -> None:
             part.unlink()
 
 
-class _Part:
-    """Keeps one part of what the rest of the selection left (module doc, Selection)."""
-
-    @pytest.hookimpl(trylast=True)
-    def pytest_collection_modifyitems(self, config: pytest.Config,
-                                      items: list[pytest.Item]) -> None:
-        # trylast and registered before the timed split: after every other selection,
-        # pytest's -m and -k among them, so the parts split what the run would run.
-        chosen = config.stash.get(_SELECTION, None)
-        if chosen is None or chosen.part is None:
-            return
-        k, n = chosen.part
-        keep = items[k - 1::n]
-        found = {"part": f"{k}/{n}", "collected": len(items),
-                 "digest": collection_digest([item.nodeid for item in items]),
-                 "selected": len(keep), "omitted": dict(config.stash.get(_OMITTED, {}))}
-        config.stash[_PART_FOUND] = found
-        if hasattr(config, "workeroutput"):
-            config.workeroutput[_PART_KEY] = found
-        given = os.environ.get(DURATIONS_ENV)
-        if given:
-            # Written at once, so a run ended at its bound still says what it collected;
-            # each xdist worker writes the same, and the run's end writes the whole file.
-            _early_part_write(Path(given), found)
-        kept_ids = {id(item) for item in keep}
-        dropped = [item for item in items if id(item) not in kept_ids]
-        if dropped:
-            config.hook.pytest_deselected(items=dropped)
-            items[:] = keep
+def _cut_part(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep one part of what the rest of the selection, the timed split the last of it,
+    left in `items` (module doc, Selection); the part's collection, `collected`,
+    `digest` and `selected`, leaves the held tests out, the same in every part."""
+    chosen = config.stash.get(_SELECTION, None)
+    if chosen is None or chosen.part is None:
+        return
+    k, n = chosen.part
+    keep = items[k - 1::n]
+    found = {"part": f"{k}/{n}", "collected": len(items),
+             "digest": collection_digest([item.nodeid for item in items]),
+             "selected": len(keep), "omitted": dict(config.stash.get(_OMITTED, {}))}
+    config.stash[_PART_FOUND] = found
+    if hasattr(config, "workeroutput"):
+        config.workeroutput[_PART_KEY] = found
+    given = os.environ.get(DURATIONS_ENV)
+    if given:
+        # Written at once, so a run ended at its bound still says what it collected;
+        # each xdist worker writes the same, and the run's end writes the whole file.
+        _early_part_write(Path(given), found)
+    kept_ids = {id(item) for item in keep}
+    dropped = [item for item in items if id(item) not in kept_ids]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = keep
 
 
 class _ShardCount:

@@ -576,10 +576,21 @@ def test_a_report_of_another_step_may_be_sent_back_with_nothing_open(block):
     assert report_block.read(block(body)).verdict == "fold-first"
 
 
+def test_only_a_render_report_names_a_set(block):
+    marked = STEP.replace('step = "security-review"',
+                          'step = "security-review"\nset = "0123456789abcdef"')
+    with pytest.raises(BadBlock, match="`set` names the set a render report's judge read"):
+        report_block.read(block(marked))
+    render = marked.split("[[finding]]")[0].replace('"security-review"', '"render"')
+    assert report_block.read(block(render)).set_mark == "0123456789abcdef"
+    assert report_block.read(block(STEP)).set_mark is None
+
+
 FILL = {
     ("", "verdict"): '"fold-first"', ("", "pass"): '"full"', ("", "by"): '"critic"',
     ("", "model"): '"a-model"', ("", "design"): "2", ("", "stage"): '"B1"',
     ("", "head"): f'"{HEAD}"', ("", "step"): '"render"', ("", "stages"): '["B1"]',
+    ("", "set"): '"0123456789abcdef"',
     ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"major"',
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
     ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",

@@ -79,6 +79,10 @@ SPLITS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
 #: `(None, group)` for the group on every system, or `(system, group)` for one leg.
 GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     (None, "group-1"): 1800,
+    # On GitHub's macOS runners the launcher's suite took 827 s and cloud's 877 s, too
+    # near the default; at this bound each group still ends inside its job's 75 minutes.
+    ("macos-latest", "group-2"): 1350,
+    ("macos-latest", "group-3"): 1350,
     # The launcher's suite needs about 2,000 s, judging by a run cut at 92%.
     ("windows-latest", "group-2"): 2700,
 }
@@ -105,9 +109,10 @@ BROWSER_ENGINES = ("chromium", "firefox")
 #: A part keeps every nth of the tests `-m browser` selects (moxi-dev's
 #: `MOXI_TEST_PART`). A package not named here runs in one job, named
 #: `browser (<package>, <engine>)`; a part's job is `browser (<package>, <engine>, k of
-#: n)`.
+#: n)`. launcher's parts of three ran up to 27 of the 30 minutes a job may take on the
+#: hosted runners, so it runs in four.
 BROWSER_PARTS: dict[tuple[str, str | None], int] = {
-    ("launcher", None): 3,
+    ("launcher", None): 4,
     ("sessions", "firefox"): 2,
     ("ui", "firefox"): 2,
 }
@@ -142,6 +147,45 @@ SECRETS = "secrets"
 #: The packages whose suites take longest, slowest first: the merge queue's `scoped`
 #: matrix lists them first.
 SCOPED_FIRST = ("rounds", "comms", "repo", "turns", "launcher")
+
+#: The Linux browser jobs whose tests take longest, longest first, by package and engine:
+#: the `browser` matrix lists their rows first, in this order, each package and engine's
+#: parts together and from 1 to n, then the rest in `BROWSER`'s order. The lengths were
+#: measured on the hosted runners, a job's middle length over its green runs; a split
+#: package's parts are each about as long as the others, so its parts stay together, at
+#: the place of the longest. Empty, the rows are in `BROWSER`'s order. GitHub does not
+#: promise to start a matrix's jobs in its order, so the list orders the queue and does
+#: not fix which job a runner takes first. A job's name doesn't read the order.
+BROWSER_FIRST: tuple[tuple[str, str], ...] = (
+    ("launcher", "firefox"),
+    ("launcher", "chromium"),
+    ("ui", "chromium"),
+    ("usage", "firefox"),
+    ("sessions", "chromium"),
+    ("services", "firefox"),
+    ("comms", "firefox"),
+    ("usage", "chromium"),
+    ("rounds", "firefox"),
+    ("sessions", "firefox"),
+    ("ui", "firefox"),
+    ("comms", "chromium"),
+    ("services", "chromium"),
+    ("rounds", "chromium"),
+    ("repo", "firefox"),
+    ("repo", "chromium"),
+    ("loadout", "firefox"),
+    ("projects", "firefox"),
+    ("cache", "firefox"),
+    ("loadout", "chromium"),
+    ("projects", "chromium"),
+    ("cache", "chromium"),
+    ("turns", "firefox"),
+    ("turns", "chromium"),
+    ("statusline", "firefox"),
+    ("statusline", "chromium"),
+    ("connector", "firefox"),
+    ("connector", "chromium"),
+)
 
 #: The files that define the jobs: a change to either since the base makes the run whole.
 WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/queue.yml")
@@ -228,9 +272,11 @@ def browser_parts(package: str, engine: str) -> int:
 
 def browser_rows(picked: Sequence[str]) -> list[dict[str, object]]:
     """The Linux `browser` job's rows for the packages `picked`: one per picked package,
-    engine and part, in `BROWSER`'s order. Each holds the job's name, the part as
-    `MOXI_TEST_PART` takes it (empty for a package in one part) and the name of its
-    traces' artifact, which differs per part."""
+    engine and part, the longest first (`BROWSER_FIRST`), then the rest in `BROWSER`'s
+    order, each package and engine's parts from 1 to n. Each holds the job's name, the
+    part as `MOXI_TEST_PART` takes it (empty for a package in one part) and the name of
+    its traces' artifact, which differs per part."""
+    first = {job: at for at, job in enumerate(BROWSER_FIRST)}
     found: list[dict[str, object]] = []
     for package in browser(picked):
         for engine in BROWSER_ENGINES:
@@ -245,7 +291,10 @@ def browser_rows(picked: Sequence[str]) -> list[dict[str, object]]:
                     "traces": (f"ui-traces-{package}-{engine}-{part}-of-{parts}" if split
                                else f"ui-traces-{package}-{engine}"),
                 })
-    return found
+    # A stable sort: the rows of one package and engine, and the rows of those
+    # BROWSER_FIRST doesn't name, keep the order they were made in.
+    return sorted(found, key=lambda row: first.get((str(row["package"]),
+                                                    str(row["engine"])), len(first)))
 
 
 def _output_of(job: str) -> str:

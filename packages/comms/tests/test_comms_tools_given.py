@@ -25,6 +25,9 @@ from moxi_comms.adapters import (acp_wrapper, codex_wrapper, opencode_wrapper, p
 from moxi_comms.adapters.session import COMMS_TOOLS_FLAG
 from moxi_comms.constants import COMMS_TOOLS_WRAPPERS
 from moxi_comms.mcp import tokens
+from needs_launcher import reads_saved_settings
+
+pytestmark = reads_saved_settings
 
 NAME = "worker"
 SID = "5e55a1d0-0000-4000-8000-0000000000c1"

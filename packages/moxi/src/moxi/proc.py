@@ -87,11 +87,8 @@ LIFELINE_ENV = "MOXI_LIFELINE_FD"
 RUN_TAG_ENV = "MOXI_RUN_TAG"
 #: How long a timed-out `run` waits between its first signal and SIGKILL (POSIX) unless
 #: told otherwise, and the watchdog between the two when a lifeline closes; on Windows,
-#: how long a run with `end_leftovers` waits for its terminated job to empty.
+#: how long a run with `end_leftovers` waits for what its terminated job held to be gone.
 KILL_GRACE = 2.0
-# How often, in seconds, a run with `end_leftovers` reads whether its terminated Windows
-# job is empty yet.
-_JOB_POLL_S = 0.01
 #: How long `lifeline`'s default stop waits after interrupting the main thread before it
 #: ends the process.
 EXIT_GRACE = 5.0
@@ -267,10 +264,11 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       grace sends SIGKILL at once. Windows: the job is made kill-on-close, so the tree
       also ends when this process dies, and it is terminated on every end; terminating
       only starts its processes' ending, so `run` then waits up to `grace_s`
-      (`KILL_GRACE` when None) for the job to hold no running process, and returns once
-      none is left; when none is, as is usual, this costs one look. A job still holding
-      processes when the grace passes is logged as a warning with their count, and
-      `run` returns or raises as it would have.
+      (`KILL_GRACE` when None) until every process the job held is gone, each by a
+      handle taken before the terminate (`moxi._win.Job.end`), and returns once none is
+      left; when none is, as is usual, this costs one look. Processes not gone when the
+      grace passes are logged as a warning with their count, and so are any this account
+      may not open, and `run` returns or raises as it would have.
 
     `cap`, a `Cap` or a `CapPlan`, starts the command under that memory cap, and changes
     nothing else `run` does. The backend comes from `cap_plan` (a `CapPlan` names its own):
@@ -824,8 +822,7 @@ def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
     grace_s = KILL_GRACE if grace_s is None else grace_s
     if _WINDOWS:
         if job is not None:
-            job.terminate()
-            _await_job_empty(job, grace_s)
+            _end_job_and_wait(job, grace_s)
         if proc.returncode is None:
             # The job may not hold it, if making the job or putting it there failed; a
             # child started suspended would then wait for ever.
@@ -863,30 +860,26 @@ def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
     return tuple(said)
 
 
-def _await_job_empty(job, grace_s: float) -> None:
-    """Wait, up to `grace_s` seconds, until the terminated Windows `job` holds no running
-    process: terminating a job only starts its processes' ending. A job already empty
-    costs one look. One still holding processes when the grace passes, or whose count
-    can't be read, is logged as a warning, and the wait ends."""
+def _end_job_and_wait(job, grace_s: float) -> None:
+    """Terminate the Windows `job` and wait, up to `grace_s` seconds, until every process
+    it held is gone (`moxi._win.Job.end`): terminating a job only starts its processes'
+    ending. A job already empty costs one look. Processes not gone when the grace passes,
+    any this account may not open, and a list of the job's processes that can't be read
+    are each logged as a warning, and the wait ends. A terminate that fails raises
+    `OSError`."""
     import logging
-    import time
 
-    deadline = time.monotonic() + grace_s
-    while True:
-        try:
-            running = job.running()
-        except OSError as exc:
-            logging.getLogger("moxi.proc").warning(
-                "could not read how many processes a run's job still holds: %s", exc)
-            return
-        if not running:
-            return
-        if time.monotonic() >= deadline:
-            logging.getLogger("moxi.proc").warning(
-                "a run's job still holds %d running process(es) %.1f s after it was"
-                " terminated", running, grace_s)
-            return
-        time.sleep(_JOB_POLL_S)
+    ended = job.end(grace_s)
+    log = logging.getLogger("moxi.proc")
+    if ended.error is not None:
+        log.warning("could not read how many processes a run's job still holds: %s",
+                    ended.error)
+    if ended.left:
+        log.warning("a run's job still holds %d running process(es) %.1f s after it was"
+                    " terminated", len(ended.left), grace_s)
+    if ended.unopened:
+        log.warning("a run's job holds %d process(es) this account may not open, whose"
+                    " end was not waited for", len(ended.unopened))
 
 
 def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:

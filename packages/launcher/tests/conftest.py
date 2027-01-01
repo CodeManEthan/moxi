@@ -2,7 +2,8 @@
 short startup watch, a `/tmp` of its own for scratch launches, the `slot_target` mark,
 which skips a test of the slot target on native Windows unless the test is also marked
 `on_windows`, the groups the browser test files are dealt into for xdist's workers, and a
-stand-in for the start count `preview` asks for."""
+stand-in for the start count `preview` asks for, and a user manager that isn't there for
+every slot launch."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import pytest
 from moxi import config, modules
 
 import launcher_starts as starts
-from moxi_launcher import api, names, presets, settings, start_count, startup, store
+from moxi_launcher import api, desktop_names, names, presets, settings, start_count, startup, store
 from moxi_launcher.compose import common
 
 
@@ -113,6 +114,14 @@ def ticking_store_clock(monkeypatch):
 
 #: The local time every launch a test makes in its own process is named at.
 NAMED_AT = datetime(2026, 11, 8, 12, 45)
+
+
+@pytest.fixture(autouse=True)
+def no_user_manager(monkeypatch):
+    """A slot launch asks the user manager for the desktop's names: every test's finds no
+    `systemctl`, so it launches as one with no user manager does. A test of the names
+    puts its own stand-in in `desktop_names.RUNNER`."""
+    monkeypatch.setattr(desktop_names, "RUNNER", lambda argv, *, timeout_s: None)
 
 
 @pytest.fixture(autouse=True)
