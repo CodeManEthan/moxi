@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A check of changed web files runs `npm ci` before comparing built files
+  when the worktree has Node and npm but no `node_modules`.
+
 - The scoped GitHub check gives the rounds suite 45 minutes within a 75-minute
   job, leaving time for browser and runner setup.
 
