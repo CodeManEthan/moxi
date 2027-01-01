@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On OpenCode 2, mail that goes in right behind a prompt you typed gets its own turn
+  when a step of your prompt ran first, also when the host reads the session's
+  messages before the event stream has told it of that step. Before, it could be tied
+  to your prompt's turn, and your prompt got no answer of its own.
+
 ## 0.2.14 (2026-12-30)
 
 - The OpenCode 2 host reconciles an unanswered or failed inbox delete before settling
