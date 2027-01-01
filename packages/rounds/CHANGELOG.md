@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Report unknown required checks when GitHub returns a malformed branch protection
+  checks list.
+
 - Retry unfinished landed-run cancellations up to three attempts and report once if
   they are still unfinished.
 
