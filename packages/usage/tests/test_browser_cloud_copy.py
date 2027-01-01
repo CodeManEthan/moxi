@@ -111,7 +111,7 @@ def test_a_copys_tab_cuts_off_no_text_at_any_width(shell, page, ui_render, pytes
     tab = tab_of(page, route)
     expect(tab.locator("[data-part=lower-bound]")).to_have_count(2)
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route=route)
+        ui_render(page, module="usage", route=route, fixed_text=True)
         return
     read = _browser.read_clipped(page, module="usage", route=route)
     assert {one["width"] for one in read} == set(_browser.CLIP_WIDTHS)

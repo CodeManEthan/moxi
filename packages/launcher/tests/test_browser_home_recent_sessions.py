@@ -269,7 +269,7 @@ def test_home_with_both_sides_three_pinned_sessions_and_ten_recent_ones_renders_
         return screenshot(page, **kwargs)
 
     monkeypatch.setattr(Page, "screenshot", shoot_home)
-    ui_render(page, module="ui", route="#recent-sessions")
+    ui_render(page, module="ui", route="#recent-sessions", fixed_text=True)
 
 
 def _recent(page, key: str):

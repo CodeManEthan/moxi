@@ -28,6 +28,8 @@ import {
 import type { Filters, ListState, MoreRequest, Query, StatusLine } from "./list.ts";
 import type { Times } from "/m/ui/client.js";
 import { addressText, LIST_PATH, NO_DEPTH, queryWords, RESTORE_READS } from "./address.ts";
+import { OLDER, OlderReader, olderDepth, olderStep } from "./older.ts";
+import type { OlderState } from "./older.ts";
 import type { Address, Depth } from "./address.ts";
 
 /** What a read of a route answers: its status and its body. */
@@ -41,14 +43,26 @@ const TYPED_RETRY_MS = 1000;
 // -- the depth a list shows, and the plan toward a target --------------------------------------
 
 /** The depth `state` shows: each group's pages past the list answer, `Earlier`'s, and
- * each opened program line's pages (1 once it is open). */
-export function depthOf(state: ListState): Depth {
+ * each opened program line's pages (1 once it is open); then the older sessions' group,
+ * last, where `older` is of the same query (`olderDepth`). */
+export function depthOf(state: ListState, older: OlderState | null = null): Depth {
   const more = state.groups.filter((group) => group.key !== "earlier" && group.pages > 0)
     .map((group) => ({ group: group.key, pages: group.pages }));
   if (state.earlier !== null && state.earlier.pages > 0) more.push({ group: "earlier", pages: state.earlier.pages });
   const program = state.groups.filter((group) => group.program?.open === true)
     .map((group) => ({ group: group.key, pages: Math.max(1, group.program?.pages ?? 0) }));
+  const kept = older !== null && queryWordsOf(older.query) === queryWordsOf(state.query) ? olderDepth(older) : null;
+  if (kept !== null && kept.more > 0) more.push({ group: OLDER, pages: kept.more });
+  if (kept !== null && kept.program > 0) program.push({ group: OLDER, pages: kept.program });
   return { more, program };
+}
+
+const queryWordsOf = (query: Query): string => JSON.stringify(query);
+
+/** The pages of the older sessions' group a target names: `more` and `program`. */
+function olderTarget(target: Depth): { more: number; program: number } {
+  return { more: target.more.find((item) => item.group === OLDER)?.pages ?? 0,
+           program: target.program.find((item) => item.group === OLDER)?.pages ?? 0 };
 }
 
 /** The restore's next read: the list with a program line opened when the read opens it,
@@ -124,6 +138,8 @@ export interface WriterView {
   reading: boolean;
   /** The depth the address holds now. */
   standing: Depth;
+  /** The older sessions' group as it is kept; null for none. */
+  older?: OlderState | null;
 }
 
 /**
@@ -135,7 +151,8 @@ export interface WriterView {
  */
 export function writeOf(view: WriterView): Address | null {
   if (view.holding) return null;
-  const depth = view.state === null || !view.current ? NO_DEPTH : view.reading ? view.standing : depthOf(view.state);
+  const depth = view.state === null || !view.current ? NO_DEPTH : view.reading ? view.standing
+    : depthOf(view.state, view.older ?? null);
   return { filters: view.filters, depth };
 }
 
@@ -259,6 +276,9 @@ export class ListReader {
    * target, the first list answer was taken or failed. */
   stopped = false;
   readonly list: Feed<Asked>;
+  /** The older sessions' group, asked after each list answer and at a query the user set
+   * once the list has answered. */
+  readonly older: OlderReader;
 
   #read: (path: string) => Promise<Answered>;
   #onChange: (change: Change) => void;
@@ -285,6 +305,11 @@ export class ListReader {
     this.#wait = wait;
     this.filters = { folder: null, project: null, harness: null, when: { kind: "any" }, find: "" };
     this.list = new Feed<Asked>(() => this.#askList(), (data) => this.#parseList(data), () => this.#listRead());
+    this.older = new OlderReader({ read, onChange: () => {
+      if (this.#closed) return;
+      this.#onChange(null);
+      this.#plan();
+    } });
   }
 
   /** Starts from `address` and the rows the entry's memory names, and reads the list. */
@@ -301,6 +326,7 @@ export class ListReader {
   close(): void {
     this.#closed = true;
     this.list.close();
+    this.older.close();
     this.#cancelTypedRetry();
   }
 
@@ -312,7 +338,7 @@ export class ListReader {
 
   /** Whether an `/api/more` read is running or waiting. */
   get reading(): boolean {
-    return this.#pending > 0;
+    return this.#pending > 0 || this.older.reading;
   }
 
   /** What the one writer puts in the address now; null while a restore holds its target.
@@ -320,7 +346,7 @@ export class ListReader {
   address(): string | null {
     const written = writeOf({
       filters: this.filters, state: this.state, current: this.#shown === this.#generation,
-      holding: this.restore !== null, reading: this.#pending > 0, standing: this.#standing,
+      holding: this.restore !== null, reading: this.reading, standing: this.#standing, older: this.older.state,
     });
     if (written === null) return null;
     this.#standing = written.depth;
@@ -363,6 +389,9 @@ export class ListReader {
     this.moreStatus = null;
     this.#letGo();
     this.readList();
+    // Once the server holds a listing the group is asked at once, beside the list; the first
+    // ask waits for the list's first answer, which the group's hiding of live copies needs.
+    if (this.#shown >= 0) void this.older.ask(this.query());
     this.#onChange(null);
   }
 
@@ -380,6 +409,30 @@ export class ListReader {
     this.#letGo();
     this.#queueRead(showMoreProgram(this.state, key), null);
     this.#onChange(null);
+  }
+
+  /** The older sessions' closed line's `Show`. */
+  openOlder(): void {
+    this.#letGo();
+    this.older.open();
+  }
+
+  /** `N more` in the older sessions' group. */
+  showMoreOlder(): void {
+    this.#letGo();
+    this.older.showMore();
+  }
+
+  /** The older sessions' program line's `Show` or `Hide`. */
+  toggleOlderProgram(): void {
+    this.#letGo();
+    this.older.toggleProgram();
+  }
+
+  /** `N more` under the older sessions' opened program line. */
+  showMoreOlderProgram(): void {
+    this.#letGo();
+    this.older.showMoreProgram();
   }
 
   /** A day's program line's `Show` or `Hide`. */
@@ -447,6 +500,7 @@ export class ListReader {
     for (const read of reads) this.#queueRead(read, this.restore);
     if (this.restore === null) this.stopped = true;
     this.#onChange("list");
+    void this.older.ask(asked.query);
     this.#plan();
   }
 
@@ -531,12 +585,12 @@ export class ListReader {
     if (restore === null || state === null || this.#closed) return;
     if (this.#shown !== this.#generation || this.#pending > 0 || restore.failed) return;
     if (restore.reads >= RESTORE_READS) {
-      this.#letGo({ capped: nextRead(state, restore.target) !== null });
+      this.#letGo({ capped: !this.#reached(state, restore) });
       return;
     }
     const planned = nextRead(state, restore.target);
     if (planned === null) {
-      if (this.#typedTimer !== null) return;
+      if (this.#typedTimer !== null || this.#planOlder(restore)) return;
       this.#letGo();
       return;
     }
@@ -549,7 +603,31 @@ export class ListReader {
    * cap only when the list had not read to it. */
   #capped(restore: Restore | null): void {
     if (restore === null || this.restore !== restore || restore.reads < RESTORE_READS || this.state === null) return;
-    this.#letGo({ capped: nextRead(this.state, restore.target) !== null });
+    this.#letGo({ capped: !this.#reached(this.state, restore) });
+  }
+
+  /** Whether the list and the older group stand at the restore's target. */
+  #reached(state: ListState, restore: Restore): boolean {
+    const { more, program } = olderTarget(restore.target);
+    return nextRead(state, restore.target) === null && olderStep(this.older.state, more, program) === null;
+  }
+
+  /** The restore's act toward the older group's depth, once the list's own is read: true
+   * while it acts or waits for the group's answer, false when the group is at its target.
+   * Each read it asks counts toward the cap; opening the group asks none. */
+  #planOlder(restore: Restore): boolean {
+    const { more, program } = olderTarget(restore.target);
+    const older = this.older;
+    if ((more === 0 && program === 0) || older.absent) return false;
+    if (!older.answers(this.query()) || older.reading) return true;
+    const step = olderStep(older.state, more, program);
+    if (step === null) return false;
+    if (step !== "open" || (older.state?.count ?? 0) === 0) restore.reads += 1;
+    if (step === "open") older.open();
+    else if (step === "more") older.showMore();
+    else if (step === "program") older.toggleProgram();
+    else older.showMoreProgram();
+    return true;
   }
 
   #letGo({ capped = false }: { capped?: boolean } = {}): void {

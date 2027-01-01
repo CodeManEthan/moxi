@@ -355,7 +355,7 @@ def test_the_worded_rail_renders_with_selected_and_stalled_steps(ui_page, ui_ren
 
     # The renderer opens a fresh page for each width and theme.
     monkeypatch.setattr(browser, "_open_page", open_worded_rail)
-    ui_render(ui_page, module="ui", route="#worded-rail")
+    ui_render(ui_page, module="ui", route="#worded-rail", fixed_text=True)
 
 
 def test_a_small_rail_is_a_picture_of_11_px_markers_and_7_px_stretches(ui_page):
