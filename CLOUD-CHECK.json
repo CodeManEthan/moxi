@@ -1,0 +1,19 @@
+{
+  "tip": "73746c4a9b8870f6f3cd76bedde5a99eea5be71c",
+  "base": "cb0340c765781b159cb203a2b050484eb4f98d5f",
+  "command": "uv run --locked moxi-dev check --base cb0340c765781b159cb203a2b050484eb4f98d5f",
+  "exit": 0,
+  "packages": {
+    "moxi-dev": "passed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 17,
+    "rounds": 7
+  },
+  "duration_s": 2533,
+  "notes": "All green; readers sessions, turns, comms, launcher passed too. git 2.43.0 (git-core PPA blocked by proxy); Playwright asked for chromium-1248, linked to preinstalled 1243."
+}
