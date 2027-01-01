@@ -159,7 +159,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Settings file or JSON"
-asks_less = ["<entries>"]
+asks_less = ["<entries>", "<drops-defaults>"]
 flag = "--settings"
 modes = ["interactive", "print"]
 

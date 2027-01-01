@@ -26,7 +26,7 @@ default = ""
 doc = "The directory the session starts in; the caller's own when unset."
 fork = "copy"
 label = "Folder"
-asks_less = ["*"]
+asks_less = ["<folder>"]
 carry = false
 
 [project]
@@ -35,7 +35,7 @@ default = ""
 doc = "A project key, whose directory the session starts in."
 fork = "copy"
 label = "Project"
-asks_less = ["*"]
+asks_less = ["<folder>"]
 carry = false
 shown_with = "projects"
 look_up = "moxi projects list"
@@ -57,7 +57,7 @@ requires = "notes"
 doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch."
 fork = "copy"
 label = "Inbox folder"
-asks_less = []
+asks_less = ["*"]
 carry = false
 
 [account]
@@ -139,7 +139,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Comms identity"
-asks_less = []
+asks_less = ["*"]
 shown_with = "comms"
 
 [scope]
@@ -150,7 +150,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Comms scope"
-asks_less = []
+asks_less = ["*"]
 shown_with = "comms"
 
 [director]
@@ -188,7 +188,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Who may steer it"
-asks_less = ["anyone"]
+asks_less = ["anyone", "<drops-defaults>"]
 shown_with = "comms"
 
 [comms_tools]
@@ -221,7 +221,7 @@ fork = "drop"
 group = "seat"
 sub = "Instructions"
 label = "Standing instructions (file)"
-asks_less = []
+asks_less = ["*"]
 
 [writing_skill]
 type = "string"
@@ -231,7 +231,7 @@ fork = "copy"
 group = "seat"
 sub = "Instructions"
 label = "Writes in my name"
-asks_less = []
+asks_less = ["*"]
 
 [brief]
 type = "string"
@@ -248,7 +248,7 @@ default = ""
 doc = "A file holding the brief, sent as the session's first turn."
 fork = "drop"
 label = "Brief from a file"
-asks_less = []
+asks_less = ["*"]
 carry = false
 
 [handoff]
@@ -258,7 +258,7 @@ doc = "A handoff file, sent as the session's first turn."
 fork = "drop"
 group = "seat"
 label = "Handoff file as first turn"
-asks_less = []
+asks_less = ["*"]
 carry = false
 
 [handoff_to]
@@ -391,7 +391,7 @@ fork = "copy"
 group = "tools"
 sub = "Skills"
 label = "Skills kept"
-asks_less = []
+asks_less = ["<adds-to-defaults>"]
 
 [run_limit_s]
 type = "int"
@@ -498,7 +498,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Recycle at limit"
-asks_less = []
+asks_less = ["relaunch"]
 
 [recycle_at_limit.when.relaunch]
 requires = ["slots"]
@@ -553,7 +553,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Headless"
 label = "Headless exit"
-asks_less = []
+asks_less = ["<drops-defaults>"]
 shown_with = "comms"
 
 [lead_fleet]

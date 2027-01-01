@@ -103,7 +103,7 @@ doc = "Whether Grok keeps its cross-session memory; off composes --no-memory."
 fork = "copy"
 group = "tools"
 label = "Memory"
-asks_less = []
+asks_less = ["true"]
 flag = "--no-memory"
 modes = ["interactive", "single"]
 

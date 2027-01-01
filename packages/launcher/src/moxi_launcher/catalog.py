@@ -848,6 +848,18 @@ SETTINGS_UNJUDGED = frozenset({"hooks", "sandbox"})
 #: Keys under a settings `permissions` table the launcher knows and knows nothing in
 #: that turns asking off.
 SETTINGS_PERMISSIONS_KNOWN = frozenset({"additionalDirectories"})
+#: Settings keys the launch takes, as `SETTINGS_KNOWN` says, that still ask less in a
+#: preset's settings: a command Claude Code runs for its key, the environment the
+#: session and its commands get, and folders added to its reach.
+SETTINGS_ASKING_LESS = frozenset({
+    "apiKeyHelper",
+    "env",
+    "permissions.additionalDirectories",
+})
+#: The restrictions a settings value holds that other settings in its place lose: each
+#: rule of these `permissions` lists, and these keys' values.
+SETTINGS_RESTRICTING_RULES = ("ask", "deny")
+SETTINGS_RESTRICTING_KEYS = ("permissions.defaultMode", "sandbox")
 
 #: The marks of a row's `asks_less` that are no value of it. `*`: any value. The
 #: relative ones are judged against the value the launch would take without the row's:
@@ -862,13 +874,23 @@ ANY_VALUE = "*"
 DROPS_DEFAULTS = "<drops-defaults>"
 ADDS_TO_DEFAULTS = "<adds-to-defaults>"
 BY_ENTRY = "<entries>"
+#: `<folder>`: a folder that isn't the one the launch takes without the row, where its
+#: own files for the launch's tool allow something or nobody can tell. The caller says
+#: which (`asks_less`' `start_dir_allows`); without its answer the folder counts.
+START_DIR = "<folder>"
 #: The rows `BY_ENTRY` judges, each with the harnesses whose row it judges (None: every
 #: harness that has it).
 BY_ENTRY_ROWS: Mapping[str, tuple[str, ...] | None] = MappingProxyType({
     "config": ("codex",),
     "extra_flags": None,
+    "permission": ("opencode",),
     "settings": ("antigravity", "claude"),
 })
+#: The launcher rows `START_DIR` judges: each names the folder a launch starts in.
+START_DIR_ROWS = (
+    "cwd",
+    "project",
+)
 #: Codex config keys that shape only what the model says and how it is shown, and
 #: reach no permission, program, place or account: an override of one asks nothing
 #: less. Every other key is marked.
@@ -2685,7 +2707,10 @@ def _asks_less(spec, name, harness, kind, values, danger, bad) -> tuple[str, ...
                   "name the value")
     if ADDS_TO_DEFAULTS in marks and kind != "list":
         raise bad(f"has asks_less {ADDS_TO_DEFAULTS}, which only a list row takes")
-    named = set(marks) - {ANY_VALUE, DROPS_DEFAULTS, ADDS_TO_DEFAULTS, BY_ENTRY}
+    if START_DIR in marks and (harness != LAUNCHER or name not in START_DIR_ROWS):
+        raise bad(f"has asks_less {START_DIR}, which only the launcher's "
+                  f"{', '.join(START_DIR_ROWS)} rows take")
+    named = set(marks) - {ANY_VALUE, DROPS_DEFAULTS, ADDS_TO_DEFAULTS, BY_ENTRY, START_DIR}
     closed = ("true", "false") if kind == "bool" else values if kind == "enum" else None
     if closed is not None and named - set(closed):
         raise bad(f"has asks_less {sorted(named - set(closed))!r}, which names a value "
@@ -4352,9 +4377,10 @@ def harmless_entries(row_: Row) -> tuple[str, ...]:
     if row_.name == "settings":
         if harness not in POSTURE_SETTINGS:
             return ()
-        return tuple(sorted(SETTINGS_KNOWN)) + tuple(
-            f"permissions.{key}" for key in sorted(SETTINGS_PERMISSIONS_KNOWN))
-    if row_.name == EXTRA:
+        known = [*sorted(SETTINGS_KNOWN),
+                 *(f"permissions.{key}" for key in sorted(SETTINGS_PERMISSIONS_KNOWN))]
+        return tuple(key for key in known if key not in SETTINGS_ASKING_LESS)
+    if row_.name in (EXTRA, "permission"):
         return ()
     return tuple(sorted(CONFIG_HARMLESS.get(harness, ())))
 
@@ -4367,12 +4393,15 @@ def mark_words(row_: Row) -> tuple[str, ...]:
         if mark == ANY_VALUE:
             out.append("any value")
         elif mark == DROPS_DEFAULTS:
-            out.append("one that drops an entry your defaults list" if row_.type == "list"
-                       else "a value other than the limit your defaults set")
+            out.append(_drops_words(row_))
         elif mark == ADDS_TO_DEFAULTS:
-            out.append("an entry that a list your defaults set leaves out")
+            out.append("an entry that a list your defaults set leaves out, or no list "
+                       "where they set one")
         elif mark == BY_ENTRY:
             out.append(_by_entry_words(row_))
+        elif mark == START_DIR:
+            out.append("a folder other than the one the launch takes anyway, where its "
+                       "own files for the tool allow something or nobody can tell")
         elif row_.type == "list":
             out.append(f"an entry starting {mark[:-1]}" if mark.endswith("*")
                        else f"an entry ending {mark[1:]}" if mark.startswith("*")
@@ -4382,10 +4411,25 @@ def mark_words(row_: Row) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _drops_words(row_: Row) -> str:
+    if row_.name == "settings":
+        return ("settings that lose an ask or deny rule, a sandbox or a mode your "
+                "defaults' settings hold")
+    if row_.name == "permission":
+        return "one that drops an ask or deny entry your defaults list"
+    if row_.name == HEADLESS_EXIT_ROW:
+        return "one that drops or lengthens the after= bound your defaults set"
+    if row_.type == "list":
+        return "one that drops an entry your defaults list"
+    return "a value other than the limit your defaults set"
+
+
 def _by_entry_words(row_: Row) -> str:
     harmless = harmless_entries(row_)
     if row_.name == "settings":
         return "any key but " + " ".join(harmless) if harmless else "any key"
+    if row_.name == "permission":
+        return "an entry that allows, however it is spelled"
     if row_.name != EXTRA:
         return "any entry but one setting " + " ".join(harmless)
     words = [f"{harness}'s {' '.join(sorted(found))}"
@@ -4395,12 +4439,15 @@ def _by_entry_words(row_: Row) -> str:
     return "any word but " + " and ".join(words)
 
 
-def settings_asking_less(harness: str, value: str, *, cwd: str | None = None
-                         ) -> tuple[str, ...]:
+def settings_asking_less(harness: str, value: str, *, cwd: str | None = None,
+                         base: str | None = None) -> tuple[str, ...]:
     """The keys of a `settings` value that ask less, judged as the launch judges them
-    (`read_settings`): each key that sets what a posture row sets and each the launcher
-    can't judge, or, for a harness whose keys the launcher doesn't know, every key. The
-    value itself when it can't be read, or is a file a launch reads later."""
+    (`read_settings`): each key that sets what a posture row sets, each the launcher
+    can't judge and each `SETTINGS_ASKING_LESS` names, or, for a harness whose keys the
+    launcher doesn't know, every key. The value itself when it can't be read, or is a
+    file a launch reads later. With `base`, the settings the launch would take without
+    the value (your `[defaults]`'), each restriction of them the value loses too
+    (`settings_dropped`)."""
     if not value:
         return ()
     found = read_settings(harness, {"settings": value}, cwd=cwd)
@@ -4410,7 +4457,51 @@ def settings_asking_less(harness: str, value: str, *, cwd: str | None = None
         return (value,)
     if harness not in POSTURE_SETTINGS:
         return tuple(str(key) for key in found.content)
-    return tuple(key for key, _ in found.posture) + found.unjudged
+    inner = found.content.get("permissions")
+    keys = [*found.content, *(f"permissions.{key}" for key in inner)] \
+        if isinstance(inner, dict) else list(found.content)
+    out = [key for key, _ in found.posture] + list(found.unjudged)
+    out += [key for key in keys if key in SETTINGS_ASKING_LESS and key not in out]
+    if base:
+        out += settings_dropped(harness, found.content, base, cwd=cwd)
+    return tuple(out)
+
+
+def settings_dropped(harness: str, content: Mapping[str, object], base: str, *,
+                     cwd: str | None = None) -> tuple[str, ...]:
+    """What of the restrictions the settings `base` hold settings `content` in their
+    place lose: each `ask` and `deny` rule it leaves out, and a mode or a sandbox it
+    changes or leaves out, each as `without KEY VALUE`. `base` whole when it can't be
+    read, or is a file a launch reads later: nobody can tell what it held."""
+    earlier = read_settings(harness, {"settings": base}, cwd=cwd)
+    if earlier is None:
+        return ()
+    if not earlier.judged or earlier.content is None:
+        return (f"without {base}",)
+
+    def table(found: Mapping[str, object]) -> Mapping[str, object]:
+        inner = found.get("permissions")
+        return inner if isinstance(inner, dict) else {}
+
+    before, now = table(earlier.content), table(content)
+    out: list[str] = []
+    for rule in SETTINGS_RESTRICTING_RULES:
+        held = before.get(rule)
+        kept = now.get(rule)
+        kept = kept if isinstance(kept, list) else []
+        for entry in held if isinstance(held, list) else ([] if held is None else [held]):
+            if entry not in kept:
+                out.append(f"without permissions.{rule} {_shown_json(entry)}")
+    for key in SETTINGS_RESTRICTING_KEYS:
+        head, _, sub = key.partition(".")
+        held = before.get(sub) if sub else earlier.content.get(head)
+        if held is not None and (now.get(sub) if sub else content.get(head)) != held:
+            out.append(f"without {key} {_shown_json(held)}")
+    return tuple(out)
+
+
+def _shown_json(value: object) -> str:
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True)
 
 
 def _harmless_config(harness: str, item: str) -> bool:
@@ -4421,13 +4512,27 @@ def _harmless_config(harness: str, item: str) -> bool:
     return ".".join(parts) in CONFIG_HARMLESS.get(harness, ()) and not isinstance(value, dict)
 
 
+def _permission(item: str) -> tuple[tuple[str, ...], object] | None:
+    """An OpenCode `permission` item as the launch reads it (`parse_setting`), or None
+    when it doesn't parse."""
+    try:
+        return parse_setting(item, "permission")
+    except BadValue:
+        return None
+
+
 def entries_asking_less(harness: str, name: str, entries: Sequence[object]
                         ) -> tuple[str, ...]:
-    """The entries of a `config` list, or of passed-on words (`extra_flags`), that ask
-    less for a `harness` launch: every entry but the harmless ones (`CONFIG_HARMLESS`,
-    `PASSED_HARMLESS`). A config override passed on (Codex's `-c key=value`) is judged
-    as a `config` entry, and a marked one is named with its flag."""
+    """The entries of a `config` list, of an OpenCode `permission` list, or of passed-on
+    words (`extra_flags`), that ask less for a `harness` launch: every entry but the
+    harmless ones (`CONFIG_HARMLESS`, `PASSED_HARMLESS`); of `permission`, each entry
+    that, read as the launch reads it, allows, or that doesn't read as ask or deny. A
+    config override passed on (Codex's `-c key=value`) is judged as a `config` entry,
+    and a marked one is named with its flag."""
     words = [str(entry) for entry in entries]
+    if name == "permission":
+        return tuple(word for word in words
+                     if (found := _permission(word)) is None or found[1] not in RESTRICTING)
     if name != EXTRA:
         return tuple(word for word in words if not _harmless_config(harness, word))
     flags = POSTURE_KEYS.get(harness, ((), {}))[0] if harness in CONFIG_HARMLESS else ()
@@ -4451,6 +4556,61 @@ def entries_asking_less(harness: str, name: str, entries: Sequence[object]
     return tuple(out)
 
 
+#: The OpenCode permission actions that hold a call back: `deny` holds it back further
+#: than `ask`.
+RESTRICTING = ("ask", "deny")
+#: The launcher row holding a headless launch's exit rule.
+HEADLESS_EXIT_ROW = "headless_exit"
+
+
+def _dropped(row_: Row, harness: str, earlier: list[str], entries: list[str]
+             ) -> list[str]:
+    """The entries of `earlier`, your `[defaults]`' list, that `entries` in its place
+    drop, each as `without ENTRY`, read as the launch reads the row: of an OpenCode
+    `permission`, each ask or deny entry no entry for its key keeps as strict; of a
+    `headless_exit`, its `after=` bound, when the rule comms reads has none or a later
+    one; of any other row, each entry left out."""
+    if row_.name == "permission":
+        kept = [found for entry in entries if (found := _permission(entry)) is not None]
+        out = []
+        for entry in earlier:
+            found = _permission(entry)
+            if found is None:
+                if entry not in entries:
+                    out.append(f"without {entry}")
+                continue
+            parts, action = found
+            if action in RESTRICTING and not any(
+                    key == parts and (now == action or now == "deny") for key, now in kept):
+                out.append(f"without {entry}")
+        return out
+    if row_.name == HEADLESS_EXIT_ROW:
+        moved = _exit_bound_dropped(harness, earlier, entries)
+        if moved is not None:
+            return moved
+    return [f"without {entry}" for entry in earlier if entry not in entries]
+
+
+def _exit_bound_dropped(harness: str, earlier: list[str], entries: list[str]
+                        ) -> list[str] | None:
+    """Whether `entries`, an exit rule in place of `earlier`, drops or lengthens its
+    `after=` bound, read by comms' own parser (`parse_exit`): the bound's entries as
+    `without ENTRY`, or []. None when comms can't read either rule."""
+    from .presets import comms_api
+
+    parse = getattr(comms_api(), "parse_exit", None)
+    if parse is None:
+        return None
+    try:
+        before, now = parse(earlier, harness=harness), parse(entries, harness=harness)
+    except (TypeError, ValueError):
+        return None
+    bound, held = getattr(before, "after_s", None), getattr(now, "after_s", None)
+    if bound is None or (held is not None and held <= bound):
+        return []
+    return [f"without {entry}" for entry in earlier if entry.partition("=")[0] == "after"]
+
+
 def _entry_marked(mark: str, entry: str) -> bool:
     if mark.endswith("*"):
         return entry.startswith(mark[:-1])
@@ -4459,23 +4619,42 @@ def _entry_marked(mark: str, entry: str) -> bool:
     return entry == mark
 
 
+def _same_dir(one: object, other: object) -> bool:
+    """Whether two folders are spelled as one, read with `~` and without reading disk."""
+    if not one or not other:
+        return False
+
+    def norm(path: object) -> str:
+        return os.path.normcase(os.path.normpath(os.path.expanduser(str(path))))
+
+    return norm(one) == norm(other)
+
+
 def asks_less(row_: Row, value: object, *, harness: str | None = None,
-              base: object = None, cwd: str | None = None) -> tuple[str, ...]:
+              base: object = None, cwd: str | None = None,
+              start_dir_allows: bool | None = None) -> tuple[str, ...]:
     """What of `value`, set on `row_` for a `harness` launch, asks less, by the row's
     marks (`marks`): nothing for a value that is the one the launch would take without
     it, `base` (your `[defaults]`' value; the row's default when None), so a shipped
-    default never counts against itself. A scalar is named when it is marked, or when no
-    judgement covers it (an `enum` value outside its values, a bool that isn't one); a
-    list names each marked entry, and each entry of `base` it drops or, where `base`
-    lists some, each it adds, where the row marks those. Empty: it asks nothing less."""
+    default never counts against itself. A value the row's own check refuses is named,
+    as is a scalar that is marked; a list names each marked entry, and each entry of
+    `base` it drops or, where `base` lists some, each it adds (and no list at all), where
+    the row marks those. A folder row (`START_DIR`) names a folder other than the one the
+    launch takes anyway (`base`, else `cwd`) unless the caller's `start_dir_allows` says its
+    files for the tool allow nothing; without that answer it counts. Empty: it asks
+    nothing less."""
     base = row_.default if base is None else base
     if value == base or (value in (None, "", []) and base in (None, "", [])):
         return ()
     harness = harness or row_.harness or LAUNCHER
     found = marks(row_)
+    shown = _spelled(value)
+    try:
+        row_.check(list(value) if isinstance(value, tuple) else value)
+    except BadValue:
+        return (shown,)
     if row_.type == "list":
-        entries = [str(entry) for entry in value] if isinstance(value, (list, tuple)) \
-            else [str(value)]
+        entries = [str(entry) for entry in value]
         if ANY_VALUE in found:
             return tuple(entries) or ("[]",)
         earlier = [str(entry) for entry in base] if isinstance(base, (list, tuple)) else []
@@ -4486,18 +4665,22 @@ def asks_less(row_: Row, value: object, *, harness: str | None = None,
             out += [entry for entry in entries_asking_less(harness, row_.name, entries)
                     if entry not in out]
         if DROPS_DEFAULTS in found:
-            out += [f"without {entry}" for entry in earlier if entry not in entries]
+            out += _dropped(row_, harness, earlier, entries)
         if ADDS_TO_DEFAULTS in found and earlier:
             out += [entry for entry in entries if entry not in earlier and entry not in out]
+            if not entries:
+                out.append("[]")
         return tuple(out)
-    shown = _spelled(value)
     if ANY_VALUE in found:
         return (shown,)
+    if START_DIR in found:
+        if row_.name == "cwd" and _same_dir(value, base or cwd):
+            return ()
+        return () if start_dir_allows is False else (shown,)
     if BY_ENTRY in found:
-        return settings_asking_less(harness, str(value), cwd=cwd)
-    if (row_.type == "enum" and shown not in row_.values) or (
-            row_.type == "bool" and not isinstance(value, bool)):
-        return (shown,)
+        return settings_asking_less(
+            harness, str(value), cwd=cwd,
+            base=str(base) if DROPS_DEFAULTS in found and base != row_.default else None)
     if shown in found:
         return (shown,)
     if DROPS_DEFAULTS in found and base != row_.default:
