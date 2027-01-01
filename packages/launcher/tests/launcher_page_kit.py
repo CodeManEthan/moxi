@@ -703,6 +703,25 @@ def open_home(page: Any) -> Any:
     return piece
 
 
+def pick_in_box(piece: Any, seat: str | None = None, *, preset: str | None = None,
+                name: str | None = None) -> None:
+    """Picks an agent in the menu of the box's place button and waits for the menu to close:
+    the seat preset `seat`, under its own name unless `name` gives another, or the project
+    preset `preset` under the agent name `name`. The menu has one row per name, and one per
+    preset under a name that several presets start, so either row is pressed."""
+    from playwright.sync_api import expect
+
+    assert (seat is None) != (preset is None), "a seat or a project preset"
+    who = name or seat
+    assert who, "a project preset is picked under a name"
+    kind, of = ("seat", seat) if seat is not None else ("project", preset)
+    piece.locator(".where .face").click()
+    menu = piece.locator('[data-menu="where"]')
+    expect(menu).to_be_visible()
+    menu.locator(f'.prow[data-place="agent:{who}"], .prow[data-place="agent:{who}:{kind}:{of}"]').click()
+    expect(menu).to_have_count(0)
+
+
 #: Whether the page, or the shell's panel, scrolls sideways.
 SIDEWAYS = """() => [document.documentElement, document.querySelector('#moxi-panel')]
   .filter(Boolean).some((box) => box.scrollWidth > box.clientWidth + 1)"""
