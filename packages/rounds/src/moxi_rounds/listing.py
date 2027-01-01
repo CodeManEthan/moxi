@@ -357,7 +357,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                                     unreadable=summary.unreadable))
             elif summary.status == states.IDEA or ideas:
                 if summary.status == states.IDEA and ideas:
-                    listed.append(_idea(summary, one,
+                    listed.append(_idea(summary, one, now=now,
                                         doubles=double_map.get(summary.name, ())))
             elif states.ended(summary.status) == ended:
                 on_hold = () if ended else parked.listed(summary, own_log)
@@ -417,10 +417,17 @@ def _idea_doubles(project: Project) -> dict[str, tuple[str, ...]]:
                                 refresh=False)
 
 
-def _idea(summary: index.Summary, project: Project, *,
+def _idea(summary: index.Summary, project: Project, *, now: str | None = None,
           doubles: tuple[str, ...] = ()) -> Round:
-    """The row of an idea, from its entry in the index."""
+    """The row of an idea, from its entry in the index. A put-off date that has passed
+    at `now` is cleared so the idea reads as active again by itself."""
     entry = next((dict(item.body) for item in summary.of(index.IDEA)), {})
+    until = entry.get("later_until")
+    if isinstance(until, str):
+        now_s = times.read_local(now) if now is not None else None
+        if now_s is not None and now_s >= times.read_local(until):
+            entry.pop("later_until", None)
+            entry.pop("later_said", None)
     description = entry.get("description")
     return Round(summary.name, summary.project, str(summary.log_dir),
                  status=summary.status, lead=leads.chosen(summary.lead,
@@ -429,10 +436,16 @@ def _idea(summary: index.Summary, project: Project, *,
 
 
 def idea_line(one: Round) -> str:
-    """An idea's line in the listing: its name, whose it is and its line, then the
-    person's newest words, how far it got and what's next, and any double found."""
+    """An idea's line in the listing: its name, whose it is and its line, then any
+    put-off date or `--for` round, the person's newest words, how far it got and what's
+    next, and any double found."""
     entry = one.idea or {}
-    parts = [f"{one.name}   idea, {entry.get('whose') or 'person'}'s"]
+    until = entry.get("later_until")
+    label = (f"later until {times.moment(until)}"
+             if isinstance(until, str) else f"idea, {entry.get('whose') or 'person'}'s")
+    parts = [f"{one.name}   {label}"]
+    if entry.get("for_round"):
+        parts.append(f"for: {entry['for_round']}")
     if one.description:
         parts.append(one.description)
     said = entry.get("said")

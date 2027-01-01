@@ -1509,10 +1509,29 @@ def _later_lines(listed: list) -> list[str]:
     return ["put-off work:", *(f"  {one['line']}" for one in listed)] if listed else []
 
 
+def _taken_in(found: Shown) -> list[dict]:
+    """Ideas taken into this round or idea, listed as taken in rather than built."""
+    return [{"idea": one.get("idea"), "record": one.get("record"),
+             "description": one.get("description"), "said": one.get("said"),
+             "by": one.get("actor"), "at": one.get("at")}
+            for one in found.state.taken_in]
+
+
+def _taken_in_lines(listed: list) -> list[str]:
+    if not listed:
+        return []
+    lines = ["taken in (not built):"]
+    for one in listed:
+        desc = f"   {one['description']}" if one.get("description") else ""
+        lines.append(f"  {one['idea']}   record {one['record']}{desc}")
+    return lines
+
+
 SECTIONS: tuple[Section, ...] = (
     Section("builds", _builds, _build_lines),
     Section("waits", _waits, _wait_lines),
     Section("later", _later, _later_lines),
+    Section("taken_in", _taken_in, _taken_in_lines),
     Section("switches", _switches, _switch_lines),
     Section("decisions", _decisions, _decision_lines),
     Section("questions", _questions, _question_lines),
@@ -1566,12 +1585,20 @@ def _head(found: Shown) -> dict:
 
 
 def _idea(state: states.State) -> dict | None:
-    """An idea's entry: whose it is and its notes, oldest first, each with the
-    person's words, their pointer, whether they were typed, what the agent asked, how
-    far it got, what's next, and who wrote it when; None for a round that is no idea."""
+    """An idea's entry: whose it is, any `--for` round, any active put-off date, and
+    its notes, oldest first; None for a round that is no idea."""
     if state.status != states.IDEA:
         return None
+    put_off = None
+    if state.later is not None and isinstance(state.later.get("until"), str):
+        if time.time() < times.read_local(state.later["until"]):
+            put_off = {"until": state.later["until"], "said": state.later.get("said"),
+                       "record": state.later.get("record"),
+                       "typed": state.later.get("typed") is True,
+                       "by": state.later.get("actor"), "at": state.later.get("at")}
     return {"whose": state.idea,
+            "for_round": state.for_round,
+            "later": put_off,
             "notes": [{"said": one.get("said"), "record": one.get("record"),
                        "typed": one.get("typed") is True, "asked": one.get("asked"),
                        "so_far": one.get("so_far"), "next": one.get("next"),
@@ -1583,6 +1610,12 @@ def idea_lines(name: str, idea: Mapping) -> list[str]:
     """An idea's entry as lines: its newest note, how many came before, and its go."""
     notes = list(idea.get("notes") or ())
     lines = [f"idea: {idea.get('whose') or 'person'}'s, not started"]
+    if idea.get("for_round"):
+        lines.append(f"for round: {idea['for_round']}")
+    put_off = idea.get("later")
+    if isinstance(put_off, Mapping) and put_off.get("until"):
+        lines.append(f"later: until {times.moment(put_off['until'])} "
+                     f"(said: {put_off.get('said')})")
     if notes:
         newest = notes[-1]
         if newest.get("asked"):
@@ -1839,9 +1872,12 @@ def _ended(state: states.State, *,
     left = ()
     if any(one.state == decisions.OPEN for one in decisions.reached(state)):
         left = decisions.left_open(state, ratify() if setting is None else setting)
-    return {"how": end.how, "by": end.by, "record": end.record, "actor": end.actor,
+    data = {"how": end.how, "by": end.by, "record": end.record, "actor": end.actor,
             "at": end.at, "questions": dict(end.questions), "numbers": held,
             "left_open": list(left)}
+    if end.taken_into is not None:
+        data["taken_into"] = end.taken_into
+    return data
 
 
 def ended_line(ended: dict, *, format_times: bool = False) -> str:
@@ -1853,8 +1889,9 @@ def ended_line(ended: dict, *, format_times: bool = False) -> str:
         return f"{ended['how']} at {at}"  # noqa: MX7 -- generated notes keep UTC ISO
     went = ", ".join(f"{one} {'withdrawn' if where == 'withdrawn' else 'to ' + where}"
                      for one, where in ended["questions"].items())
+    into = f", taken into {ended['taken_into']}" if ended.get("taken_into") else ""
     return (f"{ended['how']} by {ended['by']} at {at}, record "  # noqa: MX7 -- generated notes keep UTC ISO
-            f"{ended['record']}{f'; questions: {went}' if went else ''}")
+            f"{ended['record']}{into}{f'; questions: {went}' if went else ''}")
 
 
 def lead_line(lead: dict | None, name: str) -> str:

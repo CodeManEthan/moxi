@@ -368,7 +368,8 @@ def _project(ctx: _Look, project: str, *, refresh: bool) -> None:
 
 
 def _round(ctx: _Look, project: str, slug: str) -> None:
-    """Look at the done-when waits of the open round `project/slug`."""
+    """Look at the done-when waits of the open round `project/slug`, or a put-off
+    idea whose return date has arrived."""
     from . import index
 
     try:
@@ -382,7 +383,15 @@ def _round(ctx: _Look, project: str, slug: str) -> None:
     except (sqlite3.Error, OSError, store.StoreError):
         pass  # The round's log can still answer.
     place = _Place(home, slug)
-    _items(ctx, place, place.read(ctx))
+    folded = needs.round_state(needs.log_of(place.name, settings=ctx.settings))
+    if folded.status == states.IDEA:
+        if folded.later is not None and isinstance(folded.later.get("until"), str):
+            reach = reaching.read(folded.later["until"], settings=ctx.settings,
+                                  now_s=ctx.now_s)
+            if reach.answer == reaching.COME:
+                ctx.say(f"later: idea {place.name} is back: {reach.reason}")
+        return
+    _items(ctx, place, _waits_listing(place.name, folded))
 
 
 def _items(ctx: _Look, place: _Place, listing: later.Listing) -> None:

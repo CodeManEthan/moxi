@@ -784,3 +784,131 @@ def test_show_and_the_index_show_a_gos_broken_and_asked(rounds, session, write_c
     listed = {one["name"]: one for one in json.loads(capsys.readouterr().out)["rounds"]}
     assert listed[NAME]["broken"] == {"broken": "data", "proof": "comms:12"}
     assert listed["proj-a/asked-for"]["asked"] == asked
+
+
+# -- --for ROUND, --taken-into, and --later --------------------------------------------------
+
+def test_for_round_tells_lead_once_and_go_makes_it_the_parent(
+        rounds, session, monkeypatch, capsys):
+    opening.open_round("proj-a/main-work", description="Main work stream",
+                       by="planner", lead="atlas-lead")
+    sent = []
+
+    class FakeComms:
+        def tell(self, module, sender, key, recipients, text, **more):
+            sent.append((module, sender, key, recipients, text))
+
+    monkeypatch.setattr("moxi_rounds.telling.comms_api", lambda: FakeComms())
+    capsys.readouterr()
+
+    assert run_cli("idea", "proj-a/sub-piece", "--description", "A sub-piece for main",
+                   "--said", "add this piece", "--for", "proj-a/main-work") == 0
+    out = capsys.readouterr().out
+    assert "the round's lead was told" in out
+    assert len(sent) == 1
+    assert sent[0][2] == (ideas.TELL_FOR, "proj-a/sub-piece", "proj-a/main-work")
+    assert sent[0][3] == ["atlas-lead"]
+
+    sub = folded(rounds, "sub-piece")
+    assert sub.status == state.IDEA and sub.for_round == "proj-a/main-work"
+    assert sub.parent is None
+
+    # Adding a second note does not tell again; go makes main-work the parent.
+    assert run_cli("idea", "proj-a/sub-piece", "--said", "still want it") == 0
+    assert len(sent) == 1
+    assert run_cli("go", "proj-a/sub-piece", "--said", "build it now") == 0
+    after = folded(rounds, "sub-piece")
+    assert after.status == state.OPEN and after.parent == "proj-a/main-work"
+    assert showing.data(showing.show("proj-a/sub-piece"))["parent"] == "proj-a/main-work"
+
+
+def test_for_round_refuses_non_open_target(rounds, session, capsys):
+    open_idea()
+    assert run_cli("idea", "proj-a/child", "--description", "Child piece",
+                   "--said", "yes", "--for", NAME) == 3
+    assert "is an idea, not an open round" in capsys.readouterr().err
+
+
+def test_taken_into_an_open_round_ends_idea_readable_and_lists_it_not_built(
+        rounds, session, capsys):
+    opening.open_round("proj-a/target-round", description="Target work", by="planner")
+    open_idea()
+    capsys.readouterr()
+
+    assert run_cli("idea", NAME, "--taken-into", "proj-a/target-round",
+                   "--record", "comms:55") == 0
+    assert "idea taken in: proj-a/voice-package -> proj-a/target-round" in capsys.readouterr().out
+
+    # Source idea is dropped with taken_into and stays readable.
+    src = folded(rounds)
+    assert src.status == state.DROPPED
+    assert src.ended is not None and src.ended.taken_into == "proj-a/target-round"
+    assert run_cli("show", NAME) == 0
+    src_out = capsys.readouterr().out
+    assert "taken into proj-a/target-round" in src_out
+
+    # Target round lists it as taken in, not as built.
+    dst = folded(rounds, "target-round")
+    assert [one["idea"] for one in dst.taken_in] == [NAME]
+    assert dst.stages == []
+    assert run_cli("show", "proj-a/target-round") == 0
+    dst_out = capsys.readouterr().out
+    assert "taken in (not built):" in dst_out
+    assert f"  {NAME}   record comms:55" in dst_out
+
+
+def test_taken_into_another_idea_merges_doubles_and_keeps_source_readable(
+        rounds, session, capsys):
+    open_idea("proj-a/idea-a")
+    open_idea("proj-a/idea-b")
+    capsys.readouterr()
+
+    assert run_cli("idea", "proj-a/idea-b", "--taken-into", "proj-a/idea-a",
+                   "--record", "comms:56") == 0
+    assert folded(rounds, "idea-b").status == state.DROPPED
+    assert folded(rounds, "idea-b").ended.taken_into == "proj-a/idea-a"
+    assert [one["idea"] for one in folded(rounds, "idea-a").taken_in] == ["proj-a/idea-b"]
+    # Source stays readable and is no longer listed in list --ideas.
+    assert [one.name for one in listing.rounds(ideas=True).rounds] == ["proj-a/idea-a"]
+    assert showing.data(showing.show("proj-a/idea-b"))["ended"]["taken_into"] == "proj-a/idea-a"
+
+
+def test_put_off_idea_comes_back_on_its_date_with_injected_clock(
+        rounds, session, capsys):
+    from moxi import times as moxi_times
+    from moxi_rounds import finding, later_look
+
+    open_idea()
+    t_now = moxi_times.read_local("2027-01-10T12:00:00Z")
+    t_before = moxi_times.read_local("2027-01-14T23:59:00Z")
+    t_after = moxi_times.read_local("2027-01-16T00:00:00Z")
+
+    put = ideas.put_off(NAME, until="2027-01-15T00:00:00Z",
+                        words_=ideas.Words("after the release", POINTER, typed=True),
+                        by="an-agent", now_s=t_now)
+    assert put.until == "2027-01-15T00:00:00Z"
+
+    # wait_rounds in the index includes status idea with a later_until date.
+    assert ("proj-a", "voice-package") in (index.wait_rounds() or [])
+
+    # Before the date: later_until is active, find and list --ideas say later,
+    # and later_look does not mark it back yet.
+    st = folded(rounds)
+    assert ideas.later_until(st, now_s=t_before) == "2027-01-15T00:00:00Z"
+    before_find = finding.find("talk", now_s=t_before)
+    assert before_find.hits[0].standing.startswith("later, until ")
+    before_list = listing.rounds(ideas=True, now="2027-01-14T23:59:00Z")
+    assert listing.idea_line(before_list.rounds[0]).startswith(f"{NAME}   later until ")
+    said_before = []
+    later_look.look(comms=None, say=said_before.append, now_s=t_before)
+    assert not any("voice-package" in line for line in said_before)
+
+    # On/after the date: it comes back as an idea by itself, and later_look sees it.
+    assert ideas.later_until(st, now_s=t_after) is None
+    after_find = finding.find("talk", now_s=t_after)
+    assert after_find.hits[0].standing.startswith("idea:")
+    after_list = listing.rounds(ideas=True, now="2027-01-16T00:00:00Z")
+    assert listing.idea_line(after_list.rounds[0]).startswith(f"{NAME}   idea, person's")
+    said_after = []
+    later_look.look(comms=None, say=said_after.append, now_s=t_after)
+    assert any(f"idea {NAME} is back" in line for line in said_after)

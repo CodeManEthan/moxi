@@ -552,9 +552,10 @@ def holder_rows(kind: str, *, env=None) -> dict[str, bool] | None:
 
 
 def wait_rounds(*, env=None) -> list[tuple[str, str]] | None:
-    """The open rounds, as `(project, slug)` in key order, whose log has a waiting item
-    with an `until` code can read (`waits.items`), or a row that is stale: one query.
-    None when there is no usable index. Writes nothing."""
+    """The open rounds and ideas, as `(project, slug)` in key order, whose log has a
+    waiting item with an `until` code can read (`waits.items`), a put-off idea with a
+    return date (`ideas.item`), or a row that is stale: one query. None when there is
+    no usable index. Writes nothing."""
     with _reading(env) as conn:
         if conn is None:
             return None
@@ -562,12 +563,14 @@ def wait_rounds(*, env=None) -> list[tuple[str, str]] | None:
             found = conn.execute(
                 "SELECT logs.project, logs.slug FROM logs LEFT JOIN rounds ON "
                 "rounds.project = logs.project AND rounds.slug = logs.slug "
-                "WHERE logs.slug != ? AND (rounds.status IS NULL OR rounds.status = ?) "
+                "WHERE logs.slug != ? AND (rounds.status IS NULL OR "
+                "rounds.status IN (?, ?)) "
                 "AND (logs.derived != ? OR EXISTS (SELECT 1 FROM items WHERE "
-                "items.project = logs.project AND items.slug = logs.slug AND "
-                "items.kind = ? AND json_extract(items.body, '$.until') IS NOT NULL)) "
+                "items.project = logs.project AND items.slug = logs.slug AND ("
+                "(items.kind = ? AND json_extract(items.body, '$.until') IS NOT NULL) "
+                "OR (items.kind = ? AND json_extract(items.body, '$.later_until') IS NOT NULL)))) "
                 "ORDER BY logs.project, logs.slug",
-                (_PROJECT, state.OPEN, DERIVED, WAIT)).fetchall()
+                (_PROJECT, state.OPEN, state.IDEA, DERIVED, WAIT, IDEA)).fetchall()
         except sqlite3.Error:
             return None
     return [(str(project), str(slug)) for project, slug in found]
@@ -1015,7 +1018,8 @@ def _words_of(project: str, slug: str, folded: state.State,
             found.append((kind, item_id, token))
 
     if slug != _PROJECT:
-        parts: list[object] = [project, slug, folded.description, folded.parent]
+        parts: list[object] = [project, slug, folded.description, folded.parent,
+                               folded.for_round]
         for note in folded.notes:
             parts.extend(note.get(key) for key in ("said", "asked", "so_far", "next"))
         if folded.started is not None:
@@ -1105,8 +1109,11 @@ def _ended(folded: state.State) -> dict | None:
     end = folded.ended
     if end is None:
         return None
-    return {"how": end.how, "by": end.by, "record": end.record, "at": end.at,
+    data = {"how": end.how, "by": end.by, "record": end.record, "at": end.at,
             "numbers": end.numbers}
+    if end.taken_into is not None:
+        data["taken_into"] = end.taken_into
+    return data
 
 
 def _plain(body: Mapping) -> dict:

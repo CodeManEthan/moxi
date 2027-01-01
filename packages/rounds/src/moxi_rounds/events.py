@@ -54,7 +54,8 @@ TYPES = _types(
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
                "marked", "ruling_search",
-               "small_fixes", "fix_group", "broken", "proof", "asked", "idea", "whose"),
+               "small_fixes", "fix_group", "broken", "proof", "asked", "idea", "whose",
+               "for_round"),
               required=("description", "flow", "steps")),
     # One visit to an idea: the person's words (`said`) and the pointer to where they
     # were said (`record`), `typed` when the words were not read from a message, what
@@ -66,13 +67,18 @@ TYPES = _types(
     # An idea put off: the date it comes back (`until`), with the person's words.
     EventType("idea.later", ("until", "said", "record", "typed"),
               required=("until", "said", "record")),
+    # An idea taken into this round or idea: the source `idea`, the pointer `record`,
+    # the taken-in idea's `description`, and any `said` words (`typed` as on a note).
+    EventType("idea.taken_in", ("idea", "record", "description", "said", "typed"),
+              required=("idea", "record")),
     # The go of an idea: the person's words and their pointer, `typed` as on a note,
     # the id of the ruling that records it (`ruling`), the flow and its steps as the
-    # project has them at that moment, and what the gates left out at the idea took:
+    # project has them at that moment, `parent` when the idea was opened `--for` an
+    # open round, and what the gates left out at the idea took:
     # the checklist marks (`marked`), and as an opening records them, `small_fixes`,
     # `broken` with `proof`, or `asked`.
     EventType("round.started",
-              ("said", "record", "typed", "ruling", "flow", "steps", "marked",
+              ("said", "record", "typed", "ruling", "flow", "steps", "parent", "marked",
                "small_fixes", "broken", "proof", "asked"),
               required=("said", "record", "flow", "steps")),
     # One asking for a worker after a go: the step, the try's number, how it was asked
@@ -729,7 +735,8 @@ TYPES = _types(
     # None for a branch that is not there), and, for a round, where the questions
     # went.
     EventType("build.dropped", ("stage", "by", "record", "tips", "questions")),
-    EventType("round.dropped", ("by", "record", "tips", "questions", "numbers")),
+    EventType("round.dropped",
+              ("by", "record", "tips", "questions", "numbers", "taken_into")),
     # A thread of design verification was closed or its risk accepted.
     EventType("thread.decided", ("thread", "decision", "record")),
     # A record was derived again: what (`base`, the base of the open build of

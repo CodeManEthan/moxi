@@ -641,22 +641,78 @@ def _declare_idea(verbs) -> None:
     parser.add_argument("--new", action="store_true",
                         help="write a new idea past the double look when a standing "
                              "entry shares most of its words")
+    parser.add_argument("--for", dest="for_round", metavar="ROUND",
+                        help="an open round this idea belongs inside: tells its lead "
+                             "once, and go makes that round the parent")
+    parser.add_argument("--taken-into", dest="taken_into", metavar="ROUND|IDEA",
+                        help="end this idea by taking it into an open round or another "
+                             "idea, which lists it as taken in (requires --record)")
+    parser.add_argument("--later", dest="later_until", metavar="DATE",
+                        help="put this idea off until DATE (2027-01-15, 3d, 12h); it "
+                             "comes back as an idea by itself on that date")
     _writes(parser)
 
 
 def _idea(args, out) -> int:
+    from moxi import times
+
     from . import ideas
+
+    if args.taken_into is not None:
+        conflict = [flag for flag, val in (
+            ("--later", args.later_until), ("--for", args.for_round),
+            ("--description", args.description), ("--new", args.new),
+            ("--asked", args.asked), ("--so-far", args.so_far),
+            ("--next", args.next_)) if val]
+        if conflict:
+            raise BadArgument(
+                f"--taken-into cannot be combined with {', '.join(conflict)}",
+                f"moxi rounds idea {args.round} --taken-into {args.taken_into} "
+                "--record PTR")
+        if args.record is None:
+            raise BadArgument(
+                "--taken-into requires --record PTR",
+                f"moxi rounds idea {args.round} --taken-into {args.taken_into} "
+                "--record PTR")
+        extra_words = (None if args.said is None else
+                       ideas.words(said=args.said, record=args.record,
+                                   again=f"moxi rounds idea {args.round}"))
+        taken = ideas.take_in(args.round, into=args.taken_into, record=args.record,
+                              by=_actor(args), words_=extra_words)
+        print(f"idea taken in: {taken.name} -> {taken.into}   "
+              f"record: {taken.event['record']}", file=out)
+        return codes.OK
 
     unmet = ideas.heard_unmet(args.round)
     if unmet is not None:
         raise Refused([unmet])
     words = _words_of(args, f"moxi rounds idea {args.round}")
+    if args.later_until is not None:
+        conflict = [flag for flag, val in (
+            ("--for", args.for_round), ("--description", args.description),
+            ("--new", args.new), ("--asked", args.asked), ("--so-far", args.so_far),
+            ("--next", args.next_)) if val]
+        if conflict:
+            raise BadArgument(
+                f"--later cannot be combined with {', '.join(conflict)}",
+                f"moxi rounds idea {args.round} --later {args.later_until} --said TEXT")
+        put = ideas.put_off(args.round, until=args.later_until, words_=words,
+                            by=_actor(args))
+        print(f"idea put off: {put.name}   until: {times.moment(put.until)}   "
+              f"record: {put.event['record']}", file=out)
+        return codes.OK
+
     noted = ideas.note(args.round, words_=words, by=_actor(args),
                        description=args.description, asked=args.asked,
-                       so_far=args.so_far, next_=args.next_, new=args.new)
+                       so_far=args.so_far, next_=args.next_, new=args.new,
+                       for_round=args.for_round)
     first = "idea written" if noted.opened else "note added"
     print(f"{first}: {noted.name}   record: {noted.event['record']}"
           f"{'   typed' if noted.event.get('typed') else ''}", file=out)
+    if args.for_round is not None:
+        told = ("the round's lead was told" if noted.untold is None
+                else f"the round's lead was not told: {noted.untold}")
+        print(told, file=out)
     if noted.opened:
         print(f"when the person says go: moxi rounds go {noted.name} --said TEXT",
               file=out)

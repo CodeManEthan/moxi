@@ -43,11 +43,15 @@ note and how many notes it has. A round that is no idea has none.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-from . import (acts, dropping, ending, finding, flows, folders, heard, log, opening,
-               pointers, queue_read, ruling, small_fixes, stepping, write)
+from moxi import times
+
+from . import (acts, dropping, ending, finding, flows, folders, heard, leads, log,
+               opening, pointers, queue_read, reaching, ruling, small_fixes, stepping,
+               telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Refused, Unmet
@@ -142,18 +146,41 @@ def newest(state: states.State) -> Mapping:
     return state.notes[-1] if state.notes else {}
 
 
+def later_until(state: states.State, *, now_s: float | None = None) -> str | None:
+    """The UTC stamp an idea is put off until, while that moment is still in the
+    future at `now_s` (now when left out); None once the date has come or for an idea
+    not put off."""
+    if state.status != states.IDEA or state.later is None:
+        return None
+    until = state.later.get("until")
+    if not isinstance(until, str):
+        return None
+    now_s = time.time() if now_s is None else now_s
+    reach = reaching.read(until, now_s=now_s)
+    return until if reach.answer == reaching.WAITING else None
+
+
 def item(state: states.State) -> Iterator[tuple[str, Mapping]]:
     """The index's item of the round `state` is of while it is an idea: `entry`, with
     whose it is, its line, its newest note's words, how far it got and what's next, when and by
-    whom that note was written, and how many notes it has."""
+    whom that note was written, how many notes it has, any open round it is `--for`,
+    and any put-off date (`later_until`)."""
     if state.status != states.IDEA:
         return
     note = newest(state)
-    yield ENTRY, {"whose": state.idea, "description": state.description,
-                  "notes": len(state.notes),
-                  "said": note.get("said"), "so_far": note.get("so_far"),
-                  "next": note.get("next"), "typed": note.get("typed") is True,
-                  "at": note.get("at"), "by": note.get("actor")}
+    body: dict[str, object] = {
+        "whose": state.idea, "description": state.description,
+        "notes": len(state.notes),
+        "said": note.get("said"), "so_far": note.get("so_far"),
+        "next": note.get("next"), "typed": note.get("typed") is True,
+        "at": note.get("at"), "by": note.get("actor")}
+    if state.for_round is not None:
+        body["for_round"] = state.for_round
+    if state.later is not None and isinstance(state.later.get("until"), str):
+        body["later_until"] = state.later["until"]
+        if state.later.get("said"):
+            body["later_said"] = state.later["said"]
+    yield ENTRY, body
 
 
 # -- who may write one -------------------------------------------------------------------
@@ -199,12 +226,39 @@ def heard_unmet(name: str, *, launch: str | None = None,
 
 @dataclass(frozen=True)
 class Noted:
-    """A note written: the round's name, whether it opened the idea, and the note's
-    event."""
+    """A note written: the round's name, whether it opened the idea, the note's
+    event, and why a `--for` round's lead was not told (None when told or no `--for`)."""
 
     name: str
     opened: bool
     event: dict
+    untold: str | None = None
+
+
+@dataclass(frozen=True)
+class PutOff:
+    """An idea put off until a date: its name, the UTC stamp it comes back at, the
+    `idea.later` event written, and any failed after-append callbacks."""
+
+    name: str
+    until: str
+    event: dict
+    failed: tuple = ()
+
+
+@dataclass(frozen=True)
+class TakenIn:
+    """An idea taken into an open round or another idea: its `name`, the target `into`,
+    the `idea.taken_in` event on the target, and the `dropping.Dropped` of the idea."""
+
+    name: str
+    into: str
+    event: dict
+    dropped: dropping.Dropped
+
+
+#: The first segment of the teller key when telling a `--for` round's lead.
+TELL_FOR = "idea-for"
 
 
 def _double_unmet(hit: finding.Hit, new_name: str) -> Unmet:
@@ -213,8 +267,10 @@ def _double_unmet(hit: finding.Hit, new_name: str) -> Unmet:
         instead = f"Add to it with moxi rounds idea {hit.name} --said TEXT"
         fix = f"moxi rounds idea {hit.name} --said TEXT, or add --new to write {new_name}"
     elif hit.kind == finding.ROUND:
-        instead = f"See it with moxi rounds show {hit.name}"
-        fix = f"moxi rounds show {hit.name}, or add --new to write {new_name}"
+        instead = (f"See it with moxi rounds show {hit.name}, or write an idea for it "
+                   f"with --for {hit.name}")
+        fix = (f"moxi rounds show {hit.name}, or add --for {hit.name} or --new to "
+               f"write {new_name}")
     elif hit.kind == finding.LATER:
         instead = f"See it with moxi rounds later list {hit.project}"
         fix = f"moxi rounds later list {hit.project}, or add --new to write {new_name}"
@@ -225,9 +281,44 @@ def _double_unmet(hit: finding.Hit, new_name: str) -> Unmet:
                  fix)
 
 
+def _check_for_round(for_round: str, *, own_name: str,
+                     settings) -> tuple[str, folders.Home, states.State]:
+    """Validate `--for ROUND`: an existing open round, not `own_name`."""
+    if not isinstance(for_round, str) or "/" not in for_round:
+        raise BadArgument(f"--for {for_round!r} is not a round",
+                          "name an open round as <project>/<slug>")
+    proj, slug = folders.split(for_round)
+    home = folders.home(proj, settings)
+    target = f"{home.project}/{slug}"
+    if target == own_name:
+        raise BadArgument(f"an idea can't be --for itself ({target})",
+                          "name another open round, or leave --for out")
+    try:
+        target_state = states.fold(log.read_round(log.round_log(home.round_dir(slug))))
+    except NoLog:
+        raise NoRound(target) from None
+    if target_state.status != states.OPEN:
+        why = ("is an idea, not an open round" if target_state.status == states.IDEA
+               else f"has ended ({target_state.status})")
+        raise Refused([Unmet(f"{target} {why}, so --for {target} can't target it",
+                             f"moxi rounds show {target}")])
+    return target, home, target_state
+
+
+def _tell_for_lead(name: str, target: str, *, description: str,
+                   lead: str | None, comms) -> str | None:
+    """Tell `target`'s lead once that idea `name` was written `--for` their round."""
+    api = telling.comms_api() if comms is telling.LOAD else comms
+    text = (f"Idea {name} was written for your round {target}: {description}. "
+            f"Read it with: moxi rounds show {name}. Take it in with: "
+            f"moxi rounds idea {name} --taken-into {target} --record PTR")
+    return small_fixes.tell(api, lead, (TELL_FOR, name, target), text)
+
+
 def note(name: str, *, words_: Words, by: str, description: str | None = None,
          asked: str | None = None, so_far: str | None = None,
-         next_: str | None = None, new: bool = False, settings=None,
+         next_: str | None = None, new: bool = False,
+         for_round: str | None = None, comms=telling.LOAD, settings=None,
          wait_s: float = write.WAIT_S, at: str | None = None) -> Noted:
     """Write a note of the idea `name`, `<project>/<slug>`: at its first mention, open
     it with `description`, its line, and the note in one append; after that, add the
@@ -238,11 +329,14 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
       answer.
     - `so_far`, `next_`: how far the talk got, and the next thing to settle.
     - `new`: skip the double check when opening a new idea.
+    - `for_round`: an open round this idea belongs inside; tells its lead once and
+      becomes `parent` at `go`.
 
-    Raises `BadArgument` for a first mention with no description, a description or
-    `--new` given for an idea there already, or an empty field, and `Refused` for a
-    new idea that looks like a standing entry of the same project (without `new`) or a
-    round that is no idea, with nothing written."""
+    Raises `BadArgument` for a first mention with no description, a description,
+    `--new` or `--for` given for an idea there already, or an empty field, and `Refused`
+    for a new idea that looks like a standing entry of the same project (without `new`),
+    a `--for` target that is not an open round, or a round that is no idea, with nothing
+    written."""
     for flag, value in (("--asked", asked), ("--so-far", so_far), ("--next", next_)):
         if value is not None and not value.strip():
             raise BadArgument(f"{flag} is empty", f"give it words, or leave {flag} out")
@@ -260,17 +354,33 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
             raise BadArgument(f"{name} is a new idea, and an idea's first mention says "
                               "what it is in one line",
                               f"moxi rounds idea {name} --description TEXT --said TEXT")
+        for_target: tuple[str, folders.Home, states.State] | None = None
+        if for_round is not None:
+            for_target = _check_for_round(for_round, own_name=name, settings=settings)
         if not new:
-            found = finding.doubles(home.project, f"{slug} {description}",
-                                    exclude=name, settings=settings)
+            exclude = name if for_target is None else None
+            found = [hit for hit in finding.doubles(
+                home.project, f"{slug} {description}", exclude=exclude,
+                settings=settings)
+                if hit.name != name
+                and (for_target is None or hit.name != for_target[0])]
             if found:
                 raise Refused([_double_unmet(found[0], name)])
-        opened = opening.open_round(name, description=description, by=by,
-                                    settings=settings, wait_s=wait_s, at=at,
-                                    idea=AGENT if asked is not None else PERSON,
-                                    entries=lambda view: [entry])
+        opened = opening.open_round(
+            name, description=description, by=by,
+            settings=settings, wait_s=wait_s, at=at,
+            idea=AGENT if asked is not None else PERSON,
+            for_round=None if for_target is None else for_target[0],
+            entries=lambda view: [entry])
         written = log.read(log.round_log(opened.round_dir))
-        return Noted(name=opened.name, opened=True, event=written[1])
+        untold = None
+        if for_target is not None:
+            target_name, target_home, target_state = for_target
+            lead_info = leads.of(target_state, target_home.lead)
+            lead_name = None if lead_info is None else lead_info["name"]
+            untold = _tell_for_lead(opened.name, target_name, description=description,
+                                    lead=lead_name, comms=comms)
+        return Noted(name=opened.name, opened=True, event=written[1], untold=untold)
     if description is not None:
         raise BadArgument(f"{name} is there already, and its line was given at its "
                           "first mention",
@@ -278,6 +388,10 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
     if new:
         raise BadArgument(f"{name} is there already, so --new does not apply",
                           f"moxi rounds idea {name} --said TEXT, with no --new")
+    if for_round is not None:
+        raise BadArgument(f"{name} is there already, and --for is given at its first "
+                          "mention",
+                          f"moxi rounds idea {name} --said TEXT, with no --for")
 
     def is_an_idea(view):
         return _not_an_idea(view.state, name, "takes no note")
@@ -289,6 +403,110 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
     except NoLog:
         raise NoRound(name) from None
     return Noted(name=name, opened=False, event=written.events[0])
+
+
+def put_off(name: str, *, until: str, words_: Words, by: str, settings=None,
+            wait_s: float = write.WAIT_S, at: str | None = None,
+            now_s: float | None = None) -> PutOff:
+    """Put the idea `name` off until the date `until`, with the person's words. It
+    stands as `later` until that moment and comes back as `idea` by itself when the
+    date arrives."""
+    now_s = time.time() if now_s is None else now_s
+    parsed = reaching.parse(until, now_s=now_s)
+    if reaching.kind_of(parsed) != reaching.DATE:
+        raise BadArgument(
+            f"--later {until!r} is not a date",
+            "give a date such as 2027-01-15, 2027-01-15T09:00, 3d or 12h")
+    reach = reaching.read(parsed, now_s=now_s)
+    if reach.answer == reaching.COME:
+        raise Refused([Unmet(
+            f"--later {until!r} ({times.moment(parsed)}) has already passed",
+            f"give a future date: moxi rounds idea {name} --later DATE --said TEXT")])
+    project, slug = folders.split(name)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+
+    def is_an_idea(view):
+        return _not_an_idea(view.state, name, "cannot be put off as an idea")
+
+    entry = write.Entry("idea.later", {"until": parsed, **words_.fields()})
+    try:
+        written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
+                               gates=[is_an_idea], event=lambda view, result: entry,
+                               wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    return PutOff(name=name, until=parsed, event=written.events[0],
+                  failed=written.failed)
+
+
+def take_in(name: str, *, into: str, record: str, by: str,
+            words_: Words | None = None, settings=None,
+            wait_s: float = write.WAIT_S, at: str | None = None) -> TakenIn:
+    """Take the idea `name` into `into` (an open round or another idea): `into`
+    records it as taken in (not as built), and `name` ends there as dropped while
+    staying readable."""
+    if not isinstance(into, str) or "/" not in into:
+        raise BadArgument(f"--taken-into {into!r} is not a round or idea",
+                          "name an open round or another idea as <project>/<slug>")
+    src_proj, src_slug = folders.split(name)
+    dst_proj, dst_slug = folders.split(into)
+    settings = own.load() if settings is None else settings
+    src_home = folders.home(src_proj, settings)
+    dst_home = folders.home(dst_proj, settings)
+    src_name = f"{src_home.project}/{src_slug}"
+    dst_name = f"{dst_home.project}/{dst_slug}"
+    if src_name == dst_name:
+        raise BadArgument(f"an idea can't be taken into itself ({src_name})",
+                          "name another open round or another idea with --taken-into")
+    unmet = pointers.unmet(
+        record, f"moxi rounds idea {src_name} --taken-into {dst_name} --record PTR")
+    if unmet is not None:
+        raise Refused([unmet])
+
+    src_where = write.Where(src_home.project, src_home.rounds_dir, src_slug)
+    try:
+        src_view = write.look(src_where, wait_s=wait_s)
+    except NoLog:
+        raise NoRound(src_name) from None
+    src_err = _not_an_idea(src_view.state, src_name, "cannot be taken into another entry")
+    if src_err is not None:
+        raise Refused([src_err])
+
+    dst_where = write.Where(dst_home.project, dst_home.rounds_dir, dst_slug)
+
+    def target_takes_idea(view):
+        if view.state.status in (states.OPEN, states.IDEA):
+            return None
+        return Unmet(
+            f"{dst_name} has ended ({view.state.status}) and cannot take in {src_name}",
+            f"moxi rounds show {dst_name}")
+
+    fields: dict[str, object] = {"idea": src_name, "record": record}
+    if src_view.state.description:
+        fields["description"] = src_view.state.description
+    if words_ is not None:
+        fields["said"] = words_.said
+        if words_.typed:
+            fields["typed"] = True
+
+    def take_entry(view, _result):
+        if any(one.get("idea") == src_name for one in view.state.taken_in):
+            return None
+        return write.Entry("idea.taken_in", fields)
+
+    try:
+        written = write.record(dst_where, by=by, gates=[target_takes_idea],
+                               event=take_entry, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(dst_name) from None
+    taken_event = (written.events[0] if written.events else next(
+        one for one in written.view.state.taken_in if one.get("idea") == src_name))
+    dropped = dropping.drop(src_name, by=dropping.LEAD, record=record, run_by=by,
+                            taken_into=dst_name, settings=settings,
+                            wait_s=wait_s, at=at)
+    return TakenIn(name=src_name, into=dst_name, event=taken_event, dropped=dropped)
 
 
 def _not_an_idea(state: states.State, name: str, what: str) -> Unmet | None:
@@ -416,6 +634,8 @@ def go(name: str, *, words_: Words, by: str, checklist=None, broken: str | None 
             "said_from": said_from})]
         fields = {**words_.fields(), "ruling": ruling_id, "flow": flow,
                   "steps": flows.recorded(steps)}
+        if view.state.for_round is not None:
+            fields["parent"] = view.state.for_round
         if marked is not None:
             fields["marked"] = list(marked)
         fields.update(small_fixes.opened_fields(settings=settings, group=None,
@@ -466,6 +686,7 @@ def went_lines(went: Went) -> list[str]:
     return lines
 
 
-__all__ = ["ENTRY", "DOOR", "PERSON", "AGENT", "QUEUE_JOB", "SUBAGENT", "Words", "pointer",
-           "words", "newest", "item", "unheard", "heard_unmet", "Noted", "note", "drop",
-           "Went", "go", "first_step", "went_lines"]
+__all__ = ["ENTRY", "DOOR", "PERSON", "AGENT", "QUEUE_JOB", "SUBAGENT", "TELL_FOR",
+           "Words", "pointer", "words", "newest", "later_until", "item", "unheard",
+           "heard_unmet", "Noted", "PutOff", "TakenIn", "note", "put_off", "take_in",
+           "drop", "Went", "go", "first_step", "went_lines"]

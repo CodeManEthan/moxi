@@ -95,6 +95,7 @@ ON_IDEA = frozenset({
     "go.tried",
     "idea.later",
     "idea.noted",
+    "idea.taken_in",
     "lead.changed",
     "round.dropped",
     "round.started",
