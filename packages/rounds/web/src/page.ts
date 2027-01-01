@@ -1245,18 +1245,18 @@ export class RoundsPage extends LitElement {
       body: (name) => {
         const round = value.rounds.find((one) => one.name === name);
         if (!round) return nothing;
-        return html`${roundPath(round, value, {
+        return roundPath(round, value, {
           times, lengths: this.#lengths(), hasSessions: installed("sessions"),
           onSession: (route) => navigate("sessions", route),
           onRecord: (column, stage) => this.#toggle({ kind: "step", round: name, column, stage }),
-        })}${roundTimes(round, value, {
+        }, roundTimes(round, value, {
           lengths: this.#lengths(),
           each: this.#eachTimes.has(name),
           onEach: () => {
             if (!this.#eachTimes.delete(name)) this.#eachTimes.add(name);
             this.requestUpdate();
           },
-        })}`;
+        }));
       },
       closed: this.#closedFold(value),
       usualLink: nothing,

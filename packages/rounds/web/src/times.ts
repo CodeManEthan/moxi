@@ -9,6 +9,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 
 import type { Board } from "./feed.ts";
 import type { Lengths } from "./model.ts";
+import type { PathTime } from "./path.ts";
 import type { Round } from "./row-model.ts";
 import {
   barWords, buildBars, buildWords, HIDE_EACH, longestWords, roundBar, SHOW_EACH, USUAL_ASK, USUAL_HIDE,
@@ -81,26 +82,27 @@ function buildRow(one: BuildBar, lengths: Lengths): TemplateResult {
   </li>`;
 }
 
-/** An open round's time, under its path: the bar, what was longest, and the door to
- * each build's time. Nothing where the board gives the round no bar. */
-export function roundTimes(round: Round, board: Board, hands: TimeHands): TemplateResult | typeof nothing {
+/** An open round's time, for the slots under its path (`PathTime`): the bar with what was
+ * longest, and the door to each build's time. Nothing in either where the board gives the
+ * round no bar. */
+export function roundTimes(round: Round, board: Board, hands: TimeHands): PathTime {
   const bar = roundBar(round, board, hands.lengths.now);
-  if (!bar) return nothing;
+  if (!bar) return { bar: nothing, each: nothing };
   const words = barWords(bar, hands.lengths);
   const list = partId("times", round.name);
   const bars = hands.each ? buildBars(round, board, hands.lengths.now) : [];
-  return html`<section class="tround" data-round-time=${round.name} aria-label=${`Time of ${round.slug}`}>
+  return { bar: html`<section class="tround" data-round-time=${round.name} aria-label=${`Time of ${round.slug}`}>
     <div class="tline" role="img" aria-label=${words.read}>
       <span class="tscale">${barTrack(bar, hands.lengths)}</span>
       <b class="ttook">${words.took}</b>
     </div>
     ${words.longest ? html`<p class="tlongest"><b>Longest:</b> ${words.longest}</p>` : nothing}
-  </section>
-  <div class="teach" data-each-time=${round.name}>
+  </section>`,
+  each: html`<div class="teach" data-each-time=${round.name}>
     <button type="button" class="link" aria-expanded=${hands.each ? "true" : "false"}
       aria-controls=${hands.each ? list : nothing} @click=${() => hands.onEach()}>${hands.each ? HIDE_EACH : SHOW_EACH}</button>
     ${hands.each ? html`<ul class="tlist" id=${list} role="list">${bars.map((one) => buildRow(one, hands.lengths))}</ul>` : nothing}
-  </div>`;
+  </div>` };
 }
 
 /** What the page does with the box of usual times. */
@@ -149,11 +151,6 @@ export const TIME_STYLES = css`
   .usualbox .ttook { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
   .usualbox .tscale { flex: 0 1 45%; }
 
-  /* Under the path: the round's bar, then the lines of builds still with their builder,
-     then each build's time. */
-  .door > .tround { order: 1; }
-  .door > .path-usual { order: 2; }
-  .door > .teach { order: 3; }
   .tround, .teach { box-sizing: border-box; min-width: 0; max-width: var(--row-room, 100%); position: sticky; left: 0;
                     padding: 0 12px; }
   .tround { padding-top: 10px; border-block-start: 1px solid var(--moxi-border); }
