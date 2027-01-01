@@ -874,26 +874,49 @@ def test_on_windows_leader_grace_s_still_ends_the_whole_job_at_once(tmp_path):
 
 @WINDOWS
 def test_on_windows_a_run_that_leaves_nothing_waits_on_nothing(monkeypatch):
+    """The job may still list a process of the run that has ended: it is stood in here,
+    the run's own process, in every list read before the job is terminated. `Job.end`
+    takes a handle on it, and the handle says it has ended before any wait, so nothing
+    holds the run up; the list read after the terminate is empty, and every process the
+    end held is gone."""
     from moxi import _win
 
-    lists, waits = [], []
+    started, lists, ended_before, ends = [], [], [], []
+    terminated = []
     real_pids, real_wait = _win.Job.pids, _win.wait_process
+    real_terminate, real_end = _win.Job.terminate, _win.Job.end
 
     def listed(job):
-        lists.append(real_pids(job))
-        return lists[-1]
+        now = real_pids(job)
+        if not terminated and started[0] not in now:
+            now = [started[0], *now]  # ended, and still listed
+        lists.append(now)
+        return now
 
     def waited(handle, timeout_ms):
-        waits.append(timeout_ms)
+        ended_before.append(real_wait(handle, 0))
         return real_wait(handle, timeout_ms)
 
+    def terminate(job, exit_code=1):
+        terminated.append(exit_code)
+        return real_terminate(job, exit_code)
+
+    def end(job, timeout_s, exit_code=1):
+        ends.append(real_end(job, timeout_s, exit_code))
+        return ends[-1]
+
     monkeypatch.setattr(_win.Job, "pids", listed)
+    monkeypatch.setattr(_win.Job, "terminate", terminate)
+    monkeypatch.setattr(_win.Job, "end", end)
     monkeypatch.setattr(_win, "wait_process", waited)
 
-    proc.run([PY, "-c", "pass"], timeout_s=60, end_leftovers=True)
+    proc.run([PY, "-c", "pass"], timeout_s=60, end_leftovers=True,
+             on_start=lambda ident: started.append(ident.pid))
 
-    assert lists == [[], []]
-    assert waits == []
+    assert started[0] in lists[0], lists
+    assert terminated and lists[-1] == [], lists
+    assert all(ended_before), f"waited on a process that still ran: {lists}"
+    assert len(ends) == 1 and ends[0].gone, ends
 
 
 class Held:
