@@ -4269,15 +4269,20 @@ def test_a_session_that_says_nothing_of_its_collection_leaves_the_receipt_incomp
     assert all(one["exit"] == 0 and one["digest"] is None for one in found["sessions"])
 
 
-@pytest.mark.parametrize("collected, part, passes", [
-    (1, (2, 2), True),      # the one test is the first part's
-    (0, (1, 2), False),     # nothing collected proves no half
-    (0, (2, 2), False),
-    (3, (2, 2), False),     # the stride gives part 2 a test: none selected is no proof
+HELD = ["tests/test_comms.py::test_timed"]
+
+
+@pytest.mark.parametrize("collected, part, held, passes", [
+    (1, (2, 2), [], True),      # the one test is the first part's
+    (0, (1, 2), [], False),     # nothing collected, nothing held, proves no half
+    (0, (2, 2), [], False),
+    (3, (2, 2), [], False),     # the stride gives part 2 a test: none selected is no proof
+    (0, (1, 2), HELD, True),    # the hold took every test: each part holds none
+    (0, (2, 2), HELD, True),
 ])
 def test_exit_5_passes_only_with_a_receipt_that_proves_an_empty_half(
-        repo, tmp_path, collected, part, passes):
-    """The empty half."""
+        repo, tmp_path, collected, part, held, passes):
+    """The empty half, and the session whose tests the timed hold took all."""
     commit_file(repo, "packages/comms/src/moxi_comms/x.py")
 
     class Empty(Parted):
@@ -4288,6 +4293,7 @@ def test_exit_5_passes_only_with_a_receipt_that_proves_an_empty_half(
                 body = json.loads(where.read_text())
                 body["part"].update(selected=0, ran=0)
                 body["tests"] = {}
+                body["held"] = held
                 where.write_text(json.dumps(body))
                 return check.NO_TESTS
             return code
@@ -4329,6 +4335,31 @@ def test_exit_5_without_a_part_stays_a_failure(repo):
 def test_an_empty_half_is_proven_only_by_its_own_part_s_agreed_collection(found, part,
                                                                          proves):
     assert check.empty_half(found, part) is proves
+    # A hold proves nothing where the collection held a test.
+    assert check.empty_half(found, part, HELD) is proves
+
+
+@pytest.mark.parametrize("found, part, held, proves", [
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), HELD, True),
+    ({"collected": 0, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     (2, 2), HELD, True),
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), [], False),
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": "d", "agree": False},
+     (1, 2), HELD, False),
+    ({"collected": 0, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     (1, 2), HELD, False),
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": None, "agree": True},
+     (1, 2), HELD, False),
+    ({"collected": 0, "selected": 1, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), HELD, False),
+    ({"collected": False, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), HELD, False),
+])
+def test_an_empty_collection_proves_an_empty_half_only_when_the_hold_took_every_test(
+        found, part, held, proves):
+    assert check.empty_half(found, part, held) is proves
 
 
 def test_a_part_reads_no_line_pass_and_keeps_no_durations_record(listed, tmp_path, capsys):

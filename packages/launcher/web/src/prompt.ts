@@ -1,43 +1,47 @@
 // <moxi-launcher-prompt>: the launcher's piece for Home's main spot: a box to say what the
-// agent should do, the line above it that says where the session starts, the title that
-// says what the session will be called, the chip in it that says which harness and model
-// run it, the two beside that say what the agent may do, and the button that starts it.
+// agent should do, the title of the session, the harness and model chip, the place menu,
+// the chips that say what the agent may do, and the button that starts it.
 //
 // Home places it in its spot and expects no report from it: a main piece is shown as it
 // is. The caret is in the box as soon as the piece is drawn.
 //
-// The line above the box names the place by its kind: `Project <key>`, `Topic <key>`,
-// `Agent <key>` (a projects row, its word from the row's kind), `One-off inbox/<slug>` (a
-// kept inbox folder, or `inbox/new folder` for one notes makes at launch), `Folder <path>`
-// or `Scratch a throwaway folder`. When the piece connects it reads `/api/places` and works
-// out once whether projects is there (the page server takes a project, and its answer lists
-// the projects rows); the line opens on the newest place, or, on a Home that never launched,
-// on the one project, on `Project choose` with several, else on the home folder. Its menu
-// (`place-model.ts`), read again each time it opens, sorts the places into tabs by kind:
-// One-offs, Projects, Topics and Agents, the tab strip drawn only with more than one, and
-// opens on the tab of the place picked. Tab and Shift+Tab, or the left and right arrows on
-// an empty find field, change tabs; the up and down arrows move, `Enter` picks, and
-// `Shift+Enter` opens a running agent home's session. Typing searches the open tab, each tab
-// counting what matches, and a search with no match on it names the tabs that have one,
-// where `Enter` goes to the first. A typed folder path is offered on One-offs, and `Enter`
-// on another tab takes it too. An agent home
-// a launch running now holds by its key says `running` with `Open`, which goes where the
-// Seat palette's `Open` goes. On a narrow page the menu fills the screen, with its title and
-// `Close`. A launch names the one place the line names: Scratch sends `scratch` and nothing
-// else, a new inbox folder sends `inbox`, and a folder or a projects row sends `scratch` off.
-// A new inbox folder's slug is the date and the box's first three words, so a line under the
-// box, `Inbox notes makes inbox/<slug> at launch`, follows the box as it is typed in. An
-// agent home a launch running now holds keeps the button a launch, with a line under the box,
-// `Agent <key> running in slot 3 · Open`. A pick sets the place, and the place's last launch
-// fills the comms name: where that name is a seat's (`lineSeat`), the box applies that seat,
-// as the name's own address does, and the line stays on the place picked.
+// A button in the box, after the harness and model chip, names where the launch works: ui's
+// icon for it, the place (`moxi`, `inbox/<slug>` for a new inbox folder, following the box
+// as it is typed, a folder with its dim middle shortened and the whole path in its title),
+// and the agent on it beside, `planner in moxi`, or an agent's name alone in its own folder.
+// For a screen reader it says `Where it works: Project moxi, agent planner`. Its wrapper
+// keeps the place's word (`Project`, `Topic`, `Agent`, `One-off`, `Folder`, `Scratch`). When
+// the piece connects it reads `/api/places` and works out once whether projects is there
+// (the page server takes a project, and its answer lists the projects rows); the button
+// opens on the newest place, or, on a Home that never launched, on the one project, on
+// `Agent or project` with several, else on the home folder. Its menu (`place-model.ts`)
+// reads the places, the launches running now and `/api/agents` again each time it opens and
+// shows one list under headings: Agents, Projects, Topics, Inbox and Neither, each cut with
+// a row that shows it whole. A name several presets start has a row per preset, saying
+// which, and a pick of one puts that one on. A pick of an agent puts into the box what All
+// agents' Start would, and takes another agent's seat or preset off; a pick of a place keeps
+// a seat on and takes a project preset off. Typing searches every group; a typed folder path
+// is offered first, under Neither. The up and down arrows move, `Enter` picks and
+// `Shift+Enter` opens a running agent's session. A running agent says `running` with `Open`,
+// which goes where the Seat palette's `Open` goes: to this launcher's launch that holds the
+// name, else to the session that holds a seat of it where comms' roster names one, and with
+// neither known there is no `Open`. Tab goes on to the next control. On a narrow page the menu fills the
+// screen, with its title and `Close`. A launch names the one place the button names: Scratch
+// sends `scratch` and nothing else, a new inbox folder sends `inbox`, and a folder or a
+// projects row sends `scratch` off. A new inbox folder's slug is the date and the box's first
+// three words. An agent home a launch running now holds keeps the button a launch, with a
+// line under the box, `Agent <key> running in slot 3 · Open`. A pick sets the place, and the
+// place's last launch fills the comms name: where that name is a seat's (`lineSeat`), the
+// box applies that seat, as the name's own address does, and the button stays on the place
+// picked. The line above the box holds the preset lists and `From last launch`, and is not
+// drawn while none of them is.
 //
 // While it is connected the piece listens on `document` for the event projects' add form
 // sends once an add succeeds (`PROJECT_ADDED_EVENT`). It reads `/api/places` again, puts
-// the new project on the line and takes off a project preset, as a pick does, and a seat
+// the new project on the place button and takes off a project preset, as a pick does, and a seat
 // too. The project's lead fills the comms name as a filled value, before the name
 // `/api/last` gives for a key that was a project before (`leadFirst`), and over a name set
-// by hand or given by the page's address, which was for what the line held; with no lead
+// by hand or given by the page's address, which was for the previous place; with no lead
 // such a name stays. The box's text, the caret and every other row set by hand stay. A box
 // open on a session to resume or on an earlier launch stays as it is, and so does one
 // where projects is not there; an event whose detail can't be read is passed over.
@@ -53,7 +57,7 @@
 // set here and of the values filled from the last launch, which are the first harness's
 // own; the comms identity for the harness picked fills, unless one was set here.
 //
-// `Project preset` beside the place, and `Seat preset` at the line's right end, each while
+// `Project preset` at the line's left, and `Seat preset` at its right end, each while
 // `/api/presets` lists a preset of its kind, one of its kind is applied or the presets file
 // has a problem of its own, name the one preset the launch starts from, `none` dim on the
 // trigger whose kind is not applied. Each opens a palette of its own kind
@@ -394,6 +398,7 @@ import {
   PAST_LABEL,
   agentPlace,
   boxAddress,
+  boxRoute,
   isSheetAddress,
   launchRead,
   missingWords,
@@ -604,6 +609,7 @@ import {
   seatIdentity,
   seatLine,
   seatOfName,
+  seatRun,
   unnamedSeatOf,
   // keep-sorted end
 } from "./preset-model.ts";
@@ -685,6 +691,7 @@ import {
   parsePlaces,
   parseTargets,
   pickValues,
+  placeButton,
   placeTime,
   placed,
   previewed,
@@ -721,30 +728,35 @@ import type { PermList, PermWords, ToolsWords } from "./perm-words-model.ts";
 import { addressOf as launchAddress } from "./launch-address.ts";
 import {
   // keep-sorted start
-  FIND_WORDS,
+  ANOTHER_FOLDER,
+  FIND_ONE,
+  GROUP_WORDS,
   MENU_TITLE,
-  TAB_WORDS,
-  countWords,
-  emptyLine,
+  OLDER_AGENTS,
+  TYPE_PATH,
   inboxSlug,
-  menuRows,
-  missLine,
-  nextTab,
+  moreWords,
+  oneGroups,
+  oneMiss,
+  oneOrder,
+  oneRows,
   placeLine,
   slugDate,
-  tabCounts,
-  tabOfPick,
-  tabRows,
-  tabsShown,
   // keep-sorted end
 } from "./place-model.ts";
 import type {
   // keep-sorted start
-  MenuRow,
-  Miss,
-  Tab,
+  AgentOn,
+  AgentPick,
+  Group,
+  GroupView,
+  OneFacts,
+  OneRow,
   // keep-sorted end
 } from "./place-model.ts";
+import { parseAgents } from "./agents-model.ts";
+import type { Agents } from "./agents-model.ts";
+import { ALL_ADDRESS } from "./agents-address.ts";
 import {
   // keep-sorted start
   BRIEF_FILE_FIELD,
@@ -1028,6 +1040,8 @@ interface Card {
 }
 /** The least room an open menu leaves between itself and each edge of the page. */
 const MENU_EDGE_PX = 16;
+/** The place menu's width at most, where the box is wider. */
+const PLACE_MENU_PX = 600;
 
 /** Where the box's row wraps rather than lets the Tools chip go. */
 const NARROW_QUERY = "(max-width: 720px)";
@@ -1041,13 +1055,18 @@ const STYLES = css`
   :host { display: block; position: relative; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); }
   * { box-sizing: border-box; }
   button { margin: 0; cursor: pointer; }
-  .where { position: absolute; left: 0; bottom: calc(100% + 10px); max-width: 100%; padding: 0 2px;
+  .above { position: absolute; left: 0; bottom: calc(100% + 10px); max-width: 100%; padding: 0 2px;
            color: var(--moxi-text-dim); font-size: 14px; line-height: 20px; white-space: nowrap; }
-  .where .k { margin-right: 10px; }
+  .above .k { margin-right: 10px; }
   .anchor { position: relative; display: inline-block; }
-  .where .anchor { position: static; }
-  .face { max-width: 100%; padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit;
-          text-align: start; overflow-wrap: anywhere; white-space: normal; }
+  .above .anchor { position: static; }
+  .where { display: inline-flex; min-width: 0; max-width: 100%; }
+  .where > .anchor { min-width: 0; max-width: 100%; }
+  .face { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 7px 10px;
+          border: 1px solid var(--moxi-border); border-radius: 7px; background: none; color: var(--moxi-text);
+          font: 14px/18px var(--moxi-font-sans); text-align: start; overflow-wrap: anywhere; white-space: normal; }
+  .face moxi-ui-icon { flex: none; color: var(--moxi-text-dim); }
+  .face .v { margin-left: 2px; }
   .p { color: var(--moxi-text-dim); }
   .v { position: relative; top: 1px; margin-left: 6px; color: var(--moxi-text-dim); font-size: 15px; line-height: 0; }
   .menu { position: absolute; z-index: 2; left: 0; top: calc(100% + 8px); width: 420px; max-width: calc(100vw - 32px);
@@ -1065,17 +1084,17 @@ const STYLES = css`
   .row .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .t { padding-left: 10px; color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
   .row.d { color: var(--moxi-text-dim); }
-  .where .sep { margin: 0 10px; }
+  .above .sep { margin: 0 10px; }
   .pre { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
-  .where { right: 0; display: flex; align-items: baseline; }
-  .where > * { flex: none; }
-  .where .grow { flex: 1 1 auto; min-width: 12px; }
+  .above { right: 0; display: flex; align-items: baseline; }
+  .above > * { flex: none; }
+  .above .grow { flex: 1 1 auto; min-width: 12px; }
   .trig .k { margin-right: 10px; }
   .trig .anchor.open > .pre { text-decoration: underline; text-decoration-color: var(--moxi-border-strong);
                               text-underline-offset: 4px; }
   .menu.pal, .menu.placem { width: 680px; max-width: min(100%, calc(100vw - 32px)); padding: 0; }
   .menu.pal.seat, .menu.pal.childpal { left: auto; right: 0; }
-  .where .trig.kids { margin-left: 18px; }
+  .above .trig.kids { margin-left: 18px; }
   .pal.childpal .pr { grid-template-columns: 18px 160px 150px minmax(0, 1fr) 0 118px; cursor: default; }
   .kidgroup .kid .kept .grow { flex: 1; }
   .kidgroup .kid .kept button { color: var(--moxi-text-dim); }
@@ -1113,21 +1132,25 @@ const STYLES = css`
   .pr .dot, .placem .prow .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
              background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; gap: 14px; white-space: nowrap; }
-  .menu.placem:not(.tabbed) { width: 520px; }
+  .menu.placem { width: 600px; max-width: calc(100vw - 32px); }
   .placem .mh { display: none; }
-  .tabs { display: flex; gap: 22px; padding: 0 14px; border-bottom: 1px solid var(--moxi-border); }
-  .tabs button { margin-bottom: -1px; padding: 11px 0 9px; border: 0; border-bottom: 2px solid transparent; background: none;
                  color: var(--moxi-text-dim); font: inherit; white-space: nowrap; }
-  .tabs button.on { border-bottom-color: var(--moxi-text); color: var(--moxi-text); }
-  .tabs button i { margin-left: 6px; color: var(--moxi-text-dim); font-style: normal; font-variant-numeric: tabular-nums; }
-  .tabs button.zero { opacity: .55; }
   .placem .list { max-height: 374px; overflow: auto; padding: 4px 0; }
   .placem .prow { display: grid; grid-template-columns: 18px minmax(0, 220px) minmax(0, 1fr) auto 56px; align-items: baseline;
           min-height: 34px; padding: 0 14px; line-height: 34px; cursor: pointer; }
   .placem .prow.act { background: var(--moxi-bg-hover); }
   .placem .prow.wide .nm { grid-column: 2 / 4; }
   .placem .prow.wide .d { display: none; }
-  .placem .prow .nm, .placem .prow .d { min-width: 0; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .placem .prow .nm, .placem .prow .d { min-width: 0; padding-right: 10px; overflow-wrap: anywhere; white-space: normal; }
+  .placem .prow .which { display: block; color: var(--moxi-text-dim); font-size: 13px; }
+  .placem .prow .note { margin-left: 8px; color: var(--moxi-warn); }
+  .placem .prow.off { cursor: default; }
+  .placem .prow.off .nm { color: var(--moxi-text-dim); }
+  .placem .gh { padding: 10px 14px 2px; color: var(--moxi-text-dim); font-size: 12px; font-weight: 600; }
+  .placem .more { display: block; width: 100%; padding: 6px 14px 6px 32px; border: 0; background: none;
+                  color: var(--moxi-text-dim); font: inherit; text-align: left; text-decoration: underline;
+                  text-underline-offset: 3px; overflow-wrap: anywhere; }
+  .placem .more:hover { color: var(--moxi-text); }
   .placem .prow .d, .placem .prow .r { color: var(--moxi-text-dim); }
   .placem .prow .r { padding-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .placem .prow .acts { display: flex; justify-content: flex-end; }
@@ -1411,27 +1434,27 @@ const STYLES = css`
      a second row, which moves the box down, and neither runs out under the panel. */
   @media (min-width: 721px) {
     :host { margin-top: 44px; }
-    .where { position: relative; bottom: auto; flex-wrap: wrap; row-gap: 4px; margin: -30px 0 10px; white-space: normal;
+    .above { position: relative; bottom: auto; flex-wrap: wrap; row-gap: 4px; margin: -30px 0 10px; white-space: normal;
              overflow-wrap: anywhere; }
-    .where > * { max-width: calc(100% - 18px); }
-    .where .k { white-space: nowrap; }
+    .above > * { max-width: calc(100% - 18px); }
+    .above .k { white-space: nowrap; }
     .boxrow { flex-wrap: wrap; row-gap: 8px; }
     .left { flex-wrap: wrap; row-gap: 8px; }
     .split { margin-left: auto; }
   }
   @media (max-width: 720px) {
-    .where { position: relative; margin-bottom: 10px; white-space: normal; overflow-wrap: anywhere; }
-    .where .k { white-space: nowrap; }
+    .above { position: relative; margin-bottom: 10px; white-space: normal; overflow-wrap: anywhere; }
+    .above .k { white-space: nowrap; }
     .box { height: auto; min-height: 150px; }
     textarea { min-height: 64px; }
     .boxrow { flex-wrap: wrap; justify-content: flex-end; row-gap: 10px; }
     .left { flex: 1 0 100%; flex-wrap: wrap; row-gap: 10px; }
     .chip, .pchip, .tchip, .opt, .plus { min-height: 32px; }
     .run .row { grid-template-columns: 20px 96px 1fr; }
-    .where { flex-wrap: wrap; row-gap: 4px; }
-    .where > .anchor { max-width: 100%; }
-    .where .grow { display: none; }
-    .where .trig.seat { flex: 1 0 100%; }
+    .above { flex-wrap: wrap; row-gap: 4px; }
+    .above > .anchor { max-width: 100%; }
+    .above .grow { display: none; }
+    .above .trig.seat { flex: 1 0 100%; }
     .menu.pal { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column; width: auto; max-width: none;
                 border: 0; border-radius: 0; }
     .pal .phd { flex-wrap: wrap; row-gap: 2px; padding: 18px 16px 0; }
@@ -1453,12 +1476,11 @@ const STYLES = css`
     .pr .held { grid-column: 1 / -1; padding-bottom: 4px; }
     .pr .tb { color: var(--moxi-text); }
     .pfoot { padding: 12px 16px; }
-    .menu.placem, .menu.placem:not(.tabbed) { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column;
+    .menu.placem { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column;
                 width: auto; max-width: none; border: 0; border-radius: 0; }
     .placem .mh { display: flex; align-items: baseline; gap: 10px; padding: 18px 16px 0; }
     .placem .mh b { font-size: 16px; font-weight: 600; }
     .placem .mh .close { margin-left: auto; color: var(--moxi-text); }
-    .placem .tabs { flex: none; gap: 18px; padding: 0 16px; overflow-x: auto; }
     .placem .findrow { margin: 10px 16px 4px; }
     .placem .count, .placem .pfoot { display: none; }
     .placem .list { flex: 1 1 auto; max-height: none; padding: 6px 0; }
@@ -1503,7 +1525,8 @@ export class LauncherPrompt extends LitElement {
     pick: { state: true },
     places: { state: true },
     menu: { state: true },
-    placeTab: { state: true },
+    whole: { state: true },
+    agents: { state: true },
     fields: { state: true },
     chosen: { state: true },
     older: { state: true },
@@ -1566,8 +1589,16 @@ export class LauncherPrompt extends LitElement {
    * (`run`), or none. */
   menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "fill" | "name-add" | "name-date" | "plus"
     | "notes" | "perm" | "tools" = "";
-  /** The place menu's open tab. */
-  placeTab: Tab = "oneoff";
+  /** The groups of the place menu shown whole, past their cut. */
+  whole: ReadonlySet<Group> = new Set();
+  /** `/api/agents`' answer as the place menu last read it; null before one or when it failed. */
+  agents: Agents | null = null;
+  /** Whether the place menu's last read of `/api/agents` failed. */
+  #agentsFailed = false;
+  /** Which read of `/api/agents` is the newest. */
+  #agentsAsked = 0;
+  /** Whether the find field says `Type a folder path`, after `Another folder`. */
+  #typing = false;
   /** The form's fields for the harness, filled from `/api/form`; empty until both are read. */
   fields: FieldDescriptor[] = [];
   /** The model and the effort set in the chip's menu, null for one emptied there. */
@@ -1701,6 +1732,8 @@ export class LauncherPrompt extends LitElement {
   #nameAsked = 0;
   /** The query the latest read of the name was for; null to read it again at the next update. */
   #nameKey: string | null = null;
+  /** The query `named` answers; null while `named` is. */
+  #namedFor: string | null = null;
   /** The editor was opened before the name was read: it opens on the template once the read
    * answers. */
   #draftWaits = false;
@@ -1857,12 +1890,21 @@ export class LauncherPrompt extends LitElement {
   };
 
   /** Moves each open menu inside the page's edges, by `MENU_EDGE_PX`: the title's popup and
-   * a menu open inside it, outer first. */
+   * a menu open inside it, outer first. The place menu first hangs from the box's left edge,
+   * as wide as the box up to `PLACE_MENU_PX`. */
   #clampMenu = (): void => {
     for (const menu of this.renderRoot.querySelectorAll<HTMLElement>(".anchor.open > .menu")) {
+      menu.style.left = "";
+      menu.style.width = "";
       // A palette that fills a narrow page has no edge to keep.
       if (getComputedStyle(menu).position === "fixed") continue;
       menu.style.transform = "";
+      const frame = this.renderRoot.querySelector(".box")?.getBoundingClientRect();
+      const from = menu.offsetParent?.getBoundingClientRect();
+      if (menu.classList.contains("placem") && frame !== undefined && from !== undefined) {
+        menu.style.left = `${frame.left - from.left}px`;
+        menu.style.width = `${Math.min(PLACE_MENU_PX, frame.width)}px`;
+      }
       const box = menu.getBoundingClientRect();
       let shift = Math.min(0, innerWidth - MENU_EDGE_PX - box.right);
       if (box.left + shift < MENU_EDGE_PX) shift = MENU_EDGE_PX - box.left;
@@ -1931,10 +1973,13 @@ export class LauncherPrompt extends LitElement {
     document.addEventListener("visibilitychange", this.#shown);
     window.addEventListener("resize", this.#clampMenu);
     // Every launch through the launcher writes the log, and may take or free a slot.
+    let launchesRead = false;
     this.#stops.push(subscribe("launcher", "launches", () => {
       void this.#readTargets();
       this.#readRecents(this.#lastQuery ?? null);
-      if (this.#address?.state === "again") void this.#readAgain();
+      // The first value is the log snapshot. Opening an again address reads its own card.
+      if (launchesRead) void this.#readAgain();
+      launchesRead = true;
       // A name holding the number among live launches takes the next free one.
       this.#nameKey = null;
       this.requestUpdate();
@@ -1943,10 +1988,14 @@ export class LauncherPrompt extends LitElement {
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
     this.#address = boxAddress(location.pathname);
+    this.againCard = null;
+    this.#againPast = null;
     // A project address sets the place before the read returns. The project's filled name
     // can then apply its seat. A name address takes the place from the read or its seat.
     if (this.#address?.state === "project") this.pick = { kind: "project", key: this.#address.id };
     void this.#open();
+    // The place menu's agents are read here too, so its rows are there when it opens.
+    void this.#readAgents();
     void this.#readCatalog();
     void this.#readForm("");
     void this.#readTargets();
@@ -1974,6 +2023,7 @@ export class LauncherPrompt extends LitElement {
     this.#runningAsked += 1;
     this.#sheetAsked += 1;
     this.#agentNamesAsked += 1;
+    this.#agentsAsked += 1;
     this.#heldAsked += 1;
     this.#sheetNamesAsked += 1;
     this.#sheetNamesPath = null;
@@ -1996,12 +2046,7 @@ export class LauncherPrompt extends LitElement {
    * of `Send it too` once another preset is applied. */
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("preset")) this.sendFor = sendForAt(this.sendFor, this.preset);
-    // An earlier launch's address reads what it runs for the button's default, and again
-    // whenever that default changes.
-    if (changed.has("targets") && this.#address?.state === "again" && this.targets !== null
-        && (this.#againFor === null || !sameDefault(this.#againFor, this.targets.default))) {
-      void this.#readAgain();
-    }
+    if (changed.has("targets")) this.#readAgainAtDefault();
     // The rows answer for the place the button launches in: built again once it is another.
     if (this.#form !== null && this.#rowsFor !== this.#target) this.#refill();
     const query = lastQuery(this.preset, this.pick);
@@ -2683,10 +2728,10 @@ export class LauncherPrompt extends LitElement {
     this.pick = where.pick;
   }
 
-  /** Reads the past-sessions entry of the launch an `again` address names, for the line at
-   * the top of the box, and puts the line above it on that launch's place. Nothing is sent
-   * until the button is pressed. */
+  /** Reads the entry for the line at the top of an `again` box and the card for what will
+   * run. If the targets are still out, their answer starts the card read. */
   async #takeAgain(mine: number): Promise<void> {
+    this.#readAgainAtDefault();
     const id = this.#address?.id ?? "";
     const answer = await api("launcher", launchRead(id));
     if (mine !== this.#opened) return;
@@ -2707,17 +2752,26 @@ export class LauncherPrompt extends LitElement {
     else if (this.#againPast !== null) this.pick = resumePlace(this.#againPast, this.#withProjects);
   }
 
+  /** The address and the targets can arrive in either order. Read once for their default,
+   * then again if the default changes. */
+  #readAgainAtDefault(): void {
+    if (this.#address?.state !== "again" || this.targets === null) return;
+    if (this.#againFor === null || !sameDefault(this.#againFor, this.targets.default)) void this.#readAgain();
+  }
+
   /** Reads `/api/recent` for the launch an `again` address names, with the button's default
-   * now. Only the latest read's answer is drawn; each read's is returned. Null when there is
-   * no listing to take the default from. */
+   * now. Only the latest read's answer is drawn. A read for a box since left returns null,
+   * as does a read with no targets listing. */
   async #readAgain(): Promise<Card | null> {
-    if (this.targets === null || this.#address?.state !== "again") return null;
-    const id = this.#address.id;
+    const address = this.#address;
+    if (this.targets === null || address?.state !== "again") return null;
+    const id = address.id;
     const asked = (this.#againAsked += 1);
     const run = this.targets.default;
     this.#againFor = run;
     const at = Date.now();
     const answer = await api("launcher", `api/recent?${recentQuery(id, run)}`);
+    if (!this.isConnected || this.#address !== address) return null;
     const why = answer.status === 0 ? "no answer from the shell"
       : `the launcher's page server answered ${answer.status}`;
     const card: Card = { id, answer: parseRecent(answer.status === 200 ? answer.data : null, why), run, at };
@@ -2733,10 +2787,12 @@ export class LauncherPrompt extends LitElement {
    * what is drawn is drawn and not launched, so the next press runs what the box shows. */
   async #pressAgain(drawn: Card): Promise<void> {
     if (inFlight(this.flight) || this.targets === null || this.#again) return;
+    const address = this.#address;
     this.#again = true;
     let held = drawn;
     try {
       await this.#readTargets();
+      if (!this.isConnected || this.#address !== address) return;
       const run = (this.targets as Targets).default;
       if (Date.now() - held.at > CARD_FRESH_MS || !sameDefault(held.run, run)) {
         const read = await this.#readAgain();
@@ -2746,7 +2802,7 @@ export class LauncherPrompt extends LitElement {
     } finally {
       this.#again = false;
     }
-    if (!this.isConnected || inFlight(this.flight) || held.answer.refused !== null
+    if (!this.isConnected || this.#address !== address || inFlight(this.flight) || held.answer.refused !== null
         || held.answer.resolution === undefined) return;
     const mine = (this.#pressed += 1);
     this.#stopFollow();
@@ -2829,17 +2885,30 @@ export class LauncherPrompt extends LitElement {
     if (name !== "") this.#setChip("model", name);
   }
 
-  /** Opens the place menu on the tab of the place picked, with an empty find field that has
-   * the caret, and reads the places and the launches running now again; or closes it. */
+  /** Opens the place menu with an empty find field that has the caret, each group cut, the
+   * row in force active, and reads the places, the launches running now and the agents
+   * again; or closes it. */
   #toggleWhere(): void {
     this.menu = this.menu === "where" ? "" : "where";
     if (this.menu !== "where") return;
     this.finding = "";
-    this.placeTab = tabOfPick(this.pick ?? { kind: "choose" }, this.#known.listed, this.#tabs());
-    this.active = Math.max(0, this.#tabRows().findIndex((row) => row.current));
+    this.whole = new Set();
+    this.#typing = false;
+    this.active = Math.max(0, oneOrder(this.#groups()).findIndex((row) => row.current));
     void this.#readPlaces();
     void this.#readRunning();
+    void this.#readAgents();
     void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".placem .find")?.focus());
+  }
+
+  /** Reads `/api/agents` for the place menu; a failed read keeps no agent and says so. */
+  async #readAgents(): Promise<void> {
+    const mine = ++this.#agentsAsked;
+    const answer = await api("launcher", "api/agents");
+    if (mine !== this.#agentsAsked) return;
+    const read = answer.status === 200 ? parseAgents(answer.data) : null;
+    this.#agentsFailed = read === null;
+    this.agents = read;
   }
 
   async #readPlaces(): Promise<void> {
@@ -2860,26 +2929,44 @@ export class LauncherPrompt extends LitElement {
     this.requestUpdate();
   }
 
-  /** The tabs the place menu draws. */
-  #tabs(): Tab[] {
-    return tabsShown(this.#known.listed, this.#known.inbox);
-  }
-
   /** The slug a new inbox folder takes now, from the box's text. */
   get #slug(): string {
     return inboxSlug(this.brief, slugDate(times, Date.now() / 1000), (this.#known.inbox ?? []).map((one) => one.slug));
   }
 
-  /** Every row of the place menu, before a search. */
-  #menuRows(): MenuRow[] {
-    return menuRows({ places: this.places, listed: this.#known.listed, inbox: this.#known.inbox, running: this.running,
-                      scratch: takesScratch(this.fields), newInbox: takesInbox(this.fields), slug: this.#slug,
-                      home: this.#home }, this.pick ?? { kind: "choose" }, times, Date.now() / 1000);
+  /** What the box has on that names an agent: the seat or project preset applied and the
+   * comms name in force. */
+  get #agentOn(): AgentOn {
+    const name = this.fields.length === 0 ? "" : this.#identity;
+    return { seat: this.preset.kind === "seat" ? this.preset.name : null,
+             preset: this.preset.kind === "project" ? this.preset.name : null, name: name === "" ? null : name };
   }
 
-  /** The rows the open tab shows for what is typed. */
-  #tabRows(rows: readonly MenuRow[] = this.#menuRows()): MenuRow[] {
-    return tabRows(rows, this.placeTab, this.finding, this.pick ?? { kind: "choose" }, this.#home);
+  /** What the place menu sorts. */
+  get #oneFacts(): OneFacts {
+    return { places: this.places, listed: this.#known.listed, inbox: this.#known.inbox, running: this.running,
+             scratch: takesScratch(this.fields), newInbox: takesInbox(this.fields), slug: this.#slug, home: this.#home,
+             agents: this.agents, agentsFailed: this.#agentsFailed, problems: this.problems, on: this.#agentOn,
+             unread: this.#unread, outside: this.#heldOutside };
+  }
+
+  /** The seats a session this launcher did not start holds, each with where sessions shows
+   * that session, or null where comms' roster names none, as the seat palette reads them. */
+  get #heldOutside(): Map<string, SessionPlace | null> {
+    const out = new Map<string, SessionPlace | null>();
+    for (const preset of this.presets) {
+      if (preset.kind !== "seat") continue;
+      const run = seatRun(preset, this.running, this.agentNames, this.heldPlaces);
+      if (run.outside) out.set(preset.name, run.outsidePlace);
+    }
+    return out;
+  }
+
+  /** The groups the place menu draws for what is typed. */
+  #groups(): GroupView[] {
+    const facts = this.#oneFacts;
+    const pick = this.pick ?? { kind: "choose" };
+    return oneGroups(oneRows(facts, pick, times, Date.now() / 1000), facts, this.finding, this.whole, pick);
   }
 
   /** Takes a pick, with the preset it leaves applied, closes the menu and puts the caret
@@ -2948,29 +3035,50 @@ export class LauncherPrompt extends LitElement {
     this.#apply(choice);
   }
 
-  /** Moves to another tab of the place menu, its first row active. */
-  #toTab(tab: Tab): void {
-    this.placeTab = tab;
-    this.active = 0;
-    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".placem .find")?.focus());
+  /** Takes a row of the place menu: an agent's, as `#pickAgent` does, or a place; a row
+   * that can't be picked does nothing. */
+  #takeRow(row: OneRow): void {
+    if (row.off) return;
+    if (row.agent !== null) this.#pickAgent(row.agent);
+    else if (row.pick !== null) this.#choose(row.pick);
   }
 
-  /** The keys in the place menu's find field: Tab and Shift+Tab, or the left and right
-   * arrows on an empty field, change tabs; the up and down arrows move the active row;
-   * `Enter` picks it, or goes to the first tab with a match when the open one has none;
-   * `Shift+Enter` opens a running agent home's session. */
-  #placeKey(event: KeyboardEvent, rows: readonly MenuRow[], miss: Miss | null): void {
-    const shown = this.#tabs();
-    if (event.key === "Tab" && shown.length > 1) {
-      event.preventDefault();
-      this.#toTab(nextTab(this.placeTab, shown, event.shiftKey ? -1 : 1));
+  /**
+   * Puts an agent into the box, as All agents' Start would, and nothing is sent: a seat with
+   * its place, as its palette's pick does; a project preset with its place, under the row's
+   * name; the agent's own folder with its name; the newest launch under the name that can
+   * run again, by the box's own address for it; else the name alone. Another agent's seat or
+   * preset comes off.
+   */
+  #pickAgent(pick: AgentPick): void {
+    if (pick.kind === "again") {
+      this.menu = "";
+      navigate("ui", boxRoute("again", pick.request));
       return;
     }
-    if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && this.finding === "" && shown.length > 1) {
-      event.preventDefault();
-      this.#toTab(nextTab(this.placeTab, shown, event.key === "ArrowLeft" ? -1 : 1));
+    this.#dropName();
+    this.#nameLeft = false;
+    this.#nameHeld = false;
+    if (pick.kind === "seat") {
+      const seat = this.#presetOf({ kind: "seat", name: pick.seat });
+      if (seat !== null && seatIdentity(seat) === null) this.#addressName = pick.name;
+      this.#pickPreset({ kind: "seat", name: pick.seat });
       return;
     }
+    this.#addressName = pick.name;
+    if (pick.kind === "preset") {
+      this.#pickPreset({ kind: "project", name: pick.preset });
+      return;
+    }
+    if (this.preset.kind !== "") this.#pickPreset(NO_PRESET);
+    if (pick.kind === "own") this.#choose({ kind: "project", key: pick.key });
+    else this.requestUpdate();
+  }
+
+  /** The keys in the place menu's find field: the up and down arrows move the active row
+   * over every group; `Enter` picks it, or takes a typed folder path when no row is active;
+   * `Shift+Enter` opens a running agent's session. Tab goes on to the next control. */
+  #placeKey(event: KeyboardEvent, rows: readonly OneRow[]): void {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       this.active = moved(Math.min(this.active, rows.length - 1), event.key === "ArrowDown" ? 1 : -1, rows.length);
@@ -2981,14 +3089,13 @@ export class LauncherPrompt extends LitElement {
     event.preventDefault();
     const row = rows[Math.min(this.active, rows.length - 1)];
     if (row === undefined) {
-      // A folder path typed on another tab is taken at once, as One-offs would take it.
       const path = typedFolder(this.finding);
       if (path !== null) this.#choose({ kind: "folder", path });
-      else if (miss !== null && miss.others.length > 0) this.#toTab(miss.others[0].tab);
       return;
     }
-    if (event.shiftKey && row.holder !== null) this.#openHolder(null, row.holder);
-    else if (!event.shiftKey) this.#choose(row.pick);
+    if (!event.shiftKey) this.#takeRow(row);
+    else if (row.holder !== null) this.#openHolder(null, row.holder);
+    else if (row.openAt !== null) this.#openAt(null, row.openAt);
   }
 
   #keys(event: KeyboardEvent): void {
@@ -3018,7 +3125,7 @@ export class LauncherPrompt extends LitElement {
 
   render() {
     return html`<div class="piece" data-box=${this.#address === null ? nothing : this.#address.state} @keydown=${this.#keys}>
-      ${this.pick === null ? nothing : this.#where(this.pick)}
+      ${this.#above()}
       <div class="box">
         ${this.#pastLine()}
         ${this.#addressLine()}
@@ -3027,7 +3134,8 @@ export class LauncherPrompt extends LitElement {
           .value=${this.brief} ?disabled=${this.briefFile !== "" || this.#onAgain}
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
         ${this.#againPart()}
-        <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#permChip()}${this.#toolsChip()}${
+        <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${
+          this.pick === null ? nothing : this.#where(this.pick)}${this.#permChip()}${this.#toolsChip()}${
           this.#optionsWord()}</div>${this.#button()}</div>
       </div>
       ${this.#resumeNote()}
@@ -3049,14 +3157,32 @@ export class LauncherPrompt extends LitElement {
     </div>`;
   }
 
+  /** The line above the box: the project preset's trigger, `From last launch`, and at its
+   * right the seat preset's and the child presets' triggers; not drawn while none is. */
+  #above() {
+    if (this.pick === null) return nothing;
+    const project = this.#trigger("project");
+    const fill = this.#fillItem(project !== nothing);
+    const seat = this.#trigger("seat");
+    const kids = this.#childTrigger();
+    if ([project, fill, seat, kids].every((part) => part === nothing)) return nothing;
+    return html`<div class="above">${project}${fill}<span class="grow"></span>${seat}${kids}</div>`;
+  }
+
+  /** The button in the box that says where the launch works, and the agent beside it, and
+   * its menu while it is open. */
   #where(pick: Pick) {
-    const face = whereFace(pick, this.#home, this.#known);
+    const word = whereFace(pick, this.#home, this.#known).word;
+    const on = this.#agentOn;
+    const agent = on.seat !== null || on.name !== null ? on.name ?? on.seat : null;
+    const face = placeButton(pick, agent, this.#home, this.#known, this.#slug);
     const open = this.menu === "where";
-    return html`<div class="where" data-word=${face.word}><span class="k">${face.word}</span><span
-      class=${open ? "anchor open" : "anchor"}><button type="button" class="face" aria-haspopup="true"
-        aria-expanded=${open ? "true" : "false"} ?disabled=${this.#onPast} @click=${this.#toggleWhere}>${this.#folder(face.dim, face.name)}<span
-        class="v" aria-hidden="true">▾</span></button>${open ? this.#whereMenu(pick) : nothing}</span>${
-        this.#trigger("project")}${this.#fillItem()}<span class="grow"></span>${this.#trigger("seat")}${this.#childTrigger()}</div>`;
+    return html`<span class="where" data-word=${word}><span class=${open ? "anchor open" : "anchor"}><button type="button"
+        class="face" aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label=${face.label}
+        title=${face.title === "" ? nothing : face.title} ?disabled=${this.#onPast} @click=${this.#toggleWhere}><moxi-ui-icon
+        name=${face.icon} aria-hidden="true"></moxi-ui-icon>${face.lead === "" ? nothing : html`<span class="lead">${
+        face.lead}</span>`}<span>${this.#folder(face.dim, face.name)}</span><span class="v" aria-hidden="true">▾</span></button>${
+        open ? this.#whereMenu(pick) : nothing}</span></span>`;
   }
 
   /** comms' refusal of the filled identity and the note of a live namesake in a project scope,
@@ -3083,14 +3209,14 @@ export class LauncherPrompt extends LitElement {
   /** `· From last launch <label>` on the line, once a value is filled, or `· Default <label>`
    * for the default filled with no launch, and its list while it is open: each value with
    * `Clear`, then where the values came from. */
-  #fillItem() {
+  #fillItem(after = true) {
     if (this.#cloud) return nothing;
     const rows = fillRows(this.#fill, this.fields as PanelField[], this.#home);
     const face = fillFace(rows);
     if (face === null || this.last === null) return nothing;
     const open = this.menu === "fill";
     const from = this.#fillAt === null ? BY_DEFAULT : FROM_LAST;
-    return html`<span class="sep" aria-hidden="true">·</span><span class="k">${from}</span><span
+    return html`${after ? html`<span class="sep" aria-hidden="true">·</span>` : nothing}<span class="k">${from}</span><span
       class=${open ? "anchor open" : "anchor"} data-item="fill"><button type="button" class="pre" aria-haspopup="true"
         aria-expanded=${open ? "true" : "false"} aria-label=${`${from} ${face.text}`}
         @click=${() => { this.menu = open ? "" : "fill"; }}><span class=${face.danger ? "dg" : ""}>${face.text}</span><span
@@ -3110,8 +3236,8 @@ export class LauncherPrompt extends LitElement {
     const words = PALETTES[kind];
     const face = presetFace(this.preset, kind);
     const open = this.menu === (kind === "project" ? "projects" : "seats");
-    return html`${kind === "project" ? html`<span class="sep" aria-hidden="true">·</span>` : nothing}<span
-      class=${kind === "seat" ? "trig seat" : "trig"} data-item=${`${kind}-preset`}><span class="k">${words.trigger}</span><span
+    return html`<span class=${kind === "seat" ? "trig seat" : "trig"} data-item=${`${kind}-preset`}><span
+      class="k">${words.trigger}</span><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="pre" aria-haspopup="dialog"
         aria-expanded=${open ? "true" : "false"} aria-label=${`${words.trigger} ${face.name}`} ?disabled=${this.#onPast || this.#cloud}
         @click=${() => this.#togglePalette(kind)}>${face.dim ? html`<span class="p">${face.name}</span>` : face.name}<span
@@ -3396,7 +3522,7 @@ export class LauncherPrompt extends LitElement {
   /** The line under the box for the place picked: a new inbox folder's slug, following the
    * box, or an agent home a launch runs under now, with `Open`; absent for any other. */
   #placeLine() {
-    const line = this.pick === null ? null : placeLine(this.pick, this.#known.listed, this.running, this.#slug);
+    const line = this.pick === null ? null : placeLine(this.pick, this.#known.listed, this.running);
     if (line === null) return nothing;
     const holder = line.holder;
     return html`<div class="changed" data-line="place"><span><span class="k">${line.word}</span>${
@@ -3409,62 +3535,91 @@ export class LauncherPrompt extends LitElement {
     return html`${dim === "" ? nothing : html`<span class="p">${dim}</span>`}${name}`;
   }
 
-  /** The place menu: the tab strip (with more than one tab), the find field with the open
-   * tab's count, the tab's rows, or the line a search with no match there draws, and the
-   * keys. */
-  #whereMenu(pick: Pick) {
-    const all = this.#menuRows();
-    const shown = this.#tabs();
-    const tab = shown.includes(this.placeTab) ? this.placeTab : "oneoff";
-    const rows = tabRows(all, tab, this.finding, pick, this.#home);
-    const counts = tabCounts(all, shown, this.finding, pick, this.#home);
-    const total = tabRows(all, tab, "", pick, this.#home).length;
-    const miss = missLine(tab, counts, shown, this.finding);
+  /** The place menu: the find field, then each group under its heading, cut with a row that
+   * shows it whole, Agents ending with the link to All agents where the answer left older
+   * names out, Neither with `Another folder`; the line a search with no match draws, and
+   * the keys. */
+  #whereMenu(_pick: Pick) {
+    const groups = this.#groups();
+    const rows = oneOrder(groups);
+    const miss = oneMiss(groups, this.finding);
     const active = Math.min(this.active, rows.length - 1);
-    const searching = this.finding.trim() !== "";
-    const empty = emptyLine(tab, rows.length, this.finding, this.#unread);
-    return html`<div class=${shown.length > 1 ? "menu placem tabbed" : "menu placem"} data-menu="where" role="dialog"
-        aria-label=${MENU_TITLE}>
+    const find = this.#typing ? TYPE_PATH : FIND_ONE;
+    let at = 0;
+    return html`<div class="menu placem" data-menu="where" role="dialog" aria-label=${MENU_TITLE}>
       <div class="mh"><b>${MENU_TITLE}</b><button type="button" class="tb close" @click=${this.#closePalette}>${CLOSE}</button></div>
-      ${shown.length > 1 ? html`<div class="tabs" role="tablist">${shown.map((one) => html`<button type="button"
-        role="tab" data-tab=${one} aria-selected=${one === tab ? "true" : "false"}
-        class=${[one === tab ? "on" : "", searching && counts[one] === 0 ? "zero" : ""].join(" ").trim()}
-        @click=${() => this.#toTab(one)}>${TAB_WORDS[one]}<i>${counts[one]}</i></button>`)}</div>` : nothing}
       <div class="findrow"><input class="find" type="text" role="combobox" aria-expanded="true" aria-controls="place-list"
-          aria-activedescendant=${active < 0 ? nothing : `place-${active}`} aria-label=${FIND_WORDS[tab]}
-          placeholder=${FIND_WORDS[tab]} autocomplete="off" spellcheck="false" .value=${this.finding}
+          aria-activedescendant=${active < 0 ? nothing : `place-${active}`} aria-label=${find}
+          placeholder=${find} autocomplete="off" spellcheck="false" .value=${this.finding}
           @input=${(event: Event) => { this.finding = (event.target as HTMLInputElement).value; this.active = 0; }}
-          @keydown=${(event: KeyboardEvent) => this.#placeKey(event, rows, miss)}><span class="count" data-count>${
-          countWords(tab, rows.length, total, this.finding)}</span></div>
-      <div class="list" id="place-list" role="listbox" aria-label=${TAB_WORDS[tab]}>${
-        rows.map((row, at) => this.#placeRow(row, at, at === active))}${
-        miss === null ? nothing : html`<p class="empty" data-miss>${miss.said}${miss.others.map((other, at) => html`${
-          at === 0 ? " " : " · "}<button type="button" class="tb" data-tab=${other.tab}
-          @click=${() => this.#toTab(other.tab)}>${other.count} in ${TAB_WORDS[other.tab]}</button>`)}</p>`}${
-        empty === undefined ? nothing : html`<p class="empty" data-empty>${empty}</p>`}${
-        this.#unread === "" ? nothing : html`<p class="empty" data-unread>${this.#unread}</p>`}</div>
-      <div class="pfoot"><span class="keys"><span><kbd>↑↓</kbd>move</span><span><kbd>↵</kbd>pick</span>${
-        tab === "agent" ? html`<span><kbd>shift ↵</kbd>open a running agent</span>` : nothing}${
-        shown.length > 1 ? html`<span><kbd>tab</kbd>next kind</span>` : nothing}<span><kbd>esc</kbd>close</span></span></div>
+          @keydown=${(event: KeyboardEvent) => this.#placeKey(event, rows)}></div>
+      <div class="list" id="place-list" role="listbox" aria-label=${MENU_TITLE}>${groups.map((view) => html`<div
+          class="group" role="group" data-group=${view.group} aria-label=${GROUP_WORDS[view.group]}><div class="gh">${
+          GROUP_WORDS[view.group]}</div>${view.rows.map((row) => {
+            const mine = at;
+            at += 1;
+            return this.#placeRow(row, mine, mine === active);
+          })}${view.more === 0 ? nothing : html`<button type="button" class="more" data-more=${view.group}
+            @click=${() => this.#showWhole(view.group)}>${moreWords(view.group, view.more)}</button>`}${
+          view.older ? html`<a class="more" data-older href=${`/m/ui/${ALL_ADDRESS}`}
+            @click=${(event: MouseEvent) => this.#toAllAgents(event)}>${OLDER_AGENTS}</a>` : nothing}${
+          view.group === "neither" && this.finding.trim() === "" ? html`<button type="button" class="more" data-another
+            @click=${this.#anotherFolder}>${ANOTHER_FOLDER}</button>` : nothing}${
+          view.empty === "" ? nothing : html`<p class="empty" data-empty>${view.empty}</p>`}${
+          view.unread === "" ? nothing : html`<p class="empty" data-unread>${view.unread}</p>`}</div>`)}${
+        miss === null ? nothing : html`<p class="empty" data-miss>${miss}</p>`}</div>
+      <div class="pfoot"><span class="keys"><span><kbd>↑↓</kbd>move</span><span><kbd>↵</kbd>pick</span><span><kbd>shift ↵</kbd>open a
+        running agent</span><span><kbd>esc</kbd>close</span></span></div>
     </div>`;
   }
 
-  /** One row of the place menu: the tick on the place picked, what it is, where, and when it
-   * was last launched in (or changed); an agent home a launch holds says `running`, with
-   * `Open`. A row with nothing to say where gives its name that room at desk width. */
-  #placeRow(row: MenuRow, at: number, active: boolean) {
+  /** Shows a group of the place menu whole, past its cut. */
+  #showWhole(group: Group): void {
+    this.whole = new Set([...this.whole, group]);
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".placem .find")?.focus());
+  }
+
+  /** `Another folder`: the caret in the find field, which asks for a folder path. */
+  #anotherFolder = (): void => {
+    this.#typing = true;
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".placem .find")?.focus());
+  };
+
+  /** Goes to All agents; a click with a modifier key is the browser's. */
+  #toAllAgents(event: MouseEvent): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    this.menu = "";
+    navigate("ui", ALL_ADDRESS);
+  }
+
+  /** One row of the place menu: the tick on the row in force, what it is (and for one of a
+   * name's several presets, which), where, and when it was last used; a running agent says
+   * `running`, with `Open` to this launcher's launch that holds it, or to the session one
+   * that it did not start holds where comms' roster names it, and no `Open` where neither is
+   * known; a row whose preset has an error says `needs a fix`, and one whose folder is gone
+   * `folder missing` and can't be picked. */
+  #placeRow(row: OneRow, at: number, active: boolean) {
     const holder = row.holder;
-    const classes = row.detail === "" ? "prow wide" : "prow";
-    return html`<div class=${active ? `${classes} act` : classes} id=${`place-${at}`} role="option"
-        aria-selected=${row.current ? "true" : "false"} data-place=${row.id} data-current=${row.current ? "true" : "false"}
-        data-running=${holder === null ? "false" : "true"}
-        @pointermove=${() => { if (this.active !== at) this.active = at; }} @click=${() => this.#choose(row.pick)}><span
-        class="tick" aria-hidden="true">${row.current ? "✓" : ""}</span><span class="nm">${this.#folder(row.dim, row.name)}</span><span
-        class="d">${row.detail}</span><span class="r">${holder === null ? row.time
-          : html`<span class="run"><span class="dot" aria-hidden="true"></span>${RUNNING}</span>`}</span><span
-        class="acts">${holder === null ? nothing
-          : html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
-              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`}</span></div>`;
+    const openAt = row.openAt;
+    const classes = ["prow", row.detail === "" && row.which === "" ? "wide" : "", row.off ? "off" : "", active ? "act" : ""]
+      .filter((one) => one !== "").join(" ");
+    return html`<div class=${classes} id=${`place-${at}`} role="option"
+        aria-selected=${row.current ? "true" : "false"} aria-disabled=${row.off ? "true" : nothing} data-place=${row.id}
+        data-current=${row.current ? "true" : "false"} data-running=${row.running ? "true" : "false"}
+        @pointermove=${() => { if (this.active !== at) this.active = at; }} @click=${() => this.#takeRow(row)}><span
+        class="tick" aria-hidden="true">${row.current ? "✓" : ""}</span><span class="nm">${this.#folder(row.dim, row.name)}${
+        row.which === "" ? nothing : html`<span class="which">${row.which}</span>`}</span><span
+        class="d">${row.detail}${row.note === "" ? nothing : html`<span class="note">${row.note}</span>`}</span><span class="r">${
+          row.running ? html`<span class="run"><span class="dot" aria-hidden="true"></span>${RUNNING}</span>` : row.time}</span><span
+        class="acts">${holder !== null
+          ? html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
+              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`
+          : openAt !== null
+          ? html`<a class="tb" data-act="open" href=${hrefOf(openAt)} aria-label=${`Open ${row.name}`}
+              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openAt(event, openAt); }}>${OPEN}</a>`
+          : nothing}</span></div>`;
   }
 
   #chip() {
@@ -4812,6 +4967,7 @@ export class LauncherPrompt extends LitElement {
     void api("launcher", `api/name?${query}`).then((answer) => {
       if (asked !== this.#nameAsked) return;
       const why = answer.status === 0 ? "no answer from the shell" : `the launcher's page server answered ${answer.status}`;
+      this.#namedFor = query;
       this.named = parseName(answer.status === 200 ? answer.data : null, why);
       if (this.#draftWaits) {
         this.#draftWaits = false;
@@ -4856,10 +5012,18 @@ export class LauncherPrompt extends LitElement {
     this.nameSaid = "";
   }
 
-  /** Saves the template being edited through the shell's settings route; the name is read
-   * again once it is written. A save the shell refuses says why and keeps the editor open. */
+  /** The answer kept for the template being edited as it stands now; null while the read of
+   * its latest edit has not answered, so an answer for an earlier edit is never saved. */
+  get #namedNow(): Named | null {
+    if (this.draft === null || this.#namedFor !== nameQuery(this.#nameContext, this.draft)) return null;
+    return this.named;
+  }
+
+  /** Saves the template being edited through the shell's settings route, as the answer read
+   * for it as it stands now holds it; the name is read again once it is written. A save the
+   * shell refuses says why and keeps the editor open. */
   async #saveTemplate(): Promise<void> {
-    const save = this.named?.save ?? null;
+    const save = this.#namedNow?.save ?? null;
     if (this.draft === null || save === null || this.saving) return;
     this.saving = true;
     const asked = this.#nameAsked;
@@ -4874,7 +5038,10 @@ export class LauncherPrompt extends LitElement {
       this.nameSaid = said;
       return;
     }
-    if (asked === this.#nameAsked) this.named = null;
+    if (asked === this.#nameAsked) {
+      this.named = null;
+      this.#namedFor = null;
+    }
     this.draft = null;
     this.nameSaid = "";
     this.#nameKey = null;
@@ -5057,7 +5224,8 @@ export class LauncherPrompt extends LitElement {
     const date = dateFormat(draft.template);
     const adds = addList(this.fields, draft.template);
     const refused = named?.refused ?? null;
-    const savable = !this.saving && named !== null && named.save !== null && refused === null;
+    const answered = this.#namedNow;
+    const savable = !this.saving && answered !== null && answered.save !== null && answered.refused === null;
     const now = Date.now() / 1000;
     return html`<div class="tpl" data-editor>
       <div class="tl"><span class="k">${PIECES_WORD}</span><span class="toks">${tokens(draft.template).map((token, at) =>

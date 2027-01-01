@@ -536,13 +536,19 @@ def held_by(state, build, step: str, group: Mapping) -> str | None:
 
 
 def holds(state, claim: Mapping) -> bool:
-    """Whether the `build.claimed` event `claim` still holds the driver off: it does
-    until a `drive.ended` of its stage written after it carries its `launch`, the queue
-    run that made it having ended. A claim with no `launch` always holds."""
+    """Whether `claim` holds until its queue run ends. A cloud claim made by hand
+    holds until its take-in is recorded or its build is placed here. Other claims with
+    no launch hold."""
+    from . import build_place, cloud_build
+
     launch = claim.get("launch")
-    if not isinstance(launch, str) or not launch:
-        return True
     after = claim.get("n", 0)
+    if not isinstance(launch, str) or not launch:
+        return not claim.get("cloud") or not any(
+            one.get("stage") == claim.get("stage") and one["n"] > after
+            and (one["type"] == cloud_build.TAKEN_IN
+                 or (one["type"] == build_place.PLACED and one.get("place") == build_place.HERE))
+            for one in state.history)
     return not any(one.get("type") == ENDED and one.get("stage") == claim.get("stage")
                    and one.get("launch") == launch and one.get("n", 0) > after
                    for one in state.history)

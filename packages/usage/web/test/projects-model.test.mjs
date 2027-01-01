@@ -29,7 +29,12 @@ test("the tab's range reads the window since it opened, a preset by its days, al
                    [["since", "2026-10-01"], ["until", "2026-10-03"]]);
 });
 
-test("This window with no window open is the last 30 days", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-20T12:00:00Z");
+
+test("This window with no window open is the last 30 days", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.deepEqual(rangeInForce({ kind: "window" }, null), { kind: "30d" });
   assert.deepEqual(rangeKeys({ kind: "window" }, null, TODAY), [["since", "2026-10-22"], ["until", TODAY]]);
   assert.equal(rangeTitle({ kind: "window" }, null, TODAY, UTC), "Last 30 days");

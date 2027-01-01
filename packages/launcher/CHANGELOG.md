@@ -2,6 +2,71 @@
 
 ## Unreleased
 
+- The tick's pull queues the build of a stage rounds places in the cloud as one command
+  job, the command rounds names, carrying the build step, and no agent's job. A placing
+  that goes back here, or a mark taken off, takes the waiting command out; one that runs
+  is left alone. Its end is any build job's: 0 is handed in and its check follows, 75 is
+  queued again, any other exit is a failed build told to its notify name. Where the
+  command printed that its project's cloud takes no more builds, that line is told to the
+  notify name as printed, a `done` end included.
+
+- `moxi launcher catalog` prints under each row the values it takes, or `for example:`
+  where they are only suggestions, its shipped default, `yours:` from your `[defaults]`,
+  `values here:` with the command that lists this computer's values (`project`,
+  `account` and `slot` have one), and `can do harm:`; each group ends with the count of
+  rows a preset can set here. `moxi launcher catalog presets` lists the keys each kind
+  of preset takes beside the rows, with the case each applies in; a limit's `plan` lists
+  the harnesses usage's check takes, asked of usage, or says why it can't. `--json`
+  gains each row's `label`, `group`, `danger`, `items`, `since` and `look_up`, and,
+  without a harness, the preset keys under `presets`; every field it gave before stays.
+- A child preset's `status`, `status_label` and `status_tags` are child keys like the
+  rest, each with a check of its own, so Home's child form offers them; their refusals
+  keep their words. Home's catalog answer also names a child's
+  tables and its `slot` as a list (`table_fields`, `list_forms`).
+- Held requests also accept "looks good to me", "sounds good to me" and
+  "yes, no worries at all" as clear yeses.
+
+- A held launch, a change of the allow list and a module's request take any clear yes:
+  "yes, no problem", "sure, go ahead", "I agree", and the other words and phrases the
+  README lists. Phrases that hold a no word and mean none ("no problem", "no worries",
+  "why not") are taken out before a reply is read, and one alone is asked again rather
+  than read as a no; opening words such as "um" or "well" are passed over. The words that
+  put off or drop ("postpone", "skip", "forget", "leave", "put off" and the rest, in all
+  their forms) say wait for every yes: "yes, skip it" is asked again. Where the eight
+  yes words alone would have read no answer (a yes opened by a new word, or one a
+  harmless phrase was taken out of), every word has to be on a short list of known ones,
+  so a yes with a condition or a time in it ("sure, if the tests pass", "launch it
+  tomorrow", "yes, I don't mind if it slips") is asked again. A door's reply, a chat's
+  quoted words, a `--said` quote and a yes typed in the session are all read the same
+  way; the eight yes words of before read as they did, but for the words that put off
+  or drop.
+- A reply that isn't counted is now told to the agent that asked as well:
+  `moxi launcher allow --request ID` says why in its `change-held` refusal, and the
+  queue's read tells the asker through comms. The answer to the reply no longer closes
+  the request's comms thread, and a request goes out with no reply cap, so a later
+  reply still counts.
+
+- A launch into a slot, a relaunch, a resume and a fork included, takes the desktop's
+  names (`XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`,
+  `KDE_FULL_SESSION`, `KDE_SESSION_VERSION`, `GNOME_DESKTOP_SESSION_ID`,
+  `DBUS_SESSION_BUS_ADDRESS`) from the user manager as they are at that moment, over the
+  slots' server's and the launch row's, so a program started in a slot finds the
+  desktop's key store. `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY` never come in that
+  way. Without systemd, on macOS and Windows, or when the manager doesn't answer within
+  2 s, the launch is as before; where the manager shows a screen but no desktop's names,
+  the launch warns.
+- `Save template` in the title's editor on Home saves the template as typed. Pressed
+  before the page had read the last edit, it saved the template before that edit, closed
+  the popup and left the old name in the title; it now waits, disabled, until that read
+  answers.
+- A headless run's waiter, and a queued slot run's, no longer loses the run's end when
+  another process holds the launch log's lock just then: it tries the write again for up
+  to ten minutes, keeping the time the run ended, and the run reads as running meanwhile,
+  so a finished job is no longer taken for lost and run again. This holds for a plain
+  end, an end at the wall clock or past the stop, and a harness that couldn't be started.
+  Past that bound the waiter says in the run log, in one line, what it couldn't write,
+  and exits 75; a busy log when it then settles its job leaves the settling to the next
+  tick.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
@@ -52,6 +117,17 @@
   lines. The instructions are read at launch, relaunch and resume, no longer at every
   start and clear. `presets check` no longer warns such a seat at 4,500 characters.
   With `lead_fleet` on, a Codex seat gets fleet's whole text the same way.
+- Home's place menu uses singular labels such as `1 more project` when one row remains.
+- Where a launch from Home's box works is a button in the box, after the harness and
+  model chip, naming the place and the agent on it, as `planner in kestrel`. Its menu is
+  one list under headings in place of the four tabs: Agents, Projects, Topics, Inbox and
+  Neither, each cut with a row that shows the rest, and one search over all of them. An
+  agent picked puts on what All agents' Start would, a seat or a project preset with its
+  place, each preset under a name its own row; a running agent has `Open`, also to a
+  session the launcher did not start where comms names it. Pick an agent known only from
+  the launch log to open the card for its newest launch that can run again. The arrow
+  keys, Enter, Shift+Enter and Esc work it with no mouse. The line above the box keeps
+  `From last launch` and the preset lists.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.

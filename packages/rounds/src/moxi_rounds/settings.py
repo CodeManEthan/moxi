@@ -18,6 +18,10 @@ repo. Each takes the project's own table first, then `defaults`, except `brief`,
 to the lines every build carries, it doesn't replace them. `role_brief` adds the same
 way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
+A round opened with no flow named reads `new_round_flow`: the project's own `flow`, else
+`track` for a project in `tracked_projects` (`is_tracked`), else `defaults.flow`. `track`
+and `untrack` put a project's key in that list and take it out, the one write of rounds'
+config file here.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
@@ -188,6 +192,8 @@ def check(settings):
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
     for key, least in DRIVE_COUNTS.items():
         _check_small_fixes_count(settings.file, key, settings[key], least)
+    for key, least in HELD_COUNTS.items():
+        _check_small_fixes_count(settings.file, key, settings[key], least)
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
@@ -287,6 +293,9 @@ SMALL_FIXES_COUNTS = {"small_fixes_files": 1, "small_fixes_most": 1,
 DRIVE_COUNTS = {"defaults.drive_fix_passes": 0,
                 "drive.per_tick": 1,
                 "drive.sweep_minutes": 0}
+#: The counts that let a chat app's questions go, and the least each may be.
+HELD_COUNTS = {"asking.held_max": 0,
+               "notices.chat_quiet_minutes": 0}
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_build", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
@@ -452,12 +461,62 @@ GENERATED_TIMEOUT_S = 300
 SETTLED_TIMEOUT_S = 60
 
 
+#: The setting that lists the projects tracked with rounds.
+TRACKED = "tracked_projects"
+#: The flow a new round of a tracked project opens with.
+TRACK = "track"
+
+
 def round_setting(settings, project: str, key: str):
     """The value of `key`, one of `ROUND_KEYS`, for a round whose home is `project`: the
     project's own, else the `defaults` value."""
     if key not in ROUND_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a round")
     return _setting(settings, project, key)
+
+
+def is_tracked(settings, project: str) -> bool:
+    """Whether `project` is in `tracked_projects`, its key matched in any case."""
+    wanted = project.casefold()
+    return any(isinstance(one, str) and one.casefold() == wanted
+               for one in settings[TRACKED])
+
+
+def new_round_flow(settings, project: str) -> str:
+    """The flow a round of `project` opens with when its opening names none: the
+    project's own `flow`, else `TRACK` while the project is in `tracked_projects`, else
+    `defaults.flow`."""
+    own_table = project_table(settings, project)
+    if "flow" in own_table:
+        return own_table["flow"]
+    if is_tracked(settings, project):
+        return TRACK
+    return settings["defaults.flow"]
+
+
+def track(project: str, *, by: str) -> bool:
+    """Put `project` in `tracked_projects` unless the list holds it in some case; gives
+    whether it was put. Raises `ConfigError`, or `UnfencedTest` under a test whose
+    rounds config directory no Moxi variable places."""
+    from moxi import config
+
+    if is_tracked(load(), project):
+        return False
+    config.add_item(MODULE, TRACKED, project, by=by)
+    return True
+
+
+def untrack(project: str, *, by: str) -> list[str]:
+    """Take every spelling of `project` out of `tracked_projects`; gives the items taken
+    out. Raises as `track` does."""
+    from moxi import config
+
+    wanted = project.casefold()
+    found = [one for one in load()[TRACKED]
+             if isinstance(one, str) and one.casefold() == wanted]
+    for one in dict.fromkeys(found):
+        config.remove_item(MODULE, TRACKED, one, by=by)
+    return found
 
 
 def build_setting(settings, repo: str, key: str):

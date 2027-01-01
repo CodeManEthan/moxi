@@ -1609,7 +1609,11 @@ def _declare_finished(verbs) -> None:
             "the round closed or was dropped; a later line replaces it. The list reads "
             "the rounds of every project, or of PROJECT, and consumes nothing; the "
             "rounds ready when it was first read are not listed until --backfill "
-            "admits one.")
+            "admits one. It lists the rounds not yet marked seen, each with its "
+            "notice ID and what its switches need; --told lists the seen ones. Read "
+            "the list only when the person asks what is finished; --ack ID [ID ...] "
+            "marks seen the items the person has heard. A read marks nothing, and a "
+            "line marked seen does not change.")
     parser = verbs.add_parser("finished", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="with --line, the round's name, <project>/<slug>; without, "
@@ -1626,7 +1630,32 @@ def _declare_finished(verbs) -> None:
                         help="also list the rounds ready when the list was first read")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="print the list as JSON")
+    parser.add_argument("--told", action="store_true",
+                        help="list the rounds already marked seen, with when and by whom")
+    parser.add_argument("--ack", metavar="ID", nargs="+", action="extend",
+                        help="mark seen the items with these notice IDs, once the person "
+                             "has heard them")
     _writes(parser)
+
+
+def _finished_ack(args, out) -> int:
+    """`finished --ack ID [ID ...]`: mark the items seen."""
+    from . import finished_talk
+
+    for flag, given in (("--line", args.line is not None), ("--backfill", args.backfill),
+                        ("--record", args.record is not None), ("--json", args.as_json),
+                        ("--told", args.told), ("--historical", args.historical),
+                        ("ROUND", args.round is not None)):
+        if given:
+            raise BadArgument(f"{flag} doesn't go with --ack",
+                              "moxi rounds finished --ack ID [ID ...]")
+    try:
+        for notice, seen in finished_talk.mark(args.ack, by=_actor(args)).items():
+            print(f"{notice}: seen (marked by {seen.get('by')} in the "
+                  f"{seen.get('route')})", file=out)
+    except finished_talk.StoreError as exc:
+        raise RoundsError(str(exc)) from exc
+    return codes.OK
 
 
 def _finished(args, out) -> int:
@@ -1635,8 +1664,10 @@ def _finished(args, out) -> int:
     round."""
     import json
 
-    from . import finished
+    from . import finished, finished_talk
 
+    if args.ack:
+        return _finished_ack(args, out)
     if args.line is None:
         for flag, given in (("--backfill", args.backfill),
                             ("--record", args.record is not None)):
@@ -1645,15 +1676,30 @@ def _finished(args, out) -> int:
                                   "moxi rounds finished ROUND --backfill --line TEXT "
                                   "--record PTR")
         found = finished.listed(args.round, by=_actor(args))
-        if args.as_json:
-            out.write(json.dumps(found.data(), indent=2, sort_keys=False) + "\n")
-        else:
-            out.write(finished.listed_as_text(found, historical=args.historical))
+        try:
+            notices = finished_talk.read()
+        except finished_talk.StoreError as exc:
+            notices = {}
+            print(f"note: {exc}; no round shows as seen", file=sys.stderr)
+        found = finished_talk.with_seen(found, notices, seen=args.told)
+        from . import switches
+
+        with switches.one_show_per_module():
+            if args.as_json:
+                data = found.data()
+                for line, said in zip(found.lines, data["lines"], strict=True):
+                    said["actions"] = finished_talk.actions(line)
+                out.write(json.dumps(data, indent=2, sort_keys=False) + "\n")
+            else:
+                out.write(finished.listed_as_text(
+                    found, historical=args.historical, actions=finished_talk.actions,
+                    title="finished and seen" if args.told else "finished, ready to use"))
         return codes.OK
     if args.round is None or "/" not in args.round:
         raise BadArgument("--line records the line of one round",
                           "moxi rounds finished <project>/<slug> --line TEXT")
-    for flag, given in (("--historical", args.historical), ("--json", args.as_json)):
+    for flag, given in (("--historical", args.historical), ("--json", args.as_json),
+                        ("--told", args.told)):
         if given:
             raise BadArgument(f"{flag} is for the list", f"leave {flag} out")
     if args.backfill:
@@ -4633,6 +4679,25 @@ def _quiet(args, out) -> int:
                      give_up_minutes=args.give_up_minutes)
 
 
+# -- ci ----------------------------------------------------------------------------------
+
+def _declare_ci(verbs) -> None:
+    said = ("Look at a project's CI: where its repo is and as whom gh is signed in there, "
+            "its workflow files and what each runs for, the checks GitHub requires for "
+            "the branch a build lands on or why they can't be known, and what a build "
+            "would wait for. It only reads, through gh on github.com, and writes nothing.")
+    parser = verbs.add_parser("ci", help=said, description=said)
+    parser.add_argument("key", metavar="KEY", help="the project, by its key")
+
+
+def _ci(args, out) -> int:
+    from . import ci_look
+    from . import settings as own
+
+    return ci_look.run(args.key, settings=own.load(),
+                       say=lambda line: print(line, file=out, flush=True))
+
+
 # -- throughput --------------------------------------------------------------------------
 
 def _declare_throughput(verbs) -> None:
@@ -4805,6 +4870,52 @@ def _serve(args, out) -> int:
     return serving.main(probe_only=args.probe)
 
 
+# -- build -------------------------------------------------------------------------------
+
+def _declare_build(verbs) -> None:
+    said = ("Send a stage's build that is placed in the cloud to a Claude cloud session: "
+            "its start commit is pushed to the build's cloud branch, the project's "
+            "cloud_build.start task is started with the build's brief, and the send is "
+            "recorded. With --wait it reads the round's log and the branch again every "
+            "90 s until a report is at the branch's tip or the build ends. A gate that "
+            "fails places the build here and exits 3; a session that gave no report in "
+            "cloud_build.wait_s, or a branch that holds anything else, places it here "
+            "and exits 1; a refusal that may pass exits 75, and running it again joins "
+            "what is going. With --take-in it takes in a report that came after the "
+            "command ended, refused unless the worktree is still clean at the build's "
+            "base.")
+    parser = verbs.add_parser("build", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("--cloud", action="store_true",
+                        help="send the build to a cloud session (the only form)")
+    parser.add_argument("--wait", action="store_true",
+                        help="wait for the session, reading again every 90 s")
+    parser.add_argument("--take-in", dest="take_in", action="store_true",
+                        help="take in a report that came late, and nothing else")
+    _writes(parser)
+
+
+def _build(args, out) -> int:
+    from . import cloud_build
+
+    if not args.cloud:
+        raise BadArgument("build sends a build to a cloud session only",
+                          f"moxi rounds build {args.target} {args.stage} --cloud")
+    def say(line: str) -> None:
+        print(line, file=out, flush=True)
+
+    if args.take_in:
+        if args.wait:
+            raise BadArgument("--take-in takes a report in and waits for nothing",
+                              f"moxi rounds build {args.target} {args.stage} --cloud "
+                              "--take-in")
+        cloud_build.take_in(args.target, args.stage, by=_actor(args), say=say)
+        return codes.OK
+    cloud_build.send(args.target, args.stage, by=_actor(args), wait=args.wait, say=say)
+    return codes.OK
+
+
 # -- place -------------------------------------------------------------------------------
 
 def _declare_place(verbs) -> None:
@@ -4819,16 +4930,21 @@ def _declare_place(verbs) -> None:
             "record a new placing of a build whose step is not marked for the queue and "
             "that no claim holds: --here places it here and marks it to build here, "
             "--cloud takes that mark off and places it as its mark would, taking a cloud "
-            "place where one is free and the week allows it.")
+            "place where one is free and the week allows it. With --cloud-open and a "
+            "project in place of the round, open the project's cloud to its builds "
+            "again after a cloud build's report named a connector.")
     parser = verbs.add_parser("place", help=said, description=said)
-    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
-    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("target", metavar="ROUND",
+                        help="the round, <project>/<slug>; with --cloud-open, the project")
+    parser.add_argument("stage", metavar="STAGE", nargs="?", help="the stage, B<n>")
     moved = parser.add_mutually_exclusive_group()
     moved.add_argument("--here", action="store_true",
                        help="place the build here and mark it to build here")
     moved.add_argument("--cloud", action="store_true",
                        help="take the mark to build here off and place the build again, "
                             "in a cloud session where it fits and a place is free")
+    moved.add_argument("--cloud-open", dest="cloud_open", action="store_true",
+                       help="open the project's cloud to its builds again")
     parser.add_argument("--record", metavar="PTR",
                         help="with --here or --cloud: the pointer to why it is placed so")
     parser.add_argument("--json", dest="as_json", action="store_true",
@@ -4841,6 +4957,22 @@ def _place(args, out) -> int:
 
     from . import build_place
 
+    if args.cloud_open:
+        if args.stage is not None or "/" in args.target:
+            raise BadArgument("--cloud-open names a project, not a round's stage",
+                              "moxi rounds place PROJECT --cloud-open --record PTR")
+        if not args.record:
+            raise BadArgument("--cloud-open needs --record PTR",
+                              f"moxi rounds place {args.target} --cloud-open --record PTR")
+        found = build_place.open_cloud(args.target, record=args.record)
+        print(f"{args.target}: its cloud takes builds again" if found is not None
+              else f"{args.target}: its cloud was open to builds already", file=out)
+        if found is not None:
+            print(f"it was shut for: {found['why']}", file=out)
+        return codes.OK
+    if args.stage is None:
+        raise BadArgument("place names a round's stage",
+                          f"moxi rounds place {args.target} B<n>")
     if args.here or args.cloud:
         flag = "--here" if args.here else "--cloud"
         if not args.record:
@@ -5073,6 +5205,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_verdict,
     _declare_commission,
     _declare_brief,
+    _declare_build,
     _declare_claim,
     _declare_check,
     _declare_precheck,
@@ -5095,6 +5228,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_line,
     _declare_land,
     _declare_quiet,
+    _declare_ci,
     _declare_throughput,
     _declare_place,
     _declare_serve,
@@ -5108,7 +5242,9 @@ _VERBS: dict[str, Callable] = {
     # keep-sorted start
     "ask": _ask,
     "brief": _brief,
+    "build": _build,
     "check": _check,
+    "ci": _ci,
     "claim": _claim,
     "commission": _commission,
     "drive": _drive,

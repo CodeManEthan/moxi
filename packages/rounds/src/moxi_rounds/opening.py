@@ -8,7 +8,8 @@ round's lead when one is named. It also says the round's design is held to the r
 search (`ruling_search`), which the trace check reads at each freezing: a round opened
 before that was recorded is never held to it.
 
-The flow is the one named, else the project's `flow` setting. Its steps are copied into
+The flow is the one named, else the project's own `flow` setting, else `track` for a
+project in `tracked_projects`, else `defaults.flow` (`settings.new_round_flow`). Its steps are copied into
 the log because the round follows what it was opened with: a flow edited in the config
 afterwards reaches no round that is already open.
 
@@ -98,7 +99,8 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
 
     - `description`: what the round is for, in a line.
     - `by`: who opens it, the event's actor.
-    - `flow`: the flow's name; the project's `flow` setting when left out.
+    - `flow`: the flow's name; when left out, the project's own `flow`, else `track`
+      for a tracked project, else `defaults.flow`.
     - `record`: the pointer to where the operator gave the go, kept as given once its
       shape is one a pointer has.
     - `inherits`: the ids of the project's standing rulings the round starts from;
@@ -154,7 +156,7 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
         raise BadArgument("--inherits names no ruling",
                           "give the ids, as in --inherits S1,S2, or leave it out")
     named = flow is not None
-    flow = flow if named else own.round_setting(settings, home.project, "flow")
+    flow = flow if named else own.new_round_flow(settings, home.project)
     known = flows.read(settings)
     steps = known.get(flow)
 
