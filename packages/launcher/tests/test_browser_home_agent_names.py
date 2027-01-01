@@ -96,7 +96,7 @@ def size(request):
 
 
 def pick_kestrel(piece) -> None:
-    piece.locator('.where [data-item="project-preset"] button.pre').click()
+    piece.locator('[data-item="project-preset"] button.pre').click()
     piece.locator('[data-menu="projects"] .pr[data-preset="project:kestrel"]').click()
     expect(piece.locator('[data-menu="projects"]')).to_have_count(0)
 

@@ -733,7 +733,10 @@ def test_a_fork_made_in_the_window_is_followed_and_takes_mail(host2):
     h.window = Window()
     source = h.session_id
     fork = world.fake.make_session(forked_from=source)["id"]
-    assert until(lambda: h.session_id == fork)
+    # The follow is over once the ledger names the fork: the host names it first, and a
+    # reading taken before the ledger moves is of the old session, refused stale-turn.
+    assert until(lambda: h.endpoint.ledger.read().session_id == fork)
+    assert h.session_id == fork
     d = s.deliver("to the fork", only_if_idle=True)
     started = d.wait_started(5)
     assert isinstance(started, Started)

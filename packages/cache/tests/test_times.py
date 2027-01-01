@@ -1,6 +1,7 @@
 """Shown cache times follow the core's time settings."""
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -25,8 +26,10 @@ def test_cli_times_follow_the_shown_zone_and_clock(clock, shown):
         assert_no_raw_times(text, clock)
 
 
-def test_the_lowered_date_uses_the_date_form():
+def test_the_lowered_date_uses_the_date_form(monkeypatch):
     time_settings("Asia/Kolkata", "12-hour")
+    # The date leaves its year out only in the year of the clock: hold it in 2026.
+    monkeypatch.setattr(time, "time", lambda: AT)
     row = SimpleNamespace(seconds=3600)
     assert codex._measured_key("codex openai/model", row, 1800, "2026-11-08T14:03:09Z") == (
         "codex openai/model (measured on this box, lowered from 1h on Nov 8)"

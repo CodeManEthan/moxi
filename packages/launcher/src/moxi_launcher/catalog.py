@@ -43,6 +43,8 @@ the catalog's own:
     since    the harness version that added the flag; an older harness is not expected
              to list it
     hidden   the harness's `--help` does not list the flag
+    look_up  the command that lists the values this computer has for the row, which
+             `moxi launcher catalog` prints as `values here: COMMAND`
     requires a Moxi module that must be installed for the row to be offered, or a list
              of them, all needed
     condition
@@ -851,7 +853,8 @@ TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
 OWN_FIELDS = ("flag", "aliases", "repeatable", "optional_value", "variadic", "modes",
               "items", "config_path", "owned", "posture", "since", "hidden", "requires",
-              "condition", "when", "offered_with", "fork", "retired_values", "unset")
+              "condition", "when", "offered_with", "fork", "retired_values", "unset",
+              "look_up")
 #: What the browser's launch options read of a row: where it is drawn, what it is called,
 #: which of its values can hurt, and what it needs to be drawn or typed.
 PANEL_FIELDS = ("group", "sub", "label", "danger", "carry", "shown_with", "typed_with")
@@ -1328,6 +1331,7 @@ class Row:
     carry: bool = True
     shown_with: tuple[str, ...] = ()
     typed_with: str | None = None
+    look_up: str | None = None
     fork: str = "own"
     unset: object = None
 
@@ -2501,6 +2505,10 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = (),
         raise bad("is both owned and a posture row")
     fork = spec.get("fork")
     panel = _panel(spec, kind, values, bad)
+    look_up = spec.get("look_up")
+    if look_up is not None and (not isinstance(look_up, str) or not look_up.strip()
+                                or "\n" in look_up):
+        raise bad(f"has look_up {look_up!r}, which is not one line of a command")
     unset_value = spec.get("unset")
     if unset_value is not None and kind not in ("int", "float", "bool"):
         raise bad("has unset, which only an int, a float or a bool row takes")
@@ -2511,7 +2519,8 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = (),
                 config_path=config_path,
                 since=since, requires=requires, condition=condition,
                 when=MappingProxyType(when), retired_values=retired_values,
-                offered_with=offered_with, fork=fork, unset=unset_value, **panel, **flags)
+                offered_with=offered_with, fork=fork, unset=unset_value, look_up=look_up,
+                **panel, **flags)
     if unset_value is not None:
         try:
             built.check(unset_value)
@@ -4331,6 +4340,12 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
         "unoffered": why[0] if why is not None and row_.retired is None else None,
         "targets": (list(targets) if offered_here
                     and len(targets) < len(launch_targets(harness)) else None),
+        "label": row_.label,
+        "group": row_.group,
+        "danger": list(row_.danger),
+        "items": row_.items,
+        "since": row_.since,
+        "look_up": row_.look_up,
     }
 
 

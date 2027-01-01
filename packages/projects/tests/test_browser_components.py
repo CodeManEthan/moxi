@@ -20,6 +20,7 @@ shell's site contributes the kind `shelf`, whose mint is `refuse`.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+import projects_page_kit as kit
 from projects_page_kit import turns_asked
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -254,10 +256,10 @@ def _existing(add):
     return add.get_by_label("Its folder", exact=True)
 
 
-def _press_past_questions(add) -> None:
+def _press_past_questions(add, press) -> None:
     """Waits for the questions to show, then submits their answers."""
     expect(add.locator("[data-question]").first).to_be_visible()
-    add.get_by_role("button", name="Add project").click()
+    press(add.get_by_role("button", name="Add project"))
 
 
 def _fill_new(add, parent: str, name: str) -> None:
@@ -299,7 +301,7 @@ def test_the_add_form_takes_the_name_of_a_root_that_exists(seeded, ui_shell, ui_
 
 
 def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_shell, ui_page,
-                                                                   ui_component_check):
+                                                                   ui_component_check, ui_press):
     picker = ui_component_check(ui_page, "projects", "picker", keep=True).locator
     expect(picker.locator(".picker")).to_have_attribute("data-state", "up")
     expect(picker.locator('button.choice[data-key="fresh"]')).to_have_count(0)
@@ -307,7 +309,7 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
     where = root(ui_shell, "fresh")
     _fill_new(add, str(Path(where).parent), "fresh")
     expect(add.locator('[data-line="makes"]')).to_have_text(f"Makes {where}, with a Git repo in it.")
-    _press_past_questions(add)
+    _press_past_questions(add, ui_press)
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
     expect(said).to_contain_text(f"Added fresh at {where}.")
@@ -320,11 +322,11 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
 
 
 def test_a_refused_add_shows_the_reason_and_fix_and_makes_nothing(seeded, ui_shell, ui_page,
-                                                                    ui_component_check):
+                                                                    ui_component_check, ui_press):
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
     _existing(add).fill("work/relative")
     expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it relative.")
-    add.get_by_role("button", name="Add project").click()
+    ui_press(add.get_by_role("button", name="Add project"))
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "error")
     expect(said).to_contain_text("fix:")
@@ -332,7 +334,7 @@ def test_a_refused_add_shows_the_reason_and_fix_and_makes_nothing(seeded, ui_she
 
 
 def test_the_add_form_past_a_contribution_that_wont_load_adds_with_its_warning(
-        ui_shells, ui_contexts, ui_component_check, tmp_path_factory):
+        ui_shells, ui_contexts, ui_component_check, tmp_path_factory, ui_press):
     site = fake_site(tmp_path_factory.mktemp("broken"), "fake_broken", "broken", BROKEN)
     shell = ui_shells(site=[str(site)])
     record_terminal(shell)
@@ -341,7 +343,7 @@ def test_the_add_form_past_a_contribution_that_wont_load_adds_with_its_warning(
     expect(add.locator('[data-line="broken"]')).to_contain_text("broken:")
     where = root(shell, "skipping")
     _fill_new(add, str(Path(where).parent), "skipping")
-    _press_past_questions(add)
+    _press_past_questions(add, ui_press)
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
     expect(said).to_contain_text(f"Added skipping at {where}.")

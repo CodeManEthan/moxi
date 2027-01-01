@@ -142,17 +142,20 @@ that picture's key. The key is read from the picture, never from `base`. A page 
 base picture, or a set with no compare, has its faults as the build's own.
 
 **What the older forms read.** A set taken before the compare was made has none and is
-read whole. A `render.ran` with `shot_at = "base"`, which runs no longer make, still
-answers the page of a finding an older report marked `before` with no picture
-(`_old_before`): a clean one that shot the page answers it once a render report lists
-the finding after it, one that names the page missing answers it at once. While such a
-finding is open and the set that serves the tip has no compare, the verb runs once more
-at the same tip, both halves, and the judge settles it from them.
+read whole. **A page was seen at the base** where a recorded run took it there, as a
+run of its own or as the base half of one (`is_base_set`, with the demands of a set:
+exit 0, no problem, pages listed, the page not among its missing ones); a half that took
+no set shows nothing. A `render.ran` with `shot_at = "base"`, which runs no longer make,
+counts as before. Either answers the page of a finding an older report marked `before`
+with no picture (`_old_before`): a clean one that shot the page answers it once a render
+report lists the finding after it, one that names the page missing answers it at once.
+While such a finding is open and the set that serves the tip has no compare, the verb
+runs once more at the same tip, both halves, and the judge settles it from them.
 
 **What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
 waits for the judge (the set that serves the tip is neither read with no judge nor read
-by the newest render verdict, or a set of an older run at the base of the page of an
-older form's `before` finding is newer than the newest render verdict); the verb is to
+by the newest render verdict, or a run that saw at the base the page of an older
+form's `before` finding is newer than the newest render verdict); the verb is to
 run for such a finding while the set that serves the tip has no compare; a fix is to
 be committed first (only open findings owe the step and the newest render
 verdict read the tip or the set that serves it, so shooting again shows the same
@@ -163,8 +166,8 @@ whole.
 
 **The owed item** (`owed_item`, `owed_question`): in a round whose flow has a `render`
 step, a build whose commission recorded
-render settings with `enabled` true and `command_set` false is judged by no one, so the
-first such build under a repo key to finish with web files opens one question on the
+render settings with `enabled` true and `command_set` false has no pictures taken of
+its pages (its reviewer looks at them, `page_look`), so the first such build under a repo key to finish with web files opens one question on the
 project's list, `P<n>`, about `render.command:<key>`. Its web files are the paths the
 recorded `render.paths` match among `git.changed_paths(B, T)`, `T` the finished tip and
 `B` the one merge base of `T` and the `target_before` of the finish's merge action (the
@@ -348,16 +351,26 @@ def failed_base(event: Mapping) -> Mapping | None:
     return None if took else half
 
 
+def _at_base(event: Mapping) -> Mapping | None:
+    """What the `render.ran` `event` shot at the build's base: the event itself where it
+    is an older run at the base alone, its `base_half` where the run holds one, else
+    None. Either took a set only as `made_set` reads it."""
+    if event.get(SHOT_AT) == AT_BASE:
+        return event
+    half = event.get("base_half")
+    return half if isinstance(half, Mapping) else None
+
+
 def is_base_set(event: Mapping, page: str | None) -> bool:
-    """Whether the `render.ran` `event` is a set shot at the build's base that holds
-    `page`: exit 0, an index with no problem that lists pages, and `page` not among its
-    missing ones (each a page's name, or a mapping with its `page`). A run that took no
-    set, or that could not shoot the page, shows nothing of the page at the base."""
-    if page is None or not (event.get(SHOT_AT) == AT_BASE
-                            and event.get("exit_code") == 0
-                            and not event.get("problems") and event.get("pages")):
+    """Whether the `render.ran` `event` took a set at the build's base that holds
+    `page`, as a run of its own or as its base half (`_at_base`): exit 0, an index with
+    no problem that lists pages, and `page` not among its missing ones (each a page's
+    name, or a mapping with its `page`). A run or a half that took no set, or that could
+    not shoot the page, shows nothing of the page at the base."""
+    seen = _at_base(event)
+    if page is None or seen is None or not (made_set(seen) and seen.get("pages")):
         return False
-    return page not in _missing_pages(event)
+    return page not in _missing_pages(seen)
 
 
 def _missing_pages(event: Mapping) -> frozenset[str]:
@@ -460,23 +473,9 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
 
     target = git.branch(build.target)
 
-    def own_change(commit: str) -> frozenset[str] | None:
-        # A commit's own change, against its first parent; a root commit has none to
-        # read against, so it owes. A merge of the target changes only the paths
-        # where its tree differs from the target's side as well.
-        parents = git.parents(commit)
-        if not parents:
-            return None
-        found = git.changed_paths(parents[0], commit)
-        theirs = [one for one in parents[1:]
-                  if target is not None and git.is_ancestor(one, target)]
-        for one in theirs:
-            found &= git.changed_paths(one, commit)
-        return found
-
     def owes(commit: str) -> bool:
         if commit not in changed:
-            changed[commit] = own_change(commit)
+            changed[commit] = own_change(git, commit, target=target)
         found = changed[commit]
         return found is None or any(drift.is_shared(path, globs) for path in found)
 
@@ -527,6 +526,23 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
         said.append(f"the set at {str(serves.get('tip'))[:12]} serves {head[:12]} and "
                     "waits for its judge")
     return answer(owed_=bool(owing or opened or waiting), commits=owing)
+
+
+def own_change(git: Git, commit: str, *, target: str | None) -> frozenset[str] | None:
+    """The paths `commit` itself changes, as the owed rule reads a commit: against its
+    first parent; a merge of the target (a parent past the first that is `target`, the
+    target's head, or under it) changes only the paths where its tree differs from the
+    target's side as well. None for a root commit, which has nothing to be read against,
+    so it owes."""
+    parents = git.parents(commit)
+    if not parents:
+        return None
+    found = git.changed_paths(parents[0], commit)
+    theirs = [one for one in parents[1:]
+              if target is not None and git.is_ancestor(one, target)]
+    for one in theirs:
+        found &= git.changed_paths(one, commit)
+    return found
 
 
 def _serving(state: states.State, build: builds.Build, git: Git, *, head: str,
@@ -711,7 +727,7 @@ def _old_before(state: states.State, build: builds.Build) -> tuple[_Old, ...]:
     one does)."""
     listed = _listed(state, build)
     bases = [event for event in runs(state, build)
-             if event.get(SHOT_AT) == AT_BASE and made_set(event)]
+             if (seen := _at_base(event)) is not None and made_set(seen)]
     reports = [verdict for verdict in findings.verdicts_of(state, build)
                if findings.step_of(verdict) == RENDER and verdict.n is not None]
     asking = []
@@ -734,7 +750,8 @@ def _answers(event: Mapping, page: str | None, id_: str, reports) -> bool:
     """Whether the clean base run `event` answers the page `page` of the finding `id_`:
     it names the page missing, or it shot the page and a render report among `reports`
     listed the finding after it."""
-    if page is not None and page in _missing_pages(event):
+    seen = _at_base(event)
+    if page is not None and seen is not None and page in _missing_pages(seen):
         return True
     return is_base_set(event, page) and any(
         verdict.n > event["n"] and any(entry.get("id") == id_ for entry in verdict.findings)
@@ -874,9 +891,9 @@ def owed_question(state: states.State, project_state: states.State, item: OwedIt
     named = [*(stage.render_pages if stage is not None else ()),
              *((recorded(state, build) or {}).get("pages") or ())]
     pages = ", ".join(dict.fromkeys(str(one) for one in named)) or NO_PAGES
-    text = (f"{key} sets no render.command, so no agent looked at the pages of {name} "
-            f"{build.stage}, finished at {item.tip[:12]}, which changed {files} (pages: "
-            f"{pages}); should {key} get a render command that writes the index.json "
+    text = (f"{key} sets no render.command, so no pictures were taken of the pages of "
+            f"{name} {build.stage}, finished at {item.tip[:12]}, which changed {files} "
+            f"(pages: {pages}); should {key} get a render command that writes the index.json "
             f"contract ({CONTRACT}), or should its render judge be turned off?")
     return {"id": questions.next_id("P", project_state), "text": text,
             "from": pointers.build_origin(build.stage, item.tip),
@@ -885,8 +902,9 @@ def owed_question(state: states.State, project_state: states.State, item: OwedIt
             "options": {"command": f"Write {key} a shot command that writes the "
                                    f"index.json contract and set projects.{key}.render."
                                    "command",
-                        "off": f"Set projects.{key}.render.enabled = false, so its "
-                               "builds are not judged and warn no more"},
+                        "off": f"Set projects.{key}.render.enabled = false, so nobody "
+                               "looks at its builds' pages, in pictures or in a "
+                               "browser"},
             "see": [CONTRACT], "about": ABOUT + key}
 
 
@@ -2235,6 +2253,7 @@ __all__ = [
     "owed_item",
     "owed_question",
     "owed_said",
+    "own_change",
     "picture_id",
     "prepare_base",
     "read_compare",

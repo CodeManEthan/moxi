@@ -129,7 +129,12 @@ test("the Range menu: four presets with their figures, the two days, then all ti
   assert.deepEqual(filterLine(facts(), UTC).range.items.map((item) => item.figure), [null, null, null, null, null, null]);
 });
 
-test("the two days open on the range in force and make a range only in order", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-08T12:00:00Z");
+
+test("the two days open on the range in force and make a range only in order", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.deepEqual(filterLine(facts(), UTC).custom, { from: "From", to: "to", act: "Set", since: "2026-10-10", until: TODAY });
   const all = filterLine(facts({ state: state({ range: { kind: "all" } }) }), UTC);
   assert.deepEqual([all.custom.since, all.custom.until], ["2026-10-10", TODAY]);

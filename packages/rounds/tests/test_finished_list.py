@@ -224,16 +224,14 @@ def test_a_sentence_given_later_replaces_the_description_and_quiet_is_not_listed
     assert "quiet, not listed: 1" in out
 
 
-def test_the_waiting_list_points_to_the_finished_list(ready, capsys):  # noqa: F811
-    capsys.readouterr()
-    assert main(["list", "--waiting"]) == 0
-    assert "moxi rounds finished" not in capsys.readouterr().out
+def test_the_waiting_list_says_nothing_of_the_finished_rounds(ready, capsys):  # noqa: F811
     listed(capsys)
     finishing.finish(ROUND, "B1", by="coder")
+    assert ROUND in listed(capsys)
     capsys.readouterr()
     assert main(["list", "--waiting"]) == 0
-    assert ("finished, ready to use: 1; moxi rounds finished lists them"
-            in capsys.readouterr().out)
+    said = capsys.readouterr().out
+    assert "finished" not in said and "moxi rounds finished" not in said
 
 
 def test_a_dropped_round_is_listed_after_its_install(

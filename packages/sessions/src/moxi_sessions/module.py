@@ -169,8 +169,9 @@ COMPONENTS = {
              "group": "daily", "order": 20, "phone_needs": ["turns"],
              "doc": "The list of sessions, and one session's last turns and its subagents"},
     "window": {"script": "window.js", "title": "Session", "contract": 1, "place": "block",
-               "doc": "One session's last turns, with a link that opens it in the sessions "
-                      "page",
+               "doc": "One session's last turns, or the records around a moment, with a "
+                      "link that opens it in the sessions page; it sends moxi-window-state, "
+                      "{state, line}, when the transcript's state changes",
                "attributes": {
                    "harness": {"type": "enum",
                                "values": ["claude", "codex", "opencode", "muse", "grok",
@@ -179,7 +180,20 @@ COMPONENTS = {
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},
                    "agent": {"type": "string",
-                             "doc": "a Claude Code subagent's id, under its parent session"},
+                             "doc": "a subagent's id: opened under its parent session for "
+                                    "Claude Code, Muse Code and Copilot CLI, and as the "
+                                    "session for a harness whose subagents are sessions of "
+                                    "their own"},
+                   "archived": {"type": "bool",
+                                "doc": "look in archive folders too when no live folder has "
+                                       "the session"},
+                   "at": {"type": "string",
+                          "doc": "a moment in epoch seconds: the block shows the records "
+                                 "around it, the nearest marked, in place of the last "
+                                 "turns"},
+                   "kind": {"type": "enum", "values": ["user", "assistant", "tool", "result"],
+                            "doc": "with at, the kind of record the moment is, which wins "
+                                   "among records as near"},
                }},
     "project-facts": {"script": "project-facts.js", "title": "Sessions",
                       "doc": "Each project's sessions active recently and this week, and "

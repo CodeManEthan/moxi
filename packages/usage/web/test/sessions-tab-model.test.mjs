@@ -64,7 +64,12 @@ test("the sentence names the scope, the filters and the order", () => {
   assert.equal(sentence({ ...base, scope: null, count: null }), null);
 });
 
-test("ranges, filters and orders in the sentence's words", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-08T12:00:00Z");
+
+test("ranges, filters and orders in the sentence's words", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(rangeWords({ kind: "today" }, TODAY, UTC), "today");
   assert.equal(rangeWords({ kind: "all" }, TODAY, UTC), "in all time");
   assert.equal(rangeWords({ kind: "custom", since: "2026-11-01", until: "2026-11-01" }, TODAY, UTC), "on Nov 1");

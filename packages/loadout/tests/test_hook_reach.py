@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_loadout import grok_calls, muse_calls
+from moxi_loadout import antigravity_calls, grok_calls, muse_calls
 from moxi_loadout.hook_reach import Reach, reach
 
 RUNNING = "text typed into a shell that is already running doesn't reach it"
@@ -17,21 +17,45 @@ AGENT = ("an agent's start reaches it as spawn_agent, with agent_type in place o
          "subagent_type")
 
 
+def _readme() -> str:
+    return (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+
+def _readme_tables() -> dict[str, list[list[str]]]:
+    """Each table of the README by its headings, as rows of cells without backticks."""
+    tables: dict[str, list[list[str]]] = {}
+    rows = None
+    for line in _readme().splitlines():
+        if not line.startswith("|"):
+            rows = None
+            continue
+        cells = [cell.strip().replace("`", "") for cell in line.strip().strip("|").split("|")]
+        if rows is None:
+            rows = tables.setdefault(" | ".join(cells), [])
+        elif not set(line) <= set("|-: "):
+            rows.append(cells)
+    return tables
+
+
+def _table(tables: dict, heading: str) -> list[list[str]]:
+    [rows] = [rows for headings, rows in tables.items() if headings.startswith(heading)]
+    return rows
+
+
 def test_readme_field_mappings_follow_the_hook_call_tables():
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    readme = _readme()
+    tables = _readme_tables()
     grok_rows = set()
     muse_rows = set()
-    for line in readme.splitlines():
-        if " → " not in line or not line.startswith("|"):
-            continue
-        *columns, fields = (cell.strip().replace("`", "") for cell in line.strip("|").split("|"))
-        tools = columns[-1].split(", ")
-        pairs = [tuple(pair.split(" → ")) for pair in fields.split(", ")]
-        if len(columns) == 2:
-            grok_rows.update((toolset, tool, *pair) for toolset in columns[0].split(", ")
+    for heading, found in (("Grok tool sets", grok_rows), ("Muse tool", muse_rows)):
+        for *columns, fields in _table(tables, heading):
+            tools = columns[-1].split(", ")
+            pairs = [tuple(pair.split(" → ")) for pair in fields.split(", ")]
+            if heading == "Grok tool sets":
+                found.update((toolset, tool, *pair) for toolset in columns[0].split(", ")
                              for tool in tools for pair in pairs)
-        else:
-            muse_rows.update((tool, *pair) for tool in tools for pair in pairs)
+            else:
+                found.update((tool, *pair) for tool in tools for pair in pairs)
 
     assert grok_rows == {
         (toolset, tool, before, after)
@@ -50,6 +74,29 @@ def test_readme_field_mappings_follow_the_hook_call_tables():
         for field in (call.cwd_key, call.parts, *call.claude_only):
             if field:
                 assert f"`{field}`" in readme, (tool, field)
+
+
+def test_readme_says_what_antigravitys_runner_takes_from_its_tables():
+    readme = _readme()
+    tables = _readme_tables()
+    assert {tuple(row) for row in _table(tables, "Antigravity tool")} == {
+        (own, ", ".join(call.names),
+         ", ".join(f"{before} → {after}" for before, after in sorted(call.fields.items())))
+        for own, call in antigravity_calls.CALLS.items() if call.fields
+    }
+    events = dict(_table(tables, "Event | Coverage through the runner in Antigravity"))
+    assert events == {
+        **{event: f"partly. {why}" for event, why in antigravity_calls.EVENTS.items()},
+        **{event: f"off. {why}" for event, why in antigravity_calls.OFF_EVENTS.items()},
+    }
+    assert f"Antigravity {antigravity_calls.SHOWN}" in readme
+    for own, call in antigravity_calls.CALLS.items():
+        for word in (own, *call.names, call.parts, *call.claude_only, *call.changes):
+            if word:
+                assert f"`{word}`" in readme, (own, word)
+    for fields in antigravity_calls.ANSWER_FIELDS.values():
+        for field in fields:
+            assert f"{field}" in readme, field
 
 
 def files(names: str) -> str:

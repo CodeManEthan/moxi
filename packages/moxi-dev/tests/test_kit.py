@@ -23,7 +23,7 @@ import pytest
 
 import moxi_dev.contract
 from moxi import proc
-from moxi_dev import testing
+from moxi_dev import check, testing
 from moxi_dev.testing import param_id, served, short_dir, wait_for, write_sqlite
 
 
@@ -291,6 +291,78 @@ def test_an_empty_half_ends_with_exit_5_and_says_what_it_collected(pytester, mon
                             "selected": 0, "ran": 0, "omitted": {}, "agree": True}
     result, body = _part_run(pytester, monkeypatch, "1/2", *extra)
     assert result.ret == pytest.ExitCode.OK and body["part"]["ran"] == 1
+
+
+def _timed_files(pytester, timed):
+    """Two files of tests, those at the places `timed` names (counted over both files,
+    from 0) marked `timed`; the ids of the timed tests and of the rest."""
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    names = {"test_a": range(0, 5), "test_b": range(5, 9)}
+    pytester.makepyfile(**{
+        name: "\n".join(["import pytest", *(
+            ("@pytest.mark.timed\n" if place in timed else "") + f"def test_{place}(): pass"
+            for place in places)])
+        for name, places in names.items()})
+    every = [f"{name}.py::test_{place}" for name, places in names.items()
+             for place in places]
+    return ([one for at, one in enumerate(every) if at in timed],
+            [one for at, one in enumerate(every) if at not in timed])
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_part_is_cut_from_what_the_timed_hold_leaves(pytester, monkeypatch, workers):
+    """Timed tests at places of both halves of the whole collection: the parts split what
+    the hold leaves, each ran count is its selected count, and each part holds back the
+    same timed tests."""
+    timed, rest = _timed_files(pytester, {0, 2, 3, 7})
+    monkeypatch.setenv(testing.TIMED_ENV, "hold")
+    extra = ["-n", workers] if workers else []
+    halves = []
+    for k in (1, 2):
+        result, body = _part_run(pytester, monkeypatch, f"{k}/2", *extra)
+        assert result.ret == pytest.ExitCode.OK
+        assert body["part"] == {"part": f"{k}/2", "collected": len(rest),
+                                "digest": testing.collection_digest(rest),
+                                "selected": len(rest[k - 1::2]),
+                                "ran": len(rest[k - 1::2]), "omitted": {}, "agree": True}
+        assert sorted(body["held"]) == sorted(timed)
+        halves.append(set(body["tests"]))
+    assert halves == [set(rest[0::2]), set(rest[1::2])]
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_part_of_timed_tests_alone_is_cut_from_what_only_keeps(pytester, monkeypatch,
+                                                                  workers):
+    timed, _ = _timed_files(pytester, {0, 2, 3, 7})
+    monkeypatch.setenv(testing.TIMED_ENV, "only")
+    extra = ["-n", workers] if workers else []
+    for k in (1, 2):
+        result, body = _part_run(pytester, monkeypatch, f"{k}/2", *extra)
+        assert result.ret == pytest.ExitCode.OK
+        assert body["part"]["collected"] == len(timed)
+        assert body["part"]["digest"] == testing.collection_digest(timed)
+        assert set(body["tests"]) == set(timed[k - 1::2])
+        assert body["part"]["selected"] == body["part"]["ran"] == len(timed[k - 1::2])
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_session_of_timed_tests_alone_proves_an_empty_half_in_each_part(
+        pytester, monkeypatch, workers):
+    """Every test timed and held: each part collects none, runs none, holds them all, and
+    proves its half empty to the check."""
+    timed, rest = _timed_files(pytester, set(range(9)))
+    assert not rest
+    monkeypatch.setenv(testing.TIMED_ENV, "hold")
+    extra = ["-n", workers] if workers else []
+    for k in (1, 2):
+        result, body = _part_run(pytester, monkeypatch, f"{k}/2", *extra)
+        assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
+        assert body["part"] == {"part": f"{k}/2", "collected": 0,
+                                "digest": testing.collection_digest([]),
+                                "selected": 0, "ran": 0, "omitted": {}, "agree": True}
+        assert sorted(body["held"]) == sorted(timed)
+        assert check.empty_half(body["part"], (k, 2), body["held"]) is True
+        assert check.empty_half(body["part"], (k, 2)) is False
 
 
 def test_a_skip_counts_as_ran_and_a_rerun_counts_once(pytester, monkeypatch):

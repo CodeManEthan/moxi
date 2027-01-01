@@ -673,9 +673,85 @@ first while one fails, and its `Services` link opens this page filtered to the p
   row was settled is finished and told once by the next watch pass. A page without your
   mark has no button, and an agent can't do it; there is no command for it.
 
+## For other modules
+
+Another Moxi module reaches services through `moxi.modules.load("services",
+interface=1).api`, which is `moxi_services.api`. A services older than this has no
+interface 1: the caller treats it as too old and says to update it.
+
+`service(name)` gives one of your own services, one you added or adopted, by its name
+(`web`) or its id (`services/web`), as a `Service`: `id`, `kind` (`daemon`, `timer` or
+`triggered`), `is_on` (for an adopted Linux timer its key, the switch services reads),
+`is_here` (added on this system), `is_adopted`, `created` (when it was added, UTC, to the
+microsecond; each service added gets a later one than any before it, so a new service
+under an old name never has the old one's) and `runs`, what services shows you for it:
+`runs.command` and `runs.cwd`, display text and not input for a shell, each on one line
+and escaped. An adopted definition gives each of its commands and folders, joined by
+`; `; a Windows task with several actions gives each action's folder in its commands'
+order, `-` for one with none. `runs.command` is `?` for an adopted unit whose definition
+can't be read, and `runs.cwd` None when it names no folder. It gives None when there is no
+such service, while its removal has started and not finished, and for a module's own
+daemon or timer, which goes with its module. It reads the store alone, takes no lock and
+starts nothing; it raises `ServicesError` (with `reason` and `fix`) when the store can't
+be read, one a first write has made and not yet set up included, and when an adopted
+Linux timer's key can't be read.
+
+A module that must act before one of your services goes declares a removal listener, one
+entry named after itself in the extension group `moxi.services.removals`, whose target is
+a module with `on_remove(service_id)`:
+
+```toml
+[project.entry-points."moxi.services.removals"]
+mymodule = "moxi_mymodule.services_removal"
+```
+
+Every removal of one of your services, of every form, takes three steps. Under the core
+lock it marks the service as being removed: from then on `service()` gives None for it,
+every act but `remove` is refused and no service of its name can be added; its unit stays
+in place, an install meanwhile included. Then, with no lock held (neither the core lock
+nor services' own), it calls every listener, in name order, with `services/<name>`; a
+listener may take its own locks, the core lock among them. Each runs in a child process
+of its own, with 60 seconds for its import and its call. Last, under the core lock, held
+to the end, it takes the unit and the service away. `moxi services remove` and a remove on
+the page take these steps, for a service of another system and on a computer with no
+supervisor too. A second removal of a service while one runs is refused, so neither ever
+acts on a service of that name added after, and a removal acts only on the service your
+command named: one added again under its name before the mark is refused, with nothing
+marked and no listener called.
+
+A listener stops the removal by raising: the exception's `reason` and `fix`, when it has
+them, else its text, are what the refusal says (exit 3). One that can't be loaded (a
+`SystemExit` at its import too), whose target has no `on_remove` or that doesn't answer
+within its 60 seconds stops it too, and so does a list of listeners that can't be read
+whole. For a listener that can't be loaded the fix names both ways out: install its
+module again, or uninstall it first with `moxi uninstall NAME`. Every listener is called
+even after one has failed. A call past its time is ended with everything it started. A
+stopped removal takes off the mark it set, and the service is left as it was. While
+something of a listener's call may still run the mark stays, and the refusal says what
+runs. A mark an earlier run left stays too.
+
+A removal stopped at any step (a crash, services ended while a listener runs, which ends
+the listener's call too, a refusal after an earlier run's mark) leaves the service marked,
+and the list, the doctor and every act say `remove not finished`. `moxi services remove
+NAME` again calls every listener again and finishes. Once a removal has begun taking the
+unit away, no install or upgrade writes it again or starts it while the service is left
+marked. So a listener with nothing left to do
+does nothing and returns: calling it twice is always safe. What a call ended before it
+finished left half done is the listener's to finish or undo at its next call.
+
+The Services page does one act at a time, so its other acts can wait 60 seconds for each
+listener of each removal before them.
+
 ## Uninstalling
 
-`moxi uninstall services` refuses while a command you added still has its unit, naming
+`moxi uninstall services` calls no removal listener. While a module with a removal
+listener is installed (by its entry, whether it loads or not), it refuses as long as any of
+your services is on the list, added or adopted, of this system or another, before it
+changes anything, and names the `moxi services remove` for each; it also names
+`moxi uninstall` of that module, the way out when a listener that can't be loaded refuses
+every removal. With `--purge` it is the same, since the purge comes after.
+
+Without such a module, it refuses while a command you added still has its unit, naming
 the `moxi services remove` for each, and gives every adopted Linux timer back as it was.
 Other adopted units are left untouched. It ends every timer's pause, of every module,
 and names each one it ended, since no command would be left to end a kept one.

@@ -19,8 +19,11 @@ gives none. A repo with too few build times and an open build still with its bui
 gets the guess (`usual_time.guessed`) from the count of files at its target's head, as
 this gather's reading of that build gives the head: one git read per commit while it is
 the head (`gitreads.Git.file_count`). A build that couldn't be read, or a count
-git fails, gives no guess, and the gather goes on. Nothing is written: not a log, not
-the index.
+git fails, gives no guess, and the gather goes on. It takes the usual usage of the repos
+of the board's stages and of its open builds from the board's asker of usage
+(`page_usage.Asker`) at once, which asks usage in a thread of its own and never makes
+the gather wait; a newer answer gathers the board again. Nothing is written: not a log,
+not the index.
 
 **The token** (`Token`) is the stat (size, `mtime_ns`) of every round's log, every
 project's log, every round's `design.md` and rounds' config file, the listing of each
@@ -147,7 +150,7 @@ from moxi import aio, modules, times
 from . import at_once, board, by_name, checking, corrections, folders, gitreads, index
 from . import build_times, kept_rows
 from . import listing, log, needs, notices, queue_file, telling
-from . import open_builds, pageacts, paths, questions, showing, waits, workers
+from . import open_builds, page_usage, pageacts, paths, questions, showing, waits, workers
 from . import usual_time
 from . import ci_times, lander, right_now, session_work
 from . import tracing
@@ -508,6 +511,13 @@ class Board:
         self.next_run: _Run | None = None
         self.waiting = 0
         self.closing = False
+        #: The usual usage asked of usage beside the gathers (`page_usage.Asker`).
+        self.usage_asker = page_usage.Asker(on_new=self._usage_moved)
+
+    def _usage_moved(self) -> None:
+        """A usage answer differs from the board's: the next ask gathers again."""
+        with self.state:
+            self.token = None
 
     def close(self) -> None:
         """Let go of every queue file this board keeps. A later gather keeps them
@@ -795,7 +805,9 @@ class Board:
         # Set together, and only once the value has its mark: an asker that finds its own
         # token here is given the value beside it as the present one.
         with self.state:
-            self.value, self.token = value, token
+            # A usage answer newer than the one this gather took gathers again.
+            self.value = value
+            self.token = None if self.usage_asker.moved else token
             if git_pass:
                 self.git_at = self.clock()
         self.gathers += 1
@@ -987,7 +999,9 @@ class Board:
                     unreadable.append(_row(summary.name, summary.unreadable))
                     continue
                 if summary.status != states.OPEN:
-                    closed_summaries.append((project.home, summary))
+                    # An idea is neither under way nor ended.
+                    if states.ended(summary.status):
+                        closed_summaries.append((project.home, summary))
                     continue
                 order.append(summary.name)
                 if summary.of(index.BUILD):
@@ -1065,7 +1079,10 @@ class Board:
             acts=board.day_of([one.day for one in [*rows.values(), *closed.values()]], since),
             rounds=board.ordered(rounds), closed=_closed(ended, given),
             unreadable=unreadable, notices=_notices(queues),
-            usual=_usual(given, by_round), usual_parts=_usual_parts(given))
+            usual=_usual(given, by_round), usual_parts=_usual_parts(given),
+            **self.usage_asker.take(page_usage.wanted_of(rounds, (
+                (name, stage, one.build.repo) for name, by_stage in by_round.items()
+                for stage, one in by_stage.items()), columns)))
         self.rows = rows
         self.closed = closed
         self.cited.keep_only({key for one in rows.values() for kind, key, _value
@@ -1397,6 +1414,7 @@ def _empty(now: str) -> dict:
             "doing": [],
             "usual": {},
             "usual_parts": build_times.usual(()),
+            "usual_usage": {}, "build_usage": {},
             "acts": [], "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
 

@@ -1,8 +1,8 @@
 """Questions a comms send puts to the user: rounds' member of comms' `moxi.comms.asks`.
 
 comms never imports rounds. It reads the entry point `moxi.comms.asks` and calls the
-three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
-`asks` module holds the contract):
+three functions of `PROVIDER`, and its optional `completed`, each taking plain dicts
+(comms' own `asks` module holds the contract):
 
 - `prepare(request)`, before the post: finds the target, checks every ref and every new
   sentence, runs `rounds ask`'s own gates on a read with nothing appended, and renders
@@ -10,12 +10,19 @@ three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
 - `record(plan, message_id)`, after the post: records each new question asked by the
   sender, from `comms:<message id>`, holding no stage, with no options and with the
   send's references; and writes a `question.put` event on each question put by ref,
-  with the same pointer.
-- `replied(reply)`, after a person's reply posts: finds the open questions the message
-  it replies to put, and with none answers nothing and asks comms nothing. Else it asks
-  comms about the reply, the person mark first (`attributed`) and the operator's words
-  second (`operator_words`), and marks the questions (`answering`) when either holds. A
-  question that was moved counts once, as the record it is now.
+  with the same pointer. When the request named the send's recipients (`to`), each
+  put carries them, and a new question gets a put of its own beside its `question.asked`,
+  with the same pointer and `to`, so who it was put to is kept (`app_holds`).
+- `completed(call)`, after each completed call of comms' connector: lets go of what the
+  chat app holds past `asking.held_max` and schedules the sender (`app_holds`). A put
+  whose request named its recipients checks the same count and schedules the sender
+  when it writes a release.
+- `replied(reply)`, after a reply posts that a person sent or that carries a words line,
+  whoever sent it: finds the open questions the message it replies to put, and with
+  none answers nothing and asks comms nothing. Else it asks comms about the reply, the
+  person mark first (`attributed`) and the operator's words second (`operator_words`),
+  and marks the questions (`answering`) when either holds. A question that was moved
+  counts once, as the record it is now.
 
 **A reply that marks nothing.** A reply with neither the person mark nor words that
 count marks no question and messages nobody. Its sender gets one line: the open
@@ -53,6 +60,7 @@ its line.
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 import sys
@@ -60,14 +68,16 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (answering, asking, corrections, ending, folders, heard, log, pointers,
-               questions, write)
+from . import (answering, app_holds, asking, corrections, ending, folders, heard, log,
+               pointers, questions, write)
 from . import settings as own
 from . import state as states
-from .errors import NoLog, RoundsError, UnfencedTest
+from .errors import Locked, NoLog, RoundsError, UnfencedTest
 
-#: The event that says a message put a question already recorded to the user.
+#: The event that says a message put a question to the user.
 PUT = "question.put"
+
+_logger = logging.getLogger("rounds.asks")
 
 #: The block's headings.
 KEPT = "Questions kept in rounds (answer by id):"
@@ -319,6 +329,9 @@ def prepare(request: Mapping) -> dict:
     see = list(pointers.added(see))
     plan = {"target": target, "sender": str(request.get("sender") or ""), "ask": ask,
             "asks": [[name, question.id] for name, question in kept], "see": see}
+    to = request.get("to")
+    if isinstance(to, (list, tuple)):
+        plan["to"] = [str(one) for one in dict.fromkeys(to) if isinstance(one, str)]
     return {"refusal": None, "uses_rounds": True, "block": _block(kept, ask, see),
             "notes": notes, "plan": plan, **read}
 
@@ -394,9 +407,11 @@ def record(plan, message_id) -> dict:
     commands: list[str] = []
     settings = own.load()
     see = [str(one) for one in plan.get("see") or ()]
+    to = plan.get("to")
+    to = [str(one) for one in to] if isinstance(to, list) else None
     for sentence in plan.get("ask") or ():
         try:
-            asked = asking.ask(target, sentence, by=sender, origin=pointer,
+            asked = asking.ask(target, sentence, by=sender, origin=pointer, to=to, once=True,
                                blocks=questions.NONE if "/" in target else None,
                                see=see, settings=settings)
         except UnfencedTest:
@@ -408,7 +423,7 @@ def record(plan, message_id) -> dict:
         lines.append(f"recorded as {asked.name} {asked.id}")
     for holder, question_id in plan.get("asks") or ():
         try:
-            put(holder, question_id, record=pointer, by=sender, settings=settings)
+            put(holder, question_id, record=pointer, by=sender, to=to, settings=settings)
         except UnfencedTest:
             raise
         except RoundsError as exc:
@@ -416,24 +431,74 @@ def record(plan, message_id) -> dict:
             commands.append(_put_command(holder, question_id, pointer))
             continue
         lines.append(f"{_said(holder, question_id)} put by this message")
+    if to is not None and _released(app_holds.AT_PUT, settings):
+        app_holds.send_later(settings=settings)
     return {"lines": lines, "failed": "; ".join(failed) or None, "commands": commands}
 
 
-def put(holder: str, question_id: str, *, record: str, by: str, settings=None,
+def _released(at: str, settings) -> bool:
+    """Let go of what a chat app holds past the count (`app_holds.release`), here at a
+    put or after a completed call, waiting only briefly for the record's lock. Its
+    failure changes no answer: it is logged, and the next put, call or notice pass looks
+    again. Returns whether a release row was written."""
+    try:
+        return bool(app_holds.release(at=at, settings=settings,
+                                      timeout_s=app_holds.LOCK_SHORT_S))
+    except UnfencedTest:
+        raise
+    except Locked:
+        _logger.info("the questions a chat app holds are being looked at elsewhere")
+    except Exception:  # noqa: BLE001 - a release that fails changes no send
+        _logger.exception("the questions a chat app holds were not looked at")
+    return False
+
+
+def completed(call: Mapping) -> None:
+    """After a completed call of comms' connector: let go of what the chat app holds past
+    the count (`app_holds.release`) with a short wait for the record's lock, then hand
+    the notices to the sender thread (`app_holds.send_later`)."""
+    try:
+        settings = own.load()
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 - an unreadable config changes no answer
+        _logger.exception("rounds' config can't be read after a chat's call")
+        return
+    if (app_holds.held_max(settings) <= 0 and app_holds.quiet_minutes(settings) <= 0
+            and not app_holds.set_aside_on(settings)):
+        return
+    _released(app_holds.AT_CALL, settings)
+    app_holds.send_later(settings=settings)
+
+
+def put(holder: str, question_id: str, *, record: str, by: str, to=None, settings=None,
         wait_s: float = write.WAIT_S) -> dict:
     """Write one `question.put` event on `question_id` of `holder`: the message `record`
-    put it to the user. The event written."""
+    put it to the user, sent to the names `to` when they are known (None: unknown). The
+    event written."""
     project, slug = folders.split(holder) if "/" in holder else (holder, None)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
 
+    already: list[dict] = []
+
     def event(view, result):
-        return write.Entry(PUT, {"id": question_id, "record": record},
+        # One delivery is one put: the same message putting the same question again
+        # (a record run again, or two at once) writes nothing, read under the log's lock.
+        for one in (view.events if slug is not None else view.project_events):
+            if (one.get("type") == PUT and one.get("id") == question_id
+                    and one.get("record") == record):
+                already.append(one)
+                return None
+        fields = {"id": question_id, "record": record}
+        if to is not None:
+            fields["to"] = [str(one) for one in to]
+        return write.Entry(PUT, fields,
                            log=write.ROUND if slug is not None else write.PROJECT)
 
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                            event=event, wait_s=wait_s)
-    return written.events[0]
+    return written.events[0] if written.events else already[0]
 
 
 def _put_by(pointer: str, settings) -> list[tuple[str, states.Question, states.State,
@@ -554,10 +619,11 @@ def _still_open(listed) -> str:
 
 
 def replied(reply: Mapping) -> dict:
-    """Mark the questions the message a person's reply answers put, when comms marks the
-    reply as the person's own or it carries words that count: answered when the message
-    put one question, replied to when it put several. See `answering`, and the module's
-    text for a reply that marks nothing."""
+    """Mark the questions put by the message a reply answers (one a person sent, or one
+    that carries a words line, whoever sent it), when comms marks the reply as the
+    person's own or it carries words that count: answered when the message put one
+    question, replied to when it put several. See `answering`, and the module's text for
+    a reply that marks nothing."""
     from . import telling
 
     reply_id, referent = reply.get("reply_id"), reply.get("referent_id")
@@ -633,8 +699,10 @@ def _written(marks: Mapping[str, list[dict]], *, answered: bool, by: str, settin
 
 
 class _Provider:
-    """The object comms' entry point names: the three functions above."""
+    """The object comms' entry point names: the three functions above, and the optional
+    `completed`."""
 
+    completed = staticmethod(completed)
     prepare = staticmethod(prepare)
     record = staticmethod(record)
     replied = staticmethod(replied)
@@ -643,5 +711,5 @@ class _Provider:
 #: What comms' `moxi.comms.asks` group loads.
 PROVIDER = _Provider()
 
-__all__ = ["PUT", "KEPT", "NEW", "REF", "SHOWN", "folded", "prepare", "record", "put",
-           "replied", "PROVIDER"]
+__all__ = ["PUT", "KEPT", "NEW", "REF", "SHOWN", "completed", "folded", "prepare", "record",
+           "put", "replied", "PROVIDER"]

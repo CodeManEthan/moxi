@@ -211,9 +211,10 @@ def ran(path: Path) -> list[dict]:
     return [event for event in log.read_round(path) if event["type"] == "render.ran"]
 
 
-def judged(path: Path, head: str, *, before: bool = False, page: str = "rounds") -> None:
-    """A render report at `head` that raises F1 on `page`, open."""
-    finding = {"id": "F1", "severity": "major", "state": report_block.OPEN,
+def judged(path: Path, head: str, *, before: bool = False, page: str = "rounds",
+           id_: str = "F1") -> None:
+    """A render report at `head` that raises `id_` on `page`, open."""
+    finding = {"id": id_, "severity": "major", "state": report_block.OPEN,
                "text": "the column is cut", "page": page}
     if before:
         finding["before"] = True
@@ -1251,6 +1252,46 @@ def test_an_older_reports_before_finding_takes_both_halves_at_the_same_tip(
     assert again.tip == work.rev() and again.compare is not None
     assert render_group()["then"][0].startswith(
         f"the judge reads the set in {again.shots_dir}")
+
+
+def unmarked_re_check(path: Path, head: str) -> Path:
+    """The judge's re-check at `head` that sets L1 no-action with no before mark and
+    a wait that names it, written in the round's folder."""
+    report = path.parent / "render-B1.md"
+    report.write_text(
+        "# A re-check\n\nL1 was on the page at the base.\n\n```toml rounds\n"
+        'kind = "step"\nstep = "render"\nverdict = "publishable"\npass = "re-check"\n'
+        f'by = "critic"\nmodel = "a-model"\nstage = "B1"\nhead = "{head}"\n\n'
+        '[[finding]]\nid = "L1"\nseverity = "major"\nstate = "no-action"\n'
+        'text = "the column is cut"\npage = "rounds"\n\n'
+        '[[wait]]\nid = "W1"\ntext = "rounds: the column is cut, as at the base (L1)"\n'
+        "```\n", encoding="utf-8")
+    return report
+
+
+def test_the_refusal_of_an_unshot_older_fault_names_a_run_that_lets_it_through(
+        opened, work, command):
+    shots_dir = shoot().shots_dir
+    (shots_dir / render_step.COMPARE_FILE).unlink()
+    # The set as an older rounds recorded it, with no compare and no base half.
+    log.append(opened, "render.ran",
+               {"stage": "B1", "shot_at": "tip", "argv": ["render"], "tip": work.rev(),
+                "exit_code": 0, "folder": str(shots_dir), "pages": 1, "missing": [],
+                "problems": []}, by="coder")
+    judged(opened, work.rev(), before=True, id_="L1")
+
+    with pytest.raises(Refused) as refused:
+        verdicts.record(ROUND, unmarked_re_check(opened, work.rev()), by="critic")
+    [unmet] = refused.value.unmet
+    told = f"moxi rounds render {ROUND} B1"
+    assert "no set of its page shot at the build's base" in unmet.reason
+    assert told in unmet.fix and "--at" not in unmet.fix
+
+    again = shoot()
+    assert again.compare is not None and ran(opened)[-1]["base_half"]["pages"] == 1
+    done = verdicts.record(ROUND, unmarked_re_check(opened, work.rev()), by="critic")
+
+    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
 
 
 def test_a_base_run_already_on_record_still_answers_its_finding(opened, work):

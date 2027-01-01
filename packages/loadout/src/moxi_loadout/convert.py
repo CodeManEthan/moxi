@@ -30,7 +30,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from moxi_loadout import grok_agents, limits, muse_agents, opencode_agents, takes
+from moxi_loadout import (antigravity_agents, grok_agents, limits, muse_agents, opencode_agents,
+                          takes)
 
 #: The suffix of the agent file Claude reads, and loadout's source form.
 SOURCE_SUFFIX = ".md"
@@ -228,10 +229,33 @@ def muse(name: str, fields: Mapping, body: str, extra: Mapping | None) -> Made:
     return Made(f"---\n{head}---\n\n{body}", notes, partly)
 
 
+def antigravity(name: str, fields: Mapping, body: str, extra: Mapping | None,
+                there: object = None) -> Made:
+    """The Antigravity agent Markdown for agent `name`: `description` kept, `tools` as a
+    list of Antigravity's names (`moxi_loadout.antigravity_agents`), and no model of
+    Claude's. Antigravity drops an agent without a description and says nothing, so one
+    reads `blocked`."""
+    fields = dict(fields)
+    description = fields.pop("description", None)
+    fields.pop("name", None)
+    if not isinstance(description, str) or not description.strip():
+        return Made("", [], blocked="it has no description, and Antigravity leaves out such "
+                                    "an agent without a word; add one to its frontmatter")
+    kept = antigravity_agents.keep(fields, extra or {})
+    if kept.blocked:
+        return Made("", [], blocked=kept.blocked)
+    notes = kept.notes + _dropped(fields, limits.read(fields))
+    if kept.off:
+        return Made("", notes, off=kept.off)
+    out = {"name": name, "description": description, **kept.keys}
+    head = "".join(f"{key}: {_yaml(value)}\n" for key, value in out.items())
+    return Made(f"---\n{head}---\n\n{body}", notes, kept.partly)
+
+
 #: The converter that makes each form of agent file but the source's own, by the form's
 #: name in the table (`moxi_loadout.takes`).
-CONVERTERS = {"codex-toml": codex, "grok-markdown": grok, "muse-markdown": muse,
-              "opencode-markdown": opencode}
+CONVERTERS = {"antigravity-markdown": antigravity, "codex-toml": codex,
+              "grok-markdown": grok, "muse-markdown": muse, "opencode-markdown": opencode}
 
 
 def converter(harness: str):
@@ -329,4 +353,4 @@ def _first_line(exc) -> str:
 
 __all__ = ["SOURCE_SUFFIX", "TOML_SUFFIX", "SOURCE_FORMS", "CONVERTERS", "converter",
            "suffix", "Made", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
-           "codex", "grok", "muse", "opencode", "with_header", "state", "state_of"]
+           "antigravity", "codex", "grok", "muse", "opencode", "with_header", "state", "state_of"]
