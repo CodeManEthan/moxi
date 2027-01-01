@@ -19,6 +19,7 @@ doc = "The model, as provider/model."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "-m"
 aliases = ["--model"]
 modes = { interactive = "-m", run = "-m", host = "--model", acp = "--model" }
@@ -30,6 +31,7 @@ doc = "The model's variant: its provider's reasoning effort."
 fork = "copy"
 group = "model"
 label = "Effort / reasoning"
+asks_less = []
 flag = "--variant"
 config_path = "agent.<agent>.variant"
 modes = { run = "--variant", interactive = { flag = "" }, host = { flag = "" } }
@@ -42,6 +44,7 @@ fork = "copy"
 group = "seat"
 sub = "Role"
 label = "Agent role"
+asks_less = ["*"]
 flag = "--agent"
 modes = { interactive = "--agent", run = "--agent", host = "--agent" }
 
@@ -54,6 +57,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Auto-approve"
+asks_less = ["true"]
 flag = "--auto"
 modes = { interactive = "--auto", run = "--auto", host = "--auto-approve" }
 
@@ -65,6 +69,7 @@ fork = "drop"
 group = "seat"
 sub = "Name & notes"
 label = "Session title"
+asks_less = []
 flag = "--title"
 modes = ["run"]
 
@@ -76,6 +81,7 @@ doc = "The output format of a headless launch: OpenCode's formatted text, or raw
 fork = "copy"
 group = "runs-in"
 label = "Output format"
+asks_less = []
 flag = "--format"
 modes = ["run"]
 
@@ -94,6 +100,7 @@ doc = "The model OpenCode uses for titles and summaries, as provider/model."
 fork = "copy"
 group = "model"
 label = "Small model"
+asks_less = []
 config_path = "small_model"
 modes = ["interactive", "run", "host"]
 
@@ -105,6 +112,7 @@ doc = "The most agentic steps the agent takes before OpenCode forces a text answ
 fork = "copy"
 group = "seat"
 label = "Step cap"
+asks_less = ["<drops-defaults>"]
 config_path = "agent.<agent>.steps"
 modes = ["interactive", "run", "host"]
 
@@ -118,6 +126,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Permissions"
+asks_less = ["*=allow"]
 config_path = "permission"
 modes = ["interactive", "run", "host"]
 
@@ -128,6 +137,7 @@ doc = "An MCP server this launch turns off, by the name its config gives it; may
 fork = "copy"
 group = "tools"
 label = "MCP servers off"
+asks_less = ["<drops-defaults>"]
 config_path = "mcp.<item>.enabled"
 modes = ["interactive", "run", "host"]
 
@@ -139,6 +149,7 @@ doc = "An extra instruction file for this launch; may be given more than once."
 fork = "copy"
 group = "seat"
 label = "Instruction files"
+asks_less = []
 config_path = "instructions"
 modes = ["interactive", "run", "host"]
 
@@ -149,6 +160,7 @@ doc = "Read Claude Code's prompt and skills folders, as OpenCode does by default
 fork = "copy"
 group = "seat"
 label = "Read Claude Code files"
+asks_less = ["true"]
 modes = { interactive = { flag = "" }, run = { flag = "" }, host = { flag = "" } }
 
 [subagent_depth]
@@ -159,6 +171,7 @@ doc = "How deep subagents may nest; 0 leaves OpenCode's own."
 fork = "copy"
 group = "seat"
 label = "Subagent depth"
+asks_less = ["<drops-defaults>"]
 config_path = "subagent_depth"
 modes = ["interactive", "run", "host"]
 
@@ -171,6 +184,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Config overrides key=value"
+asks_less = ["*"]
 modes = { interactive = { flag = "" }, run = { flag = "" }, host = { flag = "" } }
 
 [catalog]
