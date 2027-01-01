@@ -16,7 +16,7 @@
 
 import type { FormValue } from "/m/ui/client.js";
 
-import { panelFields, valueNow } from "./options-model.ts";
+import { panelFields, runsIn, valueNow } from "./options-model.ts";
 import type { Mode, PanelField } from "./options-model.ts";
 import type { ChildSummary, Choice, Preset, PresetProblem } from "./panel.ts";
 import { limitTakesPermissions, LIMIT, MAIN_ROWS, PERMISSIONS, permWords, TOOLS, toolsWords } from "./perm-words-model.ts";
@@ -41,7 +41,6 @@ export const NEEDS_FIX_HEAD = "Needs a fix";
 
 /** The rows the card reads for its Model and Skills rows. */
 export const MODEL_ROW = "model";
-export const EFFORT_ROW = "effort";
 export const SKILLS_ROW = "skills";
 /** The harnesses whose launches take a list of skills, as the row's own doc says: the form
  * offers the launcher's row to every harness, the others pass it over. */
@@ -176,9 +175,11 @@ export function cardRows(harness: string, fields: readonly PanelField[], values:
   const rows: CardRow[] = [];
   // The model and the effort are the chip's, not the panel's: a press on the row opens the
   // chip's menu, so it names no group.
-  const model = fields.find((field) => field.name === MODEL_ROW);
+  const effective = (name: string) => fields.find((field) =>
+    field.name === name && field.needs_absent !== true && runsIn(field, mode));
+  const model = effective(MODEL_ROW);
   if (model !== undefined) {
-    const effort = fields.find((field) => field.name === EFFORT_ROW);
+    const effort = effective(harness === "pi" ? "thinking" : "effort");
     rows.push({ key: "model", label: MODEL, text: modelText(model, effort, values), danger: false, group: "", sub: "" });
   }
   const tools = toolsWords(harness, fields, values, mode);

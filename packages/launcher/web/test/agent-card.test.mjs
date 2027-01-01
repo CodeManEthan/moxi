@@ -129,6 +129,14 @@ test("Skills says All skills for an empty row, else the names kept in order", ()
   assert.equal(rows.find((row) => row.key === "skills").text, "review");
 });
 
+test("Pi's card reads thinking only where the launch command takes it", () => {
+  const thinking = field("thinking", { type: "enum", default: null, modes: ["cli"] });
+  const values = { model: "test/model", thinking: "high" };
+  assert.equal(cardRows("pi", [...PI, thinking], values, "cli")[0].text, "test/model · high");
+  assert.equal(cardRows("pi", [...PI, thinking], values, "acp")[0].text, "test/model");
+  assert.equal(cardRows("pi", [...PI, { ...thinking, needs_absent: true }], values, "cli")[0].text, "test/model");
+});
+
 test("a project preset that gives names has them in order, and what it sets off the usual", () => {
   const off = presetOff({ kind: "project", name: "crew" }, CLAUDE, {},
                         [{ name: "permission_mode", label: "Permission mode", source: "preset" }]);

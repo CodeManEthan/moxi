@@ -66,6 +66,8 @@ sandbox = "read-only"
 harness = "pi"
 identity = "runner"
 project = "proj-a"
+model = "test/model"
+thinking = "high"
 tool_limit = "read-only"
 
 [seat.unnamed]
@@ -221,16 +223,17 @@ def test_a_seat_of_codex_has_no_tools_row_and_its_sandbox_is_said(page):
     assert "gpt-5" in shown and "read-only" in shown, shown
 
 
-def test_a_seat_of_pi_has_no_permissions_and_no_skills_row(page):
+def test_a_seat_of_pi_shows_the_model_and_thinking_from_its_command(page):
     piece = kit.open_home(page)
     kit.pick_in_box(piece, "runner")
     expect(card(piece)).to_be_visible()
     expect(card(piece).locator('[data-card-row="tools"] .cv')).to_have_text("Read-only")
-    found = rows(piece)
-    assert "Permissions" not in found and "Skills" not in found, found
+    found = rows(piece, ["Model", "Tools"])
     assert found["Tools"] == "Read-only", found
-    sent, _ = preview(page, piece)
+    sent, shown = preview(page, piece)
     assert sent["seat"] == "runner", sent
+    model, effort = found["Model"].split(" · ")
+    assert f"--model {model}" in shown and f"--thinking {effort}" in shown, shown
 
 
 def test_edit_opens_the_presets_sheet_and_use_no_preset_takes_it_off(page):
