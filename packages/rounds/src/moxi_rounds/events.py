@@ -696,12 +696,12 @@ TYPES = _types(
     # None for a branch that is not there), and, for a round, where the questions
     # went.
     # A record of the branch a build owns on its project's repo on GitHub (`ci_owned`):
-    # the `stage`, the `act` (named before the push, pushed, not pushed, and at the
-    # build's end removed, absent, left alone or left owed), the branch `name`, the
+    # the `stage`, the commission line (`build`), the `act` (named, began, pushed,
+    # not pushed, removed, absent, left alone or left owed), the branch `name`, the
     # `commit`, the `entry` of the yes it was made under, the commit it was at before
     # (`was`) and what git, a hook or the yes said (`said`). No reader of the ci table's
     # records reads one.
-    EventType("owned.branch", ("stage", "act", "name", "commit", "entry", "was", "said"),
+    EventType("owned.branch", ("stage", "build", "act", "name", "commit", "entry", "was", "said"),
               required=("stage", "act", "name", "entry")),
     EventType("build.dropped", ("stage", "by", "record", "tips", "questions")),
     EventType("round.dropped", ("by", "record", "tips", "questions", "numbers")),

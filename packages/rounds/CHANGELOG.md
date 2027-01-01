@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Owned CI branches send the build's first-parent commits since its commission base
+  plus eligible landed history. Each push or removal rechecks approval and uses the
+  named GitHub login. Git confirms the destination and ref status, and every owned
+  name stays available for cleanup under its original commission.
+
 - `moxi rounds rule ROUND skip-ci-wait:B<n> --record PTR` records the person's own skip of
   the wait for a project's CI for one stage, taken back with `revoke:`. It covers that
   wait and nothing else: a skip of the check step doesn't cover it, and it skips no step

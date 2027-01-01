@@ -201,7 +201,9 @@ def _github(entry: Entry, differences: list[str], failures: list[str], *, cwd) -
         if repo.visibility != entry.visibility:
             differences.append(f"{entry.slug} is {repo.visibility} on GitHub, not "
                                f"{entry.visibility}")
-        if not repo.can_push:
+        if repo.can_push is None:
+            failures.append(f"GitHub didn't answer whether the account can push to {entry.slug}")
+        elif not repo.can_push:
             differences.append(f"GitHub doesn't let the account push to {entry.slug}")
     try:
         login = ci_github.read_account(cwd=cwd)

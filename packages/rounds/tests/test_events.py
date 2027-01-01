@@ -208,7 +208,8 @@ def test_a_record_of_an_owned_branch_needs_its_stage_act_name_and_entry():
     fields = {"stage": "B1", "act": "named", "name": "moxi/work-a1b2c3",
               "entry": "gadget=ada-example/gadget:private@ada-example"}
     events.check("owned.branch", fields)
-    events.check("owned.branch", {**fields, "commit": "1" * 40, "was": None, "said": "x"})
+    events.check("owned.branch", {**fields, "build": 4, "commit": "1" * 40,
+                                   "was": None, "said": "x"})
     for key in fields:
         with pytest.raises(ValueError, match=f"needs {key}"):
             events.check("owned.branch", {k: v for k, v in fields.items() if k != key})

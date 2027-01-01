@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import gh_kit
 import pytest
 from gh_kit import LOGIN, SLUG, Gh
+
+from moxi import git as core_git
 
 from moxi_rounds import builds, ci_owned, ci_yes, commissioning, log, opening, write
 from moxi_rounds import state as states
@@ -21,6 +24,7 @@ PROJECT = "proj-a"
 ENTRY = ci_yes.parse(f"{PROJECT}={SLUG}:private@{LOGIN}")
 OTHER_ENTRY = ci_yes.parse(f"{PROJECT}={SLUG}:private@grace-example")
 PATHS = gh_kit.paths_for()
+TOKEN = "ghp_named_account_stand_in"
 
 
 def _git_version() -> tuple[int, ...]:
@@ -40,6 +44,7 @@ def gh(tmp_path, monkeypatch) -> Gh:
     gh = Gh(tmp_path / "gh-bin").install(monkeypatch)
     gh.answer(PATHS["repo"], gh_kit.repo_body())
     gh.answer("user", {"login": LOGIN})
+    gh.token(LOGIN, TOKEN)
     return gh
 
 
@@ -63,7 +68,7 @@ def bare(repo, tmp_path, monkeypatch) -> Path:
     found = tmp_path / "remote.git"
     repo.git("init", "-q", "--bare", "-b", "main", str(found))
     repo.git("push", "-q", str(found), "main:refs/heads/main")
-    monkeypatch.setattr(ci_owned, "address", lambda _entry: str(found))
+    monkeypatch.setattr(ci_owned, "address", lambda _entry: found.as_posix())
     return found
 
 
@@ -157,7 +162,7 @@ def test_a_build_s_own_commits_reach_a_new_branch_named_before_it_is_made(repo, 
     assert done.ok, done.words
     assert re.fullmatch(r"moxi/one-[a-z0-9]{6}", done.name)
     assert owned_heads(repo, bare) == {f"refs/heads/{done.name}": tree.rev()}
-    assert acts(where, "B1") == [("named", tree.rev()), ("pushed", tree.rev())]
+    assert acts(where, "B1") == [(act, tree.rev()) for act in ("named", "began", "pushed")]
     state = states.fold(log.read_round(where["B1"].round_log))
     first = ci_owned.records(state, builds.current(state, "B1"))[0]
     assert (first["name"], first["entry"], first.get("was")) == (done.name, ENTRY.text(),
@@ -175,7 +180,7 @@ def test_a_new_tip_moves_the_branch_from_the_commit_on_record(repo, bare, where,
     assert again.ok and again.name == first.name
     assert owned_heads(repo, bare) == {f"refs/heads/{first.name}": tree.rev()}
     state = states.fold(log.read_round(where["B1"].round_log))
-    named = ci_owned.records(state, builds.current(state, "B1"))[2]
+    named = ci_owned.records(state, builds.current(state, "B1"))[3]
     assert (named["act"], named["was"]) == ("named", first.commit)
 
 
@@ -185,7 +190,7 @@ def test_a_push_at_the_tip_already_pushes_nothing_again(repo, bare, where, gh):
     push(where, "B1")
     done = push(where, "B1")
     assert done.ok and "at the tip already" in done.words
-    assert [act for act, _ in acts(where, "B1")] == ["named", "pushed"]
+    assert [act for act, _ in acts(where, "B1")] == ["named", "began", "pushed"]
 
 
 @needs_git
@@ -380,7 +385,7 @@ def test_a_hook_that_refuses_the_push_is_quoted_and_no_push_is_recorded(repo, ba
     tree = commissioned(repo, "B1")
     done = _stopped(where, "B1", ci_owned.REFUSED, repo, bare)
     assert done.words.endswith("repo: refused by a guard")
-    assert acts(where, "B1") == [("named", tree.rev()), ("not pushed", tree.rev())]
+    assert acts(where, "B1") == [(act, tree.rev()) for act in ("named", "began", "not pushed")]
 
 
 # -- a crash before and after the push ---------------------------------------------------
@@ -398,16 +403,34 @@ def test_after_a_crash_before_the_push_the_recorded_name_is_made(repo, bare, whe
 
 
 @needs_git
-def test_after_a_crash_after_the_push_the_branch_at_the_tip_counts_as_pushed(repo, bare,
-                                                                            where, gh):
+@pytest.mark.parametrize("reply", ["timeout", "remote failure"])
+def test_an_unanswered_push_is_recovered_at_the_commit_it_began_with(
+        repo, bare, where, gh, monkeypatch, reply):
     tree = commissioned(repo, "B1")
-    record(where, "B1", ci_owned.NAMED, "moxi/one-bbbbbb", tree.rev())
-    repo.git("push", "-q", str(bare), f"{tree.rev()}:refs/heads/moxi/one-bbbbbb")
+    run = ci_owned._git
+    sent = []
+
+    def lose_answer(root, *args, **kwargs):
+        answer = run(root, *args, **kwargs)
+        if "push" in args:
+            assert answer.ok and not sent
+            sent.append(args[-1])
+            if reply == "remote failure":
+                line = (f"To {bare.as_posix()}\r\n!\t{args[-1]}\t[remote failure] "
+                        "(remote failed to report status)\r\nDone\r\n")
+                return replace(answer, state=core_git.FAILED, code=1, out=line.encode())
+            return replace(answer, state=core_git.TIMED_OUT, code=None, out=b"", err=b"")
+        return answer
+
+    monkeypatch.setattr(ci_owned, "_git", lose_answer)
+    unanswered = push(where, "B1")
+    assert unanswered.act == ci_owned.BEGAN
+    assert owned_heads(repo, bare) == {f"refs/heads/{unanswered.name}": tree.rev()}
 
     done = push(where, "B1")
 
-    assert done.ok and done.act == ci_owned.PUSHED
-    assert acts(where, "B1") == [("named", tree.rev()), ("pushed", tree.rev())]
+    assert done.ok and done.act == ci_owned.PUSHED and done.name == unanswered.name
+    assert acts(where, "B1") == [(act, tree.rev()) for act in ("named", "began", "pushed")]
 
 
 @needs_git
@@ -566,3 +589,316 @@ def test_a_removal_recorded_done_is_owed_no_more(repo, bare, where, gh, write_co
     write_config("[sweep]\narmed = true\nrefs_armed = true\n")
     assert ci_owned.owed(settings.load()) == ([], [])
     assert ci_refs.account(settings.load(), removing=True).refs == ()
+
+
+@needs_git
+def test_an_unpublished_personal_side_branch_blocks_the_push(repo, bare, where, gh):
+    repo.git("switch", "-c", "personal")
+    side = repo.commit("personal.txt", "personal work")
+    repo.git("switch", "main")
+    tree = commissioned(repo, "B1")
+    tree.git("merge", "-q", "--no-edit", "personal")
+
+    done = _stopped(where, "B1", ci_owned.FOREIGN, repo, bare)
+
+    assert side[:12] in done.words
+    assert "personal" in done.words and "Push main first" not in done.words
+
+
+@needs_git
+def test_a_branch_fast_forwarded_to_personal_main_blocks_the_push(repo, bare, where, gh):
+    tree = commissioned(repo, "B1")
+    repo.git("merge", "--ff-only", tree.rev())
+    repo.commit("personal.txt", "unpublished work on main")
+    tree.git("merge", "--ff-only", "main")
+
+    assert "Push main first" in _stopped(where, "B1", ci_owned.FOREIGN, repo, bare).words
+
+
+@needs_git
+def test_a_recorded_peer_commit_blocks_the_push_after_its_branch_moves(repo, bare, where,
+                                                                          gh):
+    tree = commissioned(repo, "B1")
+    peer = commissioned(repo, "B2")
+    tip = peer.rev()
+    log.append(where["B2"].round_log, "check.ran",
+               {"stage": "B2", "commit": tip, "merge_base": repo.rev("main")}, by="coder")
+    tree.git("reset", "--hard", tip)
+    peer.git("reset", "--hard", "main")
+    peer.commit("unrelated.txt", "a new peer tip")
+
+    assert tip[:12] in _stopped(where, "B1", ci_owned.FOREIGN, repo, bare).words
+
+
+@needs_git
+@pytest.mark.parametrize(("stage", "branch"), [("B1", "main"), ("B2", "two")])
+def test_an_unreadable_target_or_peer_head_blocks_the_push(repo, bare, where, gh, stage,
+                                                              branch):
+    commissioned(repo, "B1")
+    if stage == "B2":
+        commissioned(repo, "B2")
+    repo.git("update-ref", "-d", f"refs/heads/{branch}")
+
+    assert branch in _stopped(where, "B1", ci_owned.UNREAD, repo, bare).words
+
+
+@needs_git
+def test_a_rewrite_after_the_reservation_stops_the_push(repo, bare, where, gh, tmp_path,
+                                                           monkeypatch):
+    commissioned(repo, "B1")
+    other = tmp_path / "wrong.git"
+    repo.git("init", "-q", "--bare", str(other))
+    record = ci_owned._record
+
+    def rewrite(*args, **kwargs):
+        record(*args, **kwargs)
+        if args[2]["act"] == ci_owned.NAMED:
+            repo.git("config", f"url.{other.as_posix()}.insteadOf", bare.as_posix())
+
+    monkeypatch.setattr(ci_owned, "_record", rewrite)
+    done = _stopped(where, "B1", ci_owned.ADDRESS, repo, bare)
+
+    assert other.name in done.words
+    assert remote_heads(repo, other) == {}
+
+
+@needs_git
+def test_a_visibility_change_during_the_removal_listing_stops_the_delete(
+        repo, bare, where, gh, monkeypatch):
+    commissioned(repo, "B1")
+    made = push(where, "B1")
+    ended(where, "B1")
+    refs = ci_owned._remote_refs
+
+    def change(*args, **kwargs):
+        answer = refs(*args, **kwargs)
+        gh.answer(PATHS["repo"], gh_kit.repo_body(visibility="public"))
+        return answer
+
+    monkeypatch.setattr(ci_owned, "_remote_refs", change)
+
+    assert remove(where, "B1").act == ci_owned.LEFT_ALONE
+    assert owned_heads(repo, bare) == {f"refs/heads/{made.name}": made.commit}
+
+
+@needs_git
+def test_a_same_commit_second_writer_keeps_its_branch(repo, bare, where, gh, monkeypatch):
+    tree = commissioned(repo, "B1")
+    run = ci_owned._git
+    taken = []
+
+    def create(root, *args, **kwargs):
+        if "push" in args and not taken:
+            ref = args[-1].split(":")[-1]
+            repo.git("push", "-q", str(bare), f"{tree.rev()}:{ref}")
+            taken.append(ref)
+        return run(root, *args, **kwargs)
+
+    monkeypatch.setattr(ci_owned, "_git", create)
+    made = push(where, "B1")
+
+    assert made.ok and f"refs/heads/{made.name}" != taken[0]
+    ended(where, "B1")
+    assert remove(where, "B1").act == ci_owned.REMOVED
+    assert owned_heads(repo, bare) == {taken[0]: tree.rev()}
+
+
+@needs_git
+@pytest.mark.parametrize("permissions", [None, {"push": "false"}])
+def test_an_unanswered_permission_keeps_the_delete_owed(
+        repo, bare, where, gh, write_config, permissions):
+    from moxi_rounds import ci_refs, settings
+
+    commissioned(repo, "B1")
+    made = push(where, "B1")
+    ended(where, "B1")
+    repo_body = gh_kit.repo_body()
+    if permissions is None:
+        del repo_body["permissions"]
+    else:
+        repo_body["permissions"] = permissions
+    gh.answer(PATHS["repo"], repo_body)
+    write_config("[sweep]\narmed = true\nrefs_armed = true\n")
+
+    assert remove(where, "B1").act == ci_owned.LEFT
+    still = ci_refs.account(settings.load(), removing=True)
+    assert [(one.ref, one.fate) for one in still.refs] == [(made.name, ci_refs.LEFT)]
+    assert owned_heads(repo, bare) == {f"refs/heads/{made.name}": made.commit}
+
+    gh.answer(PATHS["repo"], gh_kit.repo_body())
+    retried = ci_refs.account(settings.load(), removing=True)
+    assert [(one.ref, one.fate) for one in retried.refs] == [(made.name, ci_refs.REMOVED)]
+
+
+@needs_git
+def test_two_first_pushes_can_only_make_one_branch(repo, bare, where, gh, monkeypatch):
+    tree = commissioned(repo, "B1")
+    record = ci_owned._record
+    other = []
+
+    def overlap(*args, **kwargs):
+        if args[2]["act"] == ci_owned.NAMED and not other:
+            monkeypatch.setattr(ci_owned, "_record", record)
+            other.append(push(where, "B1"))
+        record(*args, **kwargs)
+
+    monkeypatch.setattr(ci_owned, "_record", overlap)
+    made = push(where, "B1")
+
+    assert made.ok, made.words
+    assert owned_heads(repo, bare) == {f"refs/heads/{made.name}": tree.rev()}
+    assert sum(act == ci_owned.NAMED for act, _ in acts(where, "B1")) == 1
+
+
+@needs_git
+def test_the_yes_must_cover_the_builds_project(repo, bare, where, gh):
+    commissioned(repo, "B1")
+    wrong = replace(ENTRY, key="other-project")
+
+    done = push(where, "B1", wrong)
+
+    assert not done.ok and done.stop == ci_owned.YES_ENDED
+    assert PROJECT in done.words and wrong.key in done.words
+    assert gh.calls() == [] and owned_heads(repo, bare) == {}
+
+
+@needs_git
+def test_git_reports_a_rewrite_after_the_last_address_check(
+        repo, bare, where, gh, tmp_path, monkeypatch):
+    commissioned(repo, "B1")
+    other = tmp_path / "wrong.git"
+    repo.git("init", "-q", "--bare", str(other))
+    run = ci_owned._git
+
+    def rewrite(root, *args, **kwargs):
+        if "push" in args:
+            repo.git("config", f"url.{other.as_posix()}.insteadOf", bare.as_posix())
+        return run(root, *args, **kwargs)
+
+    monkeypatch.setattr(ci_owned, "_git", rewrite)
+    done = _stopped(where, "B1", ci_owned.ADDRESS, repo, bare)
+
+    assert "Git reported a push" in done.words and other.name in done.words
+    assert owned_heads(repo, other)
+    assert [act for act, _ in acts(where, "B1")] == ["named", "began", "not pushed"]
+
+
+@needs_git
+@pytest.mark.parametrize("actual_login", [None, "grace-example"])
+def test_a_missing_or_wrong_named_sign_in_stops_a_write(
+        repo, bare, where, gh, actual_login):
+    commissioned(repo, "B1")
+    if actual_login is None:
+        gh = Gh(gh.bin_dir)
+        gh.answer(PATHS["repo"], gh_kit.repo_body())
+        gh.answer("user", {"login": LOGIN})
+    else:
+        gh.token(LOGIN, TOKEN, actual_login=actual_login)
+
+    done = _stopped(where, "B1", ci_owned.YES_UNREAD, repo, bare)
+
+    assert LOGIN in done.words and "sign-in" in done.words and TOKEN not in done.words
+    assert ["auth", "token", "--hostname", "github.com", "--user", LOGIN] in gh.calls()
+    assert acts(where, "B1") == []
+
+
+@needs_git
+def test_git_gets_the_named_credential_without_putting_it_in_arguments_or_records(
+        repo, bare, where, gh, monkeypatch):
+    commissioned(repo, "B1")
+    run = ci_owned._git
+    calls = []
+
+    def inspect(root, *args, token):
+        if "push" in args:
+            calls.append(args)
+            assert token == TOKEN
+            assert all(token not in arg for arg in args)
+            config = args[:args.index("push")]
+            proof = core_git.run(root, *config, "credential", "fill",
+                                 stdin_data="protocol=https\nhost=github.com\n\n",
+                                 extra_env={"GH_TOKEN": token}, timeout_s=5)
+            assert proof.ok and f"password={TOKEN}" in proof.text
+        return run(root, *args, token=token)
+
+    monkeypatch.setattr(ci_owned, "_git", inspect)
+
+    config = (repo.root / ".git" / "config").read_bytes()
+    made = push(where, "B1")
+    assert made.ok, made.words
+    ended(where, "B1")
+    assert remove(where, "B1").act == ci_owned.REMOVED
+    assert len(calls) == 2
+    assert TOKEN not in where["B1"].round_log.read_text(encoding="utf-8")
+    assert (repo.root / ".git" / "config").read_bytes() == config
+
+
+@needs_git
+def test_a_refused_first_push_does_not_own_a_matching_branch(repo, bare, where, gh):
+    from moxi_rounds import settings
+
+    tree = commissioned(repo, "B1")
+    hook = refuse_hook(repo)
+    refused = push(where, "B1")
+    assert refused.act == ci_owned.NOT_PUSHED
+    hook.unlink()
+    ref = f"refs/heads/{refused.name}"
+    repo.git("push", "-q", str(bare), f"{tree.rev()}:{ref}")
+    ended(where, "B1")
+
+    assert ci_owned.owed(settings.load()) == ([], [])
+    assert remove(where, "B1") is None
+    assert owned_heads(repo, bare) == {ref: tree.rev()}
+
+
+@needs_git
+def test_renewed_approval_keeps_both_branch_names_owed_until_cleanup(
+        repo, bare, where, gh):
+    from moxi_rounds import settings
+
+    commissioned(repo, "B1")
+    earlier = push(where, "B1")
+    gh.answer("user", {"login": OTHER_ENTRY.login})
+    gh.token(OTHER_ENTRY.login, "ghp_renewed_account_stand_in")
+    newer = push(where, "B1", OTHER_ENTRY)
+    assert earlier.ok and newer.ok and earlier.name != newer.name
+
+    ended(where, "B1")
+    owed, unread = ci_owned.owed(settings.load())
+    assert not unread
+    assert [one.owned.name for one in owed] == [earlier.name, newer.name]
+    done = remove(where, "B1")
+    assert earlier.name in done.words and newer.name in done.words
+    assert owned_heads(repo, bare) == {f"refs/heads/{earlier.name}": earlier.commit}
+    assert [act for act, _ in acts(where, "B1")][-2:] == ["left alone", "removed"]
+
+
+@needs_git
+def test_a_late_removal_record_stays_with_its_original_commission(
+        repo, bare, where, gh, monkeypatch):
+    tree = commissioned(repo, "B1")
+    assert push(where, "B1").ok
+    ended(where, "B1")
+    removal = ci_owned._removal
+
+    def recommission(*args):
+        done = removal(*args)
+        repo.git("worktree", "remove", str(tree.root))
+        commissioning.commission(f"{PROJECT}/{STAGES['B1'][0]}", "B1",
+                                  builder="coder", by="planner", existing=True)
+        return done
+
+    monkeypatch.setattr(ci_owned, "_removal", recommission)
+    assert remove(where, "B1").act == ci_owned.REMOVED
+
+    state = states.fold(log.read_round(where["B1"].round_log))
+    older, newer = builds.builds(state)
+    old_records = ci_owned.records(state, older)
+    assert old_records[-1]["act"] == ci_owned.REMOVED
+    assert old_records[-1]["build"] == older.n
+    assert ci_owned.records(state, newer) == []
+
+    tree.commit("replacement.txt", "work of the new commission")
+    made = push(where, "B1")
+    assert made.ok and made.name != old_records[-1]["name"]
+    assert owned_heads(repo, bare) == {f"refs/heads/{made.name}": tree.rev()}

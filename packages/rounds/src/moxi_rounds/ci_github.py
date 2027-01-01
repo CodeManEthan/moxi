@@ -35,7 +35,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from . import ci
+from . import ci, gh_auth, gitreads
 
 HOST = "github.com"
 #: How long one read may run, in seconds.
@@ -75,12 +75,13 @@ class Refusal:
 @dataclass(frozen=True)
 class Repo:
     """A repo as GitHub names it: `slug` (`OWNER/NAME`), `visibility` (`public`,
-    `private` or `internal`), its default branch, and whether the account may push."""
+    `private` or `internal`), its default branch, and whether the account may push
+    (None when GitHub did not answer)."""
 
     slug: str
     visibility: str
     default_branch: str
-    can_push: bool
+    can_push: bool | None
 
 
 @dataclass(frozen=True)
@@ -137,10 +138,11 @@ def refusal_of(exc: ci.ReadFailed) -> Refusal | None:
     return Refusal(int(match["status"]), match["message"].rstrip(" ."))
 
 
-def _read(path: str, *, cwd, paginate: bool = False) -> list:
+def _read(path: str, *, cwd, paginate: bool = False, env=None) -> list:
     """Every JSON page `gh api` printed for `path`, in order."""
     argv = api_argv(path, paginate=paginate)
-    text = ci._output(argv, cwd=cwd, timeout_s=TIMEOUT_S)  # noqa: SLF001 -- the CI reader owns how gh is started
+    options = {} if env is None else {"env": env}
+    text = ci._output(argv, cwd=cwd, timeout_s=TIMEOUT_S, **options)  # noqa: SLF001 -- the CI reader owns how gh is started
     return pages_of(argv, text)
 
 
@@ -166,8 +168,8 @@ def pages_of(argv: Sequence[str], text: bytes | str) -> list:
     return pages
 
 
-def _one(path: str, *, cwd) -> dict:
-    pages = _read(path, cwd=cwd)
+def _one(path: str, *, cwd, env=None) -> dict:
+    pages = _read(path, cwd=cwd, env=env)
     if len(pages) != 1 or not isinstance(pages[0], dict):
         raise ci.ReadFailed(api_argv(path), "printed JSON that is not one object")
     return pages[0]
@@ -184,17 +186,31 @@ def read_repo(slug: str, *, cwd) -> Repo:
     if not (isinstance(name, str) and isinstance(visibility, str) and isinstance(branch, str)):
         raise ci.ReadFailed(api_argv(path), "gave no full_name, visibility or default_branch")
     allowed = found.get("permissions")
-    can_push = isinstance(allowed, dict) and allowed.get("push") is True
+    can_push = allowed.get("push") if isinstance(allowed, dict) else None
     return Repo(slug=name, visibility=visibility.lower(), default_branch=branch,
-                can_push=can_push)
+                can_push=can_push if isinstance(can_push, bool) else None)
 
 
-def read_account(*, cwd) -> str:
-    """The login of the account gh acts as on github.com."""
-    login = _one("user", cwd=cwd).get("login")
+def read_account(*, cwd, token: str | None = None) -> str:
+    """The login gh acts as on github.com, under `token` if supplied."""
+    env = None if token is None else {**gitreads.git_env(), gh_auth.GH_TOKEN_ENV: token}
+    login = _one("user", cwd=cwd, env=env).get("login")
     if not isinstance(login, str) or not login:
         raise ci.ReadFailed(api_argv("user"), "gave no login")
     return login
+
+
+def read_token(login: str, *, cwd) -> str:
+    """Read the GitHub CLI token for the named login without showing its output."""
+    argv = ("gh", "auth", "token", "--hostname", HOST, "--user", login)
+    try:
+        raw = ci._output(argv, cwd=cwd, timeout_s=TIMEOUT_S)  # noqa: SLF001 -- the CI reader owns how gh is started
+        token = raw.decode("ascii").strip()
+    except (ci.ReadFailed, UnicodeError):
+        token = ""
+    if not token or any(not "!" <= char <= "~" for char in token):
+        raise ci.ReadFailed(argv, f"gh couldn't supply a sign-in for {login} on {HOST}")
+    return token
 
 
 def _attempt(path: str, *, cwd, paginate: bool = False) -> list | Refusal:
