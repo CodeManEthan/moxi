@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Projects list's last card takes the frame's rounded bottom corners, at any width,
+  so an open last card no longer paints over the frame's bottom edge.
 - The doc line of `packages.left_out_by_project` and the README say that Moxi's launcher
   reads the list at each launch, resume and relaunch in the project, and that an agent
   started without the launcher is still told about every package.
