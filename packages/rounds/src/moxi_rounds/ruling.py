@@ -41,8 +41,9 @@ withdrawn takes none of the four.
 stage, says the step is not done; `skips` has what may be skipped and what a skip of
 the questions step lets its stage past. `skip-action:<stage>=<id>` says one finish
 action is not run for one stage and counts as done. `skip-precheck:<stage>` lets one
-stage's check run without the pre-check's gate. `credit:<stage>` is the operator's word that
-what the target gained under the head of the stage's open build is the build's work,
+stage's check run without the pre-check's gate. `skip-ci-wait:<stage>` lets one stage
+land without waiting for its project's CI, and covers nothing else. `credit:<stage>` is
+the operator's word that what the target gained under the head of the stage's open build is the build's work,
 taken only for a build `unclear` because its target was fast-forwarded with no reading
 of the build's (`builds.credit_refusal`); it records the head it credits, and the build
 reads `merged` from then on, owing all a merged build owes. It is taken back with
@@ -1302,6 +1303,18 @@ def _skip_precheck(item: str, asked: Asked) -> Form | None:
                                                  supersedes=asked.supersedes)))
 
 
+def _skip_ci_wait(item: str, asked: Asked) -> Form | None:
+    """A skip of the CI wait for one stage: it lands without waiting for its project's
+    CI. The ruling's event is the whole of it."""
+    stage = skips.parse_ci_wait(item)
+    if stage is None:
+        return None
+    _of_the_round(asked, "a skip of the CI wait")
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
+                gates=tuple(skips.ci_wait_gates(stage, name=asked.name,
+                                                supersedes=asked.supersedes)))
+
+
 def _flow(item: str, asked: Asked) -> Form | None:
     """A move of the round to another flow, any the config has: the event holds the
     new name and its steps, and is the whole of the move."""
@@ -1440,7 +1453,7 @@ def _kind_opened(item: str, asked: Asked) -> Form | None:
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
     _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _skip_precheck,
-    _flow, _credit, _unstage, _unafter, _kind_opened, _switch, _decide)
+    _skip_ci_wait, _flow, _credit, _unstage, _unafter, _kind_opened, _switch, _decide)
 
 
 def _form(item: str | None, asked: Asked) -> Form:

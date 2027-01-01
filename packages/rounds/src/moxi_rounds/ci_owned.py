@@ -43,10 +43,13 @@ one.
    refusal is quoted and recorded as no push made.
 
 **At the build's end** (`remove`): the branch the record names, at a commit it names, is
-deleted through the hooks, with the yes read again first. One moved, gone, or under a
-yes that has since ended is left alone and named. A delete that fails, or a yes that
-couldn't be read, is `left`: owed, for `drop --leftovers --refs --remove` (`owed`).
-Nothing here works from a prefix: only from the records.
+deleted through the hooks, with the yes it was made under read again first. One moved,
+or under a yes that has since ended, is left alone and named; one gone is `absent`. A
+delete that fails, or a yes that couldn't be read, is `left`: owed. `owed` lists every
+owed one of an ended build, and `remove_owed` tries one again from its records alone,
+recording nothing; `drop --leftovers --refs --remove` does that through
+`ci_refs.account`, only where `sweep.armed` and `sweep.refs_armed` both let it. Nothing
+here works from a prefix: only from the records.
 """
 
 from __future__ import annotations
@@ -488,7 +491,123 @@ def _said(answer: core_git.Answer, verb: str) -> str:
     return checking.refusal_line(checking.repo_line_first(said)) or said
 
 
+# -- the removal -------------------------------------------------------------------------
+
+#: The words that name the later removal of a branch left owed.
+REMOVE_LATER = "moxi rounds drop --leftovers --refs --remove tries it again"
+
+
+def _removal(build: builds.Build, mine: Owned) -> Outcome:
+    """Delete the branch `mine` names, at a commit it names, through the repo's hooks,
+    with the yes read again first; record nothing."""
+    try:
+        entry = ci_yes.parse(mine.entry)
+        _key, root = folders.root(build.repo)
+    except ci_yes.BadEntry as exc:
+        return Outcome(ok=False, name=mine.name, act=LEFT_ALONE,
+                       words=f"{mine.name} is left alone: {exc.why}")
+    except RoundsError as exc:
+        return _owed_outcome(mine, exc.reason)
+    answer = ci_yes.read(entry, root=root)
+    if isinstance(answer, ci_yes.Ended):
+        return Outcome(ok=False, name=mine.name, act=LEFT_ALONE, words=(
+            f"{mine.name} on github.com/{entry.slug} is left there, since the repo or "
+            f"account is no longer the one on record ({'; '.join(answer.differences)}): "
+            "remove it yourself if it is yours to remove"))
+    if isinstance(answer, ci_yes.Unread):
+        return _owed_outcome(mine, "; ".join(answer.failures))
+    url = address(entry)
+    stop = _check_address(root, url)
+    if stop is not None:
+        return _owed_outcome(mine, stop.words)
+    there = _remote_refs(root, url)
+    if isinstance(there, str):
+        return _owed_outcome(mine, f"github.com/{entry.slug} couldn't be read: {there}")
+    at = there.get(f"refs/heads/{mine.name}")
+    if at is None:
+        return Outcome(ok=True, name=mine.name, act=ABSENT,
+                       words=f"{mine.name} is gone from github.com/{entry.slug} already")
+    if at not in mine.named:
+        return Outcome(ok=False, name=mine.name, commit=at, act=LEFT_ALONE, words=(
+            f"{mine.name} on github.com/{entry.slug} is at {at[:12]}, which Moxi didn't "
+            "put there, so it is left alone: remove it yourself if it is yours to "
+            "remove"))
+    done = gitreads.entered(root, _git(
+        root, *_pinned(url), *_credential(), *_NO_TAGS, "push", "--porcelain",
+        f"--force-with-lease=refs/heads/{mine.name}:{at}", "origin",
+        f":refs/heads/{mine.name}"))
+    if not done.ok:
+        return _owed_outcome(mine, _said(done, "push"), commit=at)
+    return Outcome(ok=True, name=mine.name, commit=at, act=REMOVED,
+                   words=f"Removed {mine.name} from github.com/{entry.slug}")
+
+
+def _owed_outcome(mine: Owned, why: str, *, commit: str | None = None) -> Outcome:
+    return Outcome(ok=False, name=mine.name, commit=commit, act=LEFT, words=(
+        f"{mine.name} couldn't be removed, and its removal is owed: {why}; "
+        f"{REMOVE_LATER}"))
+
+
+def remove(where: write.Where, stage: str, *, by: str) -> Outcome | None:
+    """At the end of `stage`'s last build in the round `where`, finished or dropped:
+    remove the branch its records name, as the module docstring says, and record what
+    became of it. None where no record names one still there."""
+    view = write.look(where)
+    build = builds.current(view.state, stage)
+    mine = None if build is None else owned(view.state, build)
+    if build is None or mine is None or not mine.is_owed:
+        return None
+    done = _removal(build, mine)
+    _record(where, build, _fields(build.stage, done.act, mine.name, done.commit, mine.entry,
+                                  said=None if done.ok else done.words),
+            by=by, current_only=False)
+    return done
+
+
+@dataclass(frozen=True)
+class OwedBranch:
+    """An owned branch of an ended build whose removal the records don't say is done:
+    the project `repo`, the round (`round_name`), the build, and what its records say
+    (`owned`)."""
+
+    repo: str
+    round_name: str
+    build: builds.Build
+    owned: Owned
+
+
+def owed(settings) -> tuple[list[OwedBranch], list[str]]:
+    """Every owned branch of an ended build whose records don't say it was removed, gone
+    or left alone, from every round's log; and why each log that couldn't be read
+    couldn't."""
+    found, unread = [], []
+    homes, _unresolved = folders.homes(settings)
+    for home in homes:
+        for slug in folders.slugs(home.rounds_dir):
+            try:
+                state = states.fold(log.read_round(log.round_log(home.round_dir(slug))))
+            except NoLog:
+                continue
+            except (Unreadable, OSError) as exc:
+                unread.append(f"the log of {home.project}/{slug} can't be read: "
+                              f"{getattr(exc, 'reason', exc)}")
+                continue
+            for build in builds.builds(state):
+                mine = owned(state, build)
+                if build.ended is not None and mine is not None and mine.is_owed:
+                    found.append(OwedBranch(build.repo, f"{home.project}/{slug}", build,
+                                            mine))
+    return found, unread
+
+
+def remove_owed(one: OwedBranch) -> Outcome:
+    """Try the owed removal of `one` again, from its records alone, and record nothing:
+    the sweep changes no round's records."""
+    return _removal(one.build, one.owned)
+
+
 __all__ = ["BRANCH", "NAMED", "PUSHED", "NOT_PUSHED", "REMOVED", "ABSENT", "LEFT_ALONE",
            "LEFT", "PREFIX", "TAG_CHARS", "OLDEST_GIT", "TIMEOUT_S", "YES_ENDED",
            "YES_UNREAD", "ADDRESS", "UNREAD", "AHEAD", "FOREIGN", "TAKEN", "REFUSED",
-           "address", "Outcome", "Owned", "records", "owned", "push"]
+           "REMOVE_LATER", "address", "Outcome", "Owned", "records", "owned", "push",
+           "remove", "OwedBranch", "owed", "remove_owed"]

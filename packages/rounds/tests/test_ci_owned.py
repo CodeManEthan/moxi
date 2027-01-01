@@ -417,3 +417,152 @@ def test_after_a_crash_a_branch_at_a_commit_the_record_does_not_name_is_not_moxi
     record(where, "B2", ci_owned.NAMED, "moxi/two-bbbbbb", tree.rev())
     repo.git("push", "-q", str(bare), "main:refs/heads/moxi/two-bbbbbb")
     _stopped(where, "B2", ci_owned.TAKEN, repo, bare)
+
+
+# -- the removal, from the record alone ---------------------------------------------------
+
+
+def ended(where: Where, stage: str) -> None:
+    log.append(where[stage].round_log, "build.dropped", {"stage": stage, "by": "planner"},
+               by="planner")
+
+
+def remove(where: Where, stage: str) -> ci_owned.Outcome | None:
+    return ci_owned.remove(where[stage], stage, by="coder")
+
+
+def refuse_hook(repo, words: str = "repo: refused by a guard") -> Path:
+    hook = repo.root / ".git" / "hooks" / "pre-push"
+    hook.write_text(f"#!/bin/sh\necho '{words}' >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    return hook
+
+
+@needs_git
+def test_only_the_recorded_branch_at_its_recorded_commit_is_removed(repo, bare, where, gh):
+    tree = commissioned(repo, "B1")
+    name = push(where, "B1").name
+    repo.git("push", "-q", str(bare), "main:refs/heads/moxi/one-zzzzzz")
+    ended(where, "B1")
+
+    done = remove(where, "B1")
+
+    assert done.ok and done.act == ci_owned.REMOVED, done.words
+    assert owned_heads(repo, bare) == {"refs/heads/moxi/one-zzzzzz": repo.rev("main")}
+    assert acts(where, "B1")[-1] == ("removed", tree.rev())
+    assert remove(where, "B1") is None
+
+
+@needs_git
+def test_a_branch_moved_since_is_left_alone_and_named(repo, bare, where, gh):
+    commissioned(repo, "B1")
+    name = push(where, "B1").name
+    repo.git("push", "-q", "-f", str(bare), f"main:refs/heads/{name}")
+    ended(where, "B1")
+
+    done = remove(where, "B1")
+
+    assert done.act == ci_owned.LEFT_ALONE and "which Moxi didn't put there" in done.words
+    assert owned_heads(repo, bare) == {f"refs/heads/{name}": repo.rev("main")}
+    assert acts(where, "B1")[-1] == ("left alone", repo.rev("main"))
+
+
+@needs_git
+def test_a_branch_gone_already_is_absent(repo, bare, where, gh):
+    commissioned(repo, "B1")
+    name = push(where, "B1").name
+    repo.git("push", "-q", str(bare), f":refs/heads/{name}")
+    ended(where, "B1")
+    assert remove(where, "B1").act == ci_owned.ABSENT
+    assert acts(where, "B1")[-1] == ("absent", None)
+
+
+@needs_git
+def test_a_branch_under_a_yes_that_has_ended_is_left_alone(repo, bare, where, gh):
+    commissioned(repo, "B1")
+    name = push(where, "B1").name
+    ended(where, "B1")
+    gh.answer(PATHS["repo"], gh_kit.repo_body(visibility="public"))
+
+    done = remove(where, "B1")
+
+    assert done.act == ci_owned.LEFT_ALONE
+    assert "no longer the one on record" in done.words
+    assert f"refs/heads/{name}" in owned_heads(repo, bare)
+
+
+@needs_git
+def test_a_yes_that_can_t_be_read_leaves_the_removal_owed(repo, bare, where, gh):
+    commissioned(repo, "B1")
+    name = push(where, "B1").name
+    ended(where, "B1")
+    gh.fail("user", "error connecting to api.github.com")
+
+    done = remove(where, "B1")
+
+    assert done.act == ci_owned.LEFT and ci_owned.REMOVE_LATER in done.words
+    assert f"refs/heads/{name}" in owned_heads(repo, bare)
+
+
+@needs_git
+def test_a_hook_that_refuses_the_delete_leaves_it_owed_for_the_armed_sweep(
+        repo, bare, where, gh, write_config):
+    from moxi_rounds import ci_refs, settings
+
+    commissioned(repo, "B1")
+    name = push(where, "B1").name
+    ended(where, "B1")
+    hook = refuse_hook(repo)
+
+    done = remove(where, "B1")
+
+    assert done.act == ci_owned.LEFT and done.words.startswith(
+        f"{name} couldn't be removed, and its removal is owed: repo: refused by a guard")
+    assert f"refs/heads/{name}" in owned_heads(repo, bare)
+    remote = f"github.com/{SLUG}"
+    off = ci_refs.account(settings.load(), removing=True)
+    assert [(one.remote, one.ref, one.fate) for one in off.refs] == [
+        (remote, name, ci_refs.WOULD_GO)]
+    write_config("[sweep]\narmed = true\n")
+    assert ci_refs.account(settings.load(), removing=True).refs[0].fate == ci_refs.WOULD_GO
+    write_config("[sweep]\narmed = true\nrefs_armed = true\n")
+    still = ci_refs.account(settings.load(), removing=True)
+    assert [(one.ref, one.fate) for one in still.refs] == [(name, ci_refs.LEFT)]
+    assert f"refs/heads/{name}" in owned_heads(repo, bare)
+
+    hook.unlink()
+    swept = ci_refs.account(settings.load(), removing=True)
+
+    assert [(one.ref, one.fate) for one in swept.refs] == [(name, ci_refs.REMOVED)]
+    assert owned_heads(repo, bare) == {}
+    again = ci_refs.account(settings.load(), removing=True)
+    assert [(one.ref, one.fate) for one in again.refs] == [(name, ci_refs.ABSENT)]
+
+
+@needs_git
+def test_the_sweep_never_touches_an_open_build_s_branch_or_a_prefix(repo, bare, where, gh,
+                                                                   write_config):
+    from moxi_rounds import ci_refs, settings
+
+    commissioned(repo, "B1")
+    name = push(where, "B1").name
+    repo.git("push", "-q", str(bare), "main:refs/heads/moxi/left-by-someone")
+    write_config("[sweep]\narmed = true\nrefs_armed = true\n")
+    before = remote_heads(repo, bare)
+
+    assert ci_refs.account(settings.load(), removing=True).refs == ()
+    assert remote_heads(repo, bare) == before
+    assert f"refs/heads/{name}" in before
+
+
+@needs_git
+def test_a_removal_recorded_done_is_owed_no_more(repo, bare, where, gh, write_config):
+    from moxi_rounds import ci_refs, settings
+
+    commissioned(repo, "B1")
+    push(where, "B1")
+    ended(where, "B1")
+    assert remove(where, "B1").ok
+    write_config("[sweep]\narmed = true\nrefs_armed = true\n")
+    assert ci_owned.owed(settings.load()) == ([], [])
+    assert ci_refs.account(settings.load(), removing=True).refs == ()
