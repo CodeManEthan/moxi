@@ -8,8 +8,8 @@ that exact act through the launcher's shared approval:
 - **Asking** (`request_ask`). The words of the request are the act's lines, a question
   first, as the person would have seen them at the terminal; they are never cut. The
   digest (`digest`) is a hash of tunnel's record path, the act's command (the verb, the
-  target and its options) and those words, so a yes covers exactly what the person read,
-  once. A new request, or the open one for the same digest given back, exits 75 with its
+  target and its options) and those words, and for an agent's own server the time its
+  service was added, so a yes covers exactly what the person read, once. A new request, or the open one for the same digest given back, exits 75 with its
   id and the command to run after the yes. A request another call is still sending is
   left alone, exit 75. One that reached nobody is ended (`end_approval`), so a late yes
   can't act on it, and the act is refused (exit 3) with the person's command, as it is
@@ -72,11 +72,14 @@ class Waiting(TunnelError):
 
 def command(verb: str, target: str | None = None, *, provider: str | None = None,
             port: int | None = None, hostname: str | None = None, replace: bool = False,
-            forget: bool = False, program: Sequence[str] = PROGRAM) -> tuple[str, ...]:
+            forget: bool = False, loopback_port: int | None = None,
+            program: Sequence[str] = PROGRAM) -> tuple[str, ...]:
     """The words of the act's command, with every option that changes what it does."""
     words = [*program, verb]
     if target is not None:
         words.append(target)
+    if loopback_port is not None:
+        words += ["--loopback-port", str(loopback_port)]
     if provider is not None:
         words += ["--provider", provider]
     if port is not None:
@@ -144,12 +147,16 @@ def _line(exc: BaseException) -> str:
     return " ".join(str(exc).split()) or type(exc).__name__
 
 
-def digest(words: Sequence[str], text: str) -> str:
+def digest(words: Sequence[str], text: str, bind: Sequence[str] = ()) -> str:
     """The digest of the act `words` with the request's words `text`, bound to tunnel's
-    record here."""
+    record here and to `bind`, what the act binds its yes to beside the words (an agent's
+    own server's service `created` time)."""
     from . import record
 
-    payload = json.dumps([str(record.record_path()), list(words), text])
+    parts = [str(record.record_path()), list(words), text]
+    if bind:
+        parts.append(list(bind))
+    payload = json.dumps(parts)
     return "tunnel:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -165,11 +172,12 @@ def _sending_now(asked) -> bool:
             and all(line in lines for line in SENDING_NOW))
 
 
-def request_ask(words: Sequence[str], *, out) -> Confirm:
+def request_ask(words: Sequence[str], *, out,
+                bind: Callable[[], Sequence[str]] = tuple) -> Confirm:
     """The confirm of a run that isn't the person's, with no `--request`: it prints the
-    lines and asks the person for this exact act through the launcher. It never says yes:
-    it raises `Waiting` (exit 75) once a request waits, else the person's command
-    (`theirs`, exit 3) with why nothing was asked."""
+    lines and asks the person for this exact act through the launcher, its digest bound
+    to what `bind()` gives. It never says yes: it raises `Waiting` (exit 75) once a request
+    waits, else the person's command (`theirs`, exit 3) with why nothing was asked."""
 
     def ask(lines: list[str]) -> bool:
         for line in lines:
@@ -187,7 +195,7 @@ def request_ask(words: Sequence[str], *, out) -> Confirm:
             raise theirs(words, f"the request would be {len(text)} characters, and the "
                                 f"launcher takes {limit}")
         try:
-            asked = api.ask_approval(ASKER, text, digest(words, text), tuple(words))
+            asked = api.ask_approval(ASKER, text, digest(words, text, bind()), tuple(words))
         except Exception as exc:  # noqa: BLE001 -- the launcher's refusal, said as no ask
             raise theirs(words, f"the launcher refused the request ({_line(exc)})") \
                 from None
@@ -233,6 +241,13 @@ class RequestUse:
         self.request = request
         self.out = out
         self.taken = False
+        #: What the act binds its yes to beside the lines; set by the act before it asks.
+        self.bind: tuple = ()
+
+    def aside(self, lines: list[str]) -> None:
+        """Print the caller's own lines."""
+        for line in lines:
+            print(line, file=self.out)
 
     def _api(self):
         api, why = launcher()
@@ -263,7 +278,7 @@ class RequestUse:
             raise self._waiting()
         if state != "allowed":
             raise self._refused(STOPPED.get(state, state))
-        if getattr(answer, "digest", None) != digest(self.words, text):
+        if getattr(answer, "digest", None) != digest(self.words, text, self.bind):
             raise self._refused(_CHANGED)
         return True
 
@@ -272,7 +287,7 @@ class RequestUse:
         api = self._api()
         text = "\n".join(lines)
         try:
-            used = api.use_approval(ASKER, self.request, digest(self.words, text))
+            used = api.use_approval(ASKER, self.request, digest(self.words, text, self.bind))
         except Exception as exc:  # noqa: BLE001 -- a yes that can't be used changes nothing
             raise self._refused(f"its yes can't be used ({_line(exc)})") from None
         if getattr(used, "outcome", None) == "used":
@@ -309,15 +324,31 @@ def asker(words: Sequence[str], *, yes: bool, out, request: str | None = None) -
     launcher and changes nothing. The person test runs when the act first asks."""
     if request is not None:
         return RequestUse(words, request, out=out)
-    chosen: list[Confirm] = []
+    return _Asker(words, yes=yes, out=out)
 
-    def ask(lines: list[str]) -> bool:
-        if not chosen:
-            chosen.append(person_ask(yes=yes, out=out) if is_person()
-                          else request_ask(words, out=out))
-        return chosen[0](lines)
 
-    return ask
+class _Asker:
+    """The confirm `asker` gives with no request: the person's, or a request to them,
+    chosen when the act first asks."""
+
+    def __init__(self, words: Sequence[str], *, yes: bool, out):
+        self.words = tuple(words)
+        self.yes = yes
+        self.out = out
+        self.chosen: Confirm | None = None
+        #: What the act binds its yes to beside the lines; set by the act before it asks.
+        self.bind: tuple = ()
+
+    def aside(self, lines: list[str]) -> None:
+        """Print the caller's own lines."""
+        for line in lines:
+            print(line, file=self.out)
+
+    def __call__(self, lines: list[str]) -> bool:
+        if self.chosen is None:
+            self.chosen = (person_ask(yes=self.yes, out=self.out) if is_person()
+                           else request_ask(self.words, out=self.out, bind=lambda: self.bind))
+        return self.chosen(lines)
 
 
 __all__ = ["ASKER", "CALLS", "Confirm", "LAUNCHER", "LAUNCHER_INTERFACE", "PROGRAM",

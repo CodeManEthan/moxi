@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -2154,6 +2154,12 @@ version = "0.2.2"
 source = { editable = "packages/tunnel" }
 dependencies = [
     { name = "moxi" },
+    { name = "psutil" },
+]
+
+[package.optional-dependencies]
+services = [
+    { name = "moxi-services" },
 ]
 
 [package.dev-dependencies]
@@ -2163,7 +2169,12 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-services", marker = "extra == 'services'", editable = "packages/services" },
+    { name = "psutil", specifier = ">=5.9" },
+]
+provides-extras = ["services"]
 
 [package.metadata.requires-dev]
 dev = [

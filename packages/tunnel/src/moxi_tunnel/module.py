@@ -16,7 +16,8 @@ CLI = "moxi_tunnel.cli:main"
 SUMMARY = ("An address something off the box can reach, for a loopback service: Tailscale "
            "Serve, Tailscale Funnel or a Cloudflare named tunnel.")
 SHORT_SUMMARY = "an address off the machine for a local service"
-OPTIONAL = {}
+OPTIONAL = {"services": "An address for an agent's own web server, services/NAME, read from "
+                        "services' record of it."}
 GATED = {}
 INTERNAL_ENV = {}
 #: The config schema; every key is read at its use.

@@ -231,6 +231,27 @@ def launcher(monkeypatch):
     return held
 
 
+@pytest.fixture(autouse=True)
+def services(monkeypatch):
+    """services' read API as tunnel loads it: none, unless a test sets `services["api"]`
+    (a `fake_services.FakeServices`) or `services["why"]`, so no test reads a real store."""
+    from moxi_tunnel import own
+
+    held = {"api": None, "why": own.NOT_INSTALLED}
+    monkeypatch.setattr(own, "services_api",
+                        lambda: (held["api"], None if held["api"] else held["why"]))
+    return held
+
+
+@pytest.fixture(autouse=True)
+def addresses(monkeypatch):
+    """This computer's addresses but loopback, as the check of an own server lists them:
+    none, unless a test sets some. The test fence lets a test connect to loopback alone."""
+    from moxi_tunnel import probe
+
+    monkeypatch.setattr(probe, "addresses", lambda: [])
+
+
 @pytest.fixture
 def yes():
     """A confirm that says yes and keeps every list of lines it was shown."""
