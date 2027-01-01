@@ -12,8 +12,8 @@ from moxi import cli, config, modules, paths as core_paths, units
 from moxi.units import switch_problem
 
 import moxi_rounds.api
-from moxi_rounds import (ci_times, cloud_send, module, notices, pass_record, paths,
-                         render_step, sweeping, trial)
+from moxi_rounds import (app_holds, ci_times, cloud_send, module, notices, pass_record,
+                         paths, render_step, sweeping, trial)
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
@@ -76,10 +76,19 @@ def test_the_announcement_declares_the_variables_rounds_reads_of_itself():
     assert dict(found.session_env) == {}
 
 
-def test_the_stores_are_the_nine_rounds_keeps():
+def test_the_stores_are_the_eleven_rounds_keeps():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "cloud_sessions", "index", "passes", "shots",
-                                 "stalls", "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"app_holds", "app_holds_cache", "ci_times",
+                                 "cloud_sessions", "index", "passes", "shots", "stalls",
+                                 "sweeps", "notices", "trials"}
+    holds = found.stores["app_holds"]
+    assert (holds["root"], holds["path"], holds["kind"]) == (
+        "state", app_holds.JOURNAL, "jsonl")
+    assert holds["rebuildable"] is False and holds["retention"] == "keep"
+    cached = found.stores["app_holds_cache"]
+    assert (cached["root"], cached["path"], cached["kind"]) == (
+        "cache", app_holds.CACHE, "file")
+    assert cached["rebuildable"] is True
     passes = found.stores["passes"]
     assert (passes["root"], passes["path"], passes["kind"]) == (
         "state", pass_record.RECORDS_DIR, "dir")

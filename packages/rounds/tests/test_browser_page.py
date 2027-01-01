@@ -1787,7 +1787,8 @@ def test_a_ruling_of_a_round_with_no_docket_opens_from_both_addresses(ui_shells,
     expect(pop).to_be_in_viewport()
     expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
     clock = "5:30 AM" if ui_times.clock == "12-hour" else "05:30"
-    expect(pop).to_contain_text(f"Ruled Jan 2 {clock}.")
+    # The page writes a day of another year than its own with the year.
+    expect(pop).to_contain_text(re.compile(rf"Ruled (?:Jan 2|2026-01-02) {clock}\."))
     # Its older address opens the same view.
     page.goto(f"/m/rounds/shown/{quick}/C1")
     pop = popover(panel)

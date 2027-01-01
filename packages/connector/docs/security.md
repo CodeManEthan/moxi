@@ -815,6 +815,38 @@ metadata fetches and page loads among them) and past 10 registrations a minute, 
 of the minute is one row with a count, so a flood can't fill the disk. Calls refused
 under a known grant are counted apart from a stranger's, one count for each cause.
 
+## The connector's page
+
+The browser UI shell's Connector page can close the door and look at it, and never open
+it. It has three acts: Shut off, Revoke and Check again.
+
+- **Who can press.** Whoever holds the shell's session at the desk. The phone reaches none
+  of the page's acts: no route of the page is the gateway's.
+- **What each act takes away.** Shut off revokes every sign-in and key, turns the switch
+  off, which stops the server, and asks tunnel to take down the connector's public
+  address. Revoke ends one sign-in or key, at its next call. Check again takes nothing
+  away; it runs the check `moxi connector check` runs and writes its row to the call log.
+  Each is a verb the same user can already run at the terminal: `moxi connector disable`
+  and `moxi tunnel remove connector/mcp`, `moxi connector revoke`, `moxi connector check`.
+- **A process that can read ui's runtime directory can press too.** The page's session
+  key and the shell's address are there. A sandbox that denies an agent the connector's
+  verbs, or its grants file, must deny it ui's runtime directory as well, or the agent can
+  do through the page what it can't do at the terminal.
+- **No second step at the shell.** The page asks once, in place, and the shell doesn't ask
+  again, as it does for acts that open or change something. That is acceptable here
+  because each act only closes or looks: the worst a wrong press does is sign an app out
+  or take the door down. Undoing either is done at the terminal: `moxi connector enable`
+  and, with tunnel, `moxi tunnel add connector/mcp` turn it on again, and each app signs
+  in again with a new code made there, or gets a new key.
+- **No secret is on the page.** No code, token, key or hash reaches the page; its answers
+  carry none. A sign-in code and a key are made only at the terminal, and a key is printed
+  once, there.
+- **An app's name and its return address are a stranger's text.** The name an app gives
+  itself and the address it asks to be sent back to may be written by anyone on the
+  internet. The page draws them as text, never as markup, with control characters
+  removed and cut to length. Adding such an address to the connector's list is a decision
+  to trust it: add one only for an app you were signing in at that time.
+
 ## Processes of your own user
 
 The mint gate guards one thing: who can mint a sign-in code. The rest of the connector's
