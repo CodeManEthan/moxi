@@ -2930,8 +2930,44 @@ def test_the_own_cancel_guard_is_per_run_and_covers_every_recorded_cancel(
     assert guarded.word == ci.CANCELLED
     own_only = dataclasses.replace(
         read, runs=("101",), workflows=(workflows[0],), workflow_runs=("101",))
-    assert lander.guard_read_cancel(own_only, batch="a-batch").word == ci.GREEN
+    # A gating job the lander cancelled gave no verdict: it never reads green.
+    assert lander.guard_read_cancel(own_only, batch="a-batch").word == ci.CANCELLED
+    beside_red = dataclasses.replace(read, workflows=(
+        workflows[0], {"id": 12, "reading": ci.RED,
+                       "jobs": [{"name": "windows", "reading": ci.RED}]}))
+    assert lander.guard_read_cancel(beside_red, batch="a-batch").word == ci.RED
     assert queue_ci.without_cancelled(read, {"101", "102"}) == ci.GREEN
+
+
+@pytest.mark.parametrize("attempt", [None, 3])
+def test_a_gating_job_the_lander_cancelled_never_lands_its_batch(
+        repo, ready, fake, lander_pass, monkeypatch, attempt):
+    # A repeat by hand of a red job, hit by the lander's older cancel: the job gave no
+    # verdict, so the batch reruns it and doesn't land, the run's attempt known or not.
+    ready()
+    fake.word = ci.PENDING
+    lander_pass(0.0)
+    lander_pass(0.0)
+    batch = queue().running()
+    queue_file.append("proj-a", {
+        "event": queue_file.CANCEL, "state": "done", "purpose": batching.READ,
+        "batch": batch.id, "runs": ["101"], "code": 0,
+        **({} if attempt is None else {"attempts": {"101": attempt}})})
+    fake.word = queue_ci.CANCELLED
+    fake.workflows = ({"id": 11, "reading": queue_ci.CANCELLED,
+                       "jobs": [{"name": "browser", "reading": queue_ci.CANCELLED}]},)
+    if attempt is not None:
+        read = fake.read
+        monkeypatch.setattr(fake, "read", lambda place, commit: dataclasses.replace(
+            read(place, commit), attempts=(("101", attempt),)))
+
+    lander_pass(1.0)
+    lander_pass(2.0)
+
+    assert queue().member(ROUND, "B1").state != queue_file.LANDED
+    assert fake.reruns == [(("101",), True)]
+    reads = [one for one in queue().batch(batch.id).runs if one.get("kind") == batching.READ]
+    assert reads[-1]["reading"] == queue_ci.CANCELLED
 
 
 def test_a_run_green_on_the_jobs_it_is_read_by_lands_while_other_jobs_go(

@@ -105,6 +105,36 @@ def test_it_writes_the_package_and_nothing_else(workspace, capsys):
                        "release step")
 
 
+@pytest.fixture
+def windows_text(monkeypatch):
+    """`Path.write_text` as Windows runs it: without a `newline`, each "\\n" is written
+    "\\r\\n"."""
+    write_text = Path.write_text
+
+    def written(self, data, encoding=None, errors=None, newline=None):
+        return write_text(self, data, encoding=encoding, errors=errors,
+                          newline="\r\n" if newline is None else newline)
+
+    monkeypatch.setattr(Path, "write_text", written)
+
+
+def test_every_file_it_writes_has_lf_line_ends_on_windows(workspace, windows_text):
+    assert run("sample") == 0
+    package = workspace / "packages" / "sample"
+    assert [f for f in FILES if b"\r\n" in (package / f).read_bytes()] == []
+    assert (package / "LICENSE").read_bytes() == LICENSE.read_bytes()
+
+
+@pytest.mark.parametrize("ends", ["\n", "\r\n"])
+def test_the_root_pyproject_keeps_its_line_ends(workspace, windows_text, ends):
+    (workspace / "pyproject.toml").write_bytes(ROOT_PYPROJECT.replace("\n", ends).encode())
+    assert run("sample") == 0
+    raw = (workspace / "pyproject.toml").read_bytes()
+    assert raw.count(ends.encode()) == len(ROOT_PYPROJECT.splitlines()) + 2
+    if ends == "\n":
+        assert b"\r" not in raw
+
+
 def test_the_pyproject_declares_the_module(workspace):
     run("sample", "--summary", "Moxi's sample: a test.")
     data = tomllib.loads((workspace / "packages/sample/pyproject.toml").read_text())

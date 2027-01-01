@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The phone gateway no longer takes a devices file it can't read for an empty one. On
+  Windows a read meets the file while a pairing, sign-in or revoke replaces it, and the
+  2 s look then signed every phone out; the read is now tried again, the sessions are
+  kept for up to 10 seconds while the file stays unread, and no pairing or sign-in is
+  accepted until it can be read (a 503 with `{"reason": "unread"}`, said on the phone's
+  page). The desk's list of phones, `moxi ui gateway devices` and `revoke`, and the
+  doctor say the file can't be read instead of showing no devices.
 - Module layout checks and `ui_render` require `allow_desk_line=True` to accept the phone's desk line.
 - On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
   it why not. A session that ends while a page is open goes there too, past a page that

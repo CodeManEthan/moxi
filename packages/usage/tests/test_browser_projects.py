@@ -287,6 +287,10 @@ def test_the_places_table_fits_its_box_and_keeps_a_long_name_whole(shell, ui_con
     box = tab.locator("[data-part=place-scroll]")
     table = box.locator("[data-part=place-rows]")
     expect(table.locator("tbody tr").first.locator("td[data-col=cost]")).to_have_text("at least $6,130")
+    # Every answer of the places has the long name first, the one read before the leading
+    # window is known too: the cells are measured once the last read is drawn, so no later
+    # drawing of the rows takes a cell out between finding the cells and measuring them.
+    settled(page)
     cells = table.locator("th, td").evaluate_all("""(cells) => cells.map((cell) => {
       const words = document.createRange();
       words.selectNodeContents(cell);

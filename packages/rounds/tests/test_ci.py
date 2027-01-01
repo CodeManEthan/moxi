@@ -2033,6 +2033,38 @@ def test_the_doctor_requires_gh_for_the_builtin_jobs_read_with_other_commands(
     assert row.fix_command is None
 
 
+@pytest.mark.parametrize("fields", ["--json databaseId,headSha,status",
+                                    "--json=databaseId,headSha,status"])
+def test_the_doctor_names_a_ci_status_that_prints_no_attempt_with_the_word_to_add(
+        repo, write_config, monkeypatch, tmp_path, fields):
+    gh_on_path(tmp_path, monkeypatch, 0)
+    status = json.dumps(["gh", "run", "list", "--commit", "{tip}", *fields.split(" ")])
+    write_config(f'[projects.proj-a]\ncheck = {{ command = "make check" }}\n'
+                 f'ci = {{ workflows = ["{FLOW}"], local = "none", status = {status} }}\n')
+
+    [row] = ci_rows()
+
+    assert (row.name, row.state) == ("ci proj-a", "warn")
+    assert "prints no attempt" in row.detail
+    assert "add attempt to its --json fields" in row.detail
+    assert row.fix_words == "Add attempt to the --json fields of the project's ci.status command"
+
+
+@pytest.mark.parametrize("status", [
+    None, ["gh", "run", "list", "--json", "attempt,databaseId"], [PY, "-c", "print('[]')"]])
+def test_the_doctor_reads_a_ci_status_that_prints_an_attempt_or_names_no_fields_as_ok(
+        repo, write_config, monkeypatch, tmp_path, status):
+    gh_on_path(tmp_path, monkeypatch, 0)
+    given = "" if status is None else f", status = {json.dumps(status)}"
+    write_config(f'[projects.proj-a]\ncheck = {{ command = "make check" }}\n'
+                 f'ci = {{ workflows = ["{FLOW}"], local = "none"{given} }}\n')
+
+    [row] = ci_rows()
+
+    assert (row.name, row.state) == ("ci proj-a", "ok")
+    assert "attempt" not in row.detail
+
+
 def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypatch,
                                                    tmp_path):
     default_ci(write_config)

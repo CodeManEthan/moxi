@@ -4351,6 +4351,142 @@ def test_a_slot_runs_waiter_ends_it_at_its_bound(usage, brief, tmp_path, monkeyp
     assert _row(job.request_id).values[waiter.WAITER]["pid"] == os.getpid()
 
 
+def _hold_log():
+    """Another process's hold of the launch log's write lock, let go with `rollback()`."""
+    import sqlite3
+
+    lock_conn = sqlite3.connect(str(store.path()), timeout=10, isolation_level=None)
+    lock_conn.execute("BEGIN IMMEDIATE")
+    return lock_conn
+
+
+def _waiter_pauses(monkeypatch, on_pause) -> list[int]:
+    """The waiter's pauses between two tries of an end the log is busy for, `on_pause`
+    called with the count at each; its clock stands still."""
+    pauses: list[int] = []
+
+    def pause(_seconds: float) -> None:
+        pauses.append(len(pauses) + 1)
+        on_pause(len(pauses))
+
+    monkeypatch.setattr(waiter, "_pause", pause)
+    monkeypatch.setattr(waiter, "_monotonic", lambda: 0.0)
+    return pauses
+
+
+def test_a_tick_while_the_waiter_waits_on_a_busy_log_leaves_the_run_running(
+        usage, brief, tmp_path, monkeypatch):
+    """The harness has ended and its waiter lives, trying to write the end while the log
+    is busy: a tick between two tries reads the run as running, neither lost nor queued
+    again, and the end the waiter then writes settles it once."""
+    from moxi import proc
+
+    job = launched(usage, brief, tmp_path)
+    rid = job.request_id
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    me = proc.identity(os.getpid())
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET pid = ?, pid_started = ? WHERE request_id = ?",
+                     (gone.pid, 1.0, rid))
+        conn.commit()
+        store.add_values(conn, rid, **{waiter.WAITER: {"pid": me.pid,
+                                                       "started": me.started}})
+    finally:
+        conn.close()
+    lock_conn = _hold_log()
+    seen = []
+
+    def on_pause(count: int) -> None:
+        if count == 1:
+            lock_conn.rollback()
+            ticked = run_tick(usage, Launcher())
+            row = _row(rid)
+            read_conn = store.connect()
+            try:
+                end = tick.end_of(read_conn, row)
+            finally:
+                read_conn.close()
+            seen.append((ticked.exit_code, find("j").state, len(find("j").runs), end))
+            lock_conn.execute("BEGIN IMMEDIATE")
+        else:
+            lock_conn.rollback()
+
+    pauses = _waiter_pauses(monkeypatch, on_pause)
+    waiter_conn = store.connect(timeout=0.05)
+    try:
+        waiter.follow(waiter_conn, rid, gone.pid, status=lambda _pid: 0)
+    finally:
+        waiter_conn.close()
+        lock_conn.close()
+    assert pauses == [1, 2]
+    assert seen == [(codes.OK, "running", 1, None)]
+    run_tick(usage, Launcher())
+    first = find("j").runs[0]["end"]
+    assert first["outcome"] != "lost" and first.get("status") == 0, first
+    conn = store.connect()
+    try:
+        ended = [e for e in store.events(conn, rid) if e.kind == waiter.ENDED]
+    finally:
+        conn.close()
+    assert [e.detail["status"] for e in ended] == [0]
+
+
+def test_a_slot_runs_waiter_writes_its_end_at_its_bound_after_a_busy_log(
+        usage, brief, tmp_path, monkeypatch):
+    """The slot waiter ends its run's tree at the bound, meets a busy log, and writes the
+    one end once it is let go, then settles it."""
+    from moxi import proc
+
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--target", "slot")
+    run_tick(usage)
+    job = find("j")
+    harness = sleeper()
+    held = []
+    real_end = waiter.end_at_bound
+
+    def end_then_lock(row, **kw):
+        real_end(row, **kw)
+        held.append(_hold_log())
+
+    def on_pause(count: int) -> None:
+        if count == 2:
+            held[0].rollback()
+
+    monkeypatch.setattr(waiter, "end_at_bound", end_then_lock)
+    pauses = _waiter_pauses(monkeypatch, on_pause)
+    real_connect = store.connect
+    monkeypatch.setattr(store, "connect",
+                        lambda db=None, **kw: real_connect(db, **{**kw, "timeout": 0.05}))
+    ends = []
+    try:
+        ident = as_harness(job.request_id, harness, bound=1)
+        code = tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.1,
+                                after=lambda conn, rid, end: ends.append(
+                                    tick.on_run_end(conn, rid, end, lock=tick.lock_path(),
+                                                    room_api=usage, teller=None)))
+        assert code == codes.OK and not proc.alive(ident)
+    finally:
+        for lock_conn in held:
+            lock_conn.close()
+        if harness.poll() is None:
+            harness.kill()
+        harness.wait(timeout=30)
+    assert pauses == [1, 2]
+    [new] = ends
+    assert (new.state, new.reason) == ("continuing", "cut-off (wall-clock)")
+    conn = real_connect()
+    try:
+        ended = [e for e in store.events(conn, job.request_id) if e.kind == waiter.ENDED]
+    finally:
+        conn.close()
+    assert [(e.detail["cause"], e.detail["slot"]) for e in ended] == [(waiter.WALL_CLOCK,
+                                                                       True)]
+
+
 def test_an_entry_whose_bound_undercuts_the_jobs_run_limit_is_passed_over(usage, brief,
                                                                           tmp_path):
     write_bounded(600)

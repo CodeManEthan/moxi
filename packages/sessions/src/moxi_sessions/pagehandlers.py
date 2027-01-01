@@ -57,7 +57,8 @@ helper of its file, each helper's own after it, as its listings give them.
 
 **Refusals.** A session no root holds, a root that cannot be read, a subagent the listing
 does not hold, an `agent` for a harness whose subagents are sessions of their own, a
-`before` that does not parse for its harness, and a source a read cannot open are each a
+`before` that does not parse for its harness, an `at` asked with `turns` or `before`, a
+`kind`, `earlier` or `later` asked without `at`, and a source a read cannot open are each a
 422 whose text is the reason; that text can name a root or a file. So are, for the list,
 a filter, a group, a kind or a place that is not one, a time that is not a number, an id
 that is not a main session's, and a config that cannot be read. A well-formed `before`
@@ -100,13 +101,13 @@ from .claude import SAFE_ID_RE
 from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
-from .page import ARCHIVED_ASKED, TYPED_ASKED
+from .page import ARCHIVED_ASKED, TYPED_ASKED, WITH_STATE_ASKED
 from .read import window as read_window
 from .shape import CLAUDE, CODEX, COPILOT, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
 from .source import ARCHIVE, HarnessRoot, Source
-from .view import (INT as _INT, STRING as _STRING, cut_message, harness_label, header_row,
-                   put as _put, view_row)
+from .view import (AROUND_DEFAULT, INT as _INT, STRING as _STRING, cut_message,
+                   harness_label, header_row, put as _put, records_around, view_row)
 from .writer import writer
 
 #: The interface of projects' read API the fold into projects needs: `for_paths`.
@@ -133,8 +134,27 @@ _ARCHIVE_LIST_S = 0.3
 _ARCHIVE_STORE_UNREADABLE = "Moxi couldn't read its list of older sessions. Try again in a moment."
 
 
-class _SessionMissing(lb.Refused):
-    """The live lookup did not find the requested session."""
+class _Missing(lb.Refused):
+    """No folder sessions reads has the session or subagent asked for."""
+
+
+class _SessionMissing(_Missing):
+    """The live lookup did not find the requested session. `unknown` is sessions' reason
+    when a folder it asked couldn't be read, so the session may be there; None when every
+    folder answered."""
+
+    def __init__(self, text: str, unknown: str | None = None):
+        super().__init__(text)
+        self.unknown = unknown
+
+
+class _Offline(lb.Refused):
+    """A folder that has the session, or may have it, doesn't answer, or the lookup is
+    slow."""
+
+
+class _CantRead(lb.Refused):
+    """The session is there and can't be read."""
 
 
 # -- finding the source ---------------------------------------------------------------------
@@ -143,7 +163,7 @@ def _found(harness: str, session: str) -> Found:
     try:
         return finding.find(harness, session)
     except ConfigError as exc:
-        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+        raise _CantRead(f"sessions' config cannot be read: {exc}") from None
 
 
 def _source(harness: str, session: str) -> Source:
@@ -152,8 +172,20 @@ def _source(harness: str, session: str) -> Source:
     hits = found.hits
     if not hits:
         said = "; ".join(f"{probe.root}: {probe.outcome}" for probe in found.probes)
-        raise _SessionMissing(f"no {harness} session {session} was found ({said})")
+        raise _SessionMissing(f"no {harness} session {session} was found ({said})",
+                              _unknown(found))
     return _first_source(hits)
+
+
+def _unknown(found: Found) -> str | None:
+    """Why the folders that couldn't be read were not looked in, or None when every
+    folder answered."""
+    if not found.unknown:
+        return None
+    return " ".join(f"{probe.root} couldn't be read, so Moxi couldn't look there: "
+                    f"{probe.outcome.removeprefix(finding.UNREADABLE + ': ')}."
+                    for probe in found.probes
+                    if probe.outcome.startswith(finding.UNREADABLE))
 
 
 def _first_source(hits: tuple[finding.Hit, ...]) -> Source:
@@ -164,10 +196,10 @@ def _archive_keys() -> tuple[archived.ArchiveKey, ...]:
     try:
         return archived.configured_archives()
     except ConfigError as exc:
-        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+        raise _CantRead(f"sessions' config cannot be read: {exc}") from None
 
 
-def _archive_read(call: Any, handler: Callable, missing: str,
+def _archive_read(call: Any, handler: Callable, missing: _SessionMissing,
                   keys: tuple[archived.ArchiveKey, ...], at_root: Callable[[str], None]
                   ) -> dict[str, Any]:
     harness, session = call.query["harness"], call.query["session"]
@@ -180,7 +212,7 @@ def _archive_read(call: Any, handler: Callable, missing: str,
         answers = archives.archive_answers((key.root for key in keys),
                                            wait_s=archives.configured_wait_s())
     except ConfigError as exc:
-        raise lb.Refused(f"sessions' config cannot be read: {exc}") from None
+        raise _CantRead(f"sessions' config cannot be read: {exc}") from None
     offline = []
     for key in keys:
         at_root(key.root)
@@ -195,12 +227,12 @@ def _archive_read(call: Any, handler: Callable, missing: str,
             offline.append(key.root)
     for root in offline:
         if root in known:
-            raise lb.Refused(f"{root} isn't answering. The session is kept there; "
+            raise _Offline(f"{root} isn't answering. The session is kept there; "
                              "try again when it is back.")
     if offline:
-        missing += ". " + " ".join(f"{root} isn't answering, so Moxi couldn't look there."
-                                   for root in offline)
-    raise lb.Refused(missing)
+        raise _Offline(missing.text + ". " + " ".join(
+            f"{root} isn't answering, so Moxi couldn't look there." for root in offline))
+    raise _SessionMissing(missing.text, missing.unknown)
 
 
 async def _open(call: Any, handler: Callable) -> dict[str, Any]:
@@ -225,13 +257,13 @@ async def _open(call: Any, handler: Callable) -> dict[str, Any]:
             try:
                 return await aio.offload(live)
             except _SessionMissing as exc:
-                missing = exc.text
+                missing = exc
             keys = tuple(key for key in await aio.offload(_archive_keys)
                          if key.harness == call.query["harness"])
     except TimeoutError:
-        raise lb.Refused("The session lookup is slow to answer. Try again in a moment.") from None
+        raise _Offline("The session lookup is slow to answer. Try again in a moment.") from None
     if not keys:
-        raise lb.Refused(missing)
+        raise _SessionMissing(missing.text, missing.unknown)
     cache_key = (handler, keys, tuple(sorted(call.query.items())))
     try:
         return await archivepool.shared.read(
@@ -239,7 +271,7 @@ async def _open(call: Any, handler: Callable) -> dict[str, Any]:
             deadline=deadline,
         )
     except archivepool.Slow as exc:
-        raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
+        raise _Offline(f"{exc} is slow to answer. Try again in a moment.") from None
 
 
 
@@ -277,8 +309,8 @@ def _subagent(source: Source, agent: str) -> Any:
         if entry.agent_id == agent:
             return entry
     if listing.state == LISTED or listing.reason is None:
-        raise lb.Refused(f"session {source.session_id} has no subagent {agent}")
-    raise lb.Refused(f"the subagents of session {source.session_id} cannot be listed: "
+        raise _Missing(f"session {source.session_id} has no subagent {agent}")
+    raise _CantRead(f"the subagents of session {source.session_id} cannot be listed: "
                      f"{listing.reason}")
 
 
@@ -302,15 +334,49 @@ def phone(call: Any) -> dict[str, Any]:
     return {"shape": SHAPE}
 
 
+#: The line of a window asked with `with_state` for a session no folder has.
+MISSING_LINE = "This session's transcript isn't in any folder Sessions reads."
+SHOWN, MISSING, OFFLINE, UNREADABLE = "shown", "missing", "offline", "unreadable"
+
+
 async def window_route(call: Any) -> dict[str, Any]:
-    return await _open(call, window)
+    """`/api/window`; with `with_state=1`, a transcript that can't be shown is a 200 with
+    its `state` and `line` and no records, and one that can is `shown`."""
+    if call.query.get("with_state") != WITH_STATE_ASKED:
+        return await _open(call, window)
+    try:
+        return {**await _open(call, window), "state": SHOWN}
+    except _SessionMissing as exc:
+        state, line = ((MISSING, MISSING_LINE) if exc.unknown is None
+                       else (UNREADABLE, exc.unknown))
+    except _Missing:
+        state, line = MISSING, MISSING_LINE
+    except _Offline as exc:
+        state, line = OFFLINE, exc.text
+    except _CantRead as exc:
+        state, line = UNREADABLE, exc.text
+    query = call.query
+    return {"shape": SHAPE, "harness_names": {name: harness_label(name) for name in HARNESSES},
+            "harness": query["harness"], "session": query["session"],
+            "agent": query.get("agent"), "state": state, "line": line}
 
 
 def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
-    `turns` turns (5 unless asked), or the turns before `before`."""
+    `turns` turns (5 unless asked), or the turns before `before`. With
+    `at=[&kind=][&earlier=][&later=]` instead of `turns` and `before`: the records around
+    the moment `at` (`view.records_around`)."""
     query = call.query
     harness, session, agent = query["harness"], query["session"], query.get("agent")
+    at = _seconds(query, "at")
+    moment = {name: query.get(name) for name in ("kind", "earlier", "later")}
+    if at is None and any(value is not None for value in moment.values()):
+        raise lb.Refused("kind, earlier and later go with at, the moment to read around")
+    if at is not None and (query.get("turns") is not None or query.get("before") is not None):
+        raise lb.Refused("at reads the records around a moment: it takes no turns or before")
+    for name in ("earlier", "later"):
+        if (moment[name] or 0) < 0:
+            raise lb.Refused(f"{name} is a number of records, 0 or more")
     turns = query.get("turns", TURNS_DEFAULT)
     if turns < 1:
         raise lb.Refused("turns is a number of turns, 1 or more")
@@ -322,18 +388,27 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     source = source or _source(harness, session)
     target = _subagent(source, agent) if agent is not None else source
     path = target.source.path if agent is not None else source.path
+    around = None
     try:
         if record_only:
             archivewalk.check_file_data(path)
-        read = read_window(target, turns=turns, before=before)
-        header = read.header
+        if at is not None:
+            around = records_around(
+                target, at, moment["kind"],
+                AROUND_DEFAULT if moment["earlier"] is None else moment["earlier"],
+                AROUND_DEFAULT if moment["later"] is None else moment["later"])
+        if around is None:
+            read = read_window(target, turns=turns, before=before)
+            header, found = read.header, read.records
+        else:
+            header, found = around.header_of(), around.records
     except Unreadable as exc:
-        raise lb.Refused(exc.reason) from None
+        raise _CantRead(exc.reason) from None
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    rows = [_window_row(record) for record in read.records]
+    rows = [_window_row(record) for record in found]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
-    return {
+    answer: dict[str, Any] = {
         "shape": SHAPE,
         "harness_names": {name: harness_label(name) for name in HARNESSES},
         "harness": harness,
@@ -342,13 +417,18 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
         "path": str(path),
         "header": header_row(header, rows),
         "last_activity": max(times) if times else None,
-        "turns": turns,
-        "has_earlier": read.has_earlier,
-        "before": None if read.before is None else str(read.before),
-        "ended": read.ended,
-        "lacks": cloud.lacks_of(session) if harness == CLAUDE and not record_only else [],
-        "records": rows,
     }
+    if around is None:
+        answer.update({"turns": turns, "has_earlier": read.has_earlier,
+                       "before": None if read.before is None else str(read.before),
+                       "ended": read.ended})
+    else:
+        answer.update({"here": around.here, "has_earlier": around.has_earlier,
+                       "has_later": around.has_later})
+    answer["lacks"] = (cloud.lacks_of(session) if harness == CLAUDE and not record_only
+                       else [])
+    answer["records"] = rows
+    return answer
 
 
 def _window_row(record: Any) -> dict[str, Any]:

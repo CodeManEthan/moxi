@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Only the person at their own terminal says yes to `add`, `remove`, `remove --forget` and
+  `repair`, and `--yes` answers only for them. Any other run changes nothing: it asks the
+  person through the launcher's shared approval, prints the request's ID and exits 75,
+  and acts with `--request ID` once the person said yes to that exact act; where no
+  request can be made it prints the person's command and exits 3. Every act's lines
+  start with a question that names the target, its address and what a yes does.
+  `api.add` and `api.remove(forget=True)` are refused for any other run; `api.remove`
+  stays open to every caller. The check stops a slip; any program of the user can still
+  call the provider itself.
 - `address` raises `Refused`, with `upgrade moxi-tunnel` as its fix, for an entry a newer
   tunnel wrote and for a record of a newer format in which it finds no entry for the
   target, where it gave None. None now means only that the record was read and holds no

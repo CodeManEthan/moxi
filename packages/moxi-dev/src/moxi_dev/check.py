@@ -109,12 +109,14 @@ package name stops it there, before any step runs. Then, in order:
    or, for one that defines none, the page files that import it, and as the routes
    under `/m/<member>` the changed lines of its page server name (its whole route when
    they name none): every other package's browser test file that names one is picked. Such a
-   package's files run with their browser tests, as its suite would. After the suites,
-   a browser test file that reads the change and that the tip of the base (`main`,
-   `--base`, or `--target`) holds while this tree lacks it, or holds an older form of
-   it, is named, `moxi-dev check: main holds <package>/<file>, which reads ...; merge
-   main, then check again`, and fails the check (`behind:` on the summary line); a tip
-   that can't be read here is said and fails nothing. The merge queue's wider check
+   package's files run with their browser tests, as its suite would. Before the first
+   suite, and again after the suites for a tip that moved while they ran, a browser
+   test file that reads the change and that the tip of the base (`main`, `--base`, or
+   `--target`) holds while this tree lacks it, or holds an older form of it, is named,
+   `moxi-dev check: main holds <package>/<file>, which reads ...; merge main, then
+   check again`, and fails the check (`behind:` on the summary line); one named before
+   the first suite ends the check there. A tip that can't be read here is said and
+   fails nothing. The merge queue's wider check
    covers the core's
    dependents, the tests of the core and moxi-dev, the rest of other packages' browser
    tests, and reads the source does not show.
@@ -1632,8 +1634,11 @@ class _Steps:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
         the result; True when all passed. Outside `--full` a failed static step stops the
         check before the stamps, and a failed lint before the suites; a step it never
-        reaches reads `not run`. Without `whole_tree` (`--package`) the lock, the static
-        steps, the stamps and the web compare are left out and read `not run`. Once the
+        reaches reads `not run`. A reader test the tip of the base holds and this tree
+        lacks, or holds in an older form (`main_readers`), stops the check before the
+        suites, and the tip is read again after them. Without `whole_tree` (`--package`)
+        the lock, the static steps, the stamps and the web compare are left out and read
+        `not run`. Once the
         suites have run it sets `is_bound_only`: every failure was a package's run ended
         at its bound."""
         root, run, result = self.root, self.run, self.result
@@ -1677,6 +1682,11 @@ class _Steps:
                    if package.dir not in self.standing or package.dir in self.listing]
         added: dict[str, list[readers.File]] = {}
         if self.add_readers and self.changed:
+            if not self.main_readers(chosen):
+                print("moxi-dev check: the tip of the base holds a reader test this tree "
+                      "lacks or holds in an older form, so the check runs no tests",
+                      flush=True)
+                return False
             for one in page_readers.every(root, self.packages, chosen, self.changed,
                                           base=self.base):
                 added.setdefault(one.package, []).append(one)

@@ -13,6 +13,47 @@
   index's rows are made again (`index.DERIVED`). After the update, restart a server
   that keeps running, such as the connector or the ui shell, and update rounds on every
   other machine: until then they show an idea as an open round at its design step.
+- `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
+  workflow, directly or through the jobs it needs; names as skipped with a skipped job only
+  the jobs with no condition of their own, and never one that needs a job meant for a pull
+  request; holds a job that reads `github.*` or `github[*]`; reads a `}}` in single quotes
+  as text inside a `${{ }}`; and says a filter pattern Python can't read, such as `[z-a]`,
+  is not known, as is a branch whose protection is anything but missing, null or an
+  object.
+
+- `moxi rounds ci KEY` names each job that a skip would hold, since what decides it reads
+  a field of the run's event that a build may write: its commits' messages and authors, a
+  pull request's title, description, labels or draft state, whether the push was forced,
+  any other field outside a short list of the repo, branches, commits, number, who started
+  the run and how, and a read it can't tell apart (`toJSON(github.event)`). It reads the
+  job's `if:`, each job that `if:` reads with every job that one needs, and the file's
+  top-level `env`, in any letter case, and such a job is never excused. The look also says
+  that what a step looks up by itself and a `vars` value are not compared.
+- `moxi rounds ci KEY` looks at a project's CI on GitHub and says what it found: the
+  repo and its visibility, the account gh is signed in as, each workflow file and what it
+  runs for, the checks GitHub requires for the branch a build lands on (by branch
+  protection and rulesets, none, or why they can't be known), what a build would wait
+  for, the jobs whose own condition may skip them and the jobs that need them, and where a build would be held for
+  ever. It reads through gh on github.com alone and writes nothing. A project on another
+  host is named with it.
+- `moxi doctor rounds`'s `ci <repo>` row warns when the repo's `ci.status` command
+  names the fields it prints with `--json` and `attempt` is not among them, naming the
+  word to add: the lander tells a run repeated by hand by its attempt. The built-in
+  command prints it; a command that names no `--json` fields is not read for it.
+- A gating job the lander cancelled itself before it gave a verdict never counts as
+  green, whether the run's attempt is known or not: a batch's read that would be green
+  only with that job left out stays cancelled, so the batch reruns it, waits or goes
+  red, and doesn't land. A red job beside it still reads red, as before.
+- A commission of a small fixes' group's round holds the project's lock as well as the
+  round's, as a claim of fixes does, so a claim of one of its fixes comes wholly before
+  or after it and no fix is left with two groups' builders. A dropped group's stage
+  commissioned again once every fix it held is in another group is refused, with
+  nothing to build. A round that is no group's takes the locks it took before.
+- The rounds page's Last acted on cards keep their state word on the dots' line at
+  every width, its first line level with the dots, and a state of two words wraps
+  between them. Where a word can't fit beside a card's rail, every card of that row
+  puts its state on a line of its own under its rail, so no word breaks inside itself
+  and a row's rails and words each stand at one height.
 - Chat hold notices follow a question's full move history. Puts, completed calls and
   set-asides hand notices to one sender thread, and each drain limits when it can start
   an attempt, including retries.
@@ -49,6 +90,16 @@
   many more there are and how many it can't give, and marks the IDs it is given first.
   A mark waits a bounded time for the store's lock and marks nothing when it isn't had.
   The moxi-rounds skill names the commands. The index's rows are made again once.
+- A render finding raised marked `before = true` can be set `no-action` without the
+  mark again: the base half of a run of both halves recorded since it was raised counts
+  as a look at the base, with the demands of a run of its own (exit 0, no problem, pages
+  listed, the page not missing), so `verdict` no longer refuses it while `--at base` is
+  refused. A base half that took no set, or one recorded before the finding was raised,
+  shows nothing, and the finding still needs a `[[wait]]` that names it. The refusal
+  names a way past that works: `moxi rounds render` for a finding an older report raised
+  with no picture, and `before = true` with its picture and base for one raised with its
+  picture. `next` reads the base half the same way for an older report's `before`
+  finding.
 - The `moxi-rounds` skill says how to cut a round into builds: small things in the same
   round go into one build.
 - A render set has a mark made from its content, its index and the hashes of its
@@ -74,6 +125,32 @@
   `asked` (the pointer or null, as for an older log), and the project's lead is told.
   The refusals that name the ways past the list name both. The index's rows are made
   again once.
+- The Rounds page says how much a build usually uses beside how long building usually
+  takes: under a stage not yet commissioned its repo's usual building time and usage as
+  they stand today, and under an open build, started or not, the range saved for it at its
+  commission, with `no guess was saved`, `usual usage not known yet` and `rate not steady
+  yet`; the title says what the range rests on and what it leaves out. A build not yet
+  started shows its repo's usual building time too. With usage installed only, in the
+  page's route alone (`usual_usage`, `build_usage`), never in usage's own size, and asked
+  beside the gather so a usage that is missing, busy or failing leaves the page as it was.
+  `moxi rounds show` reads a range whose ends are both under 0.1 as `usually under 0.1`,
+  one whose ends read alike as one figure (`usually 0.3`), and the range of a repo whose
+  landed builds have none counted whole as `usual usage not known yet: builds made outside
+  the queue are not counted`.
+- `is_tracked_lead(env)` in `tracked_leads.py` says whether a session's agent is the
+  lead of a project in `tracked_projects`, by its comms name alone with any `@scope`
+  left off on both sides; no without comms, a name, projects or a lead.
+- rounds' link with projects is at interface 3. A project's add asks "Keep track of
+  this project's work with rounds?", yes suggested: yes puts its key in
+  `tracked_projects`, no takes it out, and an add with nobody to ask turns nothing on
+  and names the command. A removed project's key goes from the list; its own
+  `[projects.<key>]` table stays. The remove refusal is unchanged. Where a no
+  can't read or write the list, the reply names `moxi config set rounds
+  tracked_projects --remove KEY`; a yes that can't still names `--add KEY`.
+- A new setting, `tracked_projects`, lists the projects tracked with rounds, empty as
+  shipped: `moxi config set rounds tracked_projects --add KEY` adds one. A round opened
+  with no `--flow` takes the project's own `flow`, else `track` while the project is in
+  the list, else `defaults.flow`.
 - A switch carries the lead's pick, `on` or `off`: `moxi rounds switch ... --pick on|off`
   records it and says it again, and a build report's `[[switch]]` row may give it as
   `pick`, which its verdict's event carries. The typed command refuses a new switch with
