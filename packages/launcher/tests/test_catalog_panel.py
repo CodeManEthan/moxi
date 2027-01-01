@@ -769,7 +769,7 @@ def test_a_start_dir_asks_less_by_the_callers_answer_about_it():
     here = "/work/webshop"
     assert catalog.asks_less(cwd, here, cwd=here) == ()
     assert catalog.asks_less(cwd, here + "/", cwd=here) == ()
-    # Another folder counts, unless its caller says its files allow nothing.
+    # Another folder counts unless the caller finds no settings of the tool's own.
     assert catalog.asks_less(cwd, "/work/other", cwd=here) == ("/work/other",)
     assert catalog.asks_less(cwd, "/work/other", cwd=here, start_dir_allows=True) == (
         "/work/other",)
@@ -777,8 +777,8 @@ def test_a_start_dir_asks_less_by_the_callers_answer_about_it():
     assert catalog.asks_less(project, "webshop") == ("webshop",)
     assert catalog.asks_less(project, "webshop", start_dir_allows=False) == ()
     assert catalog.mark_words(cwd) == (
-        "a folder other than the one the launch takes anyway, where its own files for the "
-        "tool allow something or nobody can tell",)
+        "a folder other than the one the launch takes anyway, where the tool has "
+        "settings of its own in it or nobody can tell",)
     with pytest.raises(CatalogError, match="<folder>"):
         parse(ROW + 'asks_less = ["<folder>"]\n')
 

@@ -11,13 +11,13 @@
   besides, and settings that lose a deny or ask rule, a sandbox or a mode your defaults'
   settings hold are marked; Codex `config`, OpenCode `permission` (as the launch reads
   each entry) and passed-on words by the entry; a tool limit by what it lists; the
-  folder (`cwd`, `project`) by its caller's answer about what the folder's own files
-  allow, counting without one; and some rows against your `[defaults]`, such as a
-  `disallowed_tools` that drops an entry they block or a `headless_exit` that drops its
-  `after=` bound. `moxi launcher catalog` prints them after `can do
-  harm, asks less:`, in words, every `danger` value among them; `--json` and Home's
-  catalog answer gain `asks_less`. A launch and a preset are accepted or refused as
-  before.
+  folder (`cwd`, `project`) when it differs from the one the launch takes anyway and
+  either the tool has settings of its own in it or nobody can tell; and some rows
+  against your `[defaults]`, such as a `disallowed_tools` that drops an entry they block
+  or a `headless_exit` that drops its `after=` bound. `moxi launcher catalog` prints
+  them after `can do harm, asks less:`, in words, every `danger` value among them;
+  `--json` and Home's catalog answer gain `asks_less`. A launch and a preset are
+  accepted or refused as before.
 - The tick's pull queues the build of a stage rounds places in the cloud as one command
   job, the command rounds names, carrying the build step, and no agent's job. A placing
   that goes back here, or a mark taken off, takes the waiting command out; one that runs

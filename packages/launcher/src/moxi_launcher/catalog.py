@@ -874,8 +874,8 @@ ANY_VALUE = "*"
 DROPS_DEFAULTS = "<drops-defaults>"
 ADDS_TO_DEFAULTS = "<adds-to-defaults>"
 BY_ENTRY = "<entries>"
-#: `<folder>`: a folder that isn't the one the launch takes without the row, where its
-#: own files for the launch's tool allow something or nobody can tell. The caller says
+#: `<folder>`: a folder other than the one the launch takes without the row, where the
+#: tool has settings of its own in it or nobody can tell. The caller says
 #: which (`asks_less`' `start_dir_allows`); without its answer the folder counts.
 START_DIR = "<folder>"
 #: The rows `BY_ENTRY` judges, each with the harnesses whose row it judges (None: every
@@ -4400,8 +4400,8 @@ def mark_words(row_: Row) -> tuple[str, ...]:
         elif mark == BY_ENTRY:
             out.append(_by_entry_words(row_))
         elif mark == START_DIR:
-            out.append("a folder other than the one the launch takes anyway, where its "
-                       "own files for the tool allow something or nobody can tell")
+            out.append("a folder other than the one the launch takes anyway, where the tool has "
+                       "settings of its own in it or nobody can tell")
         elif row_.type == "list":
             out.append(f"an entry starting {mark[:-1]}" if mark.endswith("*")
                        else f"an entry ending {mark[1:]}" if mark.startswith("*")
@@ -4640,8 +4640,8 @@ def asks_less(row_: Row, value: object, *, harness: str | None = None,
     as is a scalar that is marked; a list names each marked entry, and each entry of
     `base` it drops or, where `base` lists some, each it adds (and no list at all), where
     the row marks those. A folder row (`START_DIR`) names a folder other than the one the
-    launch takes anyway (`base`, else `cwd`) unless the caller's `start_dir_allows` says its
-    files for the tool allow nothing; without that answer it counts. Empty: it asks
+    launch takes anyway (`base`, else `cwd`) unless `start_dir_allows` is False, which means
+    the caller found no settings of the tool's own in it. Empty: it asks
     nothing less."""
     base = row_.default if base is None else base
     if value == base or (value in (None, "", []) and base in (None, "", [])):
