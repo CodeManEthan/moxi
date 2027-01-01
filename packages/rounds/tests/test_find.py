@@ -50,10 +50,10 @@ def find_text(capsys, *argv) -> str:
 
 
 def add_idea(name: str, description: str, said: str, *, so_far: str | None = None,
-             next_: str | None = None, at: str = T1):
+             next_: str | None = None, new: bool = False, at: str = T1):
     return ideas.note(name, words_=ideas.Words(said, POINTER, typed=True),
                       by="an-agent", description=description, so_far=so_far,
-                      next_=next_, at=at)
+                      next_=next_, new=new, at=at)
 
 
 # -- finding every kind in one look ---------------------------------------------------------
@@ -137,7 +137,7 @@ def test_find_matches_any_word_ranks_most_matches_first_and_caps_at_eight(
     add_idea("proj-a/two-hits", "Alpha beta together", "alpha beta")
     add_idea("proj-a/three-hits", "Alpha beta gamma all", "alpha beta gamma")
     for n in range(1, 9):
-        add_idea(f"proj-a/extra-{n}", f"Gamma filler {n}", f"gamma {n}")
+        add_idea(f"proj-a/extra-{n}", f"Gamma filler {n}", f"gamma {n}", new=True)
 
     found = find_json(capsys, "alpha", "beta", "gamma")
     names = [hit["name"] for hit in found["hits"]]
@@ -296,3 +296,91 @@ def test_find_runs_in_under_a_second_on_1000_rounds_without_reading_logs(
     assert found.total == 3
     assert {hit.name for hit in found.hits} == {
         "proj-a/round-0042", "proj-a/round-0500", "proj-a/round-0999"}
+
+
+# -- doubles: refusal, both sides of the line, --new, and list --ideas ----------------------
+
+def test_double_look_refuses_above_half_and_allows_at_or_below_half(workspace, capsys):
+    # Standing entry has words: voice, package, talk, plugin.
+    add_idea("proj-a/voice-package", "The talk plugin as a package",
+             "make talk plugin a package")
+
+    # 4 content words, 3 shared (3/4 > 1/2): refused, naming the existing entry.
+    assert main(["idea", "proj-a/plugin-talk", "--description",
+                 "voice package talk migration", "--said", "try again"]) == 3
+    err = capsys.readouterr().err
+    assert "This looks like proj-a/voice-package" in err
+    assert "moxi rounds idea proj-a/voice-package --said TEXT" in err
+    assert "--new" in err
+    assert not (workspace / "notes-a" / "rounds" / "plugin-talk").exists()
+
+    # 4 content words, 2 shared (2/4 == 1/2, not most): allowed.
+    assert main(["idea", "proj-a/voice-theme", "--description",
+                 "voice plugin dark palette", "--said", "dark palette"]) == 0
+    assert (workspace / "notes-a" / "rounds" / "voice-theme").exists()
+
+    # 3 content words, 2 shared (2/3 > 1/2): refused.
+    assert main(["idea", "proj-a/talk-box", "--description",
+                 "talk plugin", "--said", "box"]) == 3
+    assert "This looks like proj-a/voice-package" in capsys.readouterr().err
+
+    # 3 content words, 1 shared (1/3 <= 1/2): allowed.
+    assert main(["idea", "proj-a/export-colour", "--description",
+                 "package colour export", "--said", "colours"]) == 0
+    assert (workspace / "notes-a" / "rounds" / "export-colour").exists()
+
+
+def test_double_look_checks_open_rounds_and_ignores_ended_or_other_project(
+        workspace, capsys):
+    opening.open_round("proj-a/voice-design", description="Voice package design work",
+                       by="planner", flow="full")
+    opening.open_round("proj-a/retired-widget", description="Cobalt widget archive",
+                       by="planner", flow="fix")
+    dropping.drop("proj-a/retired-widget", by="operator", record="comms:22",
+                  run_by="planner")
+    add_idea("proj-b/other-voice", "Voice package design work", "same in proj-b")
+
+    # Open round in same project refuses with standing and show command.
+    assert main(["idea", "proj-a/voice-again", "--description",
+                 "Voice package design", "--said", "voice"]) == 3
+    err = capsys.readouterr().err
+    assert "This looks like proj-a/voice-design, being designed." in err
+    assert "moxi rounds show proj-a/voice-design" in err
+
+    # --new goes past the double check.
+    assert main(["idea", "proj-a/voice-again", "--description",
+                 "Voice package design", "--said", "voice", "--new"]) == 0
+    assert (workspace / "notes-a" / "rounds" / "voice-again").exists()
+
+    # --new is refused on an existing idea.
+    assert main(["idea", "proj-a/voice-again", "--said", "more", "--new"]) == 2
+
+    # A dropped round in the same project does not stand, so no refusal.
+    assert main(["idea", "proj-a/new-widget", "--description",
+                 "Cobalt widget archive", "--said", "fresh try"]) == 0
+
+    # Different project does not conflict either.
+    assert main(["idea", "proj-b/fresh-cobalt", "--description",
+                 "Cobalt widget archive", "--said", "in proj-b"]) == 0
+
+
+def test_list_ideas_marks_two_doubles_written_before(workspace, capsys):
+    add_idea("proj-a/voice-one", "The talk plugin as a package", "first mention")
+    add_idea("proj-a/voice-two", "The talk plugin as a package", "written meanwhile",
+             new=True)
+    add_idea("proj-a/unrelated-export", "Export spreadsheets with colours", "spreadsheets")
+    capsys.readouterr()
+
+    assert main(["list", "--ideas"]) == 0
+    out = capsys.readouterr().out
+    lines = {line.split()[0]: line for line in out.splitlines()}
+    assert "looks like: proj-a/voice-two" in lines["proj-a/voice-one"]
+    assert "looks like: proj-a/voice-one" in lines["proj-a/voice-two"]
+    assert "looks like:" not in lines["proj-a/unrelated-export"]
+
+    assert main(["list", "--ideas", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    by_name = {row["name"]: row for row in data["rounds"]}
+    assert by_name["proj-a/voice-one"]["doubles"] == ["proj-a/voice-two"]
+    assert by_name["proj-a/voice-two"]["doubles"] == ["proj-a/voice-one"]
+    assert by_name["proj-a/unrelated-export"]["doubles"] == []

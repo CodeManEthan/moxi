@@ -46,8 +46,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-from . import (acts, dropping, ending, flows, folders, heard, log, opening, pointers,
-               queue_read, ruling, small_fixes, stepping, write)
+from . import (acts, dropping, ending, finding, flows, folders, heard, log, opening,
+               pointers, queue_read, ruling, small_fixes, stepping, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Refused, Unmet
@@ -207,10 +207,28 @@ class Noted:
     event: dict
 
 
+def _double_unmet(hit: finding.Hit, new_name: str) -> Unmet:
+    """The refusal when a new idea shares most of its words with a standing entry."""
+    if hit.kind == finding.IDEA:
+        instead = f"Add to it with moxi rounds idea {hit.name} --said TEXT"
+        fix = f"moxi rounds idea {hit.name} --said TEXT, or add --new to write {new_name}"
+    elif hit.kind == finding.ROUND:
+        instead = f"See it with moxi rounds show {hit.name}"
+        fix = f"moxi rounds show {hit.name}, or add --new to write {new_name}"
+    elif hit.kind == finding.LATER:
+        instead = f"See it with moxi rounds later list {hit.project}"
+        fix = f"moxi rounds later list {hit.project}, or add --new to write {new_name}"
+    else:
+        instead = f"See it with moxi rounds fix list {hit.project}"
+        fix = f"moxi rounds fix list {hit.project}, or add --new to write {new_name}"
+    return Unmet(f"This looks like {hit.name}, {hit.standing}. {instead}, or say --new.",
+                 fix)
+
+
 def note(name: str, *, words_: Words, by: str, description: str | None = None,
          asked: str | None = None, so_far: str | None = None,
-         next_: str | None = None, settings=None, wait_s: float = write.WAIT_S,
-         at: str | None = None) -> Noted:
+         next_: str | None = None, new: bool = False, settings=None,
+         wait_s: float = write.WAIT_S, at: str | None = None) -> Noted:
     """Write a note of the idea `name`, `<project>/<slug>`: at its first mention, open
     it with `description`, its line, and the note in one append; after that, add the
     note to it.
@@ -219,10 +237,12 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
     - `asked`: what the agent asked, for an agent's own idea; the person's words are its
       answer.
     - `so_far`, `next_`: how far the talk got, and the next thing to settle.
+    - `new`: skip the double check when opening a new idea.
 
-    Raises `BadArgument` for a first mention with no description, a description given
-    for an idea there already, or an empty field, and `Refused` for a round that is no
-    idea, with nothing written."""
+    Raises `BadArgument` for a first mention with no description, a description or
+    `--new` given for an idea there already, or an empty field, and `Refused` for a
+    new idea that looks like a standing entry of the same project (without `new`) or a
+    round that is no idea, with nothing written."""
     for flag, value in (("--asked", asked), ("--so-far", so_far), ("--next", next_)):
         if value is not None and not value.strip():
             raise BadArgument(f"{flag} is empty", f"give it words, or leave {flag} out")
@@ -240,6 +260,11 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
             raise BadArgument(f"{name} is a new idea, and an idea's first mention says "
                               "what it is in one line",
                               f"moxi rounds idea {name} --description TEXT --said TEXT")
+        if not new:
+            found = finding.doubles(home.project, f"{slug} {description}",
+                                    exclude=name, settings=settings)
+            if found:
+                raise Refused([_double_unmet(found[0], name)])
         opened = opening.open_round(name, description=description, by=by,
                                     settings=settings, wait_s=wait_s, at=at,
                                     idea=AGENT if asked is not None else PERSON,
@@ -250,6 +275,9 @@ def note(name: str, *, words_: Words, by: str, description: str | None = None,
         raise BadArgument(f"{name} is there already, and its line was given at its "
                           "first mention",
                           f"moxi rounds idea {name} --said TEXT, with no --description")
+    if new:
+        raise BadArgument(f"{name} is there already, so --new does not apply",
+                          f"moxi rounds idea {name} --said TEXT, with no --new")
 
     def is_an_idea(view):
         return _not_an_idea(view.state, name, "takes no note")

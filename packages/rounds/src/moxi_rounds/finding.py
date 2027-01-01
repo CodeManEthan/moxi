@@ -50,6 +50,16 @@ _DESIGN_STEPS = frozenset({"design"})
 _CHECK_STEPS = frozenset({"verify", "check", "recheck"})
 _BUILD_STEPS = frozenset({"build", "commission", "check_build", "finish"})
 
+#: Common function words left out when judging whether two entries share most words.
+_STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "could", "do",
+    "does", "for", "from", "has", "have", "in", "into", "is", "it", "its", "my",
+    "not", "of", "on", "or", "our", "should", "that", "the", "their", "them", "they",
+    "this", "to", "want", "was", "we", "will", "with", "would", "you", "your",
+})
+#: Kinds of standing work entries checked for doubles.
+_DOUBLE_KINDS = frozenset({IDEA, ROUND, LATER, FIX})
+
 
 @dataclass(frozen=True)
 class Hit:
@@ -404,6 +414,58 @@ def find(words: str | Sequence[str] | None = None, *, project: str | None = None
         unplaced=unplaced)
 
 
+def content_words(text: str) -> tuple[str, ...]:
+    """The meaningful folded words of `text` for the double look: stop words and
+    single-character words are dropped unless fewer than two words remain, in which
+    case every word `moxi.words.cut` gives is kept."""
+    all_words = word_cut.cut(text)
+    meaningful = tuple(one for one in all_words
+                       if len(one) > 1 and one not in _STOP_WORDS)
+    return meaningful if len(meaningful) >= 2 else all_words
+
+
+def is_most(matched: int, total: int) -> bool:
+    """Whether `matched` is strictly more than half of `total` (`matched * 2 > total`)."""
+    return total > 0 and matched * 2 > total
+
+
+def doubles(project: str, text: str, *, exclude: str | None = None,
+            settings=None, now_s: float | None = None, refresh: bool = True,
+            env=None) -> tuple[Hit, ...]:
+    """Standing entries in `project` (ideas, open rounds, put-off items and waiting
+    small fixes) that share most of the content words of `text`, found by `find`'s own
+    look over `project`."""
+    query_words = content_words(text)
+    if not query_words:
+        return ()
+    found = find(query_words, project=project, limit=-1, settings=settings,
+                 refresh=refresh, now_s=now_s, env=env)
+    return tuple(
+        hit for hit in found.hits
+        if hit.name != exclude
+        and hit.kind in _DOUBLE_KINDS
+        and not states.ended(hit.status)
+        and is_most(len(hit.matched), len(query_words)))
+
+
+def idea_doubles(project: str, entries: Sequence[tuple[str, str]], *,
+                 settings=None, now_s: float | None = None,
+                 refresh: bool = False, env=None) -> dict[str, tuple[str, ...]]:
+    """For each idea `(name, text)` of `project`, the names of other ideas in `entries`
+    that the double look calls the same, symmetric across each pair."""
+    if len(entries) < 2:
+        return {}
+    names = {name for name, _text in entries}
+    links: dict[str, set[str]] = {}
+    for name, text in entries:
+        for hit in doubles(project, text, exclude=name, settings=settings,
+                           now_s=now_s, refresh=refresh, env=env):
+            if hit.kind == IDEA and hit.name in names:
+                links.setdefault(name, set()).add(hit.name)
+                links.setdefault(hit.name, set()).add(name)
+    return {name: tuple(sorted(others)) for name, others in links.items()}
+
+
 def as_text(found: Found) -> str:
     """Format `found` as aligned rows, each with where it stands, then a count line."""
     lines: list[str] = []
@@ -443,7 +505,11 @@ __all__ = [
     "ROUND",
     "as_json",
     "as_text",
+    "content_words",
+    "doubles",
     "find",
+    "idea_doubles",
+    "is_most",
     "standing_of",
     # keep-sorted end
 ]

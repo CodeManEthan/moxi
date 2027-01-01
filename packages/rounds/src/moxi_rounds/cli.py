@@ -638,6 +638,9 @@ def _declare_idea(verbs) -> None:
                         help="how far the talk got")
     parser.add_argument("--next", dest="next_", metavar="TEXT",
                         help="the next thing to settle")
+    parser.add_argument("--new", action="store_true",
+                        help="write a new idea past the double look when a standing "
+                             "entry shares most of its words")
     _writes(parser)
 
 
@@ -650,7 +653,7 @@ def _idea(args, out) -> int:
     words = _words_of(args, f"moxi rounds idea {args.round}")
     noted = ideas.note(args.round, words_=words, by=_actor(args),
                        description=args.description, asked=args.asked,
-                       so_far=args.so_far, next_=args.next_)
+                       so_far=args.so_far, next_=args.next_, new=args.new)
     first = "idea written" if noted.opened else "note added"
     print(f"{first}: {noted.name}   record: {noted.event['record']}"
           f"{'   typed' if noted.event.get('typed') else ''}", file=out)
