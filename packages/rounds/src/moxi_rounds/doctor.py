@@ -24,7 +24,11 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   on PATH, or, where they are the default `gh` commands, when
   `gh auth status --active` does not exit 0 (only its exit code is read: the active
   account alone, with `--hostname` when `GH_HOST` names the host; a gh that refuses
-  `--active` is read without it) or the desktop keyring is locked; else `ok`. The warning says how to restore CI access. For a missing command
+  `--active` is read without it) or the desktop keyring is locked; `warn` too when its
+  `status` command names the fields it prints with `--json` and `attempt` is not among
+  them, naming the word to add, since the lander tells a run repeated by hand by its
+  attempt (the built-in command prints it; one that names no `--json` fields is not
+  read for it); else `ok`. The warning says how to restore CI access. For a missing command
   or unverified login, it also names `moxi rounds check --full` as a way through. A repo
   whose `ci.local` is `"none"` is
   named as meeting the check gate on CI alone, and a queue project whose builds are
@@ -149,6 +153,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -449,7 +454,31 @@ def _ci(auth: _CiAuth) -> Iterator[Row]:
                       fix_words=f"Sign in with the GitHub CLI, or {local_fix}",
                       fix_command=["gh", "auth", "login"])
             continue
+        if _prints_no_attempt(found.status):
+            yield Row(MODULE, name, "warn",
+                      f"its ci.status command ({shlex.join(found.status)}) prints no "
+                      "attempt, so the lander can't tell a run repeated by hand from the "
+                      f"attempt it read before: add attempt to its --json fields.{about}",
+                      problem="Moxi cannot tell a CI run repeated by hand in this project",
+                      fix_words="Add attempt to the --json fields of the project's "
+                                "ci.status command")
+            continue
         yield Row(MODULE, name, "ok", f"the commands that read CI are there.{about}")
+
+
+def _prints_no_attempt(argv) -> bool:
+    """Whether the ci.status command `argv` names the fields it prints with `--json` and
+    `attempt` is not among them. A command that names none is not read for it."""
+    words = [str(word) for word in argv]
+    for position, word in enumerate(words):
+        if word == "--json" and position + 1 < len(words):
+            fields = words[position + 1]
+        elif word.startswith("--json="):
+            fields = word.removeprefix("--json=")
+        else:
+            continue
+        return "attempt" not in {one.strip() for one in fields.split(",")}
+    return False
 
 
 class _CiAuth:

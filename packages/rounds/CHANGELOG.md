@@ -25,6 +25,24 @@
   for, the jobs whose own condition may skip them and the jobs that need them, and where a build would be held for
   ever. It reads through gh on github.com alone and writes nothing. A project on another
   host is named with it.
+- `moxi doctor rounds`'s `ci <repo>` row warns when the repo's `ci.status` command
+  names the fields it prints with `--json` and `attempt` is not among them, naming the
+  word to add: the lander tells a run repeated by hand by its attempt. The built-in
+  command prints it; a command that names no `--json` fields is not read for it.
+- A gating job the lander cancelled itself before it gave a verdict never counts as
+  green, whether the run's attempt is known or not: a batch's read that would be green
+  only with that job left out stays cancelled, so the batch reruns it, waits or goes
+  red, and doesn't land. A red job beside it still reads red, as before.
+- A commission of a small fixes' group's round holds the project's lock as well as the
+  round's, as a claim of fixes does, so a claim of one of its fixes comes wholly before
+  or after it and no fix is left with two groups' builders. A dropped group's stage
+  commissioned again once every fix it held is in another group is refused, with
+  nothing to build. A round that is no group's takes the locks it took before.
+- The rounds page's Last acted on cards keep their state word on the dots' line at
+  every width, its first line level with the dots, and a state of two words wraps
+  between them. Where a word can't fit beside a card's rail, every card of that row
+  puts its state on a line of its own under its rail, so no word breaks inside itself
+  and a row's rails and words each stand at one height.
 - Chat hold notices follow a question's full move history. Puts, completed calls and
   set-asides hand notices to one sender thread, and each drain limits when it can start
   an attempt, including retries.
