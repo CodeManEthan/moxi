@@ -34,6 +34,10 @@
   way. Without systemd, on macOS and Windows, or when the manager doesn't answer within
   2 s, the launch is as before; where the manager shows a screen but no desktop's names,
   the launch warns.
+- `Save template` in the title's editor on Home saves the template as typed. Pressed
+  before the page had read the last edit, it saved the template before that edit, closed
+  the popup and left the old name in the title; it now waits, disabled, until that read
+  answers.
 - Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
   launch without an identity included, beside a turns that gives `codex_host_refusal`.
   Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket

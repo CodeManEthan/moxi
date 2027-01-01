@@ -1701,6 +1701,8 @@ export class LauncherPrompt extends LitElement {
   #nameAsked = 0;
   /** The query the latest read of the name was for; null to read it again at the next update. */
   #nameKey: string | null = null;
+  /** The query `named` answers; null while `named` is. */
+  #namedFor: string | null = null;
   /** The editor was opened before the name was read: it opens on the template once the read
    * answers. */
   #draftWaits = false;
@@ -4812,6 +4814,7 @@ export class LauncherPrompt extends LitElement {
     void api("launcher", `api/name?${query}`).then((answer) => {
       if (asked !== this.#nameAsked) return;
       const why = answer.status === 0 ? "no answer from the shell" : `the launcher's page server answered ${answer.status}`;
+      this.#namedFor = query;
       this.named = parseName(answer.status === 200 ? answer.data : null, why);
       if (this.#draftWaits) {
         this.#draftWaits = false;
@@ -4856,10 +4859,18 @@ export class LauncherPrompt extends LitElement {
     this.nameSaid = "";
   }
 
-  /** Saves the template being edited through the shell's settings route; the name is read
-   * again once it is written. A save the shell refuses says why and keeps the editor open. */
+  /** The answer kept for the template being edited as it stands now; null while the read of
+   * its latest edit has not answered, so an answer for an earlier edit is never saved. */
+  get #namedNow(): Named | null {
+    if (this.draft === null || this.#namedFor !== nameQuery(this.#nameContext, this.draft)) return null;
+    return this.named;
+  }
+
+  /** Saves the template being edited through the shell's settings route, as the answer read
+   * for it as it stands now holds it; the name is read again once it is written. A save the
+   * shell refuses says why and keeps the editor open. */
   async #saveTemplate(): Promise<void> {
-    const save = this.named?.save ?? null;
+    const save = this.#namedNow?.save ?? null;
     if (this.draft === null || save === null || this.saving) return;
     this.saving = true;
     const asked = this.#nameAsked;
@@ -4874,7 +4885,10 @@ export class LauncherPrompt extends LitElement {
       this.nameSaid = said;
       return;
     }
-    if (asked === this.#nameAsked) this.named = null;
+    if (asked === this.#nameAsked) {
+      this.named = null;
+      this.#namedFor = null;
+    }
     this.draft = null;
     this.nameSaid = "";
     this.#nameKey = null;
@@ -5057,7 +5071,8 @@ export class LauncherPrompt extends LitElement {
     const date = dateFormat(draft.template);
     const adds = addList(this.fields, draft.template);
     const refused = named?.refused ?? null;
-    const savable = !this.saving && named !== null && named.save !== null && refused === null;
+    const answered = this.#namedNow;
+    const savable = !this.saving && answered !== null && answered.save !== null && answered.refused === null;
     const now = Date.now() / 1000;
     return html`<div class="tpl" data-editor>
       <div class="tl"><span class="k">${PIECES_WORD}</span><span class="toks">${tokens(draft.template).map((token, at) =>
