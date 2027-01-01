@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A landed build's usage words stay on its open round's page once newer acts push it off
+  the strip; its step's popover or sheet, a round's card (where a closed round opens) and
+  the phone's recent builds give them as text, their longer form behind the section's
+  button, by keyboard and by touch. An incomplete build's longer form says its total is at
+  least its counted part. A repo whose openings can't be read keeps its range's words.
 - A landed build on its round's page says how it held against the range of usage saved
   at its commission, in place of that range: `B2 landed: inside its usual range: about
   0.3 of the 100 points of acct-a's week, if it had all run there (usual: 0.1 to 0.5)`,

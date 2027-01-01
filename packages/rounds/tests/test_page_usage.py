@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
+import time
 
 import pytest
 from test_page import board_value, conforms, fresh, kit, loopback, run  # noqa: F401 -- fixtures
@@ -89,10 +90,12 @@ class Usage:
     """usage's API as far as the page asks it: each repo's ranges today and its
     openings, `fails` the repos whose reads raise."""
 
-    def __init__(self, *, ranges=None, records=None, fails=(), steady=True):
+    def __init__(self, *, ranges=None, records=None, fails=(), steady=True,
+                 records_fail=()):
         self.ranges = dict(ranges or {})
         self.records = dict(records or {})
         self.fails = set(fails)
+        self.records_fail = set(records_fail)
         self.steady = steady
         self.calls: list[tuple] = []
 
@@ -108,7 +111,7 @@ class Usage:
 
     def repo_records(self, repo):
         self.calls.append(("repo_records", repo))
-        if repo in self.fails:
+        if repo in self.fails or repo in self.records_fail:
             raise RuntimeError("the store is busy")
         return tuple(self.records.get(repo, ()))
 
@@ -437,8 +440,27 @@ def test_an_incomplete_landed_build_reads_above_or_not_known_with_at_least(total
     found = landed(Result(total, is_complete=False, counted_runs=3, uncounted_runs=2))
 
     assert found["text"] == text
-    assert "A lower bound: 2 of its 5 runs were not counted, so its figure is at least " \
-        "what is shown." in found["title"]
+    assert "A lower bound: 2 of its 5 runs were not counted" in found["title"]
+
+
+@pytest.mark.parametrize(("total", "steady", "said"), [
+    (3.0, True, "so the build's total is at least its counted part, which is what each "
+                "figure shows."),
+    (0.4, True, "so the build's total is not known: it is at least its counted part, and "
+                "where a figure says under 0.1 counted, that part is under a tenth of a "
+                "point."),
+    (None, True, "and no total is on record for the rest, so the build's total is not "
+                 "known."),
+    (3.0, False, "so the build's total is at least its counted part, of which no figure "
+                 "is shown."),
+], ids=["shown", "under-a-tenth", "none-counted", "no-steady-rate"])
+def test_an_incomplete_builds_longer_form_says_its_total_is_at_least_its_counted_part(
+        total, steady, said):
+    found = landed(Result(total, is_complete=False, counted_runs=3, uncounted_runs=2),
+                   steady=steady)
+
+    assert f"A lower bound: 2 of its 5 runs were not counted, {said}" in found["title"]
+    assert "at least what is shown" not in found["title"]
 
 
 def test_an_incomplete_build_with_one_run_not_counted_says_so_in_the_singular():
@@ -477,6 +499,17 @@ def test_no_size_reaches_a_landed_builds_words():
 
     assert "3.0" not in found["text"] + found["title"]
     assert "5.0" not in found["text"] + found["title"]
+
+
+def test_a_failing_read_of_the_landed_builds_leaves_the_repos_range_as_it_is():
+    usage = Usage(ranges={"repo-a": KNOWN}, records_fail={"repo-a"})
+
+    found = page_usage.gathered(wanted(("repo-a",), (), [(ROUND, "B2", "repo-a", 7)]),
+                                usage=usage)
+
+    assert found.repos["repo-a"]["text"].startswith("usually 0.1 to 0.5 of the 100 points")
+    assert found.landed == {}
+    assert ("repo_records", "repo-a") in usage.calls
 
 
 def test_two_builds_of_one_stage_each_read_their_own_opening():
@@ -528,6 +561,25 @@ def test_the_landed_builds_are_the_recent_ones_that_landed_with_their_commission
     assert page_usage.landed_of(recent, entries) == (
         (ROUND, "B1", "repo-a", build_usage.epoch("2026-11-04T10:00:00Z"), 3),
         (ROUND, "B3", "repo-a", None, 8))
+
+
+def test_an_open_rounds_stages_keep_their_newest_landed_build_off_the_strip():
+    def entry(round_, stage, build, *, is_landed=True):
+        return (("a", build), {"round": round_, "stage": stage, "build": build,
+                               "landed": {"repo": "repo-a", "commissioned_at": None}
+                               if is_landed else None}, None)
+
+    entries = [entry(ROUND, "B1", 3), entry(ROUND, "B1", 9),
+               entry(ROUND, "B2", 4), entry(ROUND, "B2", 11, is_landed=False),
+               entry("proj-a/closed", "B1", 5)]
+
+    # None of them is among the recent builds; only the open round's are wanted, and
+    # of a stage its newest build alone, where that landed.
+    assert page_usage.landed_of([], entries, shown=[ROUND]) == (
+        (ROUND, "B1", "repo-a", None, 9),)
+    # A recent build is given once.
+    assert page_usage.landed_of([{"round": ROUND, "stage": "B1", "build": 9}], entries,
+                                shown=[ROUND]) == ((ROUND, "B1", "repo-a", None, 9),)
 
 
 def test_the_board_keeps_an_open_builds_words_and_a_landed_ones_apart():
@@ -819,6 +871,34 @@ def test_a_landed_build_among_the_recent_ones_carries_its_words_on_the_board(kit
                                                   **page.MARKED}))
 
 
+def test_a_landed_build_off_the_strip_keeps_its_words_on_its_open_rounds_page(
+        kit, monkeypatch):
+    import page_kit
+
+    name, entry, _value = landed_board(kit, monkeypatch)
+    key = page_usage.landed_key(name, "B1", entry["build"])
+    # Ten newer acts of another round push it off the strip.
+    busy = kit / "busy"
+    page_kit.opening.open_round("kestrel/busy", description="busy", by="planner")
+    page_kit.design(busy, "kestrel/busy",
+                    "".join(page_kit.stage(f"B{n}") for n in range(1, 11)))
+    later_s = time.time() + 60
+    for n in range(1, 11):
+        log.append(log.round_log(busy), "build.commissioned", {
+            "stage": f"B{n}", "repo": "kestrel", "branch": f"busy-b{n}",
+            "base": page_kit.BASE, "target": "main", "builder": "builder-1",
+            "build": f"{n:016x}", "worktree": f"/w/busy-{n}"},
+            by="lead", at=log.stamp(later_s + n))
+
+    value = board_value(kit)
+    assert ph.BOARD.usage_asker.wait(30)
+    value = board_value(kit)
+
+    assert name not in {one["round"] for one in value["recent"]}
+    assert name in {one["name"] for one in value["rounds"]}
+    assert value["landed_usage"][key]["text"].startswith("inside its usual range: about 0.3")
+
+
 def test_the_feed_and_the_name_read_carry_no_landed_builds_words(kit, monkeypatch):
     landed_board(kit, monkeypatch)
 
@@ -833,20 +913,78 @@ def test_the_feed_and_the_name_read_carry_no_landed_builds_words(kit, monkeypatc
         assert "points of" not in repr(sent) and "usual range" not in repr(sent)
 
 
-def test_the_rounds_own_reads_carry_no_landed_builds_words(kit, monkeypatch, capsys):
-    from moxi_rounds import api
+def _says_no_usage(sent) -> None:
+    text = sent if isinstance(sent, str) else repr(sent)
+    assert "usual range" not in text and "points of" not in text
+    assert "Acct A" not in text and "landed_usage" not in text
+
+
+def test_each_of_the_rounds_own_outputs_carries_no_landed_builds_words(
+        kit, monkeypatch, capsys):
+    """With a landed build's words on the board, each other way out of rounds is run
+    itself: show, as a person and as a launched agent, with and without --json, list
+    --json, the read API, the connector's list and show, a brief, a start text, a
+    notice and a queue message."""
+    import page_kit
+    from connector_kit import call
+    from test_connector_rounds import API, cut, plain
+    from test_start_lines import ENV, LEAD, Seats, stand_in
+
+    from moxi_rounds import (api, briefing, connector, finished, landed, leads,
+                             start_lines)
     from moxi_rounds.cli import main
 
-    name, _entry, _value = landed_board(kit, monkeypatch)
-    # A launched agent reads the round.
-    monkeypatch.setenv("MOXI_USAGE_CLI", "all")
+    name, _entry, value = landed_board(kit, monkeypatch)
+    assert value["landed_usage"]
+    # Any of them that asked usage would get the words' source.
+    monkeypatch.setattr(build_usage, "usage_api",
+                        lambda *args, **kwargs: ph.BOARD.usage_asker.usage())
     capsys.readouterr()
 
-    assert main(["show", name]) == 0
-    assert main(["show", name, "--json"]) == 0
-    said = capsys.readouterr().out
-    for sent in (said, repr(api.round_data(name)), repr(api.builds("kestrel"))):
-        assert "usual range" not in sent and "points of" not in sent
+    for env in ({}, {"MOXI_USAGE_CLI": "all"}):
+        for key, one in env.items():
+            monkeypatch.setenv(key, one)
+        assert main(["show", name]) == 0
+        assert main(["show", name, "--json"]) == 0
+        assert main(["list", "--json"]) == 0
+        _says_no_usage(capsys.readouterr().out)
+    _says_no_usage(api.round_data(name))
+    _says_no_usage(api.builds("kestrel"))
+
+    _state, provider = connector.build(API, now=lambda: "2027-01-01T00:00:00Z",
+                                       notes=lambda: None, secrets=lambda: plain,
+                                       sessions=lambda: cut)
+    listed, _fields = call(provider, connector.LIST_TOOL, None)
+    shown, _fields = call(provider, connector.SHOW_TOOL, {"round": name})
+    for result in (listed, shown):
+        assert name in repr(result)
+        _says_no_usage(result)
+
+    # A brief's commission block, of a round with a build open.
+    page_kit.opening.open_round("kestrel/briefed", description="briefed", by="planner")
+    page_kit.design(kit / "briefed", "kestrel/briefed", page_kit.stage("B1"))
+    page_kit.append(kit / "briefed", "build.commissioned", stage="B1", repo="kestrel",
+                    branch="briefed-b1", base=page_kit.BASE, target="main",
+                    builder="builder-1", build="00aa", worktree="/w/briefed",
+                    scratch="/w/briefed-scratch")
+    block = briefing.block_lines("kestrel/briefed", "B1")
+    assert block
+    _says_no_usage(block)
+
+    # The start text of the landed round's lead.
+    leads.mark(name, LEAD, by="planner")
+    monkeypatch.setattr(start_lines, "_is_tender", lambda key: False)
+    stand_in(monkeypatch, Seats([], handoff=None))
+    started = start_lines.lines(ENV, cwd="/work", bound_s=60.0)
+    assert any(name in one for one in started)
+    _says_no_usage(started)
+
+    # The notice of the landing, and the message to the queue's keeper.
+    notice = landed.text(name, "B1", target="main", commit=page_kit.TIP)
+    assert name in notice
+    _says_no_usage(notice)
+    _says_no_usage(finished.request_text(name, ready_now=False))
+    capsys.readouterr()
 
 
 def test_only_the_pages_own_gather_makes_a_landed_builds_words():

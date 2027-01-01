@@ -384,15 +384,45 @@ export function landedUsage(board: Pick<Board, "landed_usage">, entry: Recent): 
   return board.landed_usage?.[`${entry.round}:${entry.stage}:${entry.build}`] ?? null;
 }
 
-/** The usage words of the newest build of `round`'s `stage` among the board's recent
- * builds, where that build landed; null where it did not or the board gives none. */
+/** The landed builds of `round` the board gives words for, each its stage, its line and
+ * its words, newest first. */
+export function roundLanded(board: Pick<Board, "landed_usage">, round: string):
+    { stage: string; build: number; words: UsageWords }[] {
+  const prefix = `${round}:`;
+  return Object.entries(board.landed_usage ?? {}).flatMap(([key, words]) => {
+    if (!key.startsWith(prefix)) return [];
+    const rest = key.slice(prefix.length);
+    const cut = rest.lastIndexOf(":");
+    const build = Number(rest.slice(cut + 1));
+    return cut > 0 && Number.isInteger(build) ? [{ stage: rest.slice(0, cut), build, words }] : [];
+  }).sort((a, b) => b.build - a.build);
+}
+
+/** The usage words of the newest landed build of `round`'s `stage` the board gives
+ * words for, the board's recent builds and its open rounds' stages alike; null where
+ * it gives none, or where a newer build of that stage among the recent ones did not
+ * land. */
 export function stageLanded(board: Pick<Board, "recent" | "landed_usage">, round: string,
                             stage: string | null): UsageWords | null {
   if (stage === null) return null;
-  const newest = board.recent.filter((one) => one.round === round && one.stage === stage)
-    .reduce<Recent | null>((found, one) => found === null || one.build > found.build ? one : found, null);
-  return newest === null ? null : landedUsage(board, newest);
+  const newest = roundLanded(board, round).find((one) => one.stage === stage) ?? null;
+  if (newest === null) return null;
+  const later = board.recent.some((one) => one.round === round && one.stage === stage && one.build > newest.build);
+  return later ? null : newest.words;
 }
+
+/** The popover's section of a landed build's usage: its words as text and their longer
+ * form folded behind the section's button, which opens by keyboard and by touch. */
+export function usageSection(stage: string | null, words: UsageWords): Section {
+  const text = landedWords(stage, words).text;
+  return section(`${USAGE_HEAD} of ${stage ?? "the build"}`, [[{ text }]],
+                 words.title ? [{ label: USAGE_MORE, rows: [[{ text: words.title, tone: "dim" }]] }] : []);
+}
+
+/** The head of a landed build's usage section (`Usage of B2`, each its own, so its fold
+ * opens alone), and its fold's button. */
+export const USAGE_HEAD = "Usage";
+export const USAGE_MORE = "How to read this figure";
 
 /** What the line of a landed build says of its usage (`B2 landed: inside its usual
  * range: …`), from the board's words for it, and their longer form. */

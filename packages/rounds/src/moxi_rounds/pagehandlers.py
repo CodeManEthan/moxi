@@ -20,8 +20,8 @@ gets the guess (`usual_time.guessed`) from the count of files at its target's he
 this gather's reading of that build gives the head: one git read per commit while it is
 the head (`gitreads.Git.file_count`). A build that couldn't be read, or a count
 git fails, gives no guess, and the gather goes on. It takes the usual usage of the repos
-of the board's stages, of its open builds and of the landed ones among the builds last
-acted on from the board's asker of usage
+of the board's stages, of its open builds and of the landed ones the page shows (among
+the builds last acted on, and each open round's stages) from the board's asker of usage
 (`page_usage.Asker`) at once, which asks usage in a thread of its own and never makes
 the gather wait; a newer answer gathers the board again. Nothing is written: not a log,
 not the index.
@@ -1083,7 +1083,8 @@ class Board:
             **self.usage_asker.take(page_usage.wanted_of(rounds, (
                 (name, stage, one.build.repo) for name, by_stage in by_round.items()
                 for stage, one in by_stage.items()), columns,
-                page_usage.landed_of(recent, entries))))
+                page_usage.landed_of(recent, entries,
+                                     shown=(one.get("name") for one in rounds)))))
         self.rows = rows
         self.closed = closed
         self.cited.keep_only({key for one in rows.values() for kind, key, _value

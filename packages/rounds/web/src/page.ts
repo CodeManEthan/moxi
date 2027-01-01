@@ -53,7 +53,7 @@ import type { Board, Cell, Doing, Line, Recent, RecordRead, RecordValue, Round }
 import {
   addressRoute, arrange, AT_DESK, CANT_READ, cardView, CLOSED_FOLD,
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, footWords, holdLines, holdOf, isOpenNow,
-  itemAddress, itemsOf, itemView, landedUsage,
+  itemAddress, itemsOf, itemView, landedUsage, landedWords, roundLanded, stageLanded, usageSection,
   markAttributes, markKey, noLongerOpen,
   parseAddress, parseMarkKey, PASSAGE_LINES, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
@@ -250,6 +250,7 @@ export class RoundsPage extends LitElement {
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
     .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .phone .recent .usage { flex-basis: 100%; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
     .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; overflow: auto; z-index: 10;
              background: var(--moxi-bg-raised); border-top: 1px solid var(--moxi-border-strong);
              border-radius: 12px 12px 0 0; padding: 14px 16px 24px;
@@ -1125,7 +1126,7 @@ export class RoundsPage extends LitElement {
           const key = stripKey(entry);
           const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
           const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
-          // A landed build's usage words show on hover; the round's own page draws them.
+          // A landed build's usage words show on hover, and as text in the popover the card opens.
           const landed = landedUsage(value, entry);
           return html`<button type="button" class="card" data-card=${key} aria-expanded=${open === key ? "true" : "false"}
               aria-label=${card.label} title=${landed ? [landed.text, landed.title].filter(Boolean).join(". ") : nothing}
@@ -1339,6 +1340,7 @@ export class RoundsPage extends LitElement {
       const top = stepHead(read.record, cell);
       head = { ...top, cell };
       body = html`${this.#tabs(address, value)}${stepSections(read.record, ctx, cell).map((one) => this.#section(one))}
+        ${this.#landedSection(address, value)}
         ${this.#drop ? this.#dropConfirm(value) : nothing}`;
       const round = value.rounds.find((one) => one.name === address.round);
       const droppable = round && hasOpenBuild(round, value.columns, address.stage) && this.#drop === null;
@@ -1352,6 +1354,7 @@ export class RoundsPage extends LitElement {
       const card = cardView(read.record, ctx);
       head = { title: card.title, sub: card.sub, cell: null };
       body = html`${card.sections.map((one) => this.#section(one))}
+        ${roundLanded(value, address.round).map((one) => this.#section(usageSection(one.stage, one.words)))}
         ${this.#roundRecords(value, address.round)}
         ${this.#switches(value, address.round, address.kind === "switch" ? address.switch : null)}`;
     } else if (read?.kind === "record") {
@@ -1381,6 +1384,15 @@ export class RoundsPage extends LitElement {
       <div class="body">${loading}${failed}${body}</div>
       ${foot !== nothing || walk !== nothing ? html`<div class="pfoot">${foot}${walk}</div>` : nothing}
     </moxi-ui-popover>`;
+  }
+
+  /** A landed build's usage in the popover or sheet of one of its steps: the strip card's
+   * own build where the step was opened from it, else its stage's newest landed one. */
+  #landedSection(address: Extract<Address, { kind: "step" }>, value: Board): TemplateResult | typeof nothing {
+    const anchor = this.#anchor;
+    const entry = anchor.kind === "strip" ? value.recent.find((one) => stripKey(one) === anchor.card) ?? null : null;
+    const words = entry ? landedUsage(value, entry) : stageLanded(value, address.round, address.stage);
+    return words ? this.#section(usageSection(address.stage, words)) : nothing;
   }
 
   #cellFor(address: Extract<Address, { kind: "step" }>, value: Board): Cell | null {
@@ -1836,9 +1848,11 @@ export class RoundsPage extends LitElement {
       const card = stripCard(entry, lengths);
       const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
       const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
+      const landed = landedUsage(value, entry);
       return html`<div class="recent"><span class="strong">${card.slug}</span><span class="dim">${card.stage}</span>
         ${smallRail(entry.cells, card.label, { lengths, motion, position: motionPosition })}<span class="on">${card.on}</span>
-        <span class="dim">${card.age}</span></div>`;
+        <span class="dim">${card.age}</span>
+        ${landed ? html`<span class="usage" data-usage=${stripKey(entry)}>${landedWords(entry.stage, landed).text}</span>` : nothing}</div>`;
     })}`;
     return html`<div class="phone ${this.#feed?.failure || this.#feed?.reading ? "stale" : ""}">
       ${this.#now(value)}
@@ -1859,7 +1873,8 @@ export class RoundsPage extends LitElement {
       if (read?.kind === "record") {
         const head = stepHead(read.record, cell);
         return this.#sheet(head.title, html`<p class="dim">${head.sub}</p>${tabs}
-          ${stepSections(read.record, this.#ctx(value), cell).map((one) => this.#section(one))}`);
+          ${stepSections(read.record, this.#ctx(value), cell).map((one) => this.#section(one))}
+          ${this.#landedSection(address, value)}`);
       }
       return this.#sheet(stepName(address.column, address.stage), html`${tabs}
         <p class="dim">${read?.kind === "failed" ? read.failure.why : READING}</p>`);
@@ -1894,6 +1909,7 @@ export class RoundsPage extends LitElement {
     const questions = sheetQuestions(value, round.name);
     return this.#sheet(round.slug, html`<div class="dim">${round.project}</div>
       ${round.description ? html`<p>${round.description}</p>` : nothing}
+      ${roundLanded(value, round.name).map((one) => this.#section(usageSection(one.stage, one.words)))}
       ${this.#roundRecords(value, round.name)}
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
       ${holdLines(round.on_hold).map((line) => html`<p class="onhold" data-on-hold=${round.name}>${line}</p>`)}

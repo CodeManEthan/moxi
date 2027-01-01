@@ -6,8 +6,10 @@ read API and no connector answer, and the board's other ways out (`pagehandlers.
 the name route) leave it out.
 
 **What is asked** (`Wanted`): the repos of the stages on the board's open rounds, each
-open build, by its round, stage, repo and commission time, and each landed build among
-the builds last acted on (`landed_of`), by the same and the line of its commission.
+open build, by its round, stage, repo and commission time, and each landed build the
+page shows (`landed_of`): those among the builds last acted on, and the newest build of
+each stage of an open round, by the same and the line of its commission. A closed round
+off the strip is not asked for.
 **What is given** (`gathered`), each as words (`text`) and their longer form (`title`),
 never usage's internal size:
 
@@ -27,8 +29,9 @@ One gather of the answer makes 1 call to usage for the accounts' weekly rates, 1
 the ranges of each repo of the board's stages and open builds (`usual_ranges`), and 1
 for the openings of each repo of its open and landed builds (`repo_records`), read once
 for both: each a read of usage's store. With 200 open builds in 15 repos and the
-recent builds among them, 31 calls, however many builds; a repo with landed builds alone
-adds 1.
+recent builds and the open rounds' landed ones among them, 31 calls, however many
+builds; a repo with landed builds alone adds 1. A repo whose openings can't be read
+keeps its range's words.
 
 **The asker** (`Asker`), which the board keeps, never makes the board wait and holds no
 lock of rounds while usage is asked: `take` answers at once from the last answer kept,
@@ -104,22 +107,38 @@ def landed_key(name: str, stage: str, line: int) -> str:
     return f"{build_usage.group(name, stage)}:{line}"
 
 
-def landed_of(recent: Iterable[Mapping], entries: Iterable) -> tuple:
-    """The landed builds among the board's `recent` builds, each `(round, stage, repo,
-    opened_at, line)`, from the strip `entries` they were cut from
+def landed_of(recent: Iterable[Mapping], entries: Iterable, *,
+              shown: Iterable[str] = ()) -> tuple:
+    """The landed builds the page shows, each `(round, stage, repo, opened_at, line)`:
+    those among the board's `recent` builds, and the newest build of each stage of the
+    rounds named `shown` (the board's open rounds, whose page draws each stage's line),
+    where it landed, however long ago it was acted on; from the strip `entries`
     (`board.strip_entries`), which hold each landed build's repo and commission time."""
     held = {}
+    newest: dict[tuple, tuple] = {}
+    shown = set(shown)
     for _when, entry, _build_id in entries:
+        place = (entry.get("round"), entry.get("build"))
         landed = entry.get("landed")
         if isinstance(landed, Mapping):
-            held[(entry.get("round"), entry.get("build"))] = landed
+            held[place] = landed
+        if entry.get("round") in shown and isinstance(entry.get("build"), int):
+            stage = (entry.get("round"), entry.get("stage"))
+            if stage not in newest or entry["build"] > newest[stage][1]:
+                newest[stage] = place
     made = []
-    for one in recent:
-        landed = held.get((one.get("round"), one.get("build")))
+    seen = set()
+    for one in [*recent, *({"round": name, "stage": stage, "build": line}
+                           for (_, stage), (name, line) in sorted(
+                               newest.items(), key=lambda item: item[1]))]:
+        place = (one.get("round"), one.get("build"))
+        landed = held.get(place)
         repo = None if landed is None else landed.get("repo")
-        if not (isinstance(repo, str) and repo and isinstance(one.get("stage"), str)
-                and isinstance(one.get("build"), int)):
+        if place in seen or not (isinstance(repo, str) and repo
+                                 and isinstance(one.get("stage"), str)
+                                 and isinstance(one.get("build"), int)):
             continue
+        seen.add(place)
         made.append((one["round"], one["stage"], repo,
                      build_usage.epoch(landed.get("commissioned_at")), one["build"]))
     return tuple(made)
@@ -172,13 +191,21 @@ def gathered(wanted: Wanted, *, usage) -> Answer:
         try:
             ranges = (usage.usual_ranges(repo, parts=build_usage.BUILDING)
                       if repo in wanted.repos or repo in by_repo else None)
-            records = (usage.repo_records(repo)
-                       if repo in by_repo or repo in landed_by_repo else ())
             if repo in wanted.repos:
                 repos[repo] = _words(
                     build_usage.range_words(ranges.whole, ranges, rates, usage=usage,
                                             landed=ranges.landed),
                     build_usage.rests_on(ranges.whole, ranges.landed))
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- a repo usage can't read is left out
+            _log.debug("usage gave no usual usage for %s: %s", repo, exc)
+            continue
+        # The repo's range stands once made: a failing read of its openings leaves out
+        # its builds' words alone.
+        try:
+            records = (usage.repo_records(repo)
+                       if repo in by_repo or repo in landed_by_repo else ())
             for name, stage, opened_at in sorted(by_repo.get(repo, ()),
                                                  key=lambda one: one[:2]):
                 key = build_usage.group(name, stage)
@@ -197,8 +224,7 @@ def gathered(wanted: Wanted, *, usage) -> Answer:
         except UnfencedTest:
             raise
         except Exception as exc:  # noqa: BLE001 -- a repo usage can't read is left out
-            _log.debug("usage gave no usual usage for %s: %s", repo, exc)
-            continue
+            _log.debug("usage gave no builds' usage for %s: %s", repo, exc)
     return Answer(wanted=wanted, repos=repos, builds=builds, landed=landed)
 
 
