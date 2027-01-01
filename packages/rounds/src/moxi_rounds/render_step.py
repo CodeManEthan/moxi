@@ -142,17 +142,20 @@ that picture's key. The key is read from the picture, never from `base`. A page 
 base picture, or a set with no compare, has its faults as the build's own.
 
 **What the older forms read.** A set taken before the compare was made has none and is
-read whole. A `render.ran` with `shot_at = "base"`, which runs no longer make, still
-answers the page of a finding an older report marked `before` with no picture
-(`_old_before`): a clean one that shot the page answers it once a render report lists
-the finding after it, one that names the page missing answers it at once. While such a
-finding is open and the set that serves the tip has no compare, the verb runs once more
-at the same tip, both halves, and the judge settles it from them.
+read whole. **A page was seen at the base** where a recorded run took it there, as a
+run of its own or as the base half of one (`is_base_set`, with the demands of a set:
+exit 0, no problem, pages listed, the page not among its missing ones); a half that took
+no set shows nothing. A `render.ran` with `shot_at = "base"`, which runs no longer make,
+counts as before. Either answers the page of a finding an older report marked `before`
+with no picture (`_old_before`): a clean one that shot the page answers it once a render
+report lists the finding after it, one that names the page missing answers it at once.
+While such a finding is open and the set that serves the tip has no compare, the verb
+runs once more at the same tip, both halves, and the judge settles it from them.
 
 **What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
 waits for the judge (the set that serves the tip is neither read with no judge nor read
-by the newest render verdict, or a set of an older run at the base of the page of an
-older form's `before` finding is newer than the newest render verdict); the verb is to
+by the newest render verdict, or a run that saw at the base the page of an older
+form's `before` finding is newer than the newest render verdict); the verb is to
 run for such a finding while the set that serves the tip has no compare; a fix is to
 be committed first (only open findings owe the step and the newest render
 verdict read the tip or the set that serves it, so shooting again shows the same
@@ -348,16 +351,26 @@ def failed_base(event: Mapping) -> Mapping | None:
     return None if took else half
 
 
+def _at_base(event: Mapping) -> Mapping | None:
+    """What the `render.ran` `event` shot at the build's base: the event itself where it
+    is an older run at the base alone, its `base_half` where the run holds one, else
+    None. Either took a set only as `made_set` reads it."""
+    if event.get(SHOT_AT) == AT_BASE:
+        return event
+    half = event.get("base_half")
+    return half if isinstance(half, Mapping) else None
+
+
 def is_base_set(event: Mapping, page: str | None) -> bool:
-    """Whether the `render.ran` `event` is a set shot at the build's base that holds
-    `page`: exit 0, an index with no problem that lists pages, and `page` not among its
-    missing ones (each a page's name, or a mapping with its `page`). A run that took no
-    set, or that could not shoot the page, shows nothing of the page at the base."""
-    if page is None or not (event.get(SHOT_AT) == AT_BASE
-                            and event.get("exit_code") == 0
-                            and not event.get("problems") and event.get("pages")):
+    """Whether the `render.ran` `event` took a set at the build's base that holds
+    `page`, as a run of its own or as its base half (`_at_base`): exit 0, an index with
+    no problem that lists pages, and `page` not among its missing ones (each a page's
+    name, or a mapping with its `page`). A run or a half that took no set, or that could
+    not shoot the page, shows nothing of the page at the base."""
+    seen = _at_base(event)
+    if page is None or seen is None or not (made_set(seen) and seen.get("pages")):
         return False
-    return page not in _missing_pages(event)
+    return page not in _missing_pages(seen)
 
 
 def _missing_pages(event: Mapping) -> frozenset[str]:
@@ -711,7 +724,7 @@ def _old_before(state: states.State, build: builds.Build) -> tuple[_Old, ...]:
     one does)."""
     listed = _listed(state, build)
     bases = [event for event in runs(state, build)
-             if event.get(SHOT_AT) == AT_BASE and made_set(event)]
+             if (seen := _at_base(event)) is not None and made_set(seen)]
     reports = [verdict for verdict in findings.verdicts_of(state, build)
                if findings.step_of(verdict) == RENDER and verdict.n is not None]
     asking = []
@@ -734,7 +747,8 @@ def _answers(event: Mapping, page: str | None, id_: str, reports) -> bool:
     """Whether the clean base run `event` answers the page `page` of the finding `id_`:
     it names the page missing, or it shot the page and a render report among `reports`
     listed the finding after it."""
-    if page is not None and page in _missing_pages(event):
+    seen = _at_base(event)
+    if page is not None and seen is not None and page in _missing_pages(seen):
         return True
     return is_base_set(event, page) and any(
         verdict.n > event["n"] and any(entry.get("id") == id_ for entry in verdict.findings)
