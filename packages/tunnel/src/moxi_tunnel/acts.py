@@ -172,6 +172,10 @@ def _states(rec: Record, decls: declare.Declarations, keys, live: Callable) -> l
 def _state(key, entry, decls, bad, now, clash, live) -> EntryState:
     if not entry.known:
         return EntryState(key, "changed", entry, NEWER, "upgrade moxi-tunnel")
+    if own.is_own(key):
+        got = own.orphan(key, entry)
+        if got is not None:
+            return EntryState(key, got[0], entry, got[1], got[2])
     if key not in decls.targets and key not in bad:
         return EntryState(key, "orphan", entry, "the module that declared it is gone",
                           f"moxi tunnel remove {key}")
@@ -281,6 +285,9 @@ class _Plan:
     #: Lines for the caller alone, printed beside the question and in neither its words
     #: nor its digest.
     aside: list[str] = field(default_factory=list)
+    #: True for an act anyone may do without the person: a remove of an agent's own
+    #: server's address, which ends with it off.
+    free: bool = False
 
 
 def _bind(ask: Confirm, bind: tuple) -> None:
@@ -336,7 +343,8 @@ def _run(plan: Callable[[], _Plan], do: Callable[[_Plan, _Act], Outcome],
         if asked != current.signature:
             locks.none_held()
             _bind(ask, current.bind)
-            if not ask(list(current.lines)):
+            free = getattr(ask, "free", None) if current.free else None
+            if not (free or ask)(list(current.lines)):
                 raise Refused("not confirmed; nothing was changed",
                               "run it again and answer y")
             asked = current.signature
@@ -1011,8 +1019,10 @@ def remove(text: str, *, ask: Confirm, forget: bool = False) -> Outcome:
                           f"{key} --forget")
         lines = [warn.remove_question(key, None if gone else url),
                  f"{key}: remove {url}" + (" (its live config is already gone)" if gone
-                                           else ""), "Paired devices lose this address."]
-        return _Plan(lines, ("remove", key, gone, tuple(lines)), core,
+                                           else "")]
+        if not own.is_own(key):
+            lines.append("Paired devices lose this address.")
+        return _Plan(lines, ("remove", key, gone, tuple(lines)), core, free=own.is_own(key),
                      data=dict(data, kind="remove", ts=prov, serve=serve, gone=gone))
 
     return _run(plan, _do_remove, ask)

@@ -118,6 +118,36 @@ def service(key: str):
     return found
 
 
+def orphan(key: str, entry: Entry) -> tuple[str, str, str | None] | None:
+    """How a recorded own server reads against services now: None while its service is
+    there with the entry's `created` time; else `("orphan", why, fix)` when services isn't
+    installed, is too old to say, has no such service or has one of another `created`
+    time; or `("changed", why, fix)`, not checked, when services can't be read, and the
+    entry is left as it is."""
+    fix = f"moxi tunnel remove {key}"
+    api, why = services_api()
+    if api is None:
+        if why == TOO_OLD:
+            return ("orphan", f"services can't say whether {key} is still the one you said "
+                              "yes to. Update it, or take the address off", fix)
+        if why == NOT_INSTALLED:
+            return "orphan", f"services isn't installed, so {key} is no service of yours", fix
+        return "changed", f"not checked: {why}", "moxi doctor services"
+    try:
+        found = api.service(key)
+    except Exception as exc:  # noqa: BLE001 -- services' own error names its fix
+        reason = getattr(exc, "reason", None) or " ".join(str(exc).split())
+        return ("changed", f"not checked: services can't be read: {reason}",
+                getattr(exc, "fix", None) or "moxi doctor services")
+    if found is None:
+        return ("orphan", f"services has no service {name_of(key)}, or its removal has not "
+                          "finished", fix)
+    if entry.service_created is not None and found.created != entry.service_created:
+        return ("orphan", f"{key} is another service than the one its address was made for, "
+                          "added again under that name", fix)
+    return None
+
+
 def off_line(key: str) -> str:
     """The caller's line on a service that is off: printed beside the request, never in it."""
     return (f"It isn't turned on, so it won't come back after a restart. "
@@ -208,7 +238,7 @@ def stamped(entry: Entry, created: str) -> Entry:
     return entry.with_extra(service_created=created)
 
 
-__all__ = ["DAEMON", "NOT_INSTALLED", "NO_INTERNET", "PREFIX", "REACH", "SERVICES", "SERVICES_INTERFACE",
-           "declared", "is_own", "name_of", "not_ready", "off_line", "port_taken",
-           "probe_server", "read_service", "request_lines", "service", "services_api",
-           "stamped", "target", "target_key", "TOO_OLD"]
+__all__ = ["DAEMON", "NOT_INSTALLED", "NO_INTERNET", "PREFIX", "REACH", "SERVICES",
+           "SERVICES_INTERFACE", "TOO_OLD", "declared", "is_own", "name_of", "not_ready",
+           "off_line", "orphan", "port_taken", "probe_server", "read_service",
+           "request_lines", "service", "services_api", "stamped", "target", "target_key"]

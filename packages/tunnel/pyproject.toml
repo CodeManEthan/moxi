@@ -47,6 +47,11 @@ tunnel = "moxi_tunnel.module"
 [project.entry-points."moxi.installs"]
 tunnel = "moxi_tunnel.installs"
 
+# services' removal listener: the address of an agent's own server, services/NAME, goes
+# before its service does.
+[project.entry-points."moxi.services.removals"]
+tunnel = "moxi_tunnel.removal"
+
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]
 

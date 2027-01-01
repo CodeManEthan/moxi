@@ -101,7 +101,10 @@ def shapes() -> list[tuple[str, dict]]:
     put(data)
     commit({"alpha/odd": None})
     snap("the first write over a record with no retired list")
-    commit({"ui/gateway": None, "alpha/pub": None, "alpha/late": None})
+    commit({"services/web": http(port=5173, target=5173).with_extra(
+        service_created="2026-12-31T00:00:01.000000Z")})
+    snap("an agent's own server's entry, with its service's time")
+    commit({"ui/gateway": None, "alpha/pub": None, "alpha/late": None, "services/web": None})
     snap("every entry gone")
     return out
 

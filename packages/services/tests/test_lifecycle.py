@@ -20,6 +20,16 @@ LINUX = pytest.mark.skipif(sys.platform != "linux", reason="adopted timers are w
 OTHER = "darwin" if sys.platform != "darwin" else "linux"
 
 
+@pytest.fixture(autouse=True)
+def no_listeners(monkeypatch):
+    """No installed package declares a removal listener, whatever this environment holds,
+    so the teardown reads as it does without one; tests with a listener are in
+    test_removals.py."""
+    from moxi_services import removals
+
+    monkeypatch.setattr(removals, "listing", lambda: removals.Listing(()))
+
+
 # --- SETUP ------------------------------------------------------------------------------
 
 def test_setup_makes_no_store(store_path):
