@@ -958,7 +958,8 @@ Only a caller that asks pays that wait:
 - The Sessions page server's older-session routes require `archived=1`.
   `/api/archived` filters and pages a local index of the configured folders. It starts a
   detached walk for each folder due for a refresh. If a folder goes offline, its last
-  indexed rows stay visible in the response. The ordinary list uses the live roots.
+  indexed rows stay visible in the response. Each folder's entry counts the sessions it
+  gives under the request's filters. The ordinary list uses the live roots.
 - An opted-in session request tries the live roots first. If it needs an archive
   folder, the thread, earlier turns, subagents and background shells use separate
   readers. Up to four older reads can run at once. A request waits up to ten seconds,
@@ -1630,8 +1631,7 @@ folder's name or of the name the session was given in Claude Code (the one its r
 shows), in any case, from two characters on. Those matches have no heading. When
 memory can search your typed prompts, matches found only there appear under
 `In your prompts`. Each matching row shows a `You typed:` excerpt with the matching
-words in bold. The search covers the sessions in the list. Sessions kept only in an
-archive are outside that list. Beside the find field are three
+words in bold. The find looks through the older sessions too (below). Beside the find field are three
 filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
 narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
 or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
@@ -1645,6 +1645,46 @@ says why: `No project matches.`, `No project holds a folder these sessions ran i
 projects' own sentence when it could not be read. A folder no project holds can't be
 picked there; its rows still name the folder. The list is read when the page opens, when its tab is shown again, and
 every 30 seconds while the tab is visible; groups you showed more of stay as they were.
+
+**Older sessions.** With an archive folder set up (see [Archive folders](#archive-folders)),
+the list ends in one more group, closed: `Older sessions, kept in /mnt/old/claude-projects`,
+or `kept in 2 other folders`, with its count, and one line, `1,204 sessions, back to Jun 3`,
+which names the folders when there are two or more. It holds the sessions that only an
+archive folder holds; a session a harness's own folder still has stands in the list as
+always, and is never drawn twice. A folder under your home folder is written with `~`.
+`Show` opens the group, 30 sessions at a time and then `N more · Show`, newest first; its
+last line is the sessions a program started, as in a day. Its rows are the list's own: the
+State cell says `not running in Moxi`, and `not downloaded` where the file is marked so,
+Last message is when the session last changed, and the Cache cell is empty. The group is in
+no day, no count of the header and no filter menu, but the filters and the find narrow it
+too, and it is not drawn when they leave none of its sessions. Lines under it say what its
+folders are doing: `Reading the folder, 2,400 files so far` on a first walk; `/mnt/old isn't
+answering; its sessions are listed as they were on Nov 14`, or `... so its sessions can't be
+listed yet` for one never read; `Moxi couldn't read 3 parts of /mnt/old`; `12 Codex sessions
+there are compressed and not listed`; and `No sessions beyond the ones in the list above`
+once every folder is read whole and no filter is set. With no session in the list but older
+ones, the find field, the filters and the group are drawn, and no `No sessions yet.`.
+
+A find opens the group by itself: the older sessions whose name, id or folder match stand
+under its heading, below the list's matches and `In your prompts`, and a session matched by
+one of your prompts alone stands there too when it is an older one. The group is asked for
+after the list's first answer, so that it never shows a copy of a session the list holds.
+
+An older session opens in place and on its own page as any other. The page asks for it as
+always and, when no live folder has it, once more in the archive folders; every later read
+of that opening, `Earlier turns`, its subagents, the reading pane and its background shells,
+asks there too. Under its facts one line says where it is kept: `Kept in
+/mnt/old/claude-projects. It can't be resumed from there.`. It has no `Resume`, no command
+and no message box, whatever launcher says. When some of its background shells couldn't be
+read, a line says so: `Moxi couldn't read all of this session's background shells.`. When
+its folder doesn't answer, the page says so in the server's words: `/mnt/old isn't
+answering. The session is kept there; try again when it is back.`, or `/mnt/old is slow to
+answer. Try again in a moment.`, and draws no `Subagents` box of the same refusal. Only a session found there is drawn without them: one found
+nowhere, as a session just started whose transcript isn't written yet, keeps its `Resume`
+and message box while the server's words stand. A press on `Refresh` asks again; the reads every 30
+seconds do not look in the archive folders again. To resume one, copy it back (see
+[Archive folders](#archive-folders)). Other pages and the window block never ask the
+archive folders.
 
 **Running now.** With launcher installed, the sessions it runs now come first, under
 `Running` (noted `launched by Moxi`, its chip the number of rows), in the order Home draws
@@ -1755,8 +1795,10 @@ a newer list only when that list shows the session changed.
 project's key) in its place, `harness`, `when` (`today`, `7d`, `30d`, or a
 range of days such as `2026-11-01..2026-11-05`, either end left open), `find` (the text as
 it was sent), `more` (how many times each group's `Show` read more, such as
-`recent:1,2026-11-09:2`) and `program` (each day whose program line is open, and how far it
-was paged). A key is written only when it differs from its default, so the plain list is
+`recent:1,2026-11-09:2`; `archived:1` is the older sessions' group opened, and each count
+past 1 one more `Show` of it, or in a find, where it stands open, each `Show`) and `program`
+(each day whose program line is open, and how far it was paged; `archived:N` for the older
+sessions' program line). A key is written only when it differs from its default, so the plain list is
 `/m/sessions/` with no `?`. Each change rewrites the address in place and adds no history
 entry, so one Back leaves the list. Back from a transcript, a reload and a link opened
 elsewhere bring the list back with its filters, find and depth: the list reads each group

@@ -72,22 +72,30 @@ export function isDay(text: string): boolean {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day; // noqa: MX7 -- a parse check
 }
 
+/** The older sessions' group, last in the list: in `more`, how often it was shown (its
+ * closed line's `Show` and each `N more` after it; in a find, where it stands open, those
+ * reads alone); in `program`, the pages of its program line. */
+export const OLDER_GROUP = "archived";
+
 /** Whether `group` may stand in `more`: the list's own group keys. */
 export const isMoreGroup = (group: string): boolean =>
-  group === "recent" || group === "found" || group === "typed" || group === "earlier" || group === "undated" || isDay(group);
+  group === "recent" || group === "found" || group === "typed" || group === "earlier" || group === "undated"
+  || group === OLDER_GROUP || isDay(group);
 
-/** Whether `group` may stand in `program`: a day, whose program line it names. The
- * sessions with no change time are a day too, `undated`, as the list's answers give it. */
-export const isProgramGroup = (group: string): boolean => group === "undated" || isDay(group);
+/** Whether `group` may stand in `program`: a day, whose program line it names, or the
+ * older sessions' group. The sessions with no change time are a day too, `undated`, as
+ * the list's answers give it. */
+export const isProgramGroup = (group: string): boolean => group === "undated" || group === OLDER_GROUP || isDay(group);
 
 /** Where a group stands in the list: `recent`, the days newest first, `undated`, then
- * `earlier`. In a find, `found` then `typed`. */
+ * `earlier`. In a find, `found` then `typed`. The older sessions' group is last. */
 function groupRank(group: string): number {
   if (group === "recent") return 0;
   if (group === "found") return 1;
   if (group === "typed") return 2;
   if (group === "undated") return 4;
   if (group === "earlier") return 5;
+  if (group === OLDER_GROUP) return 6;
   return 3;
 }
 

@@ -325,7 +325,7 @@ def test_a_projects_address_applies_its_leads_seat_and_renders(page, shell, ui_r
     expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)meadow▾$"))
     expect_seat(piece, "meadow-lead", "sonnet")
     expect(piece.locator('[data-line="seat"]')).to_have_text(re.compile(r"^Seat meadow-lead · not running"))
-    ui_render(page, module="ui", route="box/project/meadow")
+    ui_render(page, module="ui", route="box/project/meadow", fixed_text=True)
 
 
 def test_a_project_address_with_no_leads_seat_applies_none(page, shell):

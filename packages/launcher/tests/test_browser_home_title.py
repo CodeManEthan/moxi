@@ -443,6 +443,6 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             page.keyboard.press("Escape")
             shoot(page, "danger", width, scheme)
             if scheme == "light" and width == 1280:
-                ui_render(page, module="ui", route="box/project/proj-a")
+                ui_render(page, module="ui", route="box/project/proj-a", fixed_text=True)
             page.close()
     assert len(shots) == 38

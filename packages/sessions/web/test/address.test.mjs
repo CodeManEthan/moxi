@@ -92,6 +92,13 @@ test("a shared find restores its prompt pages after the other matches", () => {
   assert.equal(addressText(back), "?find=checkout&more=found:2,typed:1");
 });
 
+test("the older sessions' group is taken in more and program, and written last", () => {
+  const back = read("?find=checkout&more=archived:2,typed:1,earlier:1&program=archived:1,2026-11-09:2");
+  assert.deepEqual(back.dropped, []);
+  assert.equal(addressText(back), "?find=checkout&more=typed:1,earlier:1,archived:2&program=2026-11-09:2,archived:1");
+  assert.deepEqual(read("?more=archived:0").dropped, ["more=archived:0"]);
+});
+
 test("when=.. reads as any time, and writes no when", () => {
   const back = read("?when=..");
   assert.deepEqual(back.filters.when, { kind: "any" });

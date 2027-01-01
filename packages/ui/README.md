@@ -1122,13 +1122,20 @@ A render test is a module's look at one of its pages over long, real-looking dat
 every test run it runs the clipped-text check on that page. With `--ui-shots DIR` it shoots
 the page instead, for an agent to look at: at 390, 1280, 1440 and 1920 px
 (`--ui-shot-widths`), at device pixel ratio 1, 844 px high below 768 px wide, 900 below
-1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot;
+1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot
+(at the second of the call, or at `clock_at=` seconds since the epoch, the time a test
+whose page draws where its seeded times fall seeds them from);
 with the shell's band of pages shown, hidden and shown again; top down in at most three
 viewport-high tiles; and again in the dark colour scheme at 1280 px
 (`--ui-shot-dark-widths`, empty for none), band shown and hidden. The kit waits for the
 page to settle before each take and keeps a shot once two consecutive takes have
 identical PNG bytes. The kit disables partial raster in Chromium so two takes of a still
-page produce the same picture. If four takes produce no matching pair, the test fails
+page produce the same picture. With `fixed_text=True`, just before each take it writes
+the page's text in fixed form, as `--fixed-text` does for `moxi ui shots` (below), with
+pytest's temp root as the run's temp folder, so two runs of one commit give the same
+pictures. It is off unless asked for: without it a page is shot as it draws, for a page
+whose time or length is its content. Moxi's own render tests pass it. If four takes
+produce no matching pair, the test fails
 with the page, width, band and colour scheme and publishes no pictures of that page.
 Shots with equal bytes are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`.
 The stem comes from the page's name. The kit replaces runs of characters outside
@@ -1224,6 +1231,7 @@ a `.cmd` or `.bat` file runs through `cmd.exe`.
 | `--serve-wait-s N` | `120` | served mode: how long the server has to answer |
 | `--name NAME` | `site` | the module part of every page name |
 | `--browser` | `chromium` | `chromium`, `firefox` or `webkit` |
+| `--fixed-text` | off | write each time of day and length in one fixed form before each shot (below) |
 
 **Pages.** A page is a URL path, named `<name>:<path>` with the path percent-encoded as
 in a URL (`site:about.html`, `site:a%20b.html`), or `<name>` for `/`. In static mode the
@@ -1249,6 +1257,26 @@ and carries `error`; one that can't be pictured at all is listed under `missing`
 runner exits 0 whenever it wrote the index, 1 when it could take no set (no browser, a
 server that never answered, git that couldn't be read), and 2 for a command line it
 refuses.
+
+**Fixed text.** A page that shows the time of day or how long something took draws other
+text in each run, so two runs of one commit give other pictures. With `--fixed-text`,
+just before each shot, the runner writes each well-formed time of day as `00:00 AM`
+under the 12-hour clock or `00:00` under the 24-hour one, and each length with its unit
+kept and zeros for its digits: `14m` reads `00m`, `3h 05m` `00h 00m`, `64.8 ms`
+`0000.0 ms` and `12 minutes ago` `00 minutes ago`. A length's whole part gets at least as
+many digits as the widest the Moxi packages print (four for `ms`, three for `d`, two for
+`s`, `m` and `h`), and a longer one keeps all of its, so a clip the real text would show
+still shows. Text that is not well formed, such as `NaN:NaN`, a raw ISO stamp or a time
+with `Z` or ` UTC`, is left as it is. The text is written in the document and in each open
+shadow root, once per shot: a page that draws its own text again is shot as it then is.
+Use it when the pictures are compared between two runs and no time or length is the
+page's content; leave it off where one is, such as opening hours or a track's length.
+The test kit's `shoot_page` (`moxi_ui.testing.browser`) does the same when given
+`fixed_text=FixedText(temp_dirs=...)`, and also writes each of `temp_dirs`, the folders
+the run's tests write under, as one path of exactly 100 characters (`FIXED_TEMP`,
+`/tmp/test-run-000...`), longer than the usual temp roots, so a path that clips still
+clips; each is matched as given and resolved, with either slash. The runner has no temp folder of its own, so it writes
+times and lengths only.
 
 ## Dependencies
 

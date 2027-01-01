@@ -34,8 +34,11 @@ ends it with every process under it when the run ends, however it ends.
 Each page is shot in Playwright's headless browser (`--browser`), in a fresh context
 with no profile and service workers blocked, as `ui_render` shoots a page: one context
 for each width and each dark width at device pixel ratio 1, `shot_height` high, the
-clock fixed at the run's start, with `shoot_page`, `shot_stem` and `read_clipped`. A page
-that fails to load is still shot and carries `error`; one no picture can be taken of goes
+clock fixed at the run's start, with `shoot_page`, `shot_stem` and `read_clipped`. With
+`--fixed-text` (off by default) `shoot_page` writes each time of day and length on the
+page in one fixed form just before each take (`moxi_ui.testing.browser.FixedText`), so two
+runs of one commit draw the same text; the runner has no temp folder of its own to
+match. A page that fails to load is still shot and carries `error`; one no picture can be taken of goes
 under `missing`. The run never stops for one page.
 
 It exits 0 whenever it wrote the index, whatever the pages show; 1 when no set could be
@@ -185,8 +188,8 @@ class Plan:
 #: Shoots the page at a URL into a folder: `shoot(url, stem=..., shots_dir=...,
 #: widths=..., dark_widths=...)`, raising `PageGone` when no picture can be taken.
 Shoot = Callable[..., Shot]
-#: Opens a browser: `open_browser(browser, clock_at)` is a context manager that gives a
-#: `Shoot`, raising `NoSet` when the browser can't start. Tests replace it.
+#: Opens a browser: `open_browser(browser, clock_at, fixed_text=...)` is a context manager
+#: that gives a `Shoot`, raising `NoSet` when the browser can't start. Tests replace it.
 OpenBrowser = Callable[[str, float], contextlib.AbstractContextManager[Shoot]]
 
 
@@ -480,9 +483,11 @@ def needs_extra() -> str | None:
 
 
 @contextlib.contextmanager
-def open_browser(browser: str, clock_at: float) -> Iterator[Shoot]:
+def open_browser(browser: str, clock_at: float, *, fixed_text: bool = False) -> Iterator[Shoot]:
     """Playwright's headless `browser`, giving a `Shoot` that shoots each page in fresh
-    contexts with the clock fixed at `clock_at`; raises `NoSet` when it can't start."""
+    contexts with the clock fixed at `clock_at`, and with `fixed_text` the page's times
+    and lengths written in one form before each take; raises `NoSet` when it can't
+    start."""
     from playwright.sync_api import Error, sync_playwright
 
     try:
@@ -496,7 +501,7 @@ def open_browser(browser: str, clock_at: float) -> Iterator[Shoot]:
             raise NoSet(f"{browser} could not start: {exc}\nInstall it with "
                         f"python -m playwright install {browser}") from exc
         try:
-            yield partial(_shoot, launched, clock_at)
+            yield partial(_shoot, launched, clock_at, fixed_text=fixed_text)
         finally:
             with contextlib.suppress(Error):
                 launched.close()
@@ -506,11 +511,13 @@ def open_browser(browser: str, clock_at: float) -> Iterator[Shoot]:
 
 
 def _shoot(launched: Any, clock_at: float, url: str, *, stem: str, shots_dir: Path,
-           widths: Sequence[int], dark_widths: Sequence[int]) -> Shot:
+           widths: Sequence[int], dark_widths: Sequence[int], fixed_text: bool = False) -> Shot:
     """Shoot the page at `url` at each width and each dark width (see the module doc)."""
     from playwright.sync_api import Error
 
-    from .testing.browser import _settle, shoot_page, shot_height
+    from .testing.browser import FixedText, _settle, shoot_page, shot_height
+
+    fixed = FixedText() if fixed_text else None
 
     kept: dict[str, str] = {}
     found = Shot()
@@ -534,7 +541,7 @@ def _shoot(launched: Any, clock_at: float, url: str, *, stem: str, shots_dir: Pa
                 errors.append(f"the page did not load: {str(exc).splitlines()[0]}")
             try:
                 shots, clipped = shoot_page(page, stem=stem, theme=theme, shots_dir=shots_dir,
-                                            kept=kept, again=False)
+                                            kept=kept, again=False, fixed_text=fixed)
             except (Error, AssertionError) as exc:
                 raise PageGone(str(exc).splitlines()[0] if str(exc) else repr(exc)) from exc
             found.shots += shots
@@ -623,6 +630,10 @@ def parser(prog: str = "moxi ui shots") -> argparse.ArgumentParser:
                                                          "has to answer")
     add("--name", default=DEFAULT_NAME, help="the module part of every page name")
     add("--browser", default="chromium", choices=BROWSERS, help="the browser to shoot in")
+    add("--fixed-text", action="store_true",
+        help="write each time of day and length on a page in one fixed form before each "
+             "shot, so two runs of one commit draw the same text; for pages where no time "
+             "or length is the content")
     return shots
 
 
@@ -694,7 +705,7 @@ def run(argv: Sequence[str], *, open_browser_: OpenBrowser = open_browser,
         with serving as base_url:
             found = plan(pages, changed, request, name=args.name, site=site,
                          base_url=base_url, root=root)
-            with open_browser_(args.browser, clock_at) as shoot:
+            with open_browser_(args.browser, clock_at, fixed_text=args.fixed_text) as shoot:
                 shot = shoot_all(shoot, found, base_url, request, out_dir, name=args.name,
                                  say=say)
         from moxi.files import atomic_write

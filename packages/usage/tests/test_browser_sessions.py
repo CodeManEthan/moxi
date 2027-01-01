@@ -621,7 +621,7 @@ def test_sessions_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, p
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     _panel, tab = sessions(page)
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route="sessions")
+        ui_render(page, module="usage", route="sessions", fixed_text=True)
         return
     read = read_clipped(page, module="usage", route="sessions")
     assert len(read) == 16
