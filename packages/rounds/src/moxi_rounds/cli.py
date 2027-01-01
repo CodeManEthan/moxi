@@ -5141,10 +5141,18 @@ def _declare_show(verbs) -> None:
 
 
 def _show(args, out) -> int:
-    from . import showing
+    import json
+
+    from . import showing, standing
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
-    out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    lines = standing.of(found.state, found.name, found.round_dir, settings=found.settings)
+    if args.as_json and lines:
+        out.write(json.dumps({**showing.data(found), "go_standing": lines},
+                             indent=2, ensure_ascii=False) + "\n")
+    else:
+        out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+        out.writelines(f"{line}\n" for line in lines)
     if not args.as_json and found.state is not None:
         from . import build_usage
 

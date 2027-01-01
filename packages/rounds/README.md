@@ -263,6 +263,10 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   draft lane can take it. With `--here`, the session running the command claims the
   design. With `--description`, the go opens a new round. A second go asks for a
   worker again when the step has no holder. The history prints "go recorded".
+- **A design starts with a claim.** The claim must name a session and follow the go.
+  The launcher confirms a queued run or a session it knows. For a session it cannot
+  confirm, `show` and `list` give the last sign of work. The claim counts for three
+  times `go.look_minutes` after that sign, 30 minutes by default.
 - **Where an idea shows.** `list --ideas` lists it; it is in neither the open nor the
   ended listing, and the page leaves it out of both. `show` prints its entry (the
   person's newest words, how far it got, what's next) in place of a step, and `next`

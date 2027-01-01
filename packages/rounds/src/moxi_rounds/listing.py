@@ -76,7 +76,7 @@ from moxi import store, times
 from moxi.terminal import pasted_line
 
 from . import (builds, checking, decisions, export, flows, folders, index, later, leads, levels,
-               log, notices, open_builds, parked, questions, small_fixes, steps,
+               log, notices, open_builds, parked, questions, small_fixes, standing, steps,
                switches, waits)
 from . import numbers as counted
 from . import settings as own
@@ -233,6 +233,7 @@ class Round:
     idea: Mapping | None = None
     #: Its line, for an idea; None for any other round.
     description: str | None = None
+    go_standing: tuple[str, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -249,6 +250,7 @@ class Round:
                 "step": None if self.step is None else dict(self.step),
                 "counts": dict(self.counts),
                 "standing": self.standing,
+                **({"go_standing": list(self.go_standing)} if self.go_standing else {}),
                 "stalls": [dict(one) for one in self.stalls],
                 "held_jobs": [dict(one) for one in self.held_jobs],
                 "ready_stages": [dict(one) for one in self.ready_stages],
@@ -385,6 +387,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git)
                     if read_step else None,
+                    go_standing=_go_standing(summary, one.settings, now) if not ended else (),
                     standing=next((item.body.get("standing")
                                    for item in summary.of(index.VERSION)), None),
                     counts=tuple((key, count(summary, one))
@@ -394,6 +397,16 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                   unreadable=tuple(one.unreadable.reason for one in found
                                    if one.unreadable is not None),
                   unplaced=unplaced)
+
+
+def _go_standing(summary: index.Summary, settings, now: str) -> tuple[str, ...]:
+    if not any(item.body.get("step") == steps.DESIGN for item in summary.of(index.STEP)):
+        return ()
+    try:
+        state = states.fold(log.read_round(log.round_log(summary.log_dir)))
+    except RoundsError:
+        return ()
+    return tuple(standing.of(state, summary.name, summary.log_dir, settings=settings, now=now))
 
 
 def _idea(summary: index.Summary, project: Project) -> Round:
@@ -561,6 +574,7 @@ def rounds_as_text(listing: Rounds) -> str:
             how = (f"{one.status} by {one.ended.get('by')} at {times.moment(one.ended.get('at'))}, "
                    f"record {one.ended.get('record')}")
         design = "" if one.standing is None else f"   design: {one.standing}"
+        design += "".join(f"   {line}" for line in one.go_standing)
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
         held = ""

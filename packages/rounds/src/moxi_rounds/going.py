@@ -14,9 +14,9 @@ from pathlib import Path
 from moxi import config, files, modules, times
 from moxi.paths import Layout
 
-from . import acts, folders, ideas, log, queue_read, step_workers, steps, write
+from . import acts, folders, ideas, log, queue_read, standing, step_workers, steps, write
 from . import settings as own
-from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
+from .errors import BadArgument, Refused, RoundsError, Unmet
 
 DESIGN = steps.DESIGN
 TRY = "go.tried"
@@ -169,27 +169,6 @@ def brief_for(state, name: str, round_dir: Path, step: str, *, fresh: bool,
     return path
 
 
-def claim_of(state, step: str, read: queue_read.Read):
-    """The newest claim of the step, if made since the go and still live."""
-    claim = next((event for event in reversed(state.history)
-                  if event["type"] == "step.claimed" and event["step"] == step), None)
-    if (claim is None or claim["n"] <= state.started["n"] or not claim.get("session")):
-        return None
-    launch = claim.get("launch")
-    if launch and any(queue_read.field(row, "request_id") == launch
-                      for row in read.launches):
-        return claim
-    api = modules.load("launcher", interface=5)
-    try:
-        if api.ok and api.api.alive(claim["session"]) is True:
-            return claim
-    except UnfencedTest:
-        raise
-    except Exception:  # noqa: BLE001 -- an unread launcher cannot vouch for the claim
-        pass
-    return None
-
-
 def _origin(caller: acts.Caller, chat: str | None) -> dict:
     found = modules.load("comms", interface=8)
     identity = None
@@ -249,13 +228,17 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
             lines.append(f"Go is recorded: {name}. Next: moxi rounds next {name}")
             return []
         read = queue_read.read(state.started["at"], launches=True)
-        claim = claim_of(state, DESIGN, read)
-        if claim is not None:
-            if here and claim["session"] == caller.session:
+        claim = standing.claim_of(state, name, round_dir, DESIGN, read, settings=settings,
+                                  now=log.stamp() if at is None else at)
+        if claim is not None and claim.counts:
+            event = claim.event
+            if here and event["session"] == caller.session:
                 lines.append(f"Started: {state.description}. A session is on it.")
             else:
-                lines.append(f"Started: {state.description}. Session {claim['session']} is "
-                             f"on it since {times.moment(claim['at'])}.")
+                lines.append(f"Started: {state.description}. Session {event['session']} is "
+                             f"on it since {times.moment(event['at'])}."
+                             + (f" Last sign {times.moment(claim.last_sign)}."
+                                if claim.last_sign else ""))
             return []
 
         jobs = jobs_of(read, name, DESIGN)

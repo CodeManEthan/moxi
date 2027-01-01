@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show whether a design claim is live and when an unverified session last showed
+  work. A quiet unverified claim expires after 30 minutes by default.
+
 - `moxi rounds go` writes a design brief and asks the launcher queue for a worker.
   Use `--here` to claim the design in this session, or `--description` to start a new
   round. Design timing starts at the go for work that began as an idea.

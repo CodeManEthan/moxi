@@ -162,3 +162,53 @@ def test_here_can_take_an_existing_go_without_repeating_the_words(run_go, monkey
     assert main(["go", NAME, "--here"]) == 0
     assert capsys.readouterr().out.splitlines()[0] == f"Started: {DESCRIPTION}. A session is on it."
     assert run_go.events()[-1]["session"] == SESSION
+
+
+def test_queue_claim_requires_the_running_request_and_its_session(run_go, monkeypatch):
+    run_go.run(description=DESCRIPTION)
+    monkeypatch.setattr(acts, "launch_id", lambda: "request-1")
+    run_go.run(here=True)
+    run_go.jobs = ({"round": NAME, "step": "design", "state": "running",
+                    "run_ids": ["request-1"]},)
+    run_go.alive = True
+    run_go.launches = ({"request_id": "request-1", "session_id": "other", "live": True},)
+    assert run_go.run().lines[0].startswith("Queue job")
+    run_go.launches = ({"request_id": "request-1", "session_id": SESSION, "live": True},)
+    assert run_go.run().lines[0].startswith("Started:")
+    run_go.launches = ()
+    assert run_go.run().lines[0].startswith("Queue job")
+
+
+def test_quiet_claim_stops_counting_and_an_edited_design_revives_it(run_go):
+    import os
+    from datetime import datetime
+
+    from moxi_rounds import standing
+
+    run_go.run(description=DESCRIPTION, here=True)
+    path = log.round_log(run_go.round_dir)
+    log.append(path, "go.told", {"what": "late", "to": [], "message": "Waiting."},
+               by="rounds", at="2026-01-02T12:25:00Z")
+
+    def read(now):
+        return standing.of(state.fold(run_go.events()), NAME, run_go.round_dir, now=now)
+
+    assert read("2026-01-02T12:29:00Z") == ["started, last sign 29 minutes ago"]
+    assert read("2026-01-02T12:30:00Z")[0].startswith("go given, nobody on it (last sign")
+    design = run_go.round_dir / "design.md"
+    design.write_text("The cut list.", encoding="utf-8")
+    at_s = datetime.fromisoformat("2026-01-02T12:29:00Z").timestamp()
+    os.utime(design, (at_s, at_s))
+    assert read("2026-01-02T12:30:00Z") == ["started, last sign 1 minute ago"]
+    run_go.alive = False
+    assert read("2026-01-02T12:30:00Z") == ["go given, nobody on it"]
+
+
+def test_show_and_list_read_the_same_go_standing(run_go, monkeypatch, capsys):
+    run_go.run(description=DESCRIPTION, here=True)
+    real = log.stamp
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: "2026-01-02T12:20:00Z"
+                        if when_s is None else real(when_s))
+    for command in (["show", NAME], ["list", "shed"]):
+        assert main(command) == 0
+        assert "started, last sign 20 minutes ago" in capsys.readouterr().out
