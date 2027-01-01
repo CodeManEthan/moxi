@@ -261,7 +261,10 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   `round.started` with the project's flow and its steps as they are at that moment. It
   writes the designer's brief and marks the design for the launcher queue when a
   draft lane can take it. With `--here`, the session running the command claims the
-  design. With `--description`, the go opens a new round. A second go asks for a
+  design. With `--here`, a waiting job for the design is taken out of the launcher
+  queue while the queue's tick is kept off. A launcher command typed by hand at the
+  same moment is not kept off, so look at `moxi launcher queue show JOB` if both
+  happened. With `--description`, the go opens a new round. A second go asks for a
   worker again when the step has no holder. The history prints "go recorded".
 - **A design starts with a claim.** The claim must name a session and follow the go.
   The launcher confirms a queued run or a session it knows. For a session it cannot
