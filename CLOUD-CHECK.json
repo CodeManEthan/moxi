@@ -1,0 +1,19 @@
+{
+  "tip": "d0c5c317209e531e3adc9c6278bf42173f8d4d6a",
+  "base": "cb0340c765781b159cb203a2b050484eb4f98d5f",
+  "command": "uv run --locked moxi-dev check --base cb0340c765781b159cb203a2b050484eb4f98d5f",
+  "exit": 0,
+  "packages": {
+    "services": "passed",
+    "tunnel": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1,
+    "tunnel": 1
+  },
+  "duration_s": 668,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); services 2555 passed, tunnel 563 passed, readers turns/ui/connector/tracker pass; browser tests ran."
+}
