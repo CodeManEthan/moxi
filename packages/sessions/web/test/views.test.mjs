@@ -11,7 +11,7 @@ import {
   AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
-  stateSaid, textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
+  stateSaid, textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES, OlderAsk, withOlder,
 } from "../src/views.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
@@ -495,4 +495,119 @@ test("a listing with none, an unreadable or unsupported one, and a refusal each 
   assert.equal(listingView(state({ gone: true })).state, "gone");
   const failure = { status: 500, why: "x" };
   assert.equal(listingView(state({ value: LISTING, failure })).entries.length, 1);
+});
+
+// -- an older session's reads -------------------------------------------------------------------
+
+test("an older session's reads carry the key, and a read without it is as before", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { archived: true }), "api/window?harness=claude&session=s1&archived=1");
+  assert.equal(windowPath({ ...target, agent: "a1" }, "4096", { archived: true }),
+               "api/window?harness=claude&session=s1&agent=a1&before=4096&archived=1");
+  assert.equal(subagentsPath(target, { archived: true }), "api/subagents?harness=claude&session=s1&archived=1");
+  assert.equal(windowPath(target), "api/window?harness=claude&session=s1");
+  assert.equal(subagentsPath(target), "api/subagents?harness=claude&session=s1");
+  assert.equal(withOlder("api/x", true), "api/x?archived=1");
+  assert.equal(withOlder("api/x?a=1", false), "api/x?a=1");
+});
+
+/** A stand-in page server: answers by whether the read's `Ask` carries `archived`, and logs
+ * each. */
+function server(plain, older) {
+  const asked = [];
+  const ask = async (one) => {
+    const key = one.archived === true;
+    asked.push(key);
+    return key ? older() : plain();
+  };
+  return { asked, ask };
+}
+const ok = (data = { ok: true }) => ({ status: 200, data });
+const refused = (detail) => ({ status: 422, data: { detail } });
+
+test("a refused read asks once more with the key; once that answers, every later read carries it", async () => {
+  let found = 0;
+  const one = new OlderAsk(() => { found += 1; });
+  const { asked, ask } = server(() => refused("no claude session s1 was found"), () => ok({ older: true }));
+  assert.deepEqual(await one.read({}, ask), ok({ older: true }));
+  assert.equal(one.older, true);
+  assert.equal(found, 1);
+  assert.deepEqual(await one.read({}, ask), ok({ older: true }));
+  assert.deepEqual(asked, [false, true, true]);
+  assert.equal(found, 1);
+});
+
+test("a live session's reads never carry the key", async () => {
+  const one = new OlderAsk();
+  const { asked, ask } = server(() => ok(), () => ok());
+  await one.read({}, ask);
+  await one.read({}, ask);
+  assert.deepEqual(asked, [false, false]);
+  assert.equal(one.older, false);
+});
+
+test("the key is asked once per opening, not at later reads; a press on Refresh is an opening", async () => {
+  const one = new OlderAsk();
+  const { asked, ask } = server(() => refused("not found"), () => refused("/mnt/old isn't answering. The session is kept there; try again when it is back."));
+  const first = await one.read({}, ask);
+  assert.equal(first.data.detail, "/mnt/old isn't answering. The session is kept there; try again when it is back.");
+  // A later read on a timer asks without the key, and the older sentence still stands.
+  const later = await one.read({}, ask);
+  assert.equal(later.data.detail, first.data.detail);
+  assert.deepEqual(asked, [false, true, false]);
+  one.again();
+  await one.read({}, ask);
+  assert.deepEqual(asked, [false, true, false, false, true]);
+  assert.equal(one.older, false);
+  assert.equal(one.refused, true);
+});
+
+test("an older server that knows no such key keeps the first refusal", async () => {
+  const one = new OlderAsk();
+  const { asked, ask } = server(() => refused("no claude session s1 was found"),
+                                () => ({ status: 400, data: { detail: "unknown key: archived" } }));
+  const answer = await one.read({}, ask);
+  assert.equal(answer.status, 422);
+  assert.equal(answer.data.detail, "no claude session s1 was found");
+  assert.equal(one.older, false);
+  assert.deepEqual(asked, [false, true]);
+  assert.equal(one.refused, false);
+});
+
+test("a read that fails otherwise, or a session copied back, asks nothing more", async () => {
+  const one = new OlderAsk();
+  const failing = server(() => ({ status: 500, data: null }), () => ok());
+  assert.equal((await one.read({}, failing.ask)).status, 500);
+  assert.deepEqual(failing.asked, [false]);
+  // After an older refusal, a live answer is taken, and the refusal is forgotten.
+  const two = new OlderAsk();
+  let live = false;
+  const back = server(() => (live ? ok({ live: true }) : refused("not found")), () => refused("slow"));
+  await two.read({}, back.ask);
+  live = true;
+  assert.deepEqual(await two.read({}, back.ask), ok({ live: true }));
+  live = false;
+  assert.equal((await two.read({}, back.ask)).data.detail, "not found");
+});
+
+test("the ask once more is the read's own ask with archived set, the rest of it kept", async () => {
+  const one = new OlderAsk();
+  const asks = [];
+  const send = async (ask) => {
+    asks.push(ask);
+    return ask.archived === true ? ok() : refused("not found");
+  };
+  const ask = { withState: true, at: 5, kind: "user" };
+  await one.read(ask, send);
+  await one.read(ask, send);
+  assert.deepEqual(asks, [ask, { ...ask, archived: true }, { ...ask, archived: true }]);
+  assert.deepEqual(ask, { withState: true, at: 5, kind: "user" });
+});
+
+test("an opening that knows the session is older carries the key from its first read", async () => {
+  const one = new OlderAsk(() => assert.fail("not found again"), { kept: true });
+  const { asked, ask } = server(() => refused("not found"), () => ok());
+  await one.read({}, ask);
+  assert.deepEqual(asked, [true]);
+  assert.equal(one.older, true);
 });

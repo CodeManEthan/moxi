@@ -580,7 +580,7 @@ def test_the_phones_band_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on
     page.goto(desk_shell.url + "/m/ui/")
     band = open_band(page)
     expect(band.locator("a")).to_have_text(FULL_BAND)
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", fixed_text=True)
 
 
 @pytest.mark.render
@@ -589,7 +589,7 @@ def test_the_desk_line_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on_p
     page = ui_contexts(desk_shell, viewport={"width": 390, "height": 844}).pages[0]
     page.goto(desk_shell.url + "/m/usage/")
     expect(page.locator("#moxi-panel [data-line=desk]")).to_have_text(USAGE_LINE)
-    ui_render(page, module="usage", allow_desk_line=True)
+    ui_render(page, module="usage", allow_desk_line=True, fixed_text=True)
 
 
 def phone_named(name: str):
@@ -610,7 +610,7 @@ def test_the_phones_band_with_its_foot_cuts_off_no_text(desk_shell, ui_contexts,
     expect(band.locator(".moxi-pages-foot [data-line=phone]")).to_have_text(
         "This phone is Pixel 7 of the kitchen table")
     expect(band.locator(".moxi-pages-foot button")).to_have_text("Sign out")
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", fixed_text=True)
 
 
 @pytest.mark.render
@@ -624,4 +624,4 @@ def test_each_not_signed_out_line_cuts_off_no_text(desk_shell, ui_contexts, ui_r
     band.get_by_role("button", name="Sign out").click()
     line = band.locator("[data-line=not-signed-out]")
     expect(line).to_have_text(words.format(host=page.evaluate("location.hostname")))
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", fixed_text=True)

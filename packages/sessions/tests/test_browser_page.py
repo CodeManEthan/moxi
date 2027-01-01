@@ -145,7 +145,8 @@ def test_a_session_the_page_server_cannot_find_shows_why(seeded, ui_contexts, ui
     view = window(panel)
     expect(view).to_have_attribute("data-state", "refused")
     expect(view.locator('[data-line="refused"]')).to_contain_text("no claude session nosuch was found")
-    expect(panel.locator('section[data-part="subagents"]')).to_have_attribute("data-state", "refused")
+    # The subagents' refusal is the same lookup's: the status line alone says it.
+    expect(panel.locator('section[data-part="subagents"]')).to_have_count(0)
     ui_times.check(page)
 
 

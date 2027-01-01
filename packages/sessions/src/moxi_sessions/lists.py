@@ -554,8 +554,10 @@ def archived_rows(keys: Sequence[archived.ArchiveKey], *,
                   find: str | None = None, project: str | None = None,
                   projects: Mapping[str, str | None] | None = None,
                   typed: Mapping[tuple[str, str], Any] | None = None
-                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...]]:
-    """Filter and page the stored facts without consulting the archive folders."""
+                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...],
+                             Mapping[archived.ArchiveKey, int]]:
+    """Filter and page the stored facts without consulting the archive folders. Also
+    give each folder's count of the main sessions of both kinds the filters leave."""
     f = _filters(harness, since, until, work_dir, find, project, projects, typed)
     if kind not in (MAIN, PROGRAM):
         raise ValueError(f"kind is {MAIN} or {PROGRAM}, not {kind!r}")
@@ -590,7 +592,7 @@ def archived_rows(keys: Sequence[archived.ArchiveKey], *,
         "count": page.count, "oldest": page.oldest, "rows": rows,
         "before": next_before, "compressed": page.compressed,
         "program": {"count": page.program},
-    }, page.archives
+    }, page.archives, page.held
 
 
 def _catalog(cat: Catalog | None) -> Catalog:

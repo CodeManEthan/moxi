@@ -296,5 +296,5 @@ def test_no_text_is_cut_with_long_names_and_a_row_open(whole, whole_page, ui_cli
 def test_rows_of_every_kind_and_state_cut_off_no_text(whole, whole_page, ui_render):
     panel = kit.open_page(whole_page)
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(6 + 5)
-    ui_render(whole_page, module="repo")
-    ui_render(whole_page, module="repo", route=f"repo/~!2Fcode!2F{LONG}")
+    ui_render(whole_page, module="repo", fixed_text=True)
+    ui_render(whole_page, module="repo", route=f"repo/~!2Fcode!2F{LONG}", fixed_text=True)
