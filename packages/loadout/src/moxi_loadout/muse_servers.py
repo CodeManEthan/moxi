@@ -20,36 +20,12 @@ _EXPANSION = re.compile(_VARIABLE)
 _DOLLAR = re.compile(r"\$\$|" + _VARIABLE + r"|\$")
 
 
-def _invalid_constant(value: str):
-    raise ValueError(f"{value} is outside JSON")
+class Settings(hz.StrictJson):
+    """Muse's `settings.json`, read by the strict reader (`harness.StrictJson`)."""
 
-
-class Settings(hz.Doc):
     def __init__(self, path: Path):
-        super().__init__(path, "json")
+        super().__init__(path)
         self.had_servers = SERVERS_KEY in self.data
-
-    def _json(self) -> dict:
-        if self.raw is None:
-            return {}
-        from moxi.harnessfile import NOT_JSON, NOT_OBJECT
-
-        try:
-            data = json.loads(self.raw.decode("utf-8"), parse_constant=_invalid_constant,
-                              parse_float=_float)
-        except ValueError as exc:
-            raise hz.Refused(f"{self.path} needs plain JSON ({exc})",
-                             cause=NOT_JSON) from None
-        if not isinstance(data, dict):
-            raise hz.Refused(f"{self.path} needs a JSON object", cause=NOT_OBJECT)
-        return data
-
-
-def _float(text: str) -> float:
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError("number is out of range")
-    return value
 
 
 def has_schema(data: dict) -> bool:

@@ -116,8 +116,8 @@ rounds = "moxi_rounds.listeners"
 [project.entry-points."moxi.turns.start_previews"]
 rounds = "moxi_rounds.start_preview:preview"
 
-# comms hands this the questions a send names, and a person's reply, before and after
-# the post; rounds records them. comms never imports rounds.
+# comms hands this the questions a send names before and after the post, and a reply
+# that a person sent or that carries a words line; rounds records them. comms never imports rounds.
 [project.entry-points."moxi.comms.asks"]
 rounds = "moxi_rounds.asks:PROVIDER"
 

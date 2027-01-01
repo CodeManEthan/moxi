@@ -20,6 +20,7 @@ shell's site contributes the kind `shelf`, whose mint is `refuse`.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+import projects_page_kit as kit
 from projects_page_kit import turns_asked
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),

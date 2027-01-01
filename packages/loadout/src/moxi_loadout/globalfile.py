@@ -74,6 +74,18 @@ def muse_trim(text: str) -> str:
     return ""
 
 
+#: Where Antigravity cuts a global file, by its docs: the bytes it reads of one.
+ANTIGRAVITY_READ_BYTES = 24_000
+
+
+def antigravity_cut(size_bytes: int) -> str:
+    """Why Antigravity doesn't read a global file of `size_bytes` whole, or empty."""
+    if size_bytes <= ANTIGRAVITY_READ_BYTES:
+        return ""
+    return (f"the file is {size_bytes:,} bytes and Antigravity reads its first "
+            f"{ANTIGRAVITY_READ_BYTES:,} bytes alone (its docs)")
+
+
 def part_path(shared: str | os.PathLike, harness: str) -> Path:
     """`harness`'s part beside `shared`: `.<harness>` before the last suffix."""
     path = Path(os.path.abspath(shared))
