@@ -453,6 +453,7 @@ import {
   keptOptions,
   modeOf,
   offRows,
+  optionsLabel,
   optionsWord,
   otherRules,
   panelFields,
@@ -708,6 +709,9 @@ import {
   whereFace,
   // keep-sorted end
 } from "./prompt-model.ts";
+import { agentCard } from "./agent-card-model.ts";
+import type { AgentCard, CardHelper, CardRow } from "./agent-card-model.ts";
+import { CARD_STYLES, cardView } from "./agent-card.ts";
 import { go } from "./go.ts";
 import {
   // keep-sorted start
@@ -1009,6 +1013,10 @@ import type { StartTextOffChange } from "./start-cost.ts";
 import "./start-cost.ts";
 
 const TAG = "moxi-launcher-prompt";
+/** The window width from which a pick of an agent in the box's menu opens Options by itself:
+ * while the shell draws its side panels, Home moves its column aside for an open Options only
+ * while 700 px of the page area remain, so from the panel's width and those 700 px up. */
+const OPENS_BESIDE_PX = PANEL_WIDTH_PX + 700;
 /** A child's act in the preview, the line under it once one is left out, and its undo. */
 const LEAVE_OUT = "Leave out";
 const LEFT_OUT_HERE = "left out of this launch, as";
@@ -1518,7 +1526,7 @@ interface Shown {
 }
 
 export class LauncherPrompt extends LitElement {
-  static styles = [STYLES, TITLE_STYLES, PREVIEW_STYLES];
+  static styles = [STYLES, TITLE_STYLES, PREVIEW_STYLES, CARD_STYLES];
 
   static properties = {
     brief: { state: true },
@@ -1783,6 +1791,12 @@ export class LauncherPrompt extends LitElement {
   #stops: (() => void)[] = [];
   #catalog: Catalog | null = null;
   #form: Form | null = null;
+  /** The agent whose pick opened Options and whose card the user closed Options on: a pick of
+   * the same agent again leaves Options closed, a pick of another opens it. */
+  #keptClosed: string | null = null;
+  /** The agent last picked in the box's menu, which the Options word names for a screen
+   * reader while its card is on. */
+  #menuAgent: string | null = null;
   /** The preset the form was read for. */
   #formChoice: Choice = NO_PRESET;
   /** The form read with no preset for the form's harness; null while it is the form. */
@@ -3056,6 +3070,28 @@ export class LauncherPrompt extends LitElement {
       navigate("ui", boxRoute("again", pick.request));
       return;
     }
+    this.#putAgent(pick);
+    this.#menuAgent = pick.name;
+    this.#openForPick(pick.name);
+  }
+
+  /** Opens Options after a pick of the agent `name` in the box's menu, where the window has
+   * room for it beside Home's column, unless the user closed it on that agent's card; the
+   * caret stays in the box. */
+  #openForPick(name: string): void {
+    if (this.#keptClosed !== null && this.#keptClosed === name) return;
+    this.#keptClosed = null;
+    if (typeof window === "undefined" || window.innerWidth < OPENS_BESIDE_PX || this.#onPast || this.#cloud) return;
+    if (!this.panel) {
+      this.#closeSheet(false);
+      this.childSheet = null;
+      this.panel = true;
+    }
+    void this.updateComplete.then(() => this.#box()?.focus());
+  }
+
+  /** What `#pickAgent` puts into the box for `pick`. */
+  #putAgent(pick: Exclude<AgentPick, { kind: "again" }>): void {
     this.#dropName();
     this.#nameLeft = false;
     this.#nameHeld = false;
@@ -3981,6 +4017,7 @@ export class LauncherPrompt extends LitElement {
   /** Closes the panel, and the name's editor with it, and gives the focus back to the word
    * that opens it. */
   #closePanel(): void {
+    this.#keptClosed = this.#agentCard?.name ?? null;
     this.panel = false;
     this.query = "";
     this.draft = null;
@@ -4041,10 +4078,79 @@ export class LauncherPrompt extends LitElement {
   /** The word beside the chip that opens the panel, once there is a form to draw in it,
    * with the number of changed rows. */
   #optionsWord() {
-    if (this.fields.length === 0) return nothing;
+    if (!this.#optionsSays) return nothing;
     const count = this.#changes.length;
+    const word = optionsWord(count);
+    const shown = this.#agentCard?.name ?? "";
+    const agent = shown !== "" && shown === this.#menuAgent ? shown : "";
     return html`<button type="button" class=${count > 0 ? "opt on" : "opt"} aria-expanded=${this.panel ? "true" : "false"}
-      ?disabled=${this.#onPast || this.#cloud} @click=${this.#togglePanel}>${optionsWord(count)}</button>`;
+      aria-label=${optionsLabel(word, agent, false)} ?disabled=${this.#onPast || this.#cloud}
+      @click=${this.#togglePanel}>${word}</button>`;
+  }
+
+  /** Whether Options has something to say: the form's rows, else a preset applied or a
+   * problem of the presets file, which it then holds with no rows. */
+  get #optionsSays(): boolean {
+    return this.fields.length > 0 || this.preset.kind !== "" || fileProblems(this.problems).length > 0;
+  }
+
+  /** The card of the agent the box has on, on top of Options; null while none is. An agent
+   * is on while a seat or a project preset is applied, or a comms name is set. */
+  get #agentCard(): AgentCard | null {
+    if (this.pick === null) return null;
+    const on = this.#agentOn;
+    const choice = this.preset.kind === "" ? null : this.preset;
+    const name = on.name ?? on.seat ?? (choice?.kind === "project" ? this.#buttonAgentName ?? choice.name : null);
+    if (name === null || name === "") return null;
+    const fields = this.fields as PanelField[];
+    const rows = offRows(fields, this.baseFields as PanelField[], this.options, this.#fill);
+    const off = choice === null ? null : presetOff(this.#formChoice, fields, this.options, rows);
+    const names = choice?.kind === "project" && this.#buttonAgentName !== null ? namesLine(this.agentNames, choice) : null;
+    return agentCard({
+      name, choice, preset: choice === null ? null : this.#presetOf(choice), harness: this.harness, fields,
+      values: { ...this.#panelValues, ...this.chosen }, mode: this.#mode, fixed: new Set(this.#lockedFixed.map((item) => item.name)),
+      refused: this.#form?.refused != null, running: this.running, names: this.agentNames, held: this.heldPlaces,
+      nameLine: names, off, children: choice === null ? [] : this.#attached,
+      childPresets: this.childPresets, problems: this.problems,
+    });
+  }
+
+  /** The card drawn with its acts. */
+  #cardPart(card: AgentCard) {
+    return cardView(card, {
+      edit: () => { if (card.preset !== null) this.#editPreset(card.preset); },
+      noPreset: () => this.#useNoPreset(),
+      openRow: (row: CardRow) => this.#openCardRow(row),
+      helper: (helper: CardHelper, mode: "copy" | "edit") => {
+        if (helper.summary !== null) this.#openChildSheet(openChild(helper.summary, mode === "copy" ? "copy" : "edit"));
+      },
+      openHref: (holder: RunningEntry) => hrefOf(this.#openPlace(holder)),
+      openHolder: (event: MouseEvent, holder: RunningEntry) => this.#openHolder(event, holder),
+      placeHref: (place: SessionPlace) => hrefOf(place),
+      openPlace: (event: MouseEvent, place: SessionPlace) => this.#openAt(event, place),
+    });
+  }
+
+  /** The card's `Use no preset`: takes the preset off, keeps the place, and lets go of a comms
+   * name the pick filled. Options stays open. */
+  #useNoPreset(): void {
+    this.#addressName = null;
+    this.#pickPreset(NO_PRESET);
+  }
+
+  /** A press on a row of the card: opens its group, and its subgroup, in Options and brings
+   * it into view; the Model row opens the harness and model chip's menu. */
+  #openCardRow(row: CardRow): void {
+    if (row.group === "") {
+      this.menu = "chip";
+      return;
+    }
+    this.opened = new Set([...this.opened, row.group, ...(row.sub === "" ? [] : [`${row.group}/${row.sub}`])]);
+    void this.updateComplete.then(() => {
+      const at = this.renderRoot.querySelector<HTMLElement>(
+        row.sub === "" ? `.panel [data-group="${row.group}"]` : `.panel [data-sub="${row.group}/${row.sub}"]`);
+      at?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   /** The line under the box that names each changed row, with `Reset`; absent with none. */
@@ -4078,8 +4184,15 @@ export class LauncherPrompt extends LitElement {
   #panel() {
     const fields = this.fields as PanelField[];
     const finding = this.query.trim() !== "";
+    const card = this.#agentCard;
+    const head = html`<div class="ph"><b>Options</b><button type="button" class="close" @click=${this.#closePanel}>Close</button></div>
+      ${card === null ? nothing : this.#cardPart(card)}`;
+    if (fields.length === 0) {
+      return html`<aside class="panel" aria-label="Options" data-panel>${head}${this.unread === null || this.unread === ""
+        ? nothing : html`<p class="punread" data-panel-line="unread">The launch form can't be read: ${this.unread}.</p>`}</aside>`;
+    }
     return html`<aside class="panel" aria-label="Options" data-panel>
-      <div class="ph"><b>Options</b><button type="button" class="close" @click=${this.#closePanel}>Close</button></div>
+      ${head}
       <input class="pfind" type="text" aria-label="Find an option" placeholder="Find an option" autocomplete="off"
         spellcheck="false" .value=${this.query}
         @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value; }}>
