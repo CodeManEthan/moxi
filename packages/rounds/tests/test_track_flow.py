@@ -187,13 +187,16 @@ def test_a_round_at_track_closes_at_its_finish_where_the_project_has_no_test_com
     assert next_step.read(ROUND)["warnings"] == []
 
 
-def test_an_open_build_at_track_that_changes_a_page_gets_no_warning_of_the_judge(
+def test_an_open_build_at_track_that_changes_a_page_owes_no_page_look(
         repo, write_config, tmp_path, capsys):
+    # Track has no reviewer, so nobody is asked to open the page in a browser.
     write_config("")
-    _work(repo, tmp_path)
+    path, _tree = _work(repo, tmp_path)
 
-    assert [one for one in next_step.read(ROUND)["warnings"]
-            if one["what"] == next_step.RENDER_UNJUDGED] == []
+    look = checking.seen_of(folded(path), ROUND, settings=own.load())["B1"].look
+
+    assert look is not None and not look.owed
+    assert look.why.startswith("no page look owed: the flow has no ")
 
 
 # -- what still holds the close ----------------------------------------------------------

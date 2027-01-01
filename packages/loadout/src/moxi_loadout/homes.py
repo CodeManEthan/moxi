@@ -127,7 +127,7 @@ def places(*, reads: Sequence[str] = ()) -> Places:
     from moxi import place
     from moxi.paths import Layout, core, home
 
-    from moxi_loadout import borrowed, harness
+    from moxi_loadout import borrowed, harness, takes
 
     modules = [m for m in READS if m in reads]
 
@@ -141,6 +141,11 @@ def places(*, reads: Sequence[str] = ()) -> Places:
         found.update(place.harness_dirs(env))
         found.update({f"{_harness_name(h, env)}'s home": harness.home(h, env)
                       for h in harness.HARNESSES})
+        for h in harness.HARNESSES:
+            for kind, where in sorted(takes.ROWS[h].kind_files.items()):
+                if where.startswith(takes.OWN_DIR):
+                    found[f"{_harness_name(h, env)}'s {kind} file"] = \
+                        harness.kind_file(h, kind, env)
         for kind, label in (("global", "Grok's borrowed global instructions"),
                             ("hook", "Grok's borrowed hooks")):
             if source := borrowed.source_file("grok", kind, env):

@@ -7,6 +7,15 @@
 // a modal `<dialog>`). Each tile opens the project on the Projects page (`open/<key>`).
 // With no projects yet it shows the empty state with `Add project`.
 //
+// The window closes when the person closes it (Escape, a click outside, Cancel or Close)
+// or, once the form's `ENDED_EVENT` says all the press started has ended with nothing to
+// read; it stays with the lines when there are some. `ADDED_EVENT`, the hand-over, closes
+// nothing. Closed while the form is still `sending`, the form is only hidden: it stays in
+// the page, so its GitHub request still follows the add and the hand-over still reaches
+// the launch box, and `Add project` shows the same window again. When the form then ends
+// with the window closed, its lines show under the Projects heading, or "Added NAME and
+// made its GitHub repo." when that was asked for with nothing to read, with a Close button.
+//
 // The pins are ui's, of the kind `project` with the key as key and label, heard through
 // `pins` while the row is connected; a pin of a project that isn't there is passed over.
 // The row first draws once both its read and the pins are in, or `PINS_WAIT_MS` after its
@@ -74,6 +83,10 @@ const STYLES = [BASE, css`
                border: 1px solid var(--moxi-border); border-radius: 50%; color: var(--moxi-text-dim); }
   .empty p { flex: 1 1 200px; min-width: 0; margin: 0; }
   .empty p b { font-weight: 600; }
+  .said { display: flex; align-items: flex-start; gap: 10px 14px; margin: 0 0 10px; padding: 8px 10px 8px 12px;
+          border-left: 3px solid var(--moxi-border-strong); background: var(--moxi-bg-sunken); border-radius: 6px; }
+  .said .lines { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
+  .said p { margin: 0; overflow-wrap: anywhere; }
   dialog.dlg { margin: 72px auto auto; padding: 0; border: 0; background: transparent;
                width: 560px; max-width: calc(100vw - 24px); max-height: calc(100vh - 96px);
                overflow: visible; color: var(--moxi-text); }
@@ -148,6 +161,8 @@ export class HomeProjects extends LitElement {
     widthPx: { state: true },
     pinned: { state: true },
     drawn: { state: true },
+    kept: { state: true },
+    outcome: { state: true },
   };
 
   dialogOpen = false;
@@ -157,6 +172,10 @@ export class HomeProjects extends LitElement {
   /** Whether the row draws: once the pins are heard, or `PINS_WAIT_MS` after the row's own
    * read, so tiles don't change places as the page opens. */
   drawn = false;
+  /** Whether the closed window's form is kept in the page while its press is out. */
+  kept = false;
+  /** The lines an add that ended with the window closed left to read, or null. */
+  outcome: string[] | null = null;
 
   #feed: Feed<Listing> | null = null;
   #running: Map<string, RunningActivity> | null = null;
@@ -296,6 +315,7 @@ export class HomeProjects extends LitElement {
 
   #openAdd = (event: Event): void => {
     this.#trigger = event.currentTarget as HTMLElement | null;
+    this.outcome = null;
     this.dialogOpen = true;
     void this.updateComplete.then(() => {
       const dialog = this.renderRoot.querySelector<HTMLDialogElement>("dialog.dlg");
@@ -307,15 +327,27 @@ export class HomeProjects extends LitElement {
   #closeAdd = (): void => {
     const dialog = this.renderRoot.querySelector<HTMLDialogElement>("dialog.dlg");
     if (dialog !== null && dialog.open) dialog.close();
+    this.kept = this.renderRoot.querySelector<HTMLElement & { sending?: boolean }>("moxi-projects-add")?.sending === true;
     this.dialogOpen = false;
     const target = this.#trigger;
     this.#trigger = null;
     if (target !== null && target.isConnected) target.focus();
   };
 
-  #onAdded = (event: Event): void => {
-    const detail = (event as CustomEvent<{ hasNotices?: boolean }>).detail;
-    if (detail?.hasNotices !== true) this.#closeAdd();
+  #onEnded = (event: Event): void => {
+    const detail = (event as CustomEvent<{ hasNotices?: boolean; lines?: string[]; key?: string | null;
+                                           github?: boolean }>).detail;
+    const lines = Array.isArray(detail?.lines) ? detail.lines.filter((line) => typeof line === "string") : [];
+    if (this.dialogOpen) {
+      if (detail?.hasNotices !== true) this.#closeAdd();
+      this.kept = false;
+      return;
+    }
+    this.kept = false;
+    if (detail?.hasNotices === true) this.outcome = lines;
+    else if (detail?.github === true && typeof detail.key === "string") {
+      this.outcome = [`Added ${detail.key} and made its GitHub repo.`];
+    }
   };
 
   #dialogClick = (event: MouseEvent): void => {
@@ -364,11 +396,21 @@ export class HomeProjects extends LitElement {
     const width = this.widthPx > 0 ? this.widthPx : this.getBoundingClientRect().width;
     const view = homeProjectsView(projects, width, { now: Date.now() / 1000, times }, this.pinned ?? []);
     return html`${projects.length === 0 ? this.#empty() : this.#row(view)}
-      ${this.dialogOpen ? this.#dialog() : nothing}`;
+      ${this.dialogOpen || this.kept ? this.#dialog() : nothing}`;
+  }
+
+  /** What an add that ended with the window closed left to read, under the heading. */
+  #outcome() {
+    if (this.outcome === null) return nothing;
+    return html`<div class="said" data-part="outcome" role="status">
+      <div class="lines">${this.outcome.map((line) => html`<p>${line}</p>`)}</div>
+      <button type="button" class="bt" data-action="outcome-close" @click=${() => { this.outcome = null; }}>Close</button>
+    </div>`;
   }
 
   #empty() {
     return html`<div class="sh"><h2>Projects</h2></div>
+      ${this.#outcome()}
       <div class="empty" data-part="empty">
         <span class="ri"><moxi-ui-icon name="project"></moxi-ui-icon></span>
         <p><b>No projects yet</b><br>
@@ -388,6 +430,7 @@ export class HomeProjects extends LitElement {
           <moxi-ui-icon name="add"></moxi-ui-icon>Add project
         </button>
       </div>
+      ${this.#outcome()}
       <div class="pjs" data-part="tiles" data-cols=${String(view.columns)}>
         ${repeat(view.tiles, (tile) => tile.key, (tile) => html`<a class="pj" data-project=${tile.key} href=${tile.href}
           @click=${(event: MouseEvent) => this.#openProject(event, tile.route)}>
@@ -403,7 +446,7 @@ export class HomeProjects extends LitElement {
       @click=${this.#dialogClick} @cancel=${this.#dialogCancel} @keydown=${this.#dialogKeys}>
       <div class="dlg-box">
         <moxi-projects-add bare cancelable @moxi-projects-add-cancel=${this.#closeAdd}
-          @moxi-projects-added=${this.#onAdded}></moxi-projects-add>
+          @moxi-projects-add-ended=${this.#onEnded}></moxi-projects-add>
       </div>
     </dialog>`;
   }
