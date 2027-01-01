@@ -14,6 +14,7 @@ doc = "The model."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "-m"
 aliases = ["--model"]
 modes = { interactive = "-m", exec = "-m", host = "--model", acp = "--model" }
@@ -28,6 +29,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Sandbox"
+asks_less = ["danger-full-access", "<drops-defaults>"]
 danger = ["danger-full-access"]
 flag = "-s"
 aliases = ["--sandbox"]
@@ -43,6 +45,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Approval"
+asks_less = ["never"]
 flag = "-a"
 aliases = ["--ask-for-approval"]
 modes = ["interactive"]
@@ -57,6 +60,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Access mode"
+asks_less = ["agent", "agent-full-access"]
 flag = "--mode"
 hidden = true
 modes = ["acp"]
@@ -70,6 +74,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Config profile"
+asks_less = ["*"]
 flag = "-p"
 aliases = ["--profile"]
 modes = ["interactive", "exec"]
@@ -82,6 +87,7 @@ fork = "copy"
 group = "tools"
 sub = "Web & browser"
 label = "Web search"
+asks_less = ["true"]
 flag = "--search"
 modes = { interactive = "--search", host = { flag = "--option", value = "web_search=\"live\"" } }
 
@@ -95,6 +101,7 @@ fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Extra folders"
+asks_less = ["*"]
 flag = "--add-dir"
 modes = { interactive = "--add-dir", exec = "--add-dir", host = { flag = "--option", value = "sandbox_workspace_write.writable_roots={toml}" } }
 
@@ -107,6 +114,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Config overrides key=value"
+asks_less = ["<entries>"]
 flag = "-c"
 aliases = ["--config"]
 modes = { interactive = "-c", exec = "-c", host = "--option" }
@@ -172,6 +180,7 @@ fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Trust the launch folder"
+asks_less = ["true"]
 flag = "-c"
 modes = { interactive = { flag = "-c", value = "projects={{cwd_toml}={trust_level=\"trusted\"}}" }, exec = { flag = "-c", value = "projects={{cwd_toml}={trust_level=\"trusted\"}}" }, host = { flag = "--option", value = "projects.{cwd_toml}.trust_level=\"trusted\"" } }
 

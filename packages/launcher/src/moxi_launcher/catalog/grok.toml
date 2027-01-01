@@ -25,6 +25,7 @@ doc = "The model."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "-m"
 aliases = ["--model"]
 modes = { interactive = "-m", single = "-m", acp = "--model" }
@@ -37,6 +38,7 @@ doc = "The reasoning effort, for a reasoning model."
 fork = "copy"
 group = "model"
 label = "Effort / reasoning"
+asks_less = []
 flag = "--reasoning-effort"
 aliases = ["--effort"]
 modes = ["interactive", "single"]
@@ -51,6 +53,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Permission mode"
+asks_less = ["acceptEdits", "auto", "bypassPermissions"]
 danger = ["bypassPermissions"]
 flag = "--permission-mode"
 modes = { interactive = "--permission-mode", single = "--permission-mode", acp = { flag = "--mode" } }
@@ -64,6 +67,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Sandbox profile"
+asks_less = ["*"]
 flag = "--sandbox"
 modes = ["interactive", "single"]
 
@@ -75,6 +79,7 @@ doc = "Whether Grok may start subagents; off composes --no-subagents."
 fork = "copy"
 group = "tools"
 label = "Subagents"
+asks_less = ["true"]
 flag = "--no-subagents"
 modes = ["interactive", "single"]
 
@@ -86,6 +91,7 @@ fork = "copy"
 group = "tools"
 sub = "Built-in"
 label = "Disallowed tools"
+asks_less = ["<drops-defaults>"]
 flag = "--disallowed-tools"
 modes = { interactive = { flag = "--disallowed-tools", join = "," }, single = { flag = "--disallowed-tools", join = "," } }
 
@@ -97,6 +103,7 @@ doc = "Whether Grok keeps its cross-session memory; off composes --no-memory."
 fork = "copy"
 group = "tools"
 label = "Memory"
+asks_less = []
 flag = "--no-memory"
 modes = ["interactive", "single"]
 
@@ -108,6 +115,7 @@ doc = "The most agent turns the session takes; 0 leaves Grok's own limit."
 fork = "copy"
 group = "lifecycle"
 label = "Max turns"
+asks_less = ["<drops-defaults>"]
 flag = "--max-turns"
 modes = ["interactive", "single"]
 
@@ -118,6 +126,7 @@ doc = "Grok's experimental scrollback-native rendering, for this launch."
 fork = "copy"
 group = "runs-in"
 label = "Minimal rendering"
+asks_less = []
 flag = "--minimal"
 modes = ["interactive", "single"]
 
@@ -129,6 +138,7 @@ doc = "The output format of a headless launch."
 fork = "copy"
 group = "runs-in"
 label = "Output format"
+asks_less = []
 flag = "--output-format"
 modes = ["single"]
 

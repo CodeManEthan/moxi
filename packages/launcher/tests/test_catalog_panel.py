@@ -8,7 +8,9 @@ from __future__ import annotations
 import pytest
 from test_page import catalog_answer
 
-from moxi_launcher import catalog, pagehandlers, slots
+from moxi import exit as codes
+
+from moxi_launcher import catalog, cli, pagehandlers, slots
 from moxi_launcher.catalog import CatalogError
 
 META = """
@@ -555,8 +557,128 @@ def test_the_page_and_the_json_send_the_marks():
                                                         ["permission_mode"]))
 
 
-@pytest.mark.xfail(strict=True, reason="the shipped rows are judged in the next change")
+#: The marks the launcher's rules name for a row, each held by the row's own: where the
+#: shipped marks drop one of these, a value that can do harm would read as harmless.
+NAMED = {
+    ("launcher", "tool_limit"): {"<drops-defaults>"},
+    ("launcher", "tool_limit_list"): {"edit", "command:*"},
+    ("launcher", "tracker_access"): {"true"},
+    ("launcher", "usage_cli"): {"own", "all"},
+    ("launcher", "account"): {"*"},
+    ("launcher", "profile_dir"): {"*"},
+    ("launcher", "extra_flags"): {"<entries>"},
+    ("antigravity", "mode"): {"accept-edits", "auto"},
+    ("antigravity", "skip_permissions"): {"true"},
+    ("antigravity", "terminal_sandbox"): {"false"},
+    ("antigravity", "settings"): {"<entries>"},
+    ("antigravity", "add_dir"): {"*"},
+    ("claude", "permission_mode"): {"acceptEdits", "auto", "bypassPermissions"},
+    ("claude", "allowed_tools"): {"*"},
+    ("claude", "settings"): {"<entries>"},
+    ("claude", "disallowed_tools"): {"<drops-defaults>"},
+    ("claude", "add_dir"): {"*"},
+    ("claude", "mcp_config"): {"*"},
+    ("codex", "sandbox"): {"danger-full-access"},
+    ("codex", "approval"): {"never"},
+    ("codex", "access_mode"): {"agent", "agent-full-access"},
+    ("codex", "profile"): {"*"},
+    ("codex", "search"): {"true"},
+    ("codex", "config"): {"<entries>"},
+    ("codex", "add_dir"): {"*"},
+    ("codex", "trust_cwd"): {"true"},
+    ("copilot", "session_mode"): {"allow-all", "autopilot"},
+    ("grok", "permission_mode"): {"acceptEdits", "auto", "bypassPermissions"},
+    ("grok", "sandbox_profile"): {"*"},
+    ("grok", "disallowed_tools"): {"<drops-defaults>"},
+    ("muse", "approval_mode"): {"never"},
+    ("muse", "session_mode"): {"allow-all"},
+    ("muse", "approval_judge"): {"on"},
+    ("muse", "permission_profile"): {"*"},
+    ("muse", "disable_approval"): {"true"},
+    ("muse", "disable_sandbox"): {"true"},
+    ("muse", "sandbox_network"): {"enabled"},
+    ("muse", "trust_cwd"): {"true"},
+    ("opencode", "auto_approve"): {"true"},
+    ("opencode", "permission"): {"*=allow"},
+    ("pi", "tools"): {"<adds-to-defaults>"},
+    ("pi", "exclude_tools"): {"<drops-defaults>"},
+    ("pi", "trust_cwd"): {"true"},
+}
+
+
 def test_every_shipped_row_a_preset_can_set_is_judged():
     unjudged = sorted((row.harness or catalog.LAUNCHER, row.name) for row in every_row()
                       if row.settable and row.asks_less is None)
     assert unjudged == []
+
+
+def test_the_marks_the_rules_name_are_held():
+    for (harness, name), named in NAMED.items():
+        row = (catalog.launcher() if harness == catalog.LAUNCHER
+               else catalog.load(harness))[name]
+        assert named <= set(catalog.marks(row)), (harness, name)
+    # Every value that can do harm asks less too.
+    for row in every_row():
+        assert set(row.danger) <= set(catalog.marks(row)) or catalog.marks(row) == ("*",)
+
+
+def test_what_reads_only_or_picks_a_model_asks_nothing_less_and_a_wide_grant_does():
+    limit, listed = catalog.launcher()["tool_limit"], catalog.launcher()["tool_limit_list"]
+    assert catalog.asks_less(limit, "read-only") == ()
+    assert catalog.asks_less(listed, ["read", "search"]) == ()
+    assert catalog.asks_less(listed, ["edit", "command:python"]) == ("edit", "command:python")
+    for harness in catalog.HARNESSES:
+        assert catalog.asks_less(catalog.load(harness)["model"], "some-model") == (), harness
+    codex, claude = catalog.load("codex"), catalog.load("claude")
+    assert catalog.asks_less(codex["config"], ["sandbox_workspace_write.network_access=true"],
+                             harness="codex") == ("sandbox_workspace_write.network_access=true",)
+    assert catalog.asks_less(codex["config"], ["model_reasoning_effort=high"],
+                             harness="codex") == ()
+    extra = catalog.launcher()[catalog.EXTRA]
+    assert catalog.asks_less(extra, ["--add-dir", "/"], harness="claude") == ("--add-dir", "/")
+    assert catalog.asks_less(extra, ["--verbose"], harness="claude") == ()
+    assert catalog.asks_less(claude["settings"], '{"theme": "dark"}', harness="claude") == ()
+    assert catalog.asks_less(claude["settings"], '{"hooks": {}}', harness="claude") == (
+        "hooks",)
+    assert catalog.asks_less(claude["permission_mode"], "dontAsk") == ()
+    assert catalog.asks_less(claude["permission_mode"], "plan") == ()
+    assert catalog.asks_less(claude["disallowed_tools"], [], base=["Bash"]) == ("without Bash",)
+
+
+def _printed_rows(capsys) -> dict[str, dict[str, str]]:
+    """`moxi launcher catalog`'s text: each row's line and facts line, by group and name."""
+    assert cli.main(["catalog"]) == codes.OK
+    out: dict[str, dict[str, str]] = {}
+    group = name = None
+    for line in capsys.readouterr().out.splitlines():
+        if not line.startswith(" "):
+            group = line
+            out[group] = {}
+        elif line.startswith("      ") and name is not None:
+            out[group][name] += "\n" + line
+        elif line.startswith("  ") and not line.startswith("   "):
+            name = line.split()[0]
+            out[group][name] = line
+    return out
+
+
+def test_every_mark_and_every_danger_value_is_in_the_printed_text(capsys):
+    printed = _printed_rows(capsys)
+    for group in (catalog.LAUNCHER, *catalog.HARNESSES):
+        rows = catalog.launcher() if group == catalog.LAUNCHER else catalog.load(group)
+        for row in rows:
+            if not row.settable:
+                continue
+            entry = printed[group][row.name]
+            words = catalog.mark_words(row)
+            if not words:
+                assert "can do harm" not in entry, (group, row.name)
+                continue
+            said = entry.split("can do harm, asks less: ")[1]
+            for word in words:
+                assert word in said, (group, row.name, word)
+            for mark in catalog.marks(row):
+                if not mark.startswith("<"):
+                    assert mark.strip("*") in said or mark == "*", (group, row.name, mark)
+            for value in row.danger:
+                assert value in said, (group, row.name, value)

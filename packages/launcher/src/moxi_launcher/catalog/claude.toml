@@ -10,6 +10,7 @@ doc = "The model: an alias, or a model's full name."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "--model"
 modes = ["interactive", "print"]
 
@@ -21,6 +22,7 @@ doc = "The effort level."
 fork = "copy"
 group = "model"
 label = "Effort / reasoning"
+asks_less = []
 flag = "--effort"
 modes = ["interactive", "print"]
 
@@ -32,6 +34,7 @@ fork = "copy"
 group = "seat"
 sub = "Role"
 label = "Agent role"
+asks_less = ["*"]
 flag = "--agent"
 modes = ["interactive", "print"]
 
@@ -44,6 +47,7 @@ fork = "copy"
 group = "tools"
 sub = "Built-in"
 label = "Built-in tool set"
+asks_less = ["<adds-to-defaults>"]
 flag = "--tools"
 modes = { interactive = { flag = "--tools", join = "," }, print = { flag = "--tools", join = "," } }
 
@@ -57,6 +61,7 @@ fork = "copy"
 group = "tools"
 sub = "Built-in"
 label = "Allowed tools"
+asks_less = ["*"]
 flag = "--allowedTools"
 aliases = ["--allowed-tools"]
 modes = ["interactive", "print"]
@@ -71,6 +76,7 @@ fork = "copy"
 group = "tools"
 sub = "Built-in"
 label = "Disallowed tools"
+asks_less = ["<drops-defaults>"]
 flag = "--disallowedTools"
 aliases = ["--disallowed-tools"]
 modes = ["interactive", "print"]
@@ -85,6 +91,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Permission mode"
+asks_less = ["acceptEdits", "auto", "bypassPermissions"]
 danger = ["bypassPermissions"]
 flag = "--permission-mode"
 modes = ["interactive", "print"]
@@ -100,6 +107,7 @@ fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Extra folders"
+asks_less = ["*"]
 flag = "--add-dir"
 modes = ["interactive", "print"]
 
@@ -112,6 +120,7 @@ fork = "drop"
 group = "runs-in"
 sub = "Remote"
 label = "Remote Control"
+asks_less = ["*"]
 flag = "--remote-control"
 modes = ["interactive"]
 
@@ -123,6 +132,7 @@ fork = "drop"
 group = "seat"
 sub = "Name & notes"
 label = "Native name"
+asks_less = []
 flag = "-n"
 aliases = ["--name"]
 modes = ["interactive", "print"]
@@ -136,6 +146,7 @@ fork = "copy"
 group = "tools"
 sub = "MCP"
 label = "MCP servers for this launch"
+asks_less = ["*"]
 flag = "--mcp-config"
 modes = ["interactive", "print"]
 
@@ -148,6 +159,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Settings file or JSON"
+asks_less = ["<entries>"]
 flag = "--settings"
 modes = ["interactive", "print"]
 
@@ -159,6 +171,7 @@ fork = "copy"
 group = "tools"
 sub = "MCP"
 label = "Only launch MCP servers"
+asks_less = ["false"]
 flag = "--strict-mcp-config"
 modes = ["interactive", "print"]
 
@@ -209,6 +222,7 @@ doc = "Claude's own dollar stop for a headless run: it ends the run once the API
 fork = "copy"
 group = "model"
 label = "Budget (USD)"
+asks_less = ["<drops-defaults>"]
 flag = "--max-budget-usd"
 modes = ["print"]
 

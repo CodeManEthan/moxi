@@ -46,8 +46,11 @@ each with why. Under each row it prints the values the row takes, or `for exampl
 they are only suggestions, as a model's are; its shipped default; `yours:`, the value your
 `[defaults]` sets, when it sets one (the file is read, never written); `values here:`, the
 command that lists the values this computer has, such as `moxi projects list` for
-`project`, saying so when that module is not installed; and `can do harm:`, the values
-that grant the most. Each group ends with how many of its rows a preset can set here; a
+`project`, saying so when that module is not installed; and `can do harm, asks less:`,
+in words, the values that let something run, reach or through that you would otherwise
+be asked about or refused, the widest grants (`danger`) among them. A row that says
+nothing there asks nothing less with any value; a row nobody judged says `any value`.
+Each group ends with how many of its rows a preset can set here; a
 row the launcher sets itself, a retired one and one not offered here stay in the list
 with why, and are not counted. `moxi launcher catalog presets` lists the keys each kind of
 preset takes beside the rows, read from the definitions the preset check reads, each with

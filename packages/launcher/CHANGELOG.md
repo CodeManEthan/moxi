@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Every row a preset can set says, in `asks_less`, which of its values let something
+  run, reach or through that you would otherwise be asked about or refused; `[]` means
+  judged and harmless, and a row or a value nobody judged reads as any value, so the
+  launcher's tests fail while a shipped row has none. `settings` is judged by its keys as
+  the launch judges them, Codex `config` and passed-on words by the entry, a tool limit
+  by what it lists, and some rows against your `[defaults]`, such as a `disallowed_tools`
+  that drops an entry they block. `moxi launcher catalog` prints them after `can do
+  harm, asks less:`, in words, every `danger` value among them; `--json` and Home's
+  catalog answer gain `asks_less`. A launch and a preset are accepted or refused as
+  before.
 - The tick's pull queues the build of a stage rounds places in the cloud as one command
   job, the command rounds names, carrying the build step, and no agent's job. A placing
   that goes back here, or a mark taken off, takes the waiting command out; one that runs
