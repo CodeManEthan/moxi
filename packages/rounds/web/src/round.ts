@@ -25,7 +25,7 @@ import { attributes, BoardFit, labelsRow, LINE_STYLES, phraseView, roundLines } 
 import type { LineHost } from "./lines.ts";
 import {
   addressRoute, CANT_READ, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
-  stepCell, stepHead, stepSections,
+  stageLanded, stepCell, stepHead, stepSections, usageSection,
 } from "./model.ts";
 import type { Context, Section } from "./model.ts";
 import {
@@ -270,9 +270,11 @@ export class RoundsRound extends LitElement {
     const head = stepHead(read.record, null);
     const cell = stepCell(value, { round: this.#name, column: opened.column, stage: opened.stage });
     const { rest, next } = nextApart(stepSections(read.record, this.#ctx(value), cell));
+    const landed = stageLanded(value, this.#name, opened.stage);
     return html`<div class="opened" data-part="opened" data-step=${markKey(opened.column, opened.stage)}>
       <div><div class="title">${head.title}</div><div class="dim">${head.sub}</div></div>
       ${rest.map((one) => this.#section(one))}
+      ${landed ? this.#section(usageSection(opened.stage, landed)) : nothing}
       ${next ? html`<button type="button" class="foldbtn" data-action="next" aria-expanded=${this.#nextOpen ? "true" : "false"}
           @click=${() => { this.#nextOpen = !this.#nextOpen; this.requestUpdate(); }}>${this.#nextOpen ? "▾" : "▸"} ${next.head}</button>
         ${this.#nextOpen ? this.#section({ ...next, head: null }) : nothing}` : nothing}

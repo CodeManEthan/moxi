@@ -11,7 +11,7 @@ import {
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  landedUsage, landedWords, plannedWords, savedUsage, stageLanded, timeWord, usageOf, usualWords, waitingCounts,
+  landedUsage, landedWords, plannedWords, roundLanded, savedUsage, stageLanded, usageSection, timeWord, usageOf, usualWords, waitingCounts,
   walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -1111,6 +1111,25 @@ test("a stage reads the words of its newest recent build, none while that build 
   const again = { ...landedOnly, recent: [...landedOnly.recent, recentBuild("B2", 12, "build")] };
   assert.equal(stageLanded(again, "kestrel/a", "B2"), null);
   assert.equal(stageLanded({ recent: landedOnly.recent }, "kestrel/a", "B2"), null);
+});
+
+test("a landed build off the strip keeps its words on its open round's line", () => {
+  const board = { recent: [], landed_usage: { "kestrel/a:B2:3": { text: "above its usual range", title: "" },
+                                              "kestrel/a:B2:7": LANDED,
+                                              "kestrel/a:B3:9": { text: "below its usual range", title: "" } } };
+  assert.equal(stageLanded(board, "kestrel/a", "B2"), LANDED);
+  assert.deepEqual(roundLanded(board, "kestrel/a").map((one) => [one.stage, one.build]),
+                   [["B3", 9], ["B2", 7], ["B2", 3]]);
+  assert.deepEqual(roundLanded(board, "kestrel/b"), []);
+  assert.deepEqual(roundLanded({ recent: [] }, "kestrel/a"), []);
+});
+
+test("a landed build's usage section gives its words as text and its longer form behind the section's button", () => {
+  const found = usageSection("B2", LANDED);
+  assert.equal(found.head, "Usage of B2");
+  assert.deepEqual(found.rows, [[{ text: `B2 landed: ${LANDED.text}` }]]);
+  assert.deepEqual(found.folds, [{ label: "How to read this figure", rows: [[{ text: LANDED.title, tone: "dim" }]] }]);
+  assert.deepEqual(usageSection("B2", { text: "no guess was saved", title: "" }).folds, []);
 });
 
 test("a landed build's line names it and gives the server's words and their longer form as they are", () => {

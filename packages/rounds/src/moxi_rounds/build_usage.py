@@ -574,6 +574,8 @@ _JUDGED = ("inside", "above", "below")
 _HELD_NOT_KNOWN, _HELD_NO_GUESS, _HELD_NO_RANGE = "not known", "no guess", "no range"
 #: The words of a landed build whose guess was saved with no range.
 NO_RANGE_YET = "no usual range was known yet"
+#: A lower bound under a tenth of a point.
+_UNDER_COUNTED = "under 0.1 counted"
 
 
 def _used(value: float, *, is_lower_bound: bool) -> str:
@@ -581,7 +583,7 @@ def _used(value: float, *, is_lower_bound: bool) -> str:
     `at least 0.3`, rounded down, and `under 0.1 counted` below a tenth."""
     if is_lower_bound:
         low = math.floor(round(value * 10, 6)) / 10
-        return "under 0.1 counted" if low < 0.1 else f"at least {low:.1f}"
+        return _UNDER_COUNTED if low < 0.1 else f"at least {low:.1f}"
     return _point(value) if value < 0.1 else f"about {value:.1f}"
 
 
@@ -620,11 +622,13 @@ def landed_words(record, rates, *, usage) -> tuple[str, str] | None:
     cloud = getattr(result, "cloud_checks", 0) or 0
     if cloud > 0:
         said.append(NOT_COUNTED)
-    return "; ".join(said), _landed_title(record, state, cloud=cloud, lower=lower,
-                                          shown=bool(figures))
+    return "; ".join(said), _landed_title(
+        record, state, cloud=cloud, lower=lower, shown=bool(figures),
+        is_under_a_tenth=any(_UNDER_COUNTED in one for one in figures))
 
 
-def _landed_title(record, state: str, *, cloud: int, lower: bool, shown: bool) -> str:
+def _landed_title(record, state: str, *, cloud: int, lower: bool, shown: bool,
+                  is_under_a_tenth: bool) -> str:
     """The longer form of a landed build's words (`landed_words`)."""
     result, guess = record.result, record.guess
     said = []
@@ -649,7 +653,19 @@ def _landed_title(record, state: str, *, cloud: int, lower: bool, shown: bool) -
         counted = (f"{missing} of its {runs} {'run' if runs == 1 else 'runs'} "
                    f"{'was' if missing == 1 else 'were'} not counted" if missing
                    else "some of its runs were not counted")
-        said.append(f"A lower bound: {counted}, so its figure is at least what is shown.")
+        if result.total is None:
+            said.append(f"A lower bound: {counted}, and no total is on record for the "
+                        "rest, so the build's total is not known.")
+        elif not shown:
+            said.append(f"A lower bound: {counted}, so the build's total is at least its "
+                        "counted part, of which no figure is shown.")
+        elif is_under_a_tenth:
+            said.append(f"A lower bound: {counted}, so the build's total is not known: it "
+                        "is at least its counted part, and where a figure says under 0.1 "
+                        "counted, that part is under a tenth of a point.")
+        else:
+            said.append(f"A lower bound: {counted}, so the build's total is at least its "
+                        "counted part, which is what each figure shows.")
     if shown:
         said.append("Each figure is in points of that account's week at today's typical "
                     "rate, the range saved for it too, as if the whole build had run "

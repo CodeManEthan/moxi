@@ -8224,10 +8224,18 @@ of ...`, and the title says it is a lower bound and how many runs weren't counte
 with no guess saved gives its figure and `no guess was saved`; one whose guess had too few
 builds behind it, `no usual range was known yet`. Where rounds sent a cloud check for it,
 `; cloud checks not counted` ends the words. A build usage holds no result for has none.
-Only the landed builds among the builds last acted on are asked for, and their words show
-on a strip card's hover too. The route carries them as `landed_usage` by
+The words are asked for the landed builds among the builds last acted on and for the
+newest build of each stage of an open round, where it landed, however long ago; a closed
+round's landed builds off the strip are not asked for. A popover or sheet of a landed
+build's step gives its words as text in a `Usage of B2` section, its longer form behind
+the section's `How to read this figure` button, which opens by keyboard and by touch: the
+strip card opens it, and so does a build's record on its round's path. A round's card,
+where a closed round is opened, gives such a section for each of its landed builds the
+board has words for; the phone's recent builds draw the words under each landed one, and a
+strip card's hover gives them too. The route carries them as `landed_usage` by
 `<round>:<stage>:<line>`, `line` being the strip's `build`, and leaves them out of the feed
-and the name read as it does the rest.
+and the name read as it does the rest. A repo whose openings can't be read keeps its
+range's words.
 
 The page server asks usage beside its gather, in a thread of
 its own and under no lock of rounds: one ask is one read of the accounts' weekly rates and
