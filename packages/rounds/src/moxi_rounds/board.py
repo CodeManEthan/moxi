@@ -1310,6 +1310,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
+    "owned.branch": steps.CHECK,
     "finished.asked": None,
     "finished.began": None,
     "finished.line": None,
