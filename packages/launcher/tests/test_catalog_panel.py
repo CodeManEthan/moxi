@@ -5,6 +5,7 @@ them for one install."""
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -698,14 +699,22 @@ def test_an_opencode_permission_is_judged_as_the_launch_reads_it():
         "one that drops an ask or deny entry your defaults list")
 
 
+#: Absolute on the system this file runs on. On Windows a path from the root takes
+#: this drive; without one, a path row refuses the value.
+WORK, OTHER, RULES, SEAT_FILE, BRIEF_FILE, HANDOFF_FILE = (
+    os.path.abspath(path) for path in (
+        "/work/webshop", "/work/other", "/notes/rules.md", "/notes/seat.md",
+        "/notes/brief.md", "/notes/handoff.md"))
+
+
 def test_a_file_the_launch_reads_for_the_session_or_an_old_inbox_asks_less():
     launcher = catalog.launcher()
-    for name, value in (("inbox", "webshop"), ("instructions_file", "/notes/seat.md"),
-                        ("brief_file", "/notes/brief.md"), ("handoff", "/notes/handoff.md"),
+    for name, value in (("inbox", "webshop"), ("instructions_file", SEAT_FILE),
+                        ("brief_file", BRIEF_FILE), ("handoff", HANDOFF_FILE),
                         ("writing_skill", "writing")):
         assert catalog.asks_less(launcher[name], value) == (value,), name
     assert catalog.asks_less(catalog.load("opencode")["instruction_files"],
-                             ["/notes/rules.md"]) == ("/notes/rules.md",)
+                             [RULES]) == (RULES,)
 
 
 def test_what_your_defaults_took_away_or_bounded_is_given_back(monkeypatch):
@@ -766,14 +775,13 @@ def test_a_value_the_row_refuses_asks_less():
 def test_a_start_dir_asks_less_by_the_callers_answer_about_it():
     launcher = catalog.launcher()
     cwd, project = launcher["cwd"], launcher["project"]
-    here = "/work/webshop"
+    here = WORK
     assert catalog.asks_less(cwd, here, cwd=here) == ()
     assert catalog.asks_less(cwd, here + "/", cwd=here) == ()
     # Another folder counts unless the caller finds no settings of the tool's own.
-    assert catalog.asks_less(cwd, "/work/other", cwd=here) == ("/work/other",)
-    assert catalog.asks_less(cwd, "/work/other", cwd=here, start_dir_allows=True) == (
-        "/work/other",)
-    assert catalog.asks_less(cwd, "/work/other", cwd=here, start_dir_allows=False) == ()
+    assert catalog.asks_less(cwd, OTHER, cwd=here) == (OTHER,)
+    assert catalog.asks_less(cwd, OTHER, cwd=here, start_dir_allows=True) == (OTHER,)
+    assert catalog.asks_less(cwd, OTHER, cwd=here, start_dir_allows=False) == ()
     assert catalog.asks_less(project, "webshop") == ("webshop",)
     assert catalog.asks_less(project, "webshop", start_dir_allows=False) == ()
     assert catalog.mark_words(cwd) == (
@@ -794,7 +802,7 @@ PLAIN = (
 
 
 def test_plain_presets_with_shipped_defaults_ask_nothing_less():
-    here = "/work/webshop"
+    here = WORK
     for harness, own in PLAIN:
         rows = {**{"harness": harness, "cwd": here, "tool_limit": "read-only",
                    "instructions": "Build what the person asks for."}, **own}
