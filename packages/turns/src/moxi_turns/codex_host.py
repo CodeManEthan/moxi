@@ -223,9 +223,10 @@ def _version_output(argv: list[str], env) -> str | None:
     a status other than 0, or is still running after `VERSION_READ_S`. Started as
     `codex_appserver` starts Codex on Windows: a custom `.cmd` as the one command line
     `windows_command_line` builds, its input closed, with no console window, in a
-    kill-on-close job (`moxi.proc.tie`) that is closed once the read ends, so nothing it
-    started outlives the read, at the time limit too. Elsewhere, where a test stands
-    Windows in, `moxi.proc.run` ends what it started the same way."""
+    kill-on-close job (`moxi.proc.tie`) that is closed once the read ends, at the time
+    limit too: Windows then ends what it started, which may run a moment past the read's
+    return. Elsewhere, where a test stands Windows in, `moxi.proc.run` ends what it
+    started before it returns."""
     from moxi import proc as moxi_proc
 
     from .codex_appserver import windows_command_line
