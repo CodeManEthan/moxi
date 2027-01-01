@@ -64,7 +64,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from moxi import files
 from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
@@ -334,6 +334,7 @@ class TestShell:
         self.info: Any = None
         self._process: subprocess.Popen | None = None
         self._stderr: collections.deque[str] = collections.deque(maxlen=STDERR_LINES)
+        self._stderr_reader: threading.Thread | None = None
         self._signed_in: Session | None = None
         self._signing_in = threading.Lock()
 
@@ -381,8 +382,10 @@ class TestShell:
         self._process = proc.spawn([python(), "-P", "-m", "moxi_ui.testing.run", options],
                                    lifeline="fd", env=self.env, cwd=cwd,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        threading.Thread(target=self._keep_stderr, name="moxi-ui-test-shell-stderr",
-                         daemon=True).start()
+        self._stderr_reader = threading.Thread(target=self._keep_stderr,
+                                               args=(self._process.stderr,),
+                                               name="moxi-ui-test-shell-stderr", daemon=True)
+        self._stderr_reader.start()
         line = self._ready_line()
         ready = json.loads(line)
         self.port = ready["port"]
@@ -444,8 +447,7 @@ class TestShell:
             raise ShellError(f"the test shell {said}" + self._stderr_text())
         return line[len("ready "):]
 
-    def _keep_stderr(self) -> None:
-        stream = self._process.stderr if self._process else None
+    def _keep_stderr(self, stream: BinaryIO | None) -> None:
         if stream is None:
             return
         for raw in stream:
@@ -466,9 +468,15 @@ class TestShell:
         """The last lines the shell process wrote to its stderr."""
         return list(self._stderr)
 
+    def _finish_stderr(self) -> None:
+        reader, self._stderr_reader = self._stderr_reader, None
+        if reader is not None:
+            reader.join(STOP_TIMEOUT)
+
     def stop(self) -> int | None:
         """Stop the shell, and so every page server it started: close its lifeline and
-        wait, then kill it after `STOP_TIMEOUT` seconds. Returns its exit code."""
+        wait, then kill it after `STOP_TIMEOUT` seconds. Collect the last stderr lines
+        and return the exit code."""
         process, self._process = self._process, None
         self._signed_in = None
         if process is None:
@@ -484,13 +492,17 @@ class TestShell:
             return process.wait(STOP_TIMEOUT)
         finally:
             self.port = None
+            self._finish_stderr()
 
     def _kill(self) -> None:
         process, self._process = self._process, None
         self._signed_in = None
         if process is not None:
-            process.kill()
-            process.wait(STOP_TIMEOUT)
+            try:
+                process.kill()
+                process.wait(STOP_TIMEOUT)
+            finally:
+                self._finish_stderr()
 
     @property
     def running(self) -> bool:
