@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, `moxi doctor slots` reports when unreadable settings prevent the registry
+  check and continues with the remaining checks.
 - Slots recognizes Antigravity CLI 1.6.7 command permission cards again.
 - Every failing or warning row of `moxi doctor slots`, and the server's health row, starts
   with one plain sentence saying what is wrong, and gives its remedy as words, with a
