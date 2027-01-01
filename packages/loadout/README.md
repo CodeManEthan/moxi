@@ -1,7 +1,7 @@
 # moxi-loadout
 
 Your own skills, agents and settings, placed for each harness: Claude Code, Codex,
-Grok, Muse, OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
+Grok, Muse, Antigravity, OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
 which item goes where; `moxi loadout install` puts each item where each harness looks,
 and `moxi loadout status` says what has drifted.
 
@@ -19,12 +19,13 @@ and `moxi loadout status` says what has drifted.
    `project_folders` names. Loadout keeps the folders you name yourself. Codex uses
    `.codex/skills` and `.codex/agents` by default.
    Grok uses `~/.grok` or `GROK_HOME`, with project folders `.grok/skills` and
-   `.grok/agents`. Pi's project skills folder is `.pi/skills`. Grok, Muse and Pi get items
-   by default when their home holds something loadout didn't put there. An item whose
+   `.grok/agents`. Pi's project skills folder is `.pi/skills`. Grok, Muse, Antigravity and Pi
+   get items by default when their home holds something loadout didn't put there
+   (Antigravity's two folders, `~/.gemini/config` and `~/.gemini/antigravity-cli`, either one). An item whose
    `harnesses` list names one goes there either way. If a harness goes away, loadout
    keeps its existing placements until you remove the item or name the harness in it.
    Pi's agent rows are off. A project's own copies are placed from where they are.
-   Codex, Grok, Muse and OpenCode agent files are generated
+   Codex, Grok, Muse, Antigravity and OpenCode agent files are generated
    from the Markdown one, and a hand
    edit to a generated file is kept and reported. Where a limit of the agent's doesn't hold
    there, its row reads `partly` (see "What holds in each harness"). An agent can instead be a Codex agent's
@@ -50,13 +51,30 @@ and `moxi loadout status` says what has drifted.
    folder it starts in. Its project agents go in `.agents/agents` as regular files.
    A link anywhere in the agents folder makes Muse skip every agent in that folder.
    Muse starts neither MCP servers nor agents in untrusted folders.
+
+   Antigravity (`agy`) reads `~/.gemini/config`: skills in `skills/`, agents in
+   `agents/`, the global text in `AGENTS.md`, MCP servers in `mcp_config.json`; and its
+   permission rules from `~/.gemini/antigravity-cli/settings.json`. No variable moves
+   either folder. It reads nothing of Claude's or Codex's. A skill of the same name in
+   `~/.gemini/antigravity-cli/skills` or `~/.gemini/skills` wins over loadout's, and the row
+   reads `partly` and names that file; a module's skill without frontmatter isn't listed
+   there and reads `blocked`. In a project its skills and agents go in `.agents/skills`
+   and `.agents/agents`, always as copies: Antigravity ignores a link that leaves the
+   project, without a word. A project skill for Antigravity stands as the shared copy in
+   `.agents/skills`, which Codex and Muse read too, and a skill placed there for Muse is
+   read by Antigravity as well. An agent wanted for both Muse and Antigravity in one
+   project is Antigravity's: Muse drops a file with its `mainAgent` key, so Muse's row
+   reads `off` and says why, and Muse gets its own file again once Antigravity no longer
+   wants it.
 4. It writes hooks, permission rules and MCP servers into each harness's own files,
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), Grok's `config.toml` and `hooks/moxi-loadout.json`, Muse's
-   `settings.json` and Pi's `mcp.json`. Grok and Muse get hooks, permission rules and
-   MCP servers. Pi gets MCP servers and shows `off` for hooks and permission rules.
+   `settings.json`, Antigravity's `hooks.json`, `mcp_config.json` and
+   `antigravity-cli/settings.json`, and Pi's `mcp.json`. Grok, Muse and Antigravity get
+   hooks, permission rules and MCP servers. Pi gets MCP servers and shows `off` for hooks
+   and permission rules.
    With turns
    installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
@@ -76,6 +94,17 @@ and `moxi loadout status` says what has drifted.
    Muse supports local commands and HTTP servers. For `env`, `url` and `headers`, Loadout
    supplies an empty default for a bare `${NAME}`. An unset variable then arrives as
    an empty string. Muse passes command arguments through as written.
+
+   Antigravity's servers go under `mcpServers` in `~/.gemini/config/mcp_config.json`,
+   as `command`, `args` and `env`, or `url` and `headers`. Antigravity fills nothing in:
+   a server with `${NAME}` in any value, or a command starting with `~`, reads
+   `blocked`, since the text would reach the server as written. While an old
+   `~/.gemini/antigravity-cli/mcp_config.json` stands and `~/.gemini/config/.migrated`
+   doesn't, agy's next start moves the old file over the new one and loses what the new
+   one held, so loadout writes no server and the rows say to start `agy` once. Each of
+   Antigravity's files must stay plain JSON: one with a comment or a trailing comma is
+   refused and left as it is, `mcp_config.json` too, though agy itself reads comments
+   there.
 
    A Grok `Glob` deny or ask reads `partly`, with or without a pattern. Grok
    applies the rule to `grep` and the rule leaves directory listings open.
@@ -113,8 +142,11 @@ and `moxi loadout status` says what has drifted.
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed
    only where a harness has none). Text for one harness goes beside it in
    `global.claude.md`, `global.codex.md`, `global.grok.md`, `global.muse.md`,
-   `global.opencode.md` or `global.pi.md`. Claude gets an `@` line per file. Codex, Grok, Muse, OpenCode and Pi get
-   one marked block in their `AGENTS.md`, rewritten by each install. In
+   `global.antigravity.md`, `global.opencode.md` or `global.pi.md`. Claude gets an `@`
+   line per file. Codex, Grok, Muse, Antigravity, OpenCode and Pi get
+   one marked block in their `AGENTS.md`, rewritten by each install. Antigravity's is
+   `~/.gemini/config/AGENTS.md`; by its docs it reads the first 24,000 bytes of a file, so
+   a larger one reads `partly` and gives both sizes. In
    `if-absent` a harness with a part gets a generated file of both. OpenCode's `AGENTS.md`
    is under `OPENCODE_CONFIG_DIR` when that is set, else `XDG_CONFIG_HOME/opencode` or
    `~/.config/opencode`; while it exists OpenCode doesn't read Claude's
@@ -184,7 +216,7 @@ and `moxi loadout status` says what has drifted.
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
-    harnesses the item is on for. Grok, Muse and Pi are included as loadout adapters. Any other
+    harnesses the item is on for. Grok, Muse, Antigravity and Pi are included as loadout adapters. Any other
     harness the core's table has no row
     for is refused, and so is one an item's own `harnesses` leaves out.
 12. `status` lists, after its rows and under `not loadout's:`, each entry of a harness's
@@ -278,6 +310,19 @@ follows is from runs of Codex 0.172.0, Grok 1.0.116, Muse 1.5.5 and OpenCode 1.1
   Set `GROK_SHELL=bash` to make Grok use Git Bash.
 - With `GROK_HOME` set elsewhere, Grok can still run an old agent from
   `~/.grok/agents`.
+- Antigravity's file always holds `name`, `description`, `tools` as a list,
+  `subagent: true` and `mainAgent: false`, and never a model of Claude's: it drops a
+  file with a `tools` line of text or `model: opus` without a word. `tools` holds only the
+  names a run of agy 1.6.7 showed to start an agent: `read_file` (for Read, Glob and Grep),
+  `run_command` (Bash), `write_file`, `edit_file`, `search_web` (WebSearch and WebFetch),
+  `invoke_subagent` (Agent and Task), `send_message`, `manage_task`, `schedule`,
+  `define_subagent`, `manage_subagents`, `run_workflow` and `generate_image`. A source with
+  no limit gets all thirteen, since leaving `tools` out gives no shell and no edits.
+  Antigravity adds `manage_task` and `send_message` to every agent, and `call_mcp_tool`,
+  `list_resources` and `read_resource` where an MCP server is set up, so an agent with a
+  limit reads `partly` and names them; `manage_task` can type into a running shell. The
+  `[agent.<name>.antigravity]` table takes `model` alone, `inherit`, `flash` or `pro`.
+  An agent without a description reads `blocked`.
 - Muse needs a description and a name made of lowercase letters joined by single
   hyphens. An agent with a tool named in its `muse` table can only start where that
   tool is available. For an MCP tool, its server must be running. For the shell, a
@@ -343,7 +388,7 @@ at 128 KiB, the runner refuses the call and asks you to send smaller pieces.
 also read `partly`: their hook calls have yet to be shown.
 
 If a guard crashes, the runner writes one line to stderr and lets the call go
-on in Muse or Grok, unless another part of the call was refused or limited.
+on in Muse, Grok or Antigravity, unless another part of the call was refused or limited.
 Grok records the line in the session's `updates.jsonl` and keeps it off screen.
 
 | Event | Best coverage through the runner in Grok 1.0.121 on Linux and macOS |
@@ -534,6 +579,90 @@ runner or table is gone. Use `moxi loadout disable hook:NAME@muse` or
 `moxi loadout disable permissions:NAME@muse` to remove a Muse placement.
 To recover a missing runner, restore the Loadout installation, then run
 `moxi loadout install` to rebuild missing entries and the table.
+
+**Antigravity's manifest hooks.** Loadout adds hooks to `~/.gemini/config/hooks.json`
+for all projects, under one hook name of its own, `moxi-loadout`. Your own hooks in that
+file stay as they are, and stay at uninstall; a file loadout made goes with its last hook.
+Each entry starts the runner alone, which hands your command agy's call in Claude's
+event, tool names and input fields, and writes agy's answer itself: agy drops a whole
+answer that holds one key it doesn't know. `PreToolUse` and `PostToolUse` get a matcher
+group whose matcher lists agy's own names, whole, for each call your matcher means, or
+`*`. `SessionStart` and `Stop` get a plain handler, since a matcher group there makes agy
+run no hook in the file. The timeout is always written, a second longer than the hook's;
+agy's own is 30 seconds. On Linux and macOS the entry is the runner's path and its
+arguments as quoted words. On Windows it is Muse's form, `cd /d <folder>&&.\moxi-loadout-hook.exe
+antigravity ...`, which cmd.exe runs.
+
+Every hook reads `partly` in Antigravity, and all of it was shown with agy 1.6.7 on
+Linux; on Windows each row says so too.
+
+| Event | Coverage through the runner in Antigravity 1.6.7 on Linux |
+|---|---|
+| `PreToolUse` | `partly`. Antigravity drops text a hook adds before a call, and a changed input is refused except a command's |
+| `PostToolUse` | `partly`. Antigravity takes only a replaced result after a call, so a block's reason, a stop's reason and added text follow the tool's result, nothing follows a failed call, and nothing after a call stops Antigravity |
+| `SessionStart` | `partly`. Nothing at SessionStart stops an Antigravity session, and only added text reaches it |
+| `Stop` | `partly`. Antigravity drops text a Stop hook adds, and a block runs one more model call |
+| `UserPromptSubmit` | `off`. No run has shown Antigravity start a UserPromptSubmit hook |
+| `SessionEnd` | `off`. No run has shown Antigravity start a SessionEnd hook |
+
+Every other event reads `off`, and so does a matcher on `SessionStart`, since agy's input
+names no source. Before a call, exit 2, `deny`, `block`, `ask`, `defer` and
+`continue: false` all reach agy as its one answer that surely stops a call,
+`{"decision": "deny", "reason": ...}`. A changed `command` goes out as agy's `overwrite`
+of `CommandLine`. Any other changed input refuses the call, and so does an `ask` with a
+changed input. An `allow` gives agy no answer. After a call, a replaced result goes out as
+agy's `overwriteResult`; a block's reason, exit 2's stderr and added text go out there
+too, after the tool's own result. At `SessionStart`, added text and plain output become
+one `systemMessage` step in agy's `injectSteps`. At `Stop`, a block goes out as
+`{"decision": "continue", "reason": ...}`, which runs one more model call with its reason,
+and agy's `continuationActive` reaches your hook as `stop_hook_active`.
+
+| Antigravity tool | Claude name | Input mapping |
+|---|---|---|
+| `edit_file` | `Edit` | `Path` → `file_path`, `Replacement` → `new_string`, `Target` → `old_string` |
+| `invoke_subagent` | `Agent`, `Task` | `Prompt` → `prompt` |
+| `read_file` | `Read` | `Path` → `file_path` |
+| `run_command` | `Bash`, `PowerShell` | `CommandLine` → `command` |
+| `write_file` | `Write` | `Content` → `content`, `Path` → `file_path` |
+
+Other fields keep agy's names. Each part of an `edit_file` call's `Edits` list is sent as a
+separate edit, and one refusal blocks them all. Changing a Claude-only field such as
+`replace_all`, `description`, `run_in_background` or `timeout` refuses the call. A
+`search_web` call goes to a hook on `WebSearch` or `WebFetch`, with agy's query and one
+domain. An MCP call reaches the hook as `mcp__<ServerName>__<ToolName>` with `Arguments`
+as its input, and reads `partly` because the runner lacks Claude's `mcp_server` field.
+`ask_question`, `send_message`, `list_resources` and `read_resource` go under Claude's
+`AskUserQuestion`, `SendMessage`, `ListMcpResourcesTool` and `ReadMcpResourceTool`, with
+agy's fields, and read `partly` since Claude's fields there haven't been shown. Other
+tools keep agy's names: `call_mcp_tool` when a field is missing, `define_subagent`,
+`generate_image`, `manage_subagents`, `manage_task`, `run_workflow`, `schedule`, `swarm`
+and `update_steps`.
+A hook on `Bash` reads `partly`: text typed through `manage_task` into a running command
+doesn't reach it. On Windows the commands are PowerShell.
+
+agy runs equal hooks twice. An entry of yours with the same command stays, and the row
+says it runs twice. One entry of a wrong type in any hook of the file, or
+`"enabled": false` under `moxi-loadout`, and agy runs none of loadout's hooks, without a
+word: loadout's rows then read `partly` and name the entry. A comment in the file is
+refused and the file left as it is.
+
+Antigravity silently lets every call through if you remove Moxi by hand and the hook
+runner or table is gone. Use `moxi loadout disable hook:NAME@antigravity` before removal
+to take out Loadout's entry. To recover a missing runner, restore the Loadout
+installation, then run `moxi loadout install` to rebuild missing entries and the table.
+
+**Antigravity's permission rules.** Rules go under `permissions` in
+`~/.gemini/antigravity-cli/settings.json`, beside agy's own keys, as a prefix of whole
+words: `command(git status)` matches `git status` and `git status -s`, not `git statuses`.
+A star there is a letter, so none is written. On Windows a prefix rule matches only the
+whole line by agy's docs, so loadout writes `command(regex:git status( .*)?)`, each word
+escaped; that form is known from the docs alone and reads `partly`. The item's own
+`[permissions.<name>.antigravity]` takes `allow`, `ask` and `deny` lists in agy's form;
+one agy would ignore without a word, such as `Bash(git status:*)`, a trailing ` *` or
+`:*`, a leading space or an unknown action, reads `blocked` and is named. Deny beats ask,
+and ask beats allow. agy splits `&&` and `;`, but a deny doesn't see inside `$(...)`,
+`bash -c '...'` or a command named by its full path, such as `/usr/bin/git push`: agy
+asks there instead. A new rule takes effect in a new agy session.
 
 ## The push
 
