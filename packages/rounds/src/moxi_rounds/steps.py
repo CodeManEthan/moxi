@@ -181,8 +181,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from . import (brake, builds, checking, corrections, decisions, done_when, findings,
-               finish_actions, finish_gates, fix_step, flows, holds, needs, queue_log,
-               questions, render_step, skips, stages, tracing, versions)
+               finish_actions, finish_gates, fix_step, flows, holds, needs, page_look,
+               queue_log, questions, render_step, skips, stages, tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -260,7 +260,9 @@ class Seen:
     None where git did not give it (`checking.first_commit_at`); `problem`, what kept
     the build from being read, in which case nothing else is known; `render`, what the
     render step's owed rule reads of the build at `head` (`render_step.Owed`), None where
-    the round's flow has no such step or it was not read; `systems`, what the gate of a
+    the round's flow has no such step or it was not read; `look`, what the page look
+    reads of the build at `head` (`page_look.Owed`), None where it was not read;
+    `systems`, what the gate of a
     stage's target systems reads of the repo's settings now (`system_check.Now`), None
     where it was not read; `places_left`, what the check has left at `head` of the places
     its project names, once one of them cut it there and no whole check there counts
@@ -301,6 +303,7 @@ class Seen:
     check_from_at: str | None = None
     problem: Unmet | None = None
     render: render_step.Owed | None = None
+    look: page_look.Owed | None = None
     systems: system_check.Now | None = None
     places_left: check_places.PlacesLeft | None = None
     answered: tuple[tuple[str, ...] | None, tuple[str, ...]] | None = None
@@ -634,17 +637,21 @@ def _verify_build(state: states.State, about: Asked) -> Step:
     covered = () if seen.drift is None else seen.drift.covered
     why = findings.why_not_counted(state, build, tip=seen.head, since=seen.since,
                                    covered=covered)
-    if why is None:
+    # A page look owed at the tip keeps the row from done, as a report that does not
+    # count does: a report with the look is what answers both.
+    looking = None if seen.look is None or not seen.look.owed else page_look.said(seen.look)
+    if why is None and looking is None:
         return Step(VERIFY_BUILD, DONE, stage=stage)
+    owes = tuple(one for one in (why, looking) if one is not None)
     fixing = _fix_owed(state, build, seen, about)
     if fixing is not None:
-        return Step(VERIFY_BUILD, WAITING, stage=stage, waits=(fixing,), owes=(why,))
+        return Step(VERIFY_BUILD, WAITING, stage=stage, waits=(fixing,), owes=owes)
     waits = ()
     if seen.state not in checking.WITH_WORK:
         waits = (Unmet(f"{stage} has no work to verify: it reads {seen.state}",
                        "commit the build's work on its branch"),)
     return Step(VERIFY_BUILD, WAITING if waits else READY, stage=stage, waits=waits,
-                owes=(why,))
+                owes=owes)
 
 
 FIX = fix_step.FIX

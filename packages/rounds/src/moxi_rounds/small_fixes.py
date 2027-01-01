@@ -1220,26 +1220,32 @@ def check_broken(broken: str | None, proof: str | None,
                           f"give --broken {'|'.join(BROKEN_REASONS)}")
 
 
-def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bool,
+def opening_unmet(*, name: str, project: str, flow: str, steps, after: tuple[str, list],
                   settings, group: Sequence[str] | None, broken: str | None,
                   proof: str | None, asked: str | None = None,
-                  after: tuple[str, list] | None = None) -> list[Unmet]:
+                  go: str | None = None) -> list[Unmet]:
     """What refuses an opening of the round `name` in the flow `flow` for small fixes:
     `--broken` on a round that takes no mark (`takes_mark`) once open, its flow being
-    `after`, `(name, steps)`, after any step up its checklist marks make (`flow` and
-    `steps` when None), said with what is missing (another flow, or `--checklist
-    none`); `--asked` for a flow with a design step, said the same way; and a proof or a
-    pointer of no known shape. And, where the project's setting is `grouped`, a flow with
-    no design step (`design_after` false: neither the flow nor a step up at its opening
-    has one) opened by no group and with neither."""
+    `after`, `(name, steps)`, after any step up its checklist marks make; `--asked` for
+    a flow with a design step; and a proof or a pointer of no known shape. In a
+    `grouped` project it also refuses a round with no design step, group, or
+    `--broken` or `--asked`. For an idea's `go`, fixes name that command and its flags.
+    A go takes the project's flow."""
     unmet = []
     listed = flows.has(steps, DESIGN)
+    after_flow, after_steps = after
+    design_after = flows.has(after_steps, DESIGN)
     if broken is not None:
-        again = (f"moxi rounds open {name} --description TEXT "
-                 + broken_options(settings, project, broken=broken, flow=flow))
-        after_flow, after_steps = (flow, steps) if after is None else after
+        if go is None:
+            again = (f"moxi rounds open {name} --description TEXT "
+                     + broken_options(settings, project, broken=broken, flow=flow))
+        else:
+            again = f"{go} --broken {broken} --proof PTR"
+            if not listed and marks.items(settings, project):
+                again += " --checklist none"
         if not takes_mark(after_flow, after_steps, settings):
-            unmet.append(_no_mark(name, project, flow, after_flow, settings, broken))
+            unmet.append(_no_mark(name, project, flow, after_flow, settings, broken,
+                                  go=go))
         found = pointers.unmet(proof, again, names="what shows it broken")
         if found is not None:
             unmet.append(found)
@@ -1280,18 +1286,25 @@ def _missing_flow(settings) -> str:
 
 
 def _no_mark(name: str, project: str, flow: str, after_flow: str, settings,
-             broken: str) -> Unmet:
+             broken: str, *, go: str | None) -> Unmet:
     """The refusal of `--broken` on the round `name`, opened in the flow `flow`, that
     follows `after_flow` once open, a flow that takes no mark."""
     tiers = ", ".join(settings["tiers"])
-    why = (f"it has a {DESIGN} step and no level above it in the tiers ({tiers})")
+    why = f"it has a {DESIGN} step and no level above it in the tiers ({tiers})"
     if after_flow != flow:
+        fix = (f"{go} --broken {broken} --proof PTR --checklist none" if go is not None
+               else f"moxi rounds open {name} --description TEXT "
+               + broken_options(settings, project, broken=broken, flow=flow))
         return Unmet(
             f"--broken marks a round as a fix for something broken, and the items "
             f"--checklist marks step this one up to the flow {after_flow}, which takes "
-            f"no such mark: {why}; what is missing is --checklist none",
-            f"moxi rounds open {name} --description TEXT "
-            + broken_options(settings, project, broken=broken, flow=flow))
+            f"no such mark: {why}; what is missing is --checklist none", fix)
+    if go is not None:
+        return Unmet(
+            f"--broken marks a round as a fix for something broken, and the flow {flow} "
+            f"of {project}, which a go takes, takes no such mark: {why}; leave out "
+            f"--broken and --proof, or choose a flow for {project} in rounds' config "
+            f"that takes the mark, then {go} --broken {broken} --proof PTR", go)
     return Unmet(
         f"--broken marks a round as a fix for something broken, and the flow {flow} "
         f"takes no such mark: {why}; {_missing_flow(settings)}",
@@ -1326,6 +1339,16 @@ def opened_event(state: states.State) -> Mapping | None:
     return None
 
 
+def opening_fields(state: states.State) -> Mapping | None:
+    """The event that holds the small fixes' fields of the round's opening: its
+    `round.opened`, or for a round begun as an idea its go, `round.started`, which
+    records them at the start of work; None where neither is there yet."""
+    event = opened_event(state)
+    if event is not None and event.get("idea"):
+        return state.started
+    return event
+
+
 def broken_of(state: states.State) -> dict | None:
     """What the round is marked as fixing, `{"broken", "proof"}`, at its opening or
     by a later mark (`mark_broken`), or None."""
@@ -1335,7 +1358,7 @@ def broken_of(state: states.State) -> dict | None:
 def _broken_and_where(state: states.State) -> tuple[dict | None, str | None]:
     """What the round is marked as fixing, and where from: `FROM_OPENING` or
     `FROM_MARK`; (None, None) for a round that is not marked."""
-    event = opened_event(state)
+    event = opening_fields(state)
     if event is not None and isinstance(event.get(OPENED_BROKEN), str):
         return ({"broken": event[OPENED_BROKEN], "proof": event.get(OPENED_PROOF)},
                 FROM_OPENING)
@@ -1348,7 +1371,7 @@ def _broken_and_where(state: states.State) -> tuple[dict | None, str | None]:
 def asked_of(state: states.State) -> str | None:
     """The pointer to where the person asked to have the round now, as its opening
     recorded it, or None; a log from before `--asked` has none."""
-    event = opened_event(state)
+    event = opening_fields(state)
     if event is None or not isinstance(event.get(OPENED_ASKED), str):
         return None
     return event[OPENED_ASKED]
@@ -1412,7 +1435,7 @@ def mark_broken(target: str, broken: str | None, proof: str | None, *, by: str,
                      f"it in the tiers ({tiers})", shown)
 
     def no_group_and_not_asked(view):
-        event = opened_event(view.state) or {}
+        event = opening_fields(view.state) or {}
         if isinstance(event.get(OPENED_GROUP), list):
             return Unmet(f"{name} is a small-fix group's round, and a group's fixes are "
                          "no fix of something broken", shown)
@@ -1475,8 +1498,8 @@ def commission_unmet(state: states.State, *, name: str, project: str, repo: str 
     round follows now has no design step, its opening carries neither `--asked` nor a
     `--broken` that told the project's lead (`_told`), and it is no group's round, or is
     a group's and this is not its one stage in its own project. None otherwise, and with
-    no `repo` known."""
-    event = opened_event(state)
+    no `repo` known. A round begun as an idea is read by its go (`opening_fields`)."""
+    event = opening_fields(state)
     if event is not None and isinstance(event.get(OPENED_GROUP), list) and _emptied(
             project, name, settings):
         return Unmet("every small fix of this group was sent back, so it has nothing to "
@@ -1838,8 +1861,8 @@ __all__ = ["SETTING", "ANY", "GROUPED", "FILES", "MOST", "LEAST", "DAYS", "ADDED
            "OFF", "FLOW", "NOTE_FILE", "Fix", "Claim", "Listing", "Changed", "Group",
            "Plan", "Made", "Making", "add", "take_off", "send_back", "read", "fold",
            "outcome", "plan", "make", "pass_due", "due_unmade", "rule_taken_off",
-           "broken_options", "takes_mark", "opening_unmet", "opened_fields", "Marked",
-           "mark_broken",
+           "broken_options", "takes_mark", "opening_unmet", "opened_fields",
+           "opening_fields", "Marked", "mark_broken",
            "commission_unmet", "broken_of", "asked_of", "broken_items", "broken_line",
            "asked_line", "tell_broken", "tell_asked", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
            "add_command", "file_of", "check_broken", "is_grouped"]

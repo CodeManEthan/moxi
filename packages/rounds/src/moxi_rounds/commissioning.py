@@ -49,8 +49,9 @@ fails on a folder already there, and its marker first in it. Then it appends
 `build.commissioned` with both folders, each under the home folder written `~/<rest>`
 (`places.contract_home`), the build id, this machine's host name, each private file
 copied (`brought`) and the repo's render settings as they stand (`render`: each of
-`RECORDED_RENDER` as `settings.render_settings` reads it, and `command_set`, whether the
-project's render table gives a command), after the `stage.declared` of a stage declared
+`RECORDED_RENDER` as `settings.render_settings` reads it, `command_set`, whether the
+project's render table gives a command, and `config_keys`, the keys that table sets,
+sorted), after the `stage.declared` of a stage declared
 here. A config edit after the commission does not change what the build recorded. A branch is
 percent-encoded in both paths (`places.encode`). Where turns finds a session above the
 command (`acts.caller`), the event also records it as `started_in`, `{harness, session,
@@ -77,7 +78,10 @@ round commissions it. In a round opened while that project's `small_fixes` setti
 follows has no design step and its opening carried neither `broken` nor `asked`, unless
 the round is a group's and this is its one stage in its own project, also again after its
 build was dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add`
-command to use instead, and both ways past the list.
+command to use instead, and both ways past the list. A commission of a group's round
+holds the project's lock as well as the round's, as a claim of fixes does, so a claim
+comes wholly before it or wholly after it; a dropped group's stage commissioned again
+when every fix it held then is in another group is refused, with nothing to build.
 
 **A kind at the self-start.** A commission the self-start asks for with no kind chooses
 one under the lock (`start_kinds.choose`): the start kind a lead set ahead, else the
@@ -105,13 +109,13 @@ from __future__ import annotations
 
 import os
 import shlex
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import (acts, build_usage, builds, by_branch, claiming, commission_block,
                design_block, ending, finished, fix_step, folders, freezing, index,
-               kind_guards, level_asks, levels, on_hold, open_builds, paths, places,
+               kind_guards, level_asks, levels, log, on_hold, open_builds, paths, places,
                pointers, private_files, sizing, skips, small_fixes, stages,
                start_kinds, stepping, steps, telling, tracing, versions, write)
 from . import settings as own
@@ -525,6 +529,12 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         return pointers.unmet(record, f"{again} --record PTR",
                               names="where the operator gave the go")
 
+    def has_a_fix_left(view):
+        # Read under the project's lock, so no claim takes the last fix in between.
+        if not a_groups:
+            return None
+        return _no_fix_left(view, home, name)
+
     def not_a_small_fix(view):
         stage = stages.find(view.state, stage_id) if declaring is None else declaring
         return small_fixes.commission_unmet(
@@ -690,12 +700,14 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                 write.Entry(levels.LEVEL, line), *told]
 
     where = write.Where(home.project, home.rounds_dir, slug)
+    a_groups = _is_a_groups(where)
     try:
         written = write.record(
             where, by=by,
             gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer,
-                   self_start_clear, not_a_small_fix, placing],
-            act=make, event=event, with_project=self_start, wait_s=wait_s, at=at)
+                   self_start_clear, not_a_small_fix, has_a_fix_left, placing],
+            act=make, event=event, with_project=self_start or a_groups, wait_s=wait_s,
+            at=at)
     except Refused as exc:
         if blocked is not None:
             raise SelfStartHeld(exc.unmet, hold=blocked) from None
@@ -749,6 +761,33 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                                             kind=kind, level=level, settings=settings))
 
 
+def _is_a_groups(where: write.Where) -> bool:
+    """Whether the round at `where` was opened by a small fixes' group, read from its
+    opening, which never changes; False for a log that can't be read, which the write
+    then refuses."""
+    try:
+        events = log.read(where.round_log)
+    except RoundsError:
+        return False
+    opened = small_fixes.opened_event(states.fold(events))
+    return opened is not None and isinstance(opened.get(small_fixes.OPENED_GROUP), list)
+
+
+def _no_fix_left(view, home: folders.Home, name: str) -> Unmet | None:
+    """What refuses the commission of the group's round `name` whose build was dropped
+    when every fix it held then is in another group now, read from the project's log as
+    `view` holds it; None otherwise."""
+    listed = small_fixes.fold(view.project_events,
+                              lambda round_name: small_fixes.outcome(home, round_name))
+    claim = next((one for one in reversed(listed.claims) if one.round_name == name), None)
+    if claim is None or claim.outcome != small_fixes.DROPPED:
+        return None
+    if any(one.dropped_from == name for one in listed.fixes):
+        return None
+    return Unmet("every small fix of this group is in another group now, so it has nothing "
+                 "to build", f"moxi rounds drop {name} --by lead --record PTR")
+
+
 def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
            level: dict, settings) -> tuple[str, ...]:
     """What is printed below the block about the build's level: the question put or
@@ -773,11 +812,15 @@ def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
 
 def _recorded_render(settings, repo: str) -> dict:
     """The render settings a commission of a build in the project `repo` records: each
-    of `RECORDED_RENDER` as the project reads it now, and `command_set`, whether its
-    render table gives a command."""
+    of `RECORDED_RENDER` as the project reads it now, `command_set`, whether its render
+    table gives a command, and `config_keys`, the names of the keys that table sets,
+    sorted (empty where the project has no render table)."""
     found = own.render_settings(settings, repo)
+    table = own.project_table(settings, repo).get(own.RENDER_KEY)
     return {**{key: found[key] for key in RECORDED_RENDER},
-            "command_set": own.has_render_command(settings, repo)}
+            "command_set": own.has_render_command(settings, repo),
+            "config_keys": sorted(str(key) for key in table)
+            if isinstance(table, Mapping) else []}
 
 
 def _as_frozen(state: states.State, stage_id: str) -> list[dict]:

@@ -19,8 +19,19 @@ def test_the_repository_readme_lists_this_package():
 def test_interface_4_holds_prompt_weighing():
     from moxi_memory import api, module
 
-    assert module.INTERFACES == frozenset({2, 3, 4, 5})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6})
     assert {"weigh", "note", "Weighing"} <= set(api.__all__)
+
+
+def test_interface_6_holds_a_search_bounded_in_time_and_stopped():
+    import inspect
+
+    from moxi_memory import api
+
+    assert {"SearchStopped", "Result"} <= set(api.__all__)
+    assert {"counted", "timeout_s", "should_stop"} <= set(
+        inspect.signature(api.search).parameters)
+    assert "partial" in api.Result.__dataclass_fields__
 
 
 def test_interface_5_holds_a_seat_on_a_memory_snapshot():

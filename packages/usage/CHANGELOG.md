@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Overview's calendar heads its weeks with their months' names, `Dec` and `Jan`,
+  on both sides of a new year: a week of another year no longer stands under its whole
+  date, and the heads no longer print over each other.
 - On the Projects tab (Folders without the projects module) the range menu stands on a
   line of its own above the charts and the table, which it sets both, at every width and
   first in the page's order, and the two days of a range of one's own stand directly under

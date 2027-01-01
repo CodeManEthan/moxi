@@ -8,14 +8,16 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from conftest import GitRepo
+from moxi import files as moxi_files
 from moxi_rounds import (commissioning, log, notice_timer, opening, ruling, small_fixes,
-                         starting, telling)
+                         starting, telling, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 
@@ -771,6 +773,110 @@ def test_a_stage_commissioned_again_and_dropped_again_sends_back_only_what_it_he
         ("grouped", SECOND), ("waiting", None), ("waiting", None)]
     assert [listing()[one].dropped_from for one in ("fix-a", "fix-b", "fix-c")] == [
         None, FIRST, FIRST]
+
+
+class _WouldWait(BaseException):
+    """A write that another write's lock would hold back, raised before it writes."""
+
+
+def holding_back(monkeypatch):
+    """While `on`, a write that needs a lock this process holds raises `_WouldWait`, as
+    a write in another process would wait there for it to end."""
+    real = write._lock
+    state = {"on": False}
+
+    @contextmanager
+    def lock(path, wait_s):
+        if state["on"] and moxi_files.lock_held(path):
+            raise _WouldWait(path)
+        with real(path, wait_s):
+            yield
+
+    monkeypatch.setattr(write, "_lock", lock)
+    return state
+
+
+def dropped_group(project, capsys):
+    """Drop the build of the group `FIRST` (fix-a, fix-b, fix-c), its worktree removed;
+    give the command that commissions its stage again."""
+    three(project)
+    opened_group(project, capsys)
+    end_build(project, "dropped")
+    kept = Path(small_fixes_expand(round_events(
+        project.rounds, "fixes-pkg-a-1", "build.commissioned")[0]["worktree"]))
+    if kept.exists():
+        project.repo.git("worktree", "remove", "--force", str(kept))
+    existing = ["--existing"] if project.repo.git("branch", "--list", "fixes-pkg-a-1") \
+        else []
+    capsys.readouterr()
+    return ["commission", FIRST, "B1", "--builder", "coder", "--kind", "work", *existing,
+            "--as", "lead"]
+
+
+def claim_all():
+    """A second group's claim of every waiting fix, nothing held back."""
+    return small_fixes.make(PROJ, by="scout", now=stamp(8 * DAY),
+                            builds=lambda key, settings: ([], []))
+
+
+def test_a_claim_between_a_groups_commission_read_and_its_line_takes_none_of_its_fixes(
+        project, capsys, monkeypatch):
+    again = dropped_group(project, capsys)
+    held = holding_back(monkeypatch)
+    real_bring = commissioning.private_files.bring
+    waited = []
+
+    def bring(*args, **kwargs):
+        # The commission has read the list and not written its line yet.
+        held["on"] = True
+        try:
+            claim_all()
+        except _WouldWait:
+            waited.append("claim")
+        finally:
+            held["on"] = False
+        return real_bring(*args, **kwargs)
+
+    monkeypatch.setattr(commissioning.private_files, "bring", bring)
+
+    assert main(again) == 0
+    assert waited == ["claim"]
+    monkeypatch.setattr(commissioning.private_files, "bring", real_bring)
+    claim_all()
+
+    assert where("fix-a", "fix-b", "fix-c") == [("grouped", FIRST)] * 3
+    assert {one.round_name for one in small_fixes.read(PROJ)[1].open_claims()} == {FIRST}
+
+
+def test_a_groups_commission_between_a_claims_read_and_its_line_is_refused_with_no_fix(
+        project, capsys, monkeypatch):
+    again = dropped_group(project, capsys)
+    held = holding_back(monkeypatch)
+    real_listing = small_fixes._listing_of
+    waited = []
+
+    def listing_of(view, home):
+        # The claim reads the list under the project's lock: the commission comes now.
+        if not waited and not held["on"]:
+            held["on"] = True
+            try:
+                main(again)
+            except _WouldWait:
+                waited.append("commission")
+            finally:
+                held["on"] = False
+        return real_listing(view, home)
+
+    monkeypatch.setattr(small_fixes, "_listing_of", listing_of)
+    claim_all()
+    monkeypatch.setattr(small_fixes, "_listing_of", real_listing)
+
+    assert waited == ["commission"]
+    assert where("fix-a", "fix-b", "fix-c") == [("grouped", SECOND)] * 3
+    capsys.readouterr()
+    assert main(again) == 3
+    assert "nothing to build" in capsys.readouterr().err
+    assert len(round_events(project.rounds, "fixes-pkg-a-1", "build.commissioned")) == 1
 
 
 @pytest.mark.parametrize("how", ["finished", "merged by the lander"])

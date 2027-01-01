@@ -559,6 +559,7 @@ def test_a_switch_from_tailscale_to_cloudflare(setup, tailscale, yes):
     assert got.change != first.change
     assert tailscale.serve["TCP"] == {}
     assert warn.SWITCH_LINE in yes.asked[-1]
+    assert yes.asked[-1][0] == warn.switch_question("alpha/gateway", "tailscale", "cloudflare")
     assert record.read().entries["alpha/gateway"].from_ is None
     assert events()[-1] == "switch"
     assert states() == {"alpha/gateway": "ok"}

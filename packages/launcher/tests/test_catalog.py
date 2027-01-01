@@ -1147,6 +1147,28 @@ def test_retired_values_name_values_the_row_no_longer_takes(extra, words):
         catalog.parse_text(text, harness="launcher", source="t")
 
 
+LOOK_UP_ROW = '[r]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "drop"\n'
+
+
+@pytest.mark.parametrize("look_up", ["3", '["moxi", "slots", "list"]', '""', '"  "',
+                                     '"moxi slots\\nlist"'],
+                         ids=["a number", "a list", "blank", "spaces", "two lines"])
+def test_a_look_up_that_is_not_one_line_of_a_command_is_refused(look_up):
+    with pytest.raises(CatalogError, match="which is not one line of a command"):
+        catalog.parse_text(LOOK_UP_ROW + f"look_up = {look_up}\n", harness="launcher",
+                           source="t")
+
+
+def test_a_look_up_of_one_line_is_taken_and_described():
+    rows = catalog.parse_text(LOOK_UP_ROW + 'look_up = "moxi slots list"\n',
+                              harness="launcher", source="t")
+    (row,) = rows
+    assert row.look_up == "moxi slots list"
+    assert catalog.describe(row)["look_up"] == "moxi slots list"
+    (bare,) = catalog.parse_text(LOOK_UP_ROW, harness="launcher", source="t")
+    assert bare.look_up is None
+
+
 def test_the_scratch_and_relaunch_hints_name_no_compact():
     assert "compact" not in catalog.SCRATCH_RECYCLE[1]
     assert "compact" not in catalog.launcher()["recycle_at_limit"].when["relaunch"].hint

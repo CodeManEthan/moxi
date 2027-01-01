@@ -404,11 +404,13 @@ packages depend on (`moxi_dev.page_readers`), and runs them with their browser t
   holds every name of the page.
 
 A browser test file that reads the change can have come to `main` after the branch
-left it. After the suites the check names each one `main`'s tip (the tip of `--base`,
-or `--target`) holds while the tree lacks it, or holds as the fork commit had it while
-`main` holds it changed, read from that commit, and fails: `moxi-dev check: main holds
-<package>/<file>, which reads ..., and this tree lacks it; merge main, then check
-again`, with `behind:` on the summary line. No test runs out of another tree. Where
+left it. Before the first suite the check names each one `main`'s tip (the tip of
+`--base`, or `--target`) holds while the tree lacks it, or holds as the fork commit had
+it while `main` holds it changed, read from that commit, and fails there, running no
+tests: `moxi-dev check: main holds <package>/<file>, which reads ..., and this tree
+lacks it; merge main, then check again`, with `behind:` on the summary line. After the
+suites it reads the tip again, for one that moved while they ran, and names and fails
+the same way. No test runs out of another tree. Where
 the tip can't be read here (a cloud checkout without it), a line says so and nothing
 fails for it.
 
