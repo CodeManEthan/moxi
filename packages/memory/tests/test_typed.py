@@ -4,6 +4,7 @@ step with `rows` through ingest, a rebuild, an import and a snapshot's cut, and
 time runs out (`TimeoutError`)."""
 
 import json
+import math
 import random
 import sqlite3
 import threading
@@ -653,9 +654,12 @@ def test_the_second_tries_lock_waits_only_for_what_is_left(monkeypatch):
 def test_sqlites_wait_before_the_query_is_what_is_left(monkeypatch):
     make_index(lambda conn: add(conn, "k1", "the widget"))
     real = index.meta_get
+    gone_for = []
 
     def slow_meta_get(conn, key, default=None):
+        began = time.monotonic()
         time.sleep(0.6)
+        gone_for.append(time.monotonic() - began)
         return real(conn, key, default)
 
     # The statement answers with the busy handler's wait it runs under, in milliseconds.
@@ -664,7 +668,11 @@ def test_sqlites_wait_before_the_query_is_what_is_left(monkeypatch):
     monkeypatch.setattr(typed, "query",
                         lambda words, **kw: (waits, [], typed.Words(), typed.Words()))
     found = find_typed("widget", timeout_s=1.0)
-    assert int(found["claude", "s1"].text) <= 401, found
+    # By the clock the search keeps, which on Windows can see a 0.6 s sleep as less; the
+    # busy handler's wait is rounded up to the next millisecond.
+    [gone] = gone_for
+    assert int(found["claude", "s1"].text) <= math.ceil((1.0 - gone) * 1000 + 1e-6), (
+        found, gone)
 
 
 def refuse(path, *, late=False):
