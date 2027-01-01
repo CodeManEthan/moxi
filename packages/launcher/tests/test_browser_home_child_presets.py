@@ -318,6 +318,21 @@ def test_a_harness_that_runs_no_children_offers_no_child_form(ui_page, preset_fi
     expect(piece.get_by_role("button", name="Child presets")).to_have_count(0)
 
 
+def test_the_agent_card_copies_a_shipped_helper_with_its_defaults(ui_page, preset_file):
+    preset_file.write_text(PRESETS + f"\n[seat.planner.child.{CHILD}]\n")
+    piece = kit.open_home(ui_page)
+    apply_seat(piece, "planner")
+    piece.get_by_role("button", name="Options").click()
+    region = piece.get_by_role("region", name="Agent planner")
+    region.get_by_role("button", name=f"Copy {CHILD}").click()
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet.locator(".ph b")).to_have_text(f"Copy of child preset {CHILD}")
+    expect(sheet.get_by_label("Preset name")).to_have_value("")
+    expect(sheet.get_by_label("Start from", exact=True)).to_have_value(CHILD)
+    expect(sheet.get_by_label("Lifetime", exact=True)).to_have_value("until-report")
+    expect(sheet.get_by_role("button", name="Create child preset")).to_be_visible()
+
+
 def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_it(ui_page, preset_file):
     piece = kit.open_home(ui_page)
     piece.get_by_role("button", name="Child presets").click()
