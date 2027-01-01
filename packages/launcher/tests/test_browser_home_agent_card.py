@@ -68,6 +68,10 @@ identity = "runner"
 project = "proj-a"
 tool_limit = "read-only"
 
+[seat.unnamed]
+harness = "claude"
+project = "proj-a"
+
 [seat.broken]
 harness = "claude"
 identity = "broken"
@@ -241,6 +245,30 @@ def test_edit_opens_the_presets_sheet_and_use_no_preset_takes_it_off(page):
     expect(piece.locator('[data-item="seat-preset"] button.pre')).to_have_text("none▾")
     sent, _ = preview(page, piece)
     assert "seat" not in sent and "project_preset" not in sent, sent
+
+
+@pytest.mark.parametrize(("kind", "name"), [("seat", "unnamed"), ("project", "crew")])
+@pytest.mark.parametrize("typed", [False, True])
+def test_use_no_preset_drops_only_the_identity_supplied_by_the_pick(page, kind, name, typed):
+    piece = kit.open_home(page)
+    if kind == "seat":
+        kit.pick_in_box(piece, name)
+    else:
+        kit.pick_in_box(piece, preset="crew", name=name)
+    side = open_options(piece)
+    side.get_by_role("textbox", name="Find an option").fill("Comms identity")
+    identity = side.locator('[data-row="identity"] [data-control="identity"]')
+    expect(identity).to_have_value(name)
+    if typed:
+        identity.fill("my-agent")
+        identity.press("Tab")
+        expect(identity).to_have_value("my-agent")
+    card(piece).get_by_role("button", name="Use no preset").click()
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_have_text("none▾")
+    sent, _ = preview(page, piece)
+    assert "seat" not in sent and "project_preset" not in sent, sent
+    assert sent["values"]["project"] == "proj-a", sent
+    assert sent["values"].get("identity") == ("my-agent" if typed else None), sent
 
 
 def test_a_helpers_edit_opens_its_sheet_and_a_press_on_a_row_opens_its_group(page):

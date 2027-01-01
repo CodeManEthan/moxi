@@ -1865,6 +1865,8 @@ export class LauncherPrompt extends LitElement {
   #againFor: Run | null = null;
   /** The name address's identity has been set, so an edit of it stands. */
   #nameHeld = false;
+  /** The identity option still comes from the pick or address. */
+  #nameFromAddress = false;
   /** Whether the presets have been read for a name address, so whether its name is a
    * seat's is known; and whether it is, so the box opened on that seat, whose preset gives
    * the comms name (not a seat that sets none, opened by its preset name). */
@@ -1979,11 +1981,13 @@ export class LauncherPrompt extends LitElement {
     void this.#readPlaces();
   };
 
-  /** Lets go of a comms name set in the panel, waiting for `Turn on`, or given by the
-   * page's address, so nothing holds the row against a fill. */
-  #dropName(): void {
+  /** Lets go of the address's comms name, and of one set in the panel unless
+   * `onlyAddress` is set. */
+  #dropName(onlyAddress = false): void {
     this.#addressName = null;
     this.#nameLeft = true;
+    if (onlyAddress && !this.#nameFromAddress) return;
+    this.#nameFromAddress = false;
     if (this.pending?.name === "identity") this.pending = null;
     if (Object.hasOwn(this.options, "identity")) {
       this.options = Object.fromEntries(Object.entries(this.options).filter(([name]) => name !== "identity"));
@@ -2283,13 +2287,14 @@ export class LauncherPrompt extends LitElement {
    * seat whose preset gives the name. */
   #holdName(): void {
     const name = this.#addressName;
-    if (name === null || this.#nameHeld || this.fields.length === 0) return;
+    if (name === null || this.#nameHeld || !this.#currentForm) return;
     const fields = this.fields as PanelField[];
     const field = fields.find((row) => row.name === "identity");
     if (field === undefined) return;
     this.#nameHeld = true;
     this.#edited("identity");
     this.options = withOption(this.options, field, name, fields);
+    this.#nameFromAddress = Object.hasOwn(this.options, "identity");
   }
 
   #box(): HTMLTextAreaElement | null {
@@ -2602,6 +2607,7 @@ export class LauncherPrompt extends LitElement {
 
   /** A filled row the user edits is the user's change from now on, no longer filled. */
   #edited(...names: string[]): void {
+    if (names.includes("identity")) this.#nameFromAddress = false;
     if (names.some((name) => Object.hasOwn(this.filled, name))) this.filled = withoutFill(this.filled, ...names);
   }
 
@@ -4096,6 +4102,7 @@ export class LauncherPrompt extends LitElement {
   #reset(): void {
     this.options = {};
     this.pending = null;
+    this.#nameFromAddress = false;
   }
 
   /** The rows changed in the panel, as the line under the box names them. */
@@ -4174,7 +4181,7 @@ export class LauncherPrompt extends LitElement {
    * name the pick filled. Options stays open while it has something to say; with no rows
    * to draw and nothing else to hold it closes, and the caret goes back to the box. */
   #useNoPreset(): void {
-    this.#addressName = null;
+    this.#dropName(true);
     this.#pickPreset(NO_PRESET);
     if (this.#optionsSays) return;
     this.panel = false;
