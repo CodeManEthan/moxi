@@ -339,7 +339,7 @@ def test_a_yes_that_can_t_be_read_stops_the_push_apart_from_an_ended_one(repo, b
 
 @needs_git
 def test_an_address_rewritten_by_instead_of_stops_the_push(repo, bare, where, gh, tmp_path):
-    repo.git("config", f"url.{tmp_path / 'mirror'}/.insteadOf", f"{bare}")
+    repo.git("config", f"url.{tmp_path / 'mirror'}/.insteadOf", bare.as_posix())
     commissioned(repo, "B1")
     done = _stopped(where, "B1", ci_owned.ADDRESS, repo, bare)
     assert "insteadof" in done.words.lower() and "take it out" in done.words
