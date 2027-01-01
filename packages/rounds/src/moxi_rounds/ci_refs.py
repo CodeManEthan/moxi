@@ -40,6 +40,12 @@ does. It removes only while `sweep.armed` and `sweep.refs_armed` are both true, 
 from the settings it is given whatever its caller asks: no default lets a sweep delete a
 ref on a remote, and the removal at a build's own end reads neither key. It reaches the
 network, so it runs only when asked for by name.
+
+**Owned branches** (`ci_owned`): the account names, too, each branch an ended build
+owns on its project's repo whose removal its records say is owed, as one that would go;
+a run with `remove`, under the same two keys, tries each again from the records alone
+(`ci_owned.remove_owed`), never from a prefix, and says what became of it. None of the
+`ci` table's refs, records or rules above changes for them.
 """
 
 from __future__ import annotations
@@ -48,7 +54,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import builds, checking, ci, folders, gitreads, log, queue_file
+from . import builds, checking, ci, ci_owned, ci_yes, folders, gitreads, log, queue_file
 from . import state as states
 from .errors import NoLog, RoundsError, SharedFolder, Unreadable
 
@@ -350,7 +356,30 @@ def account(settings, *, removing: bool) -> Account:
             else:
                 refs.append(_delete(root, repo, declared.remote, ref, settings,
                                     prefixes=()))
+    owed, unread = ci_owned.owed(settings)
+    unlisted.extend(f"owned branches not listed: {why}" for why in unread)
+    refs.extend(_owed(one, removing=removing) for one in owed)
     return Account(tuple(refs), tuple(unlisted))
+
+
+#: The fate in the account of each act a removal of an owned branch ends in.
+_OWNED_FATES = {ci_owned.REMOVED: REMOVED, ci_owned.ABSENT: ABSENT,
+                ci_owned.LEFT_ALONE: KEPT, ci_owned.LEFT: LEFT}
+
+
+def _owed(one: ci_owned.OwedBranch, *, removing: bool) -> Ref:
+    """The account's line of an owned branch whose removal is owed; with `removing`,
+    after the removal is tried again."""
+    try:
+        remote = f"github.com/{ci_yes.parse(one.owned.entry).slug}"
+    except ci_yes.BadEntry:
+        remote = one.owned.entry
+    if not removing:
+        return Ref(one.repo, remote, one.owned.name, WOULD_GO,
+                   f"its removal is owed by {one.round_name} {one.build.stage}")
+    done = ci_owned.remove_owed(one)
+    return Ref(one.repo, remote, one.owned.name, _OWNED_FATES.get(done.act, LEFT),
+               "" if done.act in (ci_owned.REMOVED, ci_owned.ABSENT) else done.words)
 
 
 def lines(refs: Iterable[Ref]) -> list[str]:
