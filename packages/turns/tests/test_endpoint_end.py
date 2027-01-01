@@ -375,24 +375,55 @@ def test_each_host_stopped_anywhere_in_its_wait_ends_whole(run, endpoints, monke
 
 
 @pytest.mark.timeout(3 * BOUND_S, method="thread")
-@pytest.mark.parametrize("run", [_codex_main, _opencode_main, _acp_main, _claude_main])
+@pytest.mark.parametrize("run", [
+    _codex_main,
+    _opencode_main,
+    _acp_main,
+    pytest.param(_claude_main, marks=pytest.mark.skipif(
+        sys.platform == "win32", reason="the Claude host refuses Windows")),
+])
 def test_each_host_ends_whole_after_a_second_signal_during_stop(
         run, endpoints, monkeypatch, tmp_path, host_signals):
     ep = endpoints()
     hosted = _Hosted(ep, 0, stop_on_main=True)
+    second_signal_pending = True
     second_signals = []
     close_harness = ep.harness.close
 
     def close_with_signal():
+        nonlocal second_signal_pending
         # Endpoint.stop is still on the host's main thread and has yet to set its end.
-        _sigterm()
-        second_signals.append(signal.SIGTERM)
+        if second_signal_pending:
+            second_signal_pending = False
+            _sigterm()
+            second_signals.append(signal.SIGTERM)
         close_harness()
 
-    monkeypatch.setattr(ep.harness, "close", close_with_signal)
-    with _installed():
+    with _installed(), monkeypatch.context() as patch:
+        patch.setattr(ep.harness, "close", close_with_signal)
         status, reason = run(hosted, monkeypatch, tmp_path)
     assert second_signals == [signal.SIGTERM]
     assert (status, hosted.stops, hosted.stopped) == (0, [reason], True)
     assert ep.gone_reason == reason
     assert _in_thread(lambda: ep.wait_closed(None), "test-host-wait")
+
+
+@pytest.mark.parametrize("close_calls", [0, 2])
+def test_second_signal_stays_inside_the_host_run_when_it_skips(
+        close_calls, endpoints, monkeypatch, tmp_path, host_signals):
+    ep = endpoints()
+    sent = []
+    monkeypatch.setattr(sys.modules[__name__], "_sigterm", lambda: sent.append(signal.SIGTERM))
+
+    def skip_during_run(hosted, _monkeypatch, _tmp_path):
+        for _ in range(close_calls):
+            hosted.ep.harness.close()
+        pytest.skip("the host run skipped before stopping the endpoint")
+
+    with pytest.raises(pytest.skip.Exception):
+        test_each_host_ends_whole_after_a_second_signal_during_stop(
+            skip_during_run, lambda: ep, monkeypatch, tmp_path, host_signals)
+
+    ep.stop("the test ended")
+    assert ep.wait_closed(0)
+    assert sent == ([signal.SIGTERM] if close_calls else [])
