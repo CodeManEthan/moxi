@@ -60,18 +60,13 @@ from types import MappingProxyType
 from moxi import files, git, harnesses as harness_table
 from moxi.config import ConfigError
 
-from . import accounts, catalog, presets
+from . import accounts, catalog, presets, room
 from .catalog import BadValue, Refused
+from .children import KeySpec
 from .presets import ERROR, WARNING, Problem
 
 #: The work names Moxi ships; any other name is the person's own.
 WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command")
-#: A rotation entry's keys.
-KEYS = ("harness", "usage_account", "in_rotation", "preset", "off_posture",
-        "max_running", "accepts", "target", "wall_clock_s", "limit", "fork_base")
-#: A fork-base table's keys.
-FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "model",
-                  "builds_per_day")
 #: Keys an older launcher's fork-base table took, accepted now and ignored with a warning.
 IGNORED_FORK_BASE_KEYS = ("max_age_s", "min_jobs")
 #: The warning code of an ignored fork-base key.
@@ -84,21 +79,98 @@ REF_WAIT_S = 10.0
 #: The warning code of a fork-base table's `repo`, `brief_file` or input that can't be
 #: read now.
 UNREADABLE = "fork-base-unreadable"
-#: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
-LIMIT_KEYS = (
-    "marks",
-    "min_usage_points_left",
-    "plan",
-    "when_unknown",
-    "when_usage_points_unknown",
-    "wrap_marks",
-)
 #: The targets a queued run may take.
 TARGETS = ("headless", "slot")
 MAX_RUNNING = (1, 20)
 #: The bounds of a queued run's wall clock, in seconds, and an entry's default.
 WALL_CLOCK_S = (60, 86400)
 WALL_CLOCK_DEFAULT_S = 14400
+#: A fork-base table's keys.
+FORK_BASE_KEYS: Mapping[str, KeySpec] = MappingProxyType({
+    "work": KeySpec("string", "", doc="The work the base serves, one the entry accepts.",
+                    examples=WORKS),
+    "repo": KeySpec("path", "", doc="The absolute path of a folder in the repository; the "
+                    "base runs there.", examples=("/home/you/src/project",)),
+    "ref": KeySpec("string", "", doc="The ref whose commit the base read, resolved in "
+                   "repo.", examples=("refs/heads/main",)),
+    "brief_file": KeySpec("path", "", doc="The absolute path of the base's own reading "
+                          "brief.", examples=("/home/you/briefs/base.md",)),
+    "inputs": KeySpec("list", [], doc="The absolute paths of the files the base reads.",
+                      items="file", examples=("/home/you/src/project/README.md",)),
+    "model": KeySpec("string", "", doc="The model the base runs on, which the harness's "
+                     "model row checks; the harness's own when unset."),
+    "builds_per_day": KeySpec("int", BUILDS_PER_DAY_DEFAULT, low=BUILDS_PER_DAY[0],
+                              high=BUILDS_PER_DAY[1], doc="How many bases the table may "
+                              "build in any 24 hours."),
+})
+#: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
+LIMIT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
+    "marks": KeySpec("list", [], doc="Room marks, each a table of a window and a percent "
+                     "or a pace; a job waits while a window is past one.", items="mark",
+                     examples=('{ window = "5h", percent = 90 }',)),
+    "min_usage_points_left": KeySpec("float", None, low=0, high=100, doc="The usage "
+                                     "points of 100 a window must keep after the job; no "
+                                     "floor when unset."),
+    "plan": KeySpec("enum", "", doc="The harness whose plan readings the rule reads; the "
+                    "entry's harness when unset; its values are those usage reads."),
+    "when_unknown": KeySpec("enum", "wait", ("wait", "go"), doc="What a job does when a "
+                            "mark's window can't be told."),
+    "when_usage_points_unknown": KeySpec("enum", "wait", ("wait", "go"), doc="What a job "
+                                         "does when the floor of usage points can't be "
+                                         "told."),
+    "wrap_marks": KeySpec("list", [], doc="Marks past which a running job is told to wrap "
+                          "up.", items="mark",
+                          examples=('{ window = "5h", percent = 92 }',)),
+})
+
+
+def plan_values(check_rule: Callable[[str, Mapping[str, object]], list[str]] | None = None
+                ) -> tuple[tuple[str, ...] | None, str | None]:
+    """The harnesses a limit rule's `plan` takes, and None, or None and why there is no
+    list: usage's check (`room.rule_checker` when `check_rule` is None) asked once for
+    each harness of the catalog with `{"plan": HARNESS}`. Never raises: usage missing,
+    slow or failing gives no list."""
+    if check_rule is None:
+        check_rule = room.rule_checker()
+    taken: list[str] = []
+    for harness in catalog.HARNESSES:
+        try:
+            if not check_rule(harness, {"plan": harness}):
+                taken.append(harness)
+        except room.UsageMissing:
+            return None, "needs usage, which is not installed"
+        except Exception as exc:  # noqa: BLE001 -- the list is only shown, never needed
+            return None, f"usage's check did not answer: {exc or type(exc).__name__}"
+    return tuple(taken), None
+
+
+#: A rotation entry's keys.
+KEYS: Mapping[str, KeySpec] = MappingProxyType({
+    "harness": KeySpec("enum", "", catalog.HARNESSES, doc="The harness the entry's runs "
+                       "start; the entry's name when unset."),
+    "usage_account": KeySpec("string", "", doc="A usage account id of that harness; none "
+                             "when unset.", look_up="moxi usage accounts"),
+    "in_rotation": KeySpec("bool", default=True, doc="Whether the entry takes queued work."),
+    "preset": KeySpec("string", "", doc="The preset each run on the entry starts from, "
+                      "seat.NAME or project.NAME.", examples=("seat.NAME", "project.NAME"),
+                      look_up="moxi launcher presets list"),
+    "off_posture": KeySpec("bool", default=False, doc="Says that the preset's posture rows differ "
+                           "from [defaults]."),
+    "max_running": KeySpec("int", 1, low=MAX_RUNNING[0], high=MAX_RUNNING[1],
+                           doc="How many of the entry's runs may run at once."),
+    "accepts": KeySpec("list", None, doc="The work names the entry is given; every work "
+                       "when unset.", items="work", examples=WORKS),
+    "target": KeySpec("enum", "headless", TARGETS, doc="Where a queued run starts."),
+    "wall_clock_s": KeySpec("int", WALL_CLOCK_DEFAULT_S, low=WALL_CLOCK_S[0],
+                            high=WALL_CLOCK_S[1], doc="Seconds one run may last from its "
+                            "harness's start before its waiter ends it; a job's "
+                            "--wall-clock-s replaces it."),
+    "limit": KeySpec("table", None, doc="The limit rule, passed to usage unchanged; none "
+                     "means always room.", keys=LIMIT_KEYS),
+    "fork_base": KeySpec("table", None, doc="Fork-base tables, each a "
+                         "[[rotation.NAME.fork_base]]; none builds no base.",
+                         items="fork-base table", keys=FORK_BASE_KEYS),
+})
 @dataclass(frozen=True)
 class ForkBase:
     """One fork-base table of an entry, each key's default filled in. Values are taken as
@@ -935,6 +1007,7 @@ __all__ = [
     "off_posture_rows",
     "pair_holds",
     "parse_value",
+    "plan_values",
     "preset_run_limit",
     "preset_run_limits",
     "preset_settings",

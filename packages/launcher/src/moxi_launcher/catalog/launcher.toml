@@ -35,6 +35,7 @@ fork = "copy"
 label = "Project"
 carry = false
 shown_with = "projects"
+look_up = "moxi projects list"
 
 [scratch]
 type = "bool"
@@ -62,6 +63,7 @@ fork = "copy"
 group = "config"
 sub = "Roots"
 label = "Account"
+look_up = "moxi config moxi"
 
 [profile_dir]
 type = "path"
@@ -278,6 +280,7 @@ doc = "The slot a slot launch goes into, made again when missing; when unset, th
 fork = "own"
 label = "Slot"
 carry = false
+look_up = "moxi slots list"
 
 [extra_flags]
 type = "list"
