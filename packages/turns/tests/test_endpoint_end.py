@@ -364,3 +364,60 @@ def test_each_host_stopped_anywhere_in_its_wait_ends_whole(run, endpoints, monke
         return hosted.count > at
 
     assert _each_point(trial) > 0
+
+
+class _SignalledAgain(_Hosted):
+    """As `_Hosted`, with the first SIGTERM at the first point of the host's wait, and
+    the host's stop the real one in the main thread, as the host runs it: a second
+    SIGTERM comes at line `again_at` of the endpoint's stop."""
+
+    def __init__(self, ep, again_at):
+        super().__init__(ep, 0)
+        self.again_at = again_at
+        self.lines = 0
+
+    def _trace(self, frame, event, _arg):
+        if event != "call" or frame.f_code is not Endpoint.stop.__code__:
+            return None
+        return self._line
+
+    def _line(self, _frame, event, _arg):
+        if event == "line":
+            if self.lines == self.again_at:
+                _sigterm()
+            self.lines += 1
+        return self._line
+
+    def stop(self, reason):
+        self.stops.append(reason)
+        before = sys.gettrace()
+        sys.settrace(self._trace)
+        try:
+            self.ep.stop(reason)
+        finally:
+            sys.settrace(before)
+        self.stopped = self.ep.wait_closed(0)
+
+
+# A hang in the stop holds the main thread, where no bound of the test's own can reach.
+@pytest.mark.timeout(240, method="thread")
+@pytest.mark.parametrize("run", [_codex_main, _opencode_main, _acp_main, _claude_main])
+def test_each_host_signalled_again_anywhere_in_its_stop_ends_whole(run, endpoints,
+                                                                    monkeypatch, tmp_path):
+    """The second signal changes nothing: the host returns as with one, its stop runs
+    once and finishes, and the end can be read."""
+    monkeypatch.setattr(codex_host, "_log_to", lambda **_kwargs: None)
+    from moxi import proc as moxi_proc
+
+    monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
+
+    def trial(at):
+        hosted = _SignalledAgain(endpoints(), at)
+        with _installed():  # puts the test run's own handlers back afterwards
+            status, reason = run(hosted, monkeypatch, tmp_path)
+        assert hosted.count > 0, "the first signal did not land in the host's wait"
+        assert (status, hosted.stops, hosted.stopped) == (0, [reason], True)
+        assert _in_thread(lambda: hosted.ep.wait_closed(None), "test-host-wait")
+        return hosted.lines > at
+
+    assert _each_point(trial) > 0
