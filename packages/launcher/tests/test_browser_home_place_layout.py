@@ -91,7 +91,8 @@ def test_the_preset_line_has_a_separator_only_between_items(page, *, with_fill):
     line = piece.locator(".above")
     project = line.get_by_role("button", name="Project preset none")
     expect(project).to_be_visible()
-    fill = line.get_by_role("button", name="From last launch Native name")
-    expect(fill).to_have_count(int(with_fill))
+    # What was filled is counted on the Options word and listed in Options, not on the line.
+    expect(piece.locator(".opt")).to_have_text("Options · 1 from last launch" if with_fill else "Options")
+    expect(line.get_by_role("button", name=re.compile(r"^From last launch"))).to_have_count(0)
     expect(line.locator(":scope > :first-child")).to_contain_text("Project preset")
-    expect(line.get_by_text("·", exact=True)).to_have_count(int(with_fill))
+    expect(line.get_by_text("·", exact=True)).to_have_count(0)

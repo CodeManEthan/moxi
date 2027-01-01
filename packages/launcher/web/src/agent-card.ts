@@ -7,7 +7,7 @@
 // the helpers a launch with it starts, each with Edit, and Copy on a shipped one.
 //
 // A host draws it inside its own shadow root and adds `CARD_STYLES` to its styles; every rule
-// there is under `.card`, so it styles nothing else the host draws. Nothing is clipped: long
+// there is under `.acard`, so it styles nothing else the host draws. Nothing is clipped: long
 // names wrap.
 
 import { css, html, nothing } from "lit";
@@ -20,27 +20,27 @@ import { nameWords, NAMES, OPEN } from "./preset-model.ts";
 import type { Place, RunningEntry } from "./running-model.ts";
 
 export const CARD_STYLES = css`
-  .card { display: grid; gap: 8px; min-width: 0; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--moxi-border);
+  .acard { display: grid; gap: 8px; min-width: 0; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--moxi-border);
           border-radius: 6px; overflow-wrap: anywhere; }
-  .card .ch { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
-  .card .ch h3 { min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
-  .card .ch .st { min-width: 0; color: var(--moxi-text-dim); }
-  .card .ch .grow { flex: 1 0 0; }
-  .card .acts { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-  .card button, .card a { padding: 0; border: 0; background: none; color: var(--moxi-accent); font: inherit;
+  .acard .ch { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
+  .acard .ch h3 { min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+  .acard .ch .st { min-width: 0; color: var(--moxi-text-dim); }
+  .acard .ch .grow { flex: 1 0 0; }
+  .acard .acts { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .acard button, .acard a { padding: 0; border: 0; background: none; color: var(--moxi-accent); font: inherit;
                           text-align: left; cursor: pointer; }
-  .card .fix { margin: 0; color: var(--moxi-danger); }
-  .card .rows { display: grid; gap: 2px; margin: 0; }
-  .card .cr { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 0 10px; width: 100%; padding: 3px 0;
+  .acard .fix { margin: 0; color: var(--moxi-danger); }
+  .acard .rows { display: grid; gap: 2px; margin: 0; }
+  .acard .cr { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 0 10px; width: 100%; padding: 3px 0;
               color: var(--moxi-text); }
-  .card .cr .k { color: var(--moxi-text-dim); }
-  .card .cr .v { min-width: 0; overflow-wrap: anywhere; }
-  .card .cr.dg .v { color: var(--moxi-danger); font-weight: 600; }
-  .card .line { margin: 0; min-width: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
-  .card .line b.dg { color: var(--moxi-danger); }
-  .card .helpers { display: grid; gap: 2px; }
-  .card .hl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
-  .card .hl .nm { min-width: 0; overflow-wrap: anywhere; }
+  .acard .cr .k { color: var(--moxi-text-dim); }
+  .acard .cr .cv { min-width: 0; overflow-wrap: anywhere; }
+  .acard .cr.dg .cv { color: var(--moxi-danger); font-weight: 600; }
+  .acard .line { margin: 0; min-width: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .acard .line b.dg { color: var(--moxi-danger); }
+  .acard .helpers { display: grid; gap: 2px; }
+  .acard .hl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
+  .acard .hl .nm { min-width: 0; overflow-wrap: anywhere; }
 `;
 
 /** What a host does for the card's acts. */
@@ -70,7 +70,7 @@ function stateView(card: AgentCard, acts: CardActs): TemplateResult {
 function rowView(row: CardRow, acts: CardActs): TemplateResult {
   return html`<button type="button" class=${row.danger ? "cr dg" : "cr"} data-card-row=${row.key}
     aria-label=${`${row.label}: ${row.text}`} @click=${() => acts.openRow(row)}><span class="k">${row.label}</span><span
-    class="v">${row.text}</span></button>`;
+    class="cv">${row.text}</span></button>`;
 }
 
 function namesView(card: AgentCard): TemplateResult | typeof nothing {
@@ -96,7 +96,7 @@ function helpersView(card: AgentCard, acts: CardActs): TemplateResult | typeof n
 /** The card for `card`, with the host's acts. */
 export function cardView(card: AgentCard, acts: CardActs): TemplateResult {
   const label = cardLabel(card.name);
-  return html`<section class="card" role="region" aria-label=${label} data-card=${card.name}>
+  return html`<section class="acard" role="region" aria-label=${label} data-card=${card.name}>
     <div class="ch"><h3>${card.name}</h3>${stateView(card, acts)}<span class="grow"></span>${card.preset === null ? nothing
       : html`<span class="acts"><button type="button" data-act="edit" aria-label=${`${EDIT} ${card.preset.name}`}
           @click=${acts.edit}>${EDIT}</button><button type="button" data-act="no-preset"

@@ -708,7 +708,9 @@ def pick_in_box(piece: Any, seat: str | None = None, *, preset: str | None = Non
     """Picks an agent in the menu of the box's place button and waits for the menu to close:
     the seat preset `seat`, under its own name unless `name` gives another, or the project
     preset `preset` under the agent name `name`. The menu has one row per name, and one per
-    preset under a name that several presets start, so either row is pressed."""
+    preset under a name that several presets start, so either row is pressed. The name is
+    typed in the menu's find field first: unsearched, the menu shows only its first few
+    agents."""
     from playwright.sync_api import expect
 
     assert (seat is None) != (preset is None), "a seat or a project preset"
@@ -718,6 +720,7 @@ def pick_in_box(piece: Any, seat: str | None = None, *, preset: str | None = Non
     piece.locator(".where .face").click()
     menu = piece.locator('[data-menu="where"]')
     expect(menu).to_be_visible()
+    menu.locator(".find").fill(who)
     menu.locator(f'.prow[data-place="agent:{who}"], .prow[data-place="agent:{who}:{kind}:{of}"]').click()
     expect(menu).to_have_count(0)
 
