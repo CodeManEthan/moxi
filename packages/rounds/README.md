@@ -368,7 +368,11 @@ its builder has it, when the builder started and how long building usually takes
 its project (`B2 started 20m ago, usually built in 10m to 2h 30m`), the guess
 (`a guess: built in 5m to 45m`) or `usual time not known yet`; once handed over, only
 `B2 started 3h ago`; with no start on record, `B2 commissioned 3h ago, no start
-recorded`. A build past its range reads the same, with no mark. No finish time is given.
+recorded, usually built in 10m to 2h 30m`. A build past its range reads the same, with no
+mark. No finish time is given. Under the line of a stage not yet commissioned it says how
+long building usually takes in its repo, before the start too
+(`B4 not commissioned yet, usually built in 10m to 2h 30m`). With usage installed each
+of these words is followed by how much a build usually uses (see A build's usage).
 The line's title says what the range is made from. On the phone the list shows up to
 three builds' words under each round, then how many more, and a round's sheet shows
 every one. The round block other pages place shows them under its lines too.
@@ -8089,8 +8093,28 @@ usual usage B3: usually 0.1 to 0.5 of the 100 points of acct-a's week, if it all
 
 It reads `usual usage not known yet` while the repo has too few complete builds,
 `<account>: rate not steady yet` where usage gives no figure, and `no guess was saved`
-for a build with none. The figure is in no data rounds gives: not in `--json`, its read
+for a build with none. A range whose ends read alike is one figure (`usually 0.3 of the
+100 points of acct-a's week`), and one whose ends are both under 0.1 reads `usually under
+0.1`. A repo whose landed builds all have a run uncounted reads `usual usage not known
+yet: builds made outside the queue are not counted`. The figure is in no data rounds gives: not in `--json`, its read
 API, the connector, a brief or a queue message. Without usage nothing is saved or printed.
+
+**On the Rounds page**, which people read, the same words follow the usual building time:
+under a stage not yet commissioned, its repo's range as it stands today
+(`B4 not commissioned yet, usually built in 20m to 2h 45m · usually 0.1 to 0.5 of the 100
+points of acct-a's week, if it all ran there; cloud checks not counted`); under an open
+build, started or not, the range saved for it at its own commission, found as `moxi
+rounds show` finds it, never today's. One part per account, never added across accounts.
+The words' title says what the range rests on (`from 40
+of the last 93 landed builds`), how many were left out and why, and that cloud checks are
+not counted. The page's route alone carries them, as `usual_usage` by repo and
+`build_usage` by `<round>:<stage>`, in words and never in usage's own size; the feed and
+the name read leave them out. The page server asks usage beside its gather, in a thread of
+its own and under no lock of rounds: one ask is one read of the accounts' weekly rates and
+two of each repo on the board (its ranges and its openings), however many builds; its
+answer is kept and asked again once a minute, and a newer one that differs gathers the
+board again. A usage that is missing, older, busy, slow or failing leaves the page as it
+is without the words, and never makes a gather wait.
 
 ## Install
 
