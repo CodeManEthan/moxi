@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from moxi.doctor import Row
 from moxi.terminal import pasted_line
 
-from . import acts, api, cloudflare as cf_, declare, record, settings
+from . import acts, api, cloudflare as cf_, declare, own, record, settings
 from . import tailscale as ts_
 from .errors import ReadError, Refused, TunnelError
 from .record import Entry, Record
@@ -309,6 +309,13 @@ def _answer_rows(entries: Mapping[str, Entry], *, connect_wait: float, deadline:
             continue
         detail = (f"nothing answers on {where}: {module} is not serving it, so the address "
                   "answers 502")
+        fix_words, fix_command = f"See why {module} is not serving it", ["moxi", "doctor",
+                                                                          module]
+        if own.is_own(key):
+            detail = (f"nothing answers on {where}: {key} isn't running, so the address "
+                      "answers 502 until it runs again")
+            fix_words = f"Start it: moxi services start {own.name_of(key)}"
+            fix_command = ["moxi", "services", "start", own.name_of(key)]
         if unix and getattr(socket, "AF_UNIX", None) is None:
             out.append(Row(MODULE, name, "warn", detail,
                            problem="Tunnel can't check this target's socket, as this system "
@@ -326,8 +333,7 @@ def _answer_rows(entries: Mapping[str, Entry], *, connect_wait: float, deadline:
                            problem=("Nothing answers on the socket this address forwards to"
                                     if unix else "Nothing answers on the local port this "
                                     "address forwards to"),
-                           fix_words=f"See why {module} is not serving it",
-                           fix_command=["moxi", "doctor", module]))
+                           fix_words=fix_words, fix_command=fix_command))
             continue
         out.append(Row(MODULE, name, "ok", f"{where} answers"))
     return out
@@ -643,6 +649,9 @@ _PROVIDERS = {"tailscale": "Tailscale", "cloudflare": "Cloudflare"}
 def _entry_problem(state: acts.EntryState, *, unread: bool) -> str:
     """The sentence of an entry's row that is not `ok`, by what its check found."""
     provider = _PROVIDERS.get(state.entry.provider, "its provider")
+    if state.check == "orphan" and own.is_own(state.target):
+        return ("The service this address was made for is gone, or services can't say, but "
+                "tunnel still keeps its address")
     if state.check == "changed" and not state.entry.known:
         return "A newer tunnel recorded this address, so this version can't check it"
     if state.check == "changed" and unread:
@@ -663,6 +672,7 @@ def _entry_problem(state: acts.EntryState, *, unread: bool) -> str:
 
 def _entry_rows(rec: Record, decls: declare.Declarations, tailscale_keys: list[str],
                 reads: _Reads | None) -> list[Row]:
+    decls = own.declared(rec, decls)
     now = acts._now(rec, decls)
     clash = declare.clashes(acts._ports(now))
     bad = acts._bad_keys(decls)

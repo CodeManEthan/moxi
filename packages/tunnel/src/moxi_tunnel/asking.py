@@ -344,6 +344,14 @@ class _Asker:
         for line in lines:
             print(line, file=self.out)
 
+    def free(self, lines: list[str]) -> bool:
+        """The confirm of an act anyone may do without the person: the person is asked as
+        ever; any other run prints the lines and goes ahead."""
+        if is_person():
+            return self(lines)
+        self.aside(lines)
+        return True
+
     def __call__(self, lines: list[str]) -> bool:
         if self.chosen is None:
             self.chosen = (person_ask(yes=self.yes, out=self.out) if is_person()
