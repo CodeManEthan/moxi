@@ -1,0 +1,40 @@
+{
+  "tip": "2ff3a9535a3dc6c83ce671a9bf2d21d534189f61",
+  "base": "ddc5e520b2d846bffd64148ef146d3decf62496f",
+  "command": "uv run --locked moxi-dev check --base ddc5e520b2d846bffd64148ef146d3decf62496f",
+  "exit": 1,
+  "packages": {
+    "loadout": "not run"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "static: web packages/comms/web/test/today-model.test.mjs:103 (Today with Earlier today's count and cursor)",
+      "kind": "static",
+      "why": "unchanged since BASE, in a package the build doesn't touch; today is 2027-01-01, so 2026 fixture dates are now shown with their year",
+      "rerun": "not run"
+    },
+    {
+      "id": "static: web packages/comms/web/test/today-model.test.mjs:120 (a day added sits under its own label)",
+      "kind": "static",
+      "why": "unchanged since BASE, in a package the build doesn't touch; today is 2027-01-01, so 2026 fixture dates are now shown with their year",
+      "rerun": "not run"
+    },
+    {
+      "id": "static: web packages/comms/web/test/words.test.mjs:35 (day words)",
+      "kind": "static",
+      "why": "unchanged since BASE, in a package the build doesn't touch; today is 2027-01-01, so 2026 fixture dates are now shown with their year",
+      "rerun": "not run"
+    },
+    {
+      "id": "static: web packages/connector/web/test/words.test.mjs:45 (a sign-in is named by its label)",
+      "kind": "static",
+      "why": "unchanged since BASE, in a package the build doesn't touch; today is 2027-01-01, so 2026 fixture dates are now shown with their year",
+      "rerun": "not run"
+    }
+  ],
+  "skipped": {},
+  "duration_s": 265,
+  "notes": "The web step failed in comms-web (3) and connector-web (1) node tests: date-words tests expect 'Mon Oct 12' / 'Nov 5' but now get the year ('Mon 2026-10-12'), because the clock has rolled into 2027. These lines are unchanged since BASE. The check stopped before suites, so loadout's suite never ran. git 2.43.0 (the PPA was blocked)."
+}
