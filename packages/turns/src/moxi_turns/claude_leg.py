@@ -18,7 +18,7 @@ Lines (endpoint to runner)
 
 The first line, always first, before the runner sends anything:
 
-    {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "stop_wait_ms": n,
+    {"op": "hello", "leg": 6, "mod_sock": "<absolute path>", "stop_wait_ms": n,
      "listen_wait_ms": n, "first_ready_wait_ms": n, "prompt_wait_ms": n,
      "endpoint_version": "…",
      "pid": <endpoint pid>, "stop_after_clear": bool, "guards": [<entry>, ...],
@@ -31,6 +31,16 @@ table never holds question mode.
 
 `moxi_command` names the absolute Moxi command if the launcher is installed. With no
 command the runner leaves `/relaunch` unregistered.
+
+`typed_commands` is a list of objects with string fields `name`, `description` and
+`argument_hint`, one per installed command. An older endpoint omits it and an older
+runner ignores it. The runner posts a typed command to `/ask/typed-command` with its
+`name`, raw `args`, `origin` (`composer`), current `session_id` and optional `cwd`.
+The endpoint gives back a whole-number `request` and runs the handler on its own thread.
+The runner posts `{"request": n}` to the same path until it gets `text` and a list of
+`context` strings, or an `error`. A poll that still has no answer returns
+`{"pending": true}` after a short wait. The endpoint expires an uncollected result
+after 20 s. Expiry does not interrupt the handler.
 
 `stop_wait_ms` is the session's Stop bound (`Endpoint.stop_bound_s`), decided at the
 endpoint's start: `stop_handler.wait_ms`, plus `report.await_wait_ms` for a reporting
@@ -567,6 +577,7 @@ PATH_AGENTS = "/agents"
 PATH_RECENT = "/recent"
 PATH_REPLY = "/reply"
 PATH_STOP = "/ask/stop"
+PATH_TYPED_COMMAND = "/ask/typed-command"
 PATH_CONTEXT = "/ask/context"
 PATH_GUARD = "/ask/guard"
 PATH_AFTER_TOOL = "/ask/after-tool"
@@ -584,10 +595,28 @@ PATH_HOLD_RELEASE = "/report/hold-release"
 PATH_SESSION_END = "/report/session-end"
 #: What `/previous`'s plugin asks once the runner's endpoint is up.
 PATH_PREVIOUS = "/ask/previous"
-PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
-         PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
-         PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
-         PATH_HOLD_RELEASE, PATH_SESSION_END, PATH_PREVIOUS, PATH_STEP)
+PATHS = (
+    PATH_AFTER_TOOL,
+    PATH_AGENTS,
+    PATH_CONTEXT,
+    PATH_GATE_COMMAND,
+    PATH_GATE_ENTRY,
+    PATH_GUARD,
+    PATH_HOLD,
+    PATH_HOLD_RELEASE,
+    PATH_HOOK_TIMES,
+    PATH_LIVE,
+    PATH_PREVIOUS,
+    PATH_RECENT,
+    PATH_REPLY,
+    PATH_REPORT,
+    PATH_RUN_LIMIT_REFUSED,
+    PATH_SESSION_END,
+    PATH_STEP,
+    PATH_STOP,
+    PATH_TYPED_COMMAND,
+    PATH_USAGE,
+)
 
 #: What a runner may say it can do in its `session` report (`can`), beyond what its leg
 #: holds; the endpoint offers each such capability only for a runner that names it.
@@ -844,6 +873,7 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
            "PATH_HOLD", "PATH_HOLD_RELEASE", "PATH_SESSION_END",
+           "PATH_TYPED_COMMAND",
            "PATHS",
            "R_RELAUNCH_ASKED",
            "R_SESSION",

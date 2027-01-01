@@ -785,6 +785,10 @@ end) or can never hold one (no delivery carries the `ref`). For an endpoint that
 
 ### `command`
 
+This method gives callers the three session commands below. Commands installed for a
+person to type in Claude Code use the runner's private leg, described in
+[claude_leg.py](../src/moxi_turns/claude_leg.py).
+
 Params: `name`, `clear`, `exit` or `compact`, each needing the capability of the same name;
 `if_turn_number` (integer or null); `timeout_ms` (a number of at least 0; absent or null
 waits 30000 for `clear` and `exit` and 330000 for `compact`, plus 10000 with

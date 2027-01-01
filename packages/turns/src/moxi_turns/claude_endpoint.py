@@ -228,12 +228,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from moxi import modules, paths
+from moxi import modules, paths, proc
 
 from . import claude_leg as leg
 from . import claude_stale
 from . import commandlog
 from . import listeners as turns_listeners
+from . import typed_commands
 from .guards import ToolCall
 from .guards import seen as guards_seen
 from .guards.run import GuardRunner, prompts_of
@@ -394,6 +395,8 @@ class ClaudeHarness(Harness):
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
         self._context_tasks: dict[int, _ContextTask] = {}
+        self._typed = typed_commands.Runs({})
+        self._typed_process: proc.ProcId | None = None
         self._commands: dict[str, CommandRequest] = {}
         self._clear_passed: str | None = None
         #: A `clear` with `stop_shells` past its SessionStart: its request id and the new
@@ -434,6 +437,10 @@ class ClaudeHarness(Harness):
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
+        commands = typed_commands.load()
+        if commands:
+            self._typed_process = proc.identity(self.pid)
+            self._typed = typed_commands.Runs(commands)
         if self.guards is None:
             self.guards = GuardRunner(self.name, env=endpoint.env, watched=self.watched)
         if self.seen_path is None:
@@ -455,6 +462,10 @@ class ClaudeHarness(Harness):
             moxi_command = str(paths.script("moxi")) if modules.present("launcher") else None
         except FileNotFoundError:
             moxi_command = None
+        commands = [
+            {"name": name, "description": command.description, "argument_hint": command.argument_hint}
+            for name, command in self._typed.commands.items()
+        ]
         written = self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
@@ -465,12 +476,15 @@ class ClaudeHarness(Harness):
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
             "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
+            "typed_commands": commands,
             **health})
         if written:
             self._handed = table_ids(table)
         return written
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path == leg.PATH_TYPED_COMMAND:
+            return self._typed_command(body)
         self.endpoint.refresh_code()
         carry = self._carry                     # a runner report or ask moves its turn
         if carry is not None and path not in (
@@ -523,6 +537,26 @@ class ClaudeHarness(Harness):
         if path == leg.PATH_PREVIOUS:
             return previous_programs()
         raise leg.BadRequest(f"no such path {path!r}")
+
+    def _typed_command(self, body: dict[str, Any]) -> dict[str, Any]:
+        if "request" in body:
+            request = body["request"]
+            if isinstance(request, bool) or not isinstance(request, int):
+                raise leg.BadRequest('a typed command poll needs "request", a whole number')
+            return self._typed.poll(request)
+        name = _opt_str(body, "name")
+        args = body.get("args")
+        if name is None or name not in self._typed.commands or not isinstance(args, str):
+            raise leg.BadRequest("a typed command needs a registered name and argument text")
+        if body.get("origin") != "composer":
+            raise leg.BadRequest("a typed command needs the terminal composer")
+        session_id = self.endpoint.ledger.session_id
+        process = self._typed_process
+        if not session_id or body.get("session_id") != session_id or process is None:
+            raise leg.BadRequest("a typed command needs the current Claude Code session")
+        call = typed_commands.Call(args, session_id, process.pid, process.started,
+                                   _opt_str(body, "cwd") or self.cwd, dict(self.endpoint.env))
+        return {"request": self._typed.start(name, call)}
 
     def blank_line(self) -> bool:
         return self._lines.write_blank()

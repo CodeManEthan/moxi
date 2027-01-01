@@ -17,10 +17,12 @@ from types import SimpleNamespace
 import pytest
 
 import moxi_turns as turns
+import typed_command_fixture
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
+from moxi import proc
 from moxi_turns import claude_leg as leg
-from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask, results
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask, results, typed_commands
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
@@ -77,6 +79,98 @@ def ask_relaunch(runner, *, session_id="s-1", prompt_agent=False, asked_at=None)
     answer = runner.report(leg.R_RELAUNCH_ASKED, origin="composer", session_id=session_id,
                            asked_at=at, expires_at=time.time() + 5, prompt_agent=prompt_agent)
     return at, answer
+
+
+@pytest.fixture
+def typed_extensions(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    typed_command_fixture.calls.clear()
+    typed_command_fixture.entered.clear()
+    typed_command_fixture.release.clear()
+
+    def install(name, entries):
+        info_dir = tmp_path / f"{name}-1.0.dist-info"
+        info_dir.mkdir()
+        (info_dir / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n", encoding="utf-8")
+        (info_dir / "entry_points.txt").write_text(
+            f"[{typed_commands.GROUP}]\n{entries}\n", encoding="utf-8")
+
+    yield install
+    typed_command_fixture.release.set()
+
+
+def command_body(name, **extras):
+    return {"name": name, "origin": "composer", "session_id": "s-1", "args": "", **extras}
+
+
+def test_typed_command_hello_skips_duplicates_and_bad_targets(claude, typed_extensions, caplog):
+    typed_extensions("first", """echo = typed_command_fixture:echo
+collision = typed_command_fixture:echo
+missing = typed_command_fixture:missing""")
+    typed_extensions("second", "Collision = typed_command_fixture:echo")
+    _, runner = claude()
+    assert runner.first["typed_commands"] == [
+        {"name": "echo", "description": typed_command_fixture.DESCRIPTION, "argument_hint": "WORDS"},
+    ]
+    assert "omitting /collision: more than one entry declares it" in caplog.text
+    assert "omitting /missing" in caplog.text
+
+
+def test_typed_command_runs_once_with_session_facts_and_two_texts(claude, typed_extensions):
+    typed_extensions("fixture", "echo = typed_command_fixture:echo")
+    ep, runner = claude()
+    path = leg.PATH_TYPED_COMMAND
+    args = 'two "words together"'
+    request = runner.post(path, command_body("echo", args=args, cwd=os.getcwd()))
+    assert runner.post(path, request) == {
+        "ok": True, "text": f"Typed {args}", "context": ["A separate model note."],
+    }
+    call, = typed_command_fixture.calls
+    process = proc.identity(os.getpid())
+    assert call == typed_commands.Call(args, "s-1", process.pid, process.started, os.getcwd(), ep.env)
+    assert call.env is not ep.env
+    assert ep.reading().turn_number == 0
+
+
+def test_typed_command_refuses_other_origins_and_old_session_ids(claude, typed_extensions):
+    typed_extensions("fixture", "echo = typed_command_fixture:echo")
+    _, runner = claude()
+    for field in [{"origin": "bridge"}, {"origin": "plugin"}, {"session_id": "old"}]:
+        status, answer = post(runner.mod_sock, leg.PATH_TYPED_COMMAND, command_body("echo", **field))
+        assert status == 400
+        assert answer["error"].startswith("a typed command needs")
+    assert typed_command_fixture.calls == []
+
+
+def test_typed_command_polls_a_hung_handler_without_holding_other_calls(
+        claude, typed_extensions, monkeypatch):
+    typed_extensions("fixture", """echo = typed_command_fixture:echo
+broken = typed_command_fixture:broken
+held = typed_command_fixture:held""")
+    monkeypatch.setattr(typed_commands, "POLL_WAIT_S", 0)
+    now = time.monotonic()
+    monkeypatch.setattr(typed_commands, "time", SimpleNamespace(monotonic=lambda: now))
+    ep, runner = claude()
+    path = leg.PATH_TYPED_COMMAND
+    held = runner.post(path, command_body("held"))
+    held_done = ep.harness._typed._tasks[held["request"]].done
+    try:
+        assert typed_command_fixture.entered.wait(2)
+        assert runner.post(path, held) == {"ok": True, "pending": True}
+        for name, answer in [
+                ("broken", {"error": "command failed"}),
+                ("echo", {"text": "Typed ", "context": ["A separate model note."]})]:
+            request = runner.post(path, command_body(name))
+            with ep.harness._typed._lock:
+                done = ep.harness._typed._tasks[request["request"]].done
+            assert done.wait(2)
+            assert runner.post(path, request) == {"ok": True, **answer}
+        now += typed_commands.WAIT_S
+        assert runner.post(path, held) == {"ok": True, "error": "command expired"}
+        assert runner.post(path, held) == {"ok": True, "error": "unknown or expired command"}
+    finally:
+        typed_command_fixture.release.set()
+        assert held_done.wait(2)
 
 
 def test_relaunch_ask_survives_reload_and_expires_at_one_hour(claude, monkeypatch):
