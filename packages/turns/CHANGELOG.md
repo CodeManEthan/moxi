@@ -10,6 +10,12 @@
   when a step of your prompt ran first, also when the host reads the session's
   messages before the event stream has told it of that step. Before, it could be tied
   to your prompt's turn, and your prompt got no answer of its own.
+- A Codex, Claude, OpenCode or ACP host that is told to stop (a SIGTERM, a closed
+  terminal, a Ctrl-C, its lifeline closing) now always ends. Before, about one stop in
+  tens of thousands could leave the host process behind, idle, after its session had
+  ended, until it was killed; or make the Codex, OpenCode and ACP hosts report a failed
+  launch ("release unlocked lock") and exit 1, and the Claude host exit without ending its
+  session.
 
 ## 0.2.14 (2026-12-30)
 
