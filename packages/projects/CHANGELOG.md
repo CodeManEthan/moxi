@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Home's Add project form puts the cursor in the first question when a press shows the
+  questions, once that question is on the screen. Clicking somewhere else, typing,
+  closing the form, or the form moving on to a different question leaves the cursor
+  where you put it.
 - The Projects list's last card takes the frame's rounded bottom corners, at any width,
   so an open last card no longer paints over the frame's bottom edge.
 - The add form keeps controls in place during a click when a background update comes in.
