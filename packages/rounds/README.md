@@ -3879,7 +3879,7 @@ queue file and is retried on later passes until no run is going.
 The lander lets the target's full run finish before rerunning failed jobs or reading
 their logs.
 Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
-candidate runs after landing while another batch runs or a build waits. The setting
+candidate runs after landing, including when the queue is empty or paused. The setting
 defaults to false and requires a workflow marked `reads_candidates = true` when on.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next

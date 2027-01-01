@@ -1596,31 +1596,23 @@ def test_a_landed_run_is_cancelled_while_other_work_needs_runners(
     assert fake.cancels == [("101",)]
 
 
-@pytest.mark.parametrize("later_join", [False, True], ids=["stays-quiet", "becomes-busy"])
-def test_a_landed_run_stays_owed_in_a_quiet_queue(
-        repo, ready, fake, lander_pass, configure, later_join):
+def test_a_landed_run_is_cancelled_in_an_empty_queue(
+        repo, ready, fake, lander_pass, configure):
     configure(CANCEL_LANDED_CI)
     fake.going = lambda: True
     ready()
     lander_pass()
     batch = queue().running()
     lander_pass()
-    lander_pass()
-
     assert queue().batch(batch.id).why == batching.LANDED_WHY
-    assert fake.cancels == []
-    assert [one["state"] for one in queue().events if one.get("event") == queue_file.CANCEL
-            and one.get("batch") == batch.id] == ["owed"]
+    assert not queue().running() and not queue().waiting()
+    assert fake.cancels == [("101",)]
 
-    if later_join:
-        ready(OTHER, branch="other", file="other.txt")
-        lander_pass()
-        assert fake.cancels == [("101",)]
-        lander_pass()
-        assert fake.cancels == [("101",)]
-        assert next(one for one in reversed(queue().events)
-                    if one.get("event") == queue_file.CANCEL
-                    and one.get("batch") == batch.id)["state"] == "done"
+    lander_pass()
+    assert fake.cancels == [("101",)]
+    assert next(one for one in reversed(queue().events)
+                if one.get("event") == queue_file.CANCEL
+                and one.get("batch") == batch.id)["state"] == "done"
 
 
 def test_an_absent_run_is_pushed_again_under_the_next_number_then_pauses(

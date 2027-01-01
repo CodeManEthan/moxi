@@ -237,7 +237,7 @@ class Declared:
     system with the job names and patterns of the full run that test it (empty when it
     names none), `systems_reference`, the branch of the target's reference run for
     them (None when it names none), its queued-job `move` (None when absent), and
-    whether to `cancel_landed_runs` while another batch runs or a build waits."""
+    whether to `cancel_landed_runs` after a batch lands."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None

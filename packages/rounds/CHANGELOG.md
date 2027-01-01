@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Cancel unfinished candidate runs after a landing even when the queue is empty or paused,
+  if the project has enabled landed-run cancellation.
+
 - Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
   open and not started, with the person's words, which are required; `list --ideas`
   lists the ideas, which are in neither the open nor the ended listing; `show` prints an

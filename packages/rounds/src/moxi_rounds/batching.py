@@ -461,8 +461,7 @@ without landing ends too, oldest first, with the lower batch's id and reason. Th
 pass completes that cascade after a killed lander.
 
 With `ci.cancel_landed_runs` on, a landing records cancellation of its unfinished
-candidate runs as owed. The lander tries it while another batch runs or a build waits.
-In a quiet queue the cancel stays owed.
+candidate runs as owed. The lander tries it even while the queue is empty or paused.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
@@ -3034,14 +3033,13 @@ class _Pass:
                 self.cancel_ended_batch(batch)
 
     def cancel_ended_batch(self, batch: queue_file.Batch) -> None:
-        """Cancel unfinished candidate runs, only with work in the queue after a landing."""
+        """Cancel unfinished candidate runs, including after an opted-in landing."""
         if (self.ci is None or batch.candidate is None
                 or _newest(batch.runs, PUSHED) is None):
             return
-        queue = queue_file.read(self.repo, self.env)
-        if batch.why == LANDED_WHY and (
-                not self.cancel_landed_runs or not (queue.running() or queue.waiting())):
+        if batch.why == LANDED_WHY and not self.cancel_landed_runs:
             return
+        queue = queue_file.read(self.repo, self.env)
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
                        and one.get("batch") == batch.id
