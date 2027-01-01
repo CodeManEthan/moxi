@@ -13,7 +13,8 @@
   supports `--for ROUND` (tells the round's lead once and makes it the parent at `go`),
   `--taken-into ROUND|IDEA --record PTR` (lists it as taken in, not built, while the
   source stays readable), and `--later DATE` (stands as `later` until its date and
-  comes back as an idea by itself; `index.wait_rounds` reads status `idea`). Questions
+  comes back as an idea by itself; a note keeps its date, only its date, a new
+  `--later` or a go ends the wait; `index.wait_rounds` reads status `idea`). Questions
   on an idea are now accepted by the write gate and appear on the person's list, and
   waits or needs on an idea, its stage or its question stay waiting and never read as
   ended or gone.

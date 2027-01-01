@@ -560,8 +560,8 @@ class State:
     for_round: str | None = None
     #: Each `idea.noted` event of an idea, oldest first: the newest is what stands.
     notes: list[dict] = field(default_factory=list)
-    #: The newest `idea.later` event while the idea is put off, cleared by a new note
-    #: or its go; None for an active idea or any other round.
+    #: The newest `idea.later` event while the idea is put off, cleared by its go
+    #: or a new `idea.later`; None for an active idea or any other round.
     later: dict | None = None
     #: Each `idea.taken_in` event recorded on this round or idea, oldest first.
     taken_in: list[dict] = field(default_factory=list)
@@ -637,9 +637,8 @@ def _round_opened(state: State, event: dict) -> None:
 
 
 def _idea_noted(state: State, event: dict) -> None:
-    """One more note of the idea, kept as written; clears any put-off date."""
+    """One more note of the idea, kept as written; any put-off date stands."""
     state.notes.append(copy.deepcopy(event))
-    state.later = None
 
 
 def _idea_later(state: State, event: dict) -> None:

@@ -955,3 +955,32 @@ def test_put_off_idea_comes_back_on_its_date_with_injected_clock(
     said_after = []
     later_look.look(comms=None, say=said_after.append, now_s=t_after)
     assert any(f"idea {NAME} is back" in line for line in said_after)
+
+
+def test_a_note_on_a_put_off_idea_keeps_its_date(rounds, session, capsys):
+    from moxi import times as moxi_times
+    from moxi_rounds import finding
+
+    open_idea()
+    t_now = moxi_times.read_local("2027-01-10T12:00:00Z")
+    t_before = moxi_times.read_local("2027-01-14T23:59:00Z")
+
+    ideas.put_off(NAME, until="2027-01-15T00:00:00Z",
+                  words_=ideas.Words("after the release", POINTER, typed=True),
+                  by="an-agent", now_s=t_now)
+    ideas.note(NAME, words_=ideas.Words("one more note", POINTER, typed=True),
+               by="an-agent")
+
+    st = folded(rounds)
+    assert st.later is not None
+    assert st.later.get("until") == "2027-01-15T00:00:00Z"
+    assert ideas.later_until(st, now_s=t_before) == "2027-01-15T00:00:00Z"
+
+    entries = dict(ideas.item(st))
+    assert entries[ideas.ENTRY]["later_until"] == "2027-01-15T00:00:00Z"
+
+    before_find = finding.find("talk", now_s=t_before)
+    assert before_find.hits[0].standing.startswith("later, until ")
+    before_list = listing.rounds(ideas=True, now="2027-01-14T23:59:00Z")
+    assert listing.idea_line(before_list.rounds[0]).startswith(
+        f"{NAME}   later until ")
