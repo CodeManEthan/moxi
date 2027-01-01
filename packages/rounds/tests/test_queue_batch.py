@@ -1615,6 +1615,71 @@ def test_a_landed_run_is_cancelled_in_an_empty_queue(
                 and one.get("batch") == batch.id)["state"] == "done"
 
 
+@pytest.mark.parametrize("failure", ["read", "cancel", "still running"])
+def test_an_owed_landed_cancel_stops_retrying_in_a_paused_queue(
+        repo, ready, fake, lander_pass, configure, monkeypatch, failure):
+    configure(CANCEL_LANDED_CI)
+    fake.going = lambda: True
+    ready()
+    lander_pass()
+    batch = queue().running()
+    reads = []
+    read_batch = fake.read
+
+    def read(place, commit, _ref):
+        if (commit == batch.candidate
+                and queue().batch(batch.id).why == batching.LANDED_WHY):
+            reads.append(commit)
+            if failure == "read":
+                raise ci.ReadFailed(["gh", "run", "list"], "no network")
+        return read_batch(place, commit)
+
+    monkeypatch.setattr(fake, "read_batch", read, raising=False)
+    if failure == "cancel":
+        fake.cancel_refusal = "no network"
+    elif failure == "still running":
+        monkeypatch.setattr(fake, "_going", lambda _run: True)
+
+    said = lander_pass()
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert not queue().running() and not queue().waiting()
+    queue_file.append("proj-a", {"event": queue_file.PAUSED, "reason": "maintenance"})
+    for attempt in range(1, 7):
+        said += lander_pass(attempt * (queue_ci.PUSH_TIMEOUT_S + 1))
+
+    assert queue().paused == "maintenance"
+    assert len(reads) == (4 if failure == "still running" else 3)
+    assert fake.cancels == ([] if failure == "read" else [("101",)] * 3)
+    [refused] = [one for one in queue().events if one.get("event") == queue_file.CANCEL
+                 and one.get("batch") == batch.id and one.get("state") == "refused"]
+    assert refused["attempts"] == 3
+    [notice] = [line for line in said if "cancellation of unfinished candidate runs" in line]
+    assert "after 3 attempts" in notice
+    assert ("no network" if failure != "still running" else "101") in notice
+
+
+def test_an_owed_landed_cancel_recovers_in_a_paused_queue(
+        repo, ready, fake, lander_pass, configure):
+    configure(CANCEL_LANDED_CI)
+    fake.going = lambda: True
+    fake.cancel_refusal = "no network"
+    ready()
+    lander_pass()
+    batch = queue().running()
+    lander_pass()
+    assert fake.cancels == [("101",)]
+
+    queue_file.append("proj-a", {"event": queue_file.PAUSED, "reason": "maintenance"})
+    fake.cancel_refusal = None
+    lander_pass()
+    lander_pass()
+    assert queue().paused == "maintenance"
+    assert fake.cancels == [("101",), ("101",)]
+    assert next(one for one in reversed(queue().events)
+                if one.get("event") == queue_file.CANCEL
+                and one.get("batch") == batch.id)["state"] == "done"
+
+
 def test_an_absent_run_is_pushed_again_under_the_next_number_then_pauses(
         repo, ready, fake, lander_pass, tmp_path):
     ready()

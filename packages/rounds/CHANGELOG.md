@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Retry unfinished landed-run cancellations up to three attempts and report once if
+  they are still unfinished.
+
 - Cancel unfinished candidate runs after a landing even when the queue is empty or paused,
   if the project has enabled landed-run cancellation.
 

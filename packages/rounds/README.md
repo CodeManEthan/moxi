@@ -3881,6 +3881,8 @@ their logs.
 Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
 candidate runs after landing, including when the queue is empty or paused. The setting
 defaults to false and requires a workflow marked `reads_candidates = true` when on.
+The lander gives up after three attempts to cancel a landed candidate's runs and
+reports the failure once.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next
 number; a second absent pauses the queue, as do five failed reads in a row. A read whose
