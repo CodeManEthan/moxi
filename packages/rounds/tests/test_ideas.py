@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import page_kit
-from moxi_rounds import (acts, asking, board, errors, events, freezing, heard, ideas,
+from moxi_rounds import (acts, asking, board, errors, events, freezing, going, heard, ideas,
                          index, leads, listing, log, next_step, opening, pointers,
                          queue_read, ruling, showing, small_fixes, state, write)
 from moxi_rounds import settings as own
@@ -413,18 +413,19 @@ def test_said_drops_only_an_idea(rounds, session):
 
 # -- the bare go ------------------------------------------------------------------------------
 
-def test_the_go_is_recorded_as_a_ruling_and_round_started(rounds, session, capsys):
+def test_the_go_is_recorded_as_a_ruling_and_round_started(rounds, session, capsys,
+                                                         monkeypatch):
+    monkeypatch.setattr(going, "queue_access", lambda: going.Queue("the queue is off",
+                                                                  enabled=False))
     open_idea()
     capsys.readouterr()
     assert run_cli("go", NAME, "--said", "yes, build it") == 0
 
     out = capsys.readouterr().out
-    assert out.splitlines() == [
-        f"Go is recorded: {NAME}. Nobody is on it yet.",
-        f"Next: take the design in this session: moxi rounds claim {NAME} --step design",
-        f"What the design needs: moxi rounds next {NAME}"]
-    assert "started" not in out.lower()
-    *_, ruled, went = events_of(rounds)
+    assert "nothing on this computer can start it by itself (the queue is off)" in out
+    assert f"moxi rounds go {NAME} --here" in out
+    *_, ruled, went, request = events_of(rounds)
+    assert request["type"] == "go.tried" and request["how"] == "none"
     assert ruled["type"] == "ruling.recorded" and ruled["id"] == "C1"
     assert ruled["said"] == "yes, build it" and ruled["said_from"] == "typed"
     assert ruled["kind"] == "substance" and ruled["record"] == went["record"]
@@ -434,8 +435,10 @@ def test_the_go_is_recorded_as_a_ruling_and_round_started(rounds, session, capsy
     assert after.status == state.OPEN and [one.id for one in after.rulings] == ["C1"]
 
 
-def test_a_second_go_gives_the_same_answer_and_writes_nothing(rounds, session,
-                                                              capsys):
+def test_a_second_go_without_a_worker_keeps_the_new_words(rounds, session, capsys,
+                                                          monkeypatch):
+    monkeypatch.setattr(going, "queue_access", lambda: going.Queue("the queue is off",
+                                                                  enabled=False))
     open_idea()
     assert run_cli("go", NAME, "--said", "yes") == 0
     first = capsys.readouterr().out
@@ -443,7 +446,8 @@ def test_a_second_go_gives_the_same_answer_and_writes_nothing(rounds, session,
 
     assert run_cli("go", NAME, "--said", "yes, really") == 0
     assert capsys.readouterr().out == first
-    assert len(events_of(rounds)) == count
+    assert len(events_of(rounds)) == count + 1
+    assert events_of(rounds)[-1]["said"] == "yes, really"
 
 
 def test_a_go_takes_what_the_projects_checklist_asks_and_names_the_go(
@@ -473,8 +477,7 @@ def test_a_project_that_keeps_small_fixes_on_its_list_never_refuses_the_go(
     assert went["asked"] == went["record"]
     assert went["small_fixes"] == ["proj-a"]
     out = capsys.readouterr().out
-    assert "Nobody is on it yet." in out
-    assert f"Next: its first step, build, is a stage's: what it needs: moxi rounds next {NAME}" in out
+    assert f"Go is recorded: {NAME}. Next: moxi rounds next {NAME}" in out
 
 
 def test_a_go_with_broken_takes_its_proof(rounds, session, write_config):

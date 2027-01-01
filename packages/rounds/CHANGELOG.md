@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi rounds go` writes a design brief and asks the launcher queue for a worker.
+  Use `--here` to claim the design in this session, or `--description` to start a new
+  round. Design timing starts at the go for work that began as an idea.
 - Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
   open and not started, with the person's words, which are required; `list --ideas`
   lists the ideas, which are in neither the open nor the ended listing; `show` prints an

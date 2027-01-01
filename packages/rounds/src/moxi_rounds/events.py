@@ -70,10 +70,11 @@ TYPES = _types(
     # the id of the ruling that records it (`ruling`), the flow and its steps as the
     # project has them at that moment, and what the gates left out at the idea took:
     # the checklist marks (`marked`), and as an opening records them, `small_fixes`,
-    # `broken` with `proof`, or `asked`.
+    # `broken` with `proof`, or `asked`. `session` and `identity` name the caller,
+    # and `chat` names the connector chat when the go came through it.
     EventType("round.started",
               ("said", "record", "typed", "ruling", "flow", "steps", "marked",
-               "small_fixes", "broken", "proof", "asked"),
+               "small_fixes", "broken", "proof", "asked", "session", "identity", "chat"),
               required=("said", "record", "flow", "steps")),
     # One asking for a worker after a go: the step, the try's number, how it was asked
     # (`queue`, `here` or `none`), the queue's job, and what the person said when a

@@ -661,9 +661,8 @@ def _idea(args, out) -> int:
 
 
 def _declare_go(verbs) -> None:
-    said = ("Record the person's go for an idea: a ruling of the round with their words, "
-            "and the round under way in the project's flow. It asks for no worker, and "
-            "a second go writes nothing.")
+    said = ("Record the person's go and ask for a worker. A second go asks again "
+            "when nobody holds the step.")
     parser = verbs.add_parser("go", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the idea, <project>/<slug>")
     _person_words(parser, "required with no --record that carries them")
@@ -676,17 +675,22 @@ def _declare_go(verbs) -> None:
                              "open takes it; given with --proof")
     parser.add_argument("--proof", metavar="PTR",
                         help="with --broken, a pointer to what shows it broken")
+    parser.add_argument("--description", metavar="TEXT",
+                        help="the line of a new round opened by this go")
+    parser.add_argument("--here", action="store_true",
+                        help="claim the design for the session above this command")
     _writes(parser)
 
 
 def _go(args, out) -> int:
-    from . import ideas
+    from . import going
 
-    words = _words_of(args, f"moxi rounds go {args.round}")
-    went = ideas.go(args.round, words_=words, by=_actor(args),
-                    checklist=_marked(args.checklist), broken=args.broken,
-                    proof=args.proof)
-    for line in ideas.went_lines(went):
+    words = (None if args.here and args.said is None and args.record is None
+             else _words_of(args, f"moxi rounds go {args.round}"))
+    went = going.go(args.round, words_=words, by=_actor(args), here=args.here,
+                    description=args.description, checklist=_marked(args.checklist),
+                    broken=args.broken, proof=args.proof)
+    for line in went.lines:
         print(line, file=out)
     _warn_of(went.failed, args.prog, args.verb)
     return codes.OK
