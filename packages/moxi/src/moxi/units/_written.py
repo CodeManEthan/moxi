@@ -2,9 +2,11 @@
 
 `STATE/moxi/unit-writes.json` holds `{"version": 1, "units": {"<module>/<name>": row}}`.
 A row holds every file Moxi wrote for the unit, a systemd daemon's socket files with it.
-A missing file is an empty record. A file that can't be read, isn't this shape, or carries
-a newer version raises `WriteRecordError` to every reader and writer, so nothing writes
-over a record it could not read.
+A missing file is an empty record. On Windows a read refused while another process
+replaces the file is tried again for a moment (`moxi.files.windows_retry`). A file that
+can't be read after that, isn't this shape, or carries a newer version raises
+`WriteRecordError` to every reader and writer, so nothing writes over a record it could
+not read.
 
 A row may carry three more keys, for the core alone:
 
@@ -366,9 +368,14 @@ def forget(module: str) -> None:
 
 
 def _read(where: Path | None = None) -> dict[str, dict]:
+    """The rows of the record at ``where`` (the record's own path by default). On Windows a
+    read refused while another process replaces the file is tried again for a moment
+    (`moxi.files.windows_retry`); a missing file is an empty record at once."""
+    from .. import files
+
     where = path() if where is None else where
     try:
-        raw = where.read_bytes()
+        raw = files.windows_retry(where.read_bytes)
     except FileNotFoundError:
         return {}
     except OSError as exc:

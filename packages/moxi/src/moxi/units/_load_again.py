@@ -25,8 +25,10 @@ argv that a test sets to its own fake; no variable of the environment turns it t
 program, and `launchctl` itself runs only through the fence's own runner, which refuses a
 real supervisor call under a test.
 
-`start` waits for that outcome at most `WAIT_S`, reading the record every `POLL_S`. When
-the caller is gone, the record still has it, and `moxi.units.differs` shows it
+`start` waits for that outcome at most `WAIT_S`, reading the record every `POLL_S`; on
+Windows a read refused while the process replaces the record is tried again for a moment
+(`moxi.files.windows_retry`, at most `moxi.files.REPLACE_RETRY` a read), not taken as the
+end. When the caller is gone, the record still has it, and `moxi.units.differs` shows it
 (`Difference.load_try`).
 """
 
