@@ -625,9 +625,10 @@ def test_the_window_block_never_asks_for_an_older_session(kept_shell, ui_context
     block = ui_component_check(page, "sessions", "window", {"harness": "claude", "session": KEPT_SID},
                                keep=True).locator
     view = block.locator('section[data-part="window"]')
-    expect(view).to_have_attribute("data-state", "refused")
+    # The block asks for its state, and a session no live folder holds is missing.
+    expect(view).to_have_attribute("data-state", "missing")
     block.get_by_role("button", name="Refresh", exact=True).click()
-    expect(view).to_have_attribute("data-state", "refused")
+    expect(view).to_have_attribute("data-state", "missing")
     assert reads and not any("archived=1" in url for url in reads), reads
 
 

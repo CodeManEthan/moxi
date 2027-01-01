@@ -2,9 +2,29 @@
 
 ## Unreleased
 
+## 0.1.17 (2026-12-30)
+
+- On Windows `moxi install` and `moxi uninstall` change nothing while a session or another
+  program of Moxi's is still open: they name it, say to close it and run the same command
+  again, and exit 3. Before, uv stopped halfway and removed Moxi's whole environment, and
+  no `moxi` command started any more. Moxi's own daemons don't count, and an install that
+  changes no package goes on. `uv tool upgrade moxi` is uv's own command and doesn't look:
+  close the open sessions first.
+- `moxi install`, its extras and `moxi uninstall` no longer take a module that stays
+  installed to an older version, or to the empty 0.0.0 that holds its name on PyPI. Where
+  no released version of an extra fits beside what is installed, nothing changes, the exit
+  is 1 and one sentence names what can't be had. With comms installed,
+  `moxi install comms --with cache`, `--with memory`, `--all`, `moxi install cache` and
+  `moxi install memory` end so until those releases are out. The tool's uv receipt keeps
+  the version of each installed module as the least that `uv tool upgrade moxi` may leave,
+  so an upgrade raises them and never replaces one that doesn't take the new core yet. A
+  source given with `--from` may still be older.
+- `moxi install comms` and `moxi install statusline` install both from PyPI by name. The
+  shipped catalogue, now version 17, no longer marks them unreleased.
 - On Windows a detached console program gets its own console without a window.
   This keeps the Python interpreter started by a command's script launcher from
-  opening a console window during background work.
+  opening a console window during background work. `moxi.proc.run` with
+  `end_leftovers` returns on Windows only once what it ended is gone.
 - On macOS a second install whose unit changed no longer leaves the service stopped:
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no
@@ -24,7 +44,7 @@
 - With services installed, the line `moxi install <module> --units-only` prints for a
   timer with no switch that it leaves unwritten names `moxi services enable
   <module>/<timer>`, which asks the operator's approval and then writes it, beside the
-  operator's own run.
+  operator's own run. services 0.1.4 still refuses such a timer; a later one writes it.
 - `moxi doctor moxi` has a `disk` line: the room left on the disk of your home folder,
   or on the disk with the least room where Moxi's data, state, cache or config folder is
   on another. The new setting `disk.min_free_gib` ships as 0, which sets no limit; once
@@ -42,7 +62,7 @@
   macOS and Windows that there is no such log. `moxi.proc.suggested_cap()` gives the
   memory limit to suggest for one agent session on this machine (a sixth of its memory,
   at least 4096 MiB, in steps of 512 MiB, and half of that for swap), or says that none
-  can be made here. Nothing calls either yet but `moxi-dev`, and no setting changes.
+  can be made here. No setting changes.
 - Doctor explains memory cap, memory gate and registered Python environment problems
   in plain language, with commands shown separately where they can run on their own.
   New records of failed service or socket restarts carry their own explanation.
@@ -62,8 +82,9 @@
   for that question.
 - `moxi install` no longer asks about a module's switches, its timers, its skills or its
   optional extras, and it comes out the same whoever runs it, you or an agent. A new
-  install takes what Enter gave at each question: turns' removal guard goes on, every
-  other switch and every new timer stays off, and no extra is added. Skills are placed
+  install takes what Enter gave at each question: a switch its package marks to start on,
+  such as turns' removal guard, goes on, every other switch and every new timer stays off,
+  and no extra is added. Skills are placed
   only with `--skills`, extras with `--with` or `--all`. What you set or answered before
   stays, and an update changes no choice: a switch nobody ever answered keeps the value it
   has. A timer whose command or schedule changed still goes off, and the install says so.
@@ -175,9 +196,9 @@
   A catalogue row may give `requires`, the modules it needs besides the core
   (`catalogue.Entry.requires`, None when the row doesn't say); `parse` refuses one that is
   no list of module names, names one twice or names its own module. The shipped
-  catalogue, now version 15, gives every row's. Each row of `moxi modules --available
-  --json` gains `brings`, what installing it would add beside it
-  (`catalogue.Catalogue.brings`), null when that is unknown.
+  catalogue gives every row's. Each row of `moxi modules --available --json` gains
+  `brings`, what installing it would add beside it (`catalogue.Catalogue.brings`), null
+  when that is unknown.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without

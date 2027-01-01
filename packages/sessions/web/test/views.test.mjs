@@ -5,10 +5,13 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
+  askMore, isMomentKind, MOMENT_MAX, momentSides, openRoute, subagentTarget, UNDER_PARENT,
+} from "../src/views.ts";
+import {
   AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
-  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES, OlderAsk, withOlder,
+  stateSaid, textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES, OlderAsk, withOlder,
 } from "../src/views.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
@@ -89,6 +92,109 @@ test("the window's query names the session, the agent and before only when given
   assert.equal(windowPath({ harness: "opencode", session: "ses 1", agent: null }, "msg_&1"),
                "api/window?harness=opencode&session=ses+1&before=msg_%261");
   assert.equal(subagentsPath({ harness: "codex", session: "t1", agent: null }), "api/subagents?harness=codex&session=t1");
+});
+
+test("the window's query asks for its state only when asked", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, {}), "api/window?harness=claude&session=s1");
+  assert.equal(windowPath(target, null, { withState: false }), "api/window?harness=claude&session=s1");
+  assert.equal(windowPath(target, "4096", { withState: true }),
+               "api/window?harness=claude&session=s1&before=4096&with_state=1");
+});
+
+test("a window that can't be shown is drawn in its state with sessions' line", () => {
+  const line = "This session's transcript isn't in any folder Sessions reads.";
+  const missing = { ...WINDOW, records: [], state: "missing", line };
+  assert.deepEqual(windowView(state({ value: missing })), { state: "missing", answer: null, line });
+  const offline = { ...missing, state: "offline", line: "/older isn't answering." };
+  assert.deepEqual(windowView(state({ value: offline })), { state: "offline", answer: null, line: "/older isn't answering." });
+  const shown = { ...WINDOW, state: "shown" };
+  assert.deepEqual(windowView(state({ value: shown })), { state: "up", answer: shown, line: null });
+  const failure = { status: 0, why: "no answer from the shell" };
+  assert.deepEqual(windowView(state({ value: missing, failure })), { state: "failed", answer: null, line: failure.why });
+});
+
+test("a moment's query names at, its kind and each side only when given", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { at: 1793354400.5 }), "api/window?harness=claude&session=s1&at=1793354400.5");
+  assert.equal(windowPath(target, null, { at: 0, kind: "tool", earlier: 90, later: 30, withState: true }),
+               "api/window?harness=claude&session=s1&at=0&kind=tool&earlier=90&later=30&with_state=1");
+  // Without at, kind and the sides ask nothing.
+  assert.equal(windowPath(target, null, { at: null, kind: "user", earlier: 90 }), "api/window?harness=claude&session=s1");
+  assert.ok(isMomentKind("result") && !isMomentKind("thinking") && !isMomentKind(null));
+});
+
+test("each side of a moment offers more up to 480, then the rest in Sessions", () => {
+  const moment = { ...WINDOW, before: null, here: 1, has_earlier: true, has_later: true };
+  assert.deepEqual(momentSides(moment, { at: 1 }), { earlier: "more", later: "more" });
+  assert.deepEqual(momentSides({ ...moment, has_earlier: false, has_later: false }, { at: 1 }), { earlier: null, later: null });
+  assert.deepEqual(momentSides(moment, { at: 1, earlier: MOMENT_MAX, later: 420 }), { earlier: "rest", later: "more" });
+  assert.deepEqual(askMore({ at: 1 }, "earlier"), { at: 1, earlier: 90 });
+  assert.deepEqual(askMore({ at: 1, later: 450 }, "later"), { at: 1, later: MOMENT_MAX });
+  let ask = { at: 1 };
+  const steps = [];
+  while (momentSides(moment, ask).earlier === "more") {
+    ask = askMore(ask, "earlier");
+    steps.push(ask.earlier);
+  }
+  assert.deepEqual(steps, [90, 150, 210, 270, 330, 390, 450, 480]);
+});
+
+test("the record of the moment is the answer's here, and none for other reads", () => {
+  const moment = { ...WINDOW, before: null, here: 1, has_earlier: false, has_later: false };
+  assert.equal(pages(moment, []).here, 1);
+  assert.equal(pages(moment, []).hasEarlier, false);
+  assert.equal(pages(moment, []).startLine, START_LINE);
+  assert.equal(pages(WINDOW, []).here, null);
+  assert.equal(pages({ ...moment, has_earlier: true }, []).hasEarlier, false);
+});
+
+test("a subagent opens where its harness keeps it, for every harness", () => {
+  const under = [];
+  for (const harness of HARNESSES) {
+    const target = subagentTarget(harness, "s1", "a1");
+    if (UNDER_PARENT.includes(harness)) {
+      under.push(harness);
+      assert.deepEqual(target, { harness, session: "s1", agent: "a1" });
+    } else {
+      assert.deepEqual(target, { harness, session: "a1", agent: null });
+    }
+  }
+  assert.deepEqual(under.sort(), ["claude", "copilot", "muse"]);
+});
+
+test("archived goes with each read of the window and the subagents when asked", () => {
+  const target = { harness: "claude", session: "s1", agent: null };
+  assert.equal(windowPath(target, null, { archived: true, withState: true }),
+               "api/window?harness=claude&session=s1&archived=1&with_state=1");
+  assert.equal(windowPath({ ...target, agent: "a1" }, "4096", { archived: true }),
+               "api/window?harness=claude&session=s1&agent=a1&before=4096&archived=1");
+  assert.equal(windowPath(target, null, { archived: false }), "api/window?harness=claude&session=s1");
+  assert.equal(subagentsPath(target, { archived: true, at: 5 }), "api/subagents?harness=claude&session=s1&archived=1");
+  assert.equal(subagentsPath(target, {}), "api/subagents?harness=claude&session=s1");
+});
+
+test("Open in Sessions names the session or subagent shown, and the archive it came from", () => {
+  const target = { harness: "claude", session: "s1", agent: "a1" };
+  assert.equal(openRoute(target, WINDOW), "claude/s1/a1");
+  assert.equal(openRoute(target, null), "claude/s1/a1");
+  assert.equal(openRoute(target, { ...WINDOW, archive_root: "/older" }), "claude/s1/a1?archived=1");
+  assert.equal(openRoute({ harness: "codex", session: "t 2", agent: null }, { ...WINDOW, archive_root: "/older" }),
+               "codex/t%202?archived=1");
+});
+
+test("the state the block tells its page", () => {
+  assert.equal(stateSaid(state({ loading: true })), null);
+  assert.equal(stateSaid(state({ gone: true })), null);
+  assert.deepEqual(stateSaid(state({ value: WINDOW })), { state: "shown", line: null });
+  assert.deepEqual(stateSaid(state({ value: { ...WINDOW, state: "shown" } })), { state: "shown", line: null });
+  assert.deepEqual(stateSaid(state({ value: { ...WINDOW, records: [], state: "unreadable", line: "zstd" } })),
+                   { state: "unreadable", line: "zstd" });
+  assert.deepEqual(stateSaid(state({ refused: "at reads the records around a moment" })),
+                   { state: "unreadable", line: "at reads the records around a moment" });
+  const failure = { status: 0, why: "no answer from the shell" };
+  assert.deepEqual(stateSaid(state({ failure })), { state: "unreadable", line: failure.why });
+  assert.deepEqual(stateSaid(state({ value: WINDOW, failure })), { state: "shown", line: null });
 });
 
 // -- formats ------------------------------------------------------------------------------------
@@ -399,20 +505,22 @@ test("a listing with none, an unreadable or unsupported one, and a refusal each 
 
 test("an older session's reads carry the key, and a read without it is as before", () => {
   const target = { harness: "claude", session: "s1", agent: null };
-  assert.equal(windowPath(target, null, true), "api/window?harness=claude&session=s1&archived=1");
-  assert.equal(windowPath({ ...target, agent: "a1" }, "4096", true),
+  assert.equal(windowPath(target, null, { archived: true }), "api/window?harness=claude&session=s1&archived=1");
+  assert.equal(windowPath({ ...target, agent: "a1" }, "4096", { archived: true }),
                "api/window?harness=claude&session=s1&agent=a1&before=4096&archived=1");
-  assert.equal(subagentsPath(target, true), "api/subagents?harness=claude&session=s1&archived=1");
+  assert.equal(subagentsPath(target, { archived: true }), "api/subagents?harness=claude&session=s1&archived=1");
   assert.equal(windowPath(target), "api/window?harness=claude&session=s1");
   assert.equal(subagentsPath(target), "api/subagents?harness=claude&session=s1");
   assert.equal(withOlder("api/x", true), "api/x?archived=1");
   assert.equal(withOlder("api/x?a=1", false), "api/x?a=1");
 });
 
-/** A stand-in page server: answers by whether the read carries the key, and logs each. */
+/** A stand-in page server: answers by whether the read's `Ask` carries `archived`, and logs
+ * each. */
 function server(plain, older) {
   const asked = [];
-  const ask = async (key) => {
+  const ask = async (one) => {
+    const key = one.archived === true;
     asked.push(key);
     return key ? older() : plain();
   };
@@ -425,10 +533,10 @@ test("a refused read asks once more with the key; once that answers, every later
   let found = 0;
   const one = new OlderAsk(() => { found += 1; });
   const { asked, ask } = server(() => refused("no claude session s1 was found"), () => ok({ older: true }));
-  assert.deepEqual(await one.read(ask), ok({ older: true }));
+  assert.deepEqual(await one.read({}, ask), ok({ older: true }));
   assert.equal(one.older, true);
   assert.equal(found, 1);
-  assert.deepEqual(await one.read(ask), ok({ older: true }));
+  assert.deepEqual(await one.read({}, ask), ok({ older: true }));
   assert.deepEqual(asked, [false, true, true]);
   assert.equal(found, 1);
 });
@@ -436,8 +544,8 @@ test("a refused read asks once more with the key; once that answers, every later
 test("a live session's reads never carry the key", async () => {
   const one = new OlderAsk();
   const { asked, ask } = server(() => ok(), () => ok());
-  await one.read(ask);
-  await one.read(ask);
+  await one.read({}, ask);
+  await one.read({}, ask);
   assert.deepEqual(asked, [false, false]);
   assert.equal(one.older, false);
 });
@@ -445,14 +553,14 @@ test("a live session's reads never carry the key", async () => {
 test("the key is asked once per opening, not at later reads; a press on Refresh is an opening", async () => {
   const one = new OlderAsk();
   const { asked, ask } = server(() => refused("not found"), () => refused("/mnt/old isn't answering. The session is kept there; try again when it is back."));
-  const first = await one.read(ask);
+  const first = await one.read({}, ask);
   assert.equal(first.data.detail, "/mnt/old isn't answering. The session is kept there; try again when it is back.");
   // A later read on a timer asks without the key, and the older sentence still stands.
-  const later = await one.read(ask);
+  const later = await one.read({}, ask);
   assert.equal(later.data.detail, first.data.detail);
   assert.deepEqual(asked, [false, true, false]);
   one.again();
-  await one.read(ask);
+  await one.read({}, ask);
   assert.deepEqual(asked, [false, true, false, false, true]);
   assert.equal(one.older, false);
   assert.equal(one.refused, true);
@@ -462,7 +570,7 @@ test("an older server that knows no such key keeps the first refusal", async () 
   const one = new OlderAsk();
   const { asked, ask } = server(() => refused("no claude session s1 was found"),
                                 () => ({ status: 400, data: { detail: "unknown key: archived" } }));
-  const answer = await one.read(ask);
+  const answer = await one.read({}, ask);
   assert.equal(answer.status, 422);
   assert.equal(answer.data.detail, "no claude session s1 was found");
   assert.equal(one.older, false);
@@ -473,23 +581,37 @@ test("an older server that knows no such key keeps the first refusal", async () 
 test("a read that fails otherwise, or a session copied back, asks nothing more", async () => {
   const one = new OlderAsk();
   const failing = server(() => ({ status: 500, data: null }), () => ok());
-  assert.equal((await one.read(failing.ask)).status, 500);
+  assert.equal((await one.read({}, failing.ask)).status, 500);
   assert.deepEqual(failing.asked, [false]);
   // After an older refusal, a live answer is taken, and the refusal is forgotten.
   const two = new OlderAsk();
   let live = false;
   const back = server(() => (live ? ok({ live: true }) : refused("not found")), () => refused("slow"));
-  await two.read(back.ask);
+  await two.read({}, back.ask);
   live = true;
-  assert.deepEqual(await two.read(back.ask), ok({ live: true }));
+  assert.deepEqual(await two.read({}, back.ask), ok({ live: true }));
   live = false;
-  assert.equal((await two.read(back.ask)).data.detail, "not found");
+  assert.equal((await two.read({}, back.ask)).data.detail, "not found");
+});
+
+test("the ask once more is the read's own ask with archived set, the rest of it kept", async () => {
+  const one = new OlderAsk();
+  const asks = [];
+  const send = async (ask) => {
+    asks.push(ask);
+    return ask.archived === true ? ok() : refused("not found");
+  };
+  const ask = { withState: true, at: 5, kind: "user" };
+  await one.read(ask, send);
+  await one.read(ask, send);
+  assert.deepEqual(asks, [ask, { ...ask, archived: true }, { ...ask, archived: true }]);
+  assert.deepEqual(ask, { withState: true, at: 5, kind: "user" });
 });
 
 test("an opening that knows the session is older carries the key from its first read", async () => {
   const one = new OlderAsk(() => assert.fail("not found again"), { kept: true });
   const { asked, ask } = server(() => refused("not found"), () => ok());
-  await one.read(ask);
+  await one.read({}, ask);
   assert.deepEqual(asked, [true]);
   assert.equal(one.older, true);
 });

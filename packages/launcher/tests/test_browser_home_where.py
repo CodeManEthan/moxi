@@ -1,13 +1,14 @@
 """The launcher's piece on Home in a browser, through a real shell that starts the
 launcher's real page server: the piece in Home's main spot with Home's desk under it, and
-the line above the box that says where the session starts: the newest place when Home
-opens, the menu of places in tabs by kind (One-offs, Projects, Topics, Agents) with its
-keys, search and counts, a typed folder, Scratch and a new inbox folder as the launch's
-one place, a new inbox folder named from the brief and made by notes at launch, an agent
-home picked with a seat preset applied, which stays, and a topic picked, a Home that never launched with no project, one and several, an
-install with projects and no notes, where there is no Topics tab and no inbox folder, and
-an install without projects, notes or slots, where the menu has no tabs, every place is a
-folder and the button copies. The menu is looked at at desk width and at a phone's.
+the button in the box that says where the session starts: the newest place when Home
+opens, the one menu of agents and places under headings (Agents, Projects, Topics, Inbox,
+Neither) with its keys and search, a typed folder, Scratch and a new inbox folder as the
+launch's one place, a new inbox folder named from the brief and made by notes at launch, a
+project picked with a seat preset applied, which stays, an agent picked, which takes it
+off, and a topic picked, a Home that never launched with no project, one and several, an
+install with projects and no notes, where there is no Topics and no Inbox, and an install
+without projects, notes or slots, where every place is a folder and the button copies.
+The menu is looked at at desk width and at a phone's.
 
 Every shell here runs the fake slots in slots' place and a fake `claude` first on its
 `PATH`, so no launch starts a real session. No shell runs comms' daemon, so an agent
@@ -115,27 +116,26 @@ def page(shell, ui_contexts):
 
 
 def where(piece):
-    """The line above the box."""
+    """The button in the box that says where the launch works, in its wrapper."""
     return piece.locator(".where")
 
 
 def open_where(piece):
-    """The line's menu, opened."""
+    """The button's menu, opened."""
     where(piece).locator(".face").click()
     menu = piece.locator('[data-menu="where"]')
     expect(menu).to_be_visible()
     return menu
 
 
-def names(menu) -> list[str]:
-    """The open tab's places, top first."""
-    return menu.locator(".prow .nm").all_inner_texts()
+def names(menu, group: str) -> list[str]:
+    """The places of the menu's group `group`, top first."""
+    return menu.locator(f'.group[data-group="{group}"] .prow .nm').all_inner_texts()
 
 
-def to_tab(menu, tab: str) -> None:
-    """The menu's tab `tab` opened, where the menu has tabs."""
-    menu.locator(f'[role="tab"][data-tab="{tab}"]').click()
-    expect(menu.locator(f'[role="tab"][data-tab="{tab}"]')).to_have_attribute("aria-selected", "true")
+def headings(menu) -> list[str]:
+    """The menu's group headings, top first."""
+    return menu.locator(".group .gh").all_inner_texts()
 
 
 def previewed(page, piece) -> dict:
@@ -173,9 +173,9 @@ def test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places(pa
     assert framed["y"] < title["y"] and title["y"] + title["height"] < framed["y"] + framed["height"]
     first = home.evaluate(_FIRST_SECTION)
     assert first >= spot["y"] + spot["height"], (first, spot)
-    # The line sits above the box, and nothing of the piece covers a section.
+    # The button sits in the box, and nothing of the piece covers a section.
     line = where(piece).bounding_box()
-    assert line["y"] + line["height"] <= framed["y"]
+    assert framed["y"] < line["y"] and line["y"] + line["height"] < framed["y"] + framed["height"]
     assert first >= held["y"] + held["height"]
 
 
@@ -184,7 +184,7 @@ def test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places(pa
 def test_home_opens_on_the_newest_place_with_the_home_dir_written_short(page):
     piece = kit.open_home(page)
     expect(where(piece)).to_have_attribute("data-word", "Folder")
-    expect(where(piece).locator(".k")).to_have_text("Folder")
+    expect(where(piece).locator(".face")).to_have_attribute("aria-label", "Where it works: Folder ~/work/notes")
     face = where(piece).locator(".face")
     expect(face).to_contain_text("~/work/notes")
     # The folder's own name is in the text colour, what leads to it is dim.
@@ -193,17 +193,21 @@ def test_home_opens_on_the_newest_place_with_the_home_dir_written_short(page):
     kit.assert_colour(face, "text")
 
 
-def test_the_menu_opens_on_the_tab_of_the_place_with_a_tick_on_it(page):
+def test_the_menu_lists_every_kind_under_its_heading_with_a_tick_on_the_place(page):
     piece = kit.open_home(page)
     menu = open_where(piece)
     expect(menu.locator(".find")).to_be_focused()
-    tabs = menu.locator('[role="tab"]')
-    expect(tabs).to_have_text(["One-offs5", "Projects2", "Topics1", "Agents1"])
-    expect(menu.locator('[role="tab"][data-tab="oneoff"]')).to_have_attribute("aria-selected", "true")
-    expect(menu.locator(".find")).to_have_attribute("placeholder", "Find an inbox folder, or type a folder path")
-    # Scratch, a new inbox folder, the kept one, then the folders no project holds, newest first.
-    assert names(menu) == ["Scratch", "+ New inbox folder", "inbox/2026-11-20-tax-forms", "~/work/notes",
-                           "/srv/work/elsewhere"]
+    expect(menu.locator('[role="tab"]')).to_have_count(0)
+    expect(menu.locator(".group .gh")).to_have_text(["Agents", "Projects", "Topics", "Inbox", "Neither"])
+    expect(menu.locator(".find")).to_have_attribute("placeholder", "Find an agent or a place, or type a folder path")
+    # The agent home is reached through its agent; Neither holds Scratch, then the folders no
+    # project holds, newest first.
+    assert names(menu, "agent") == ["desk-agent"]
+    assert names(menu, "project") == ["proj-a", "proj-b"]
+    assert names(menu, "topic") == ["gardening"]
+    assert names(menu, "inbox") == ["New inbox folder", "inbox/2026-11-20-tax-forms"]
+    assert names(menu, "neither") == ["Scratch", "~/work/notes", "/srv/work/elsewhere"]
+    expect(menu.locator('.group[data-group="agent"] .prow .d')).to_have_text("own folder")
     current = menu.locator('.prow[data-current="true"]')
     expect(current).to_have_count(1)
     expect(current.locator(".nm")).to_have_text("~/work/notes")
@@ -211,50 +215,24 @@ def test_the_menu_opens_on_the_tab_of_the_place_with_a_tick_on_it(page):
     name, when = current.locator(".nm").bounding_box(), current.locator(".r").bounding_box()
     assert when["x"] >= name["x"] + name["width"], "the time is at the right"
     expect(current.locator(".r")).not_to_be_empty()
+    expect(menu.locator("[data-another]")).to_have_text("Another folder")
     page.keyboard.press("Escape")
     expect(menu).to_have_count(0)
     expect(where(piece).locator(".face")).to_be_focused()
 
 
-def test_tab_and_the_arrows_change_tabs_and_each_lists_its_kind(page):
+def test_a_search_reads_every_group_and_enter_picks_the_active_match(page):
     piece = kit.open_home(page)
     menu = open_where(piece)
-    find = menu.locator(".find")
-    find.press("Tab")
-    expect(menu.locator('[role="tab"][data-tab="project"]')).to_have_attribute("aria-selected", "true")
-    assert names(menu) == ["proj-a", "proj-b"]
-    expect(menu.locator("[data-count]")).to_have_text("2 projects")
-    find.press("ArrowRight")
-    expect(menu.locator('[role="tab"][data-tab="topic"]')).to_have_attribute("aria-selected", "true")
-    assert names(menu) == ["gardening"]
-    find.press("Tab")
-    assert names(menu) == ["desk-agent"]
-    expect(menu.locator('.prow[data-place="key:desk-agent"] .d')).to_have_text("~/work/desk-agent")
-    find.press("Shift+Tab")
-    expect(menu.locator('[role="tab"][data-tab="topic"]')).to_have_attribute("aria-selected", "true")
-    find.press("ArrowLeft")
-    find.press("ArrowLeft")
-    expect(menu.locator('[role="tab"][data-tab="oneoff"]')).to_have_attribute("aria-selected", "true")
-    # A seat is a preset, never a place: the Agents tab lists the agent home alone.
-    to_tab(menu, "agent")
-    expect(menu.locator(".prow")).to_have_count(1)
-
-
-def test_a_search_counts_each_tab_and_a_miss_names_the_tab_that_has_it(page):
-    piece = kit.open_home(page)
-    menu = open_where(piece)
-    to_tab(menu, "project")
     find = menu.locator(".find")
     find.fill("TAX")
-    expect(menu.locator('[role="tab"]')).to_have_text(["One-offs1", "Projects0", "Topics0", "Agents0"])
-    expect(menu.locator('[role="tab"][data-tab="agent"]')).to_have_class(re.compile("zero"))
-    expect(menu.locator("[data-miss]")).to_have_text("No projects match “TAX”. 1 in One-offs")
-    find.press("Enter")
-    expect(menu.locator('[role="tab"][data-tab="oneoff"]')).to_have_attribute("aria-selected", "true")
-    assert names(menu) == ["inbox/2026-11-20-tax-forms"]
+    expect(menu.locator(".group .gh")).to_have_text(["Inbox"])
+    assert names(menu, "inbox") == ["inbox/2026-11-20-tax-forms"]
+    find.fill("zzz")
+    expect(menu.locator("[data-miss]")).to_have_text(
+        "Nothing matches “zzz”. Type a folder path to start in that folder.")
     find.fill("proj")
-    find.press("Enter")
-    expect(menu.locator('[role="tab"][data-tab="project"]')).to_have_attribute("aria-selected", "true")
+    expect(menu.locator(".group .gh")).to_have_text(["Projects"])
     find.press("ArrowDown")
     find.press("Enter")
     expect(menu).to_have_count(0)
@@ -264,7 +242,6 @@ def test_a_search_counts_each_tab_and_a_miss_names_the_tab_that_has_it(page):
 def test_a_project_picked_is_the_line_and_the_launch_names_it(page, shell):
     piece = kit.open_home(page)
     menu = open_where(piece)
-    to_tab(menu, "project")
     menu.locator('.prow[data-place="key:proj-a"]').click()
     expect(menu).to_have_count(0)
     expect(where(piece)).to_have_attribute("data-word", "Project")
@@ -276,9 +253,8 @@ def test_a_project_picked_is_the_line_and_the_launch_names_it(page, shell):
     expect(piece.locator('[data-line="started"]')).to_be_visible()
     row = kit.newest_launch(shell)
     assert (row.project_key, row.cwd) == ("proj-a", str(root(shell, "proj-a"))), row
-    # The menu opens on the project's tab, with the tick on it.
+    # The menu opens with the tick on it.
     menu = open_where(piece)
-    expect(menu.locator('[role="tab"][data-tab="project"]')).to_have_attribute("aria-selected", "true")
     expect(menu.locator('.prow[data-current="true"] .nm')).to_have_text("proj-a")
 
 
@@ -293,38 +269,35 @@ def seat_pilot(shell):
     file.unlink()
 
 
-def test_an_agent_home_picked_reads_agent_and_launches_in_its_home(page, shell, seat_pilot):
+def test_a_seat_stays_on_a_project_picked_and_an_agent_picked_takes_it_off(page, shell, seat_pilot):
     piece = kit.open_home(page)
-    seat = where(piece).locator('[data-item="seat-preset"] button.pre')
+    seat = piece.locator('[data-item="seat-preset"] button.pre')
     seat.click()
     piece.locator('[data-menu="seats"] .pr[data-preset="seat:pilot"]').click()
     expect(piece.locator('[data-menu="seats"]')).to_have_count(0)
     expect(seat).to_have_text("pilot▾")
     menu = open_where(piece)
-    to_tab(menu, "agent")
-    menu.locator('.prow[data-place="key:desk-agent"]').click()
-    expect(where(piece)).to_have_attribute("data-word", "Agent")
-    expect(where(piece).locator(".k").first).to_have_text("Agent")
-    expect(where(piece).locator(".face")).to_contain_text("desk-agent")
-    # A place sets no seat: the seat applied before the pick stays applied.
+    menu.locator('.prow[data-place="key:proj-a"]').click()
+    # A place sets no seat: the seat applied before the pick stays, and the button says both.
     expect(seat).to_have_text("pilot▾")
-    # Its comms name is its own key; no comms daemon runs here, so it goes cleared.
-    piece.get_by_role("button", name="Default Comms identity").click()
-    named = piece.locator('[data-menu="fill"] [data-fill="identity"]')
-    expect(named.locator(".d")).to_have_text("desk-agent")
-    named.get_by_role("button", name="Clear Comms identity").click()
+    face = where(piece).locator(".face")
+    expect(face).to_contain_text("pilot in proj-a")
+    expect(face).to_have_attribute("aria-label", "Where it works: Project proj-a, agent pilot")
+    # An agent picked takes another agent's seat off and puts its own folder and name on.
+    menu = open_where(piece)
+    menu.locator('.prow[data-place="agent:desk-agent"]').click()
+    expect(menu).to_have_count(0)
+    expect(where(piece)).to_have_attribute("data-word", "Agent")
+    expect(face).to_have_text(re.compile(r"^desk-agent\s*▾$"))
+    expect(seat).to_contain_text("none")
     body = previewed(page, piece)
-    assert body["values"]["project"] == "desk-agent" and body["seat"] == "pilot", body
-    expect(piece.locator('[data-line="started"]')).to_be_visible()
-    row = kit.newest_launch(shell)
-    assert (row.project_key, row.cwd) == ("desk-agent", str(root(shell, "desk-agent"))), row
-    assert (row.preset_kind, row.preset_name) == ("seat", "pilot"), row
+    assert body["values"]["project"] == "desk-agent" and body.get("seat") is None, body
+    assert body["values"]["identity"] == "desk-agent", body
 
 
 def test_a_topic_picked_reads_topic_and_launches_in_its_root(page, shell):
     piece = kit.open_home(page)
     menu = open_where(piece)
-    to_tab(menu, "topic")
     menu.locator('.prow[data-place="key:gardening"]').click()
     expect(where(piece)).to_have_attribute("data-word", "Topic")
     body = previewed(page, piece)
@@ -351,19 +324,19 @@ def test_a_new_inbox_one_off_is_named_from_the_brief_and_made_by_notes_at_launch
     box.fill("Compare home insurance quotes")
     menu = open_where(piece)
     new = menu.locator('.prow[data-place="new-inbox"]')
-    expect(new.locator(".nm")).to_have_text("+ New inbox folder")
+    expect(new.locator(".nm")).to_have_text("New inbox folder")
     expect(new.locator(".d")).to_have_text(re.compile(r"^notes makes inbox/\d{4}-\d\d-\d\d-compare-home-insurance at launch$"))
     new.click()
     expect(menu).to_have_count(0)
     expect(where(piece)).to_have_attribute("data-word", "One-off")
-    expect(where(piece).locator(".face")).to_contain_text("inbox/new folder")
-    # The line under the box follows the box as it is typed in.
-    line = piece.locator('[data-line="place"]')
-    expect(line.locator(".k")).to_have_text("Inbox")
-    expect(line).to_contain_text("-compare-home-insurance at launch")
+    # The button names the slug and follows the box as it is typed in; no line under the
+    # box says it.
+    face = where(piece).locator(".face")
+    expect(face).to_contain_text(re.compile(r"inbox/\d{4}-\d\d-\d\d-compare-home-insurance"))
+    expect(piece.locator('[data-line="place"]')).to_have_count(0)
     box.fill("Paint the garden fence green")
-    expect(line).to_have_text(re.compile(r"notes makes inbox/(\d{4}-\d\d-\d\d)-paint-the-garden at launch$"))
-    slug = re.search(r"inbox/(\S+) at launch", line.inner_text()).group(1)
+    expect(face).to_have_text(re.compile(r"inbox/(\d{4}-\d\d-\d\d)-paint-the-garden\s*▾$"))
+    slug = face.get_attribute("title").removeprefix("inbox/")
     body = previewed(page, piece)
     assert body["values"]["inbox"] == slug, body
     assert "cwd" not in body["values"] and "project" not in body["values"], body
@@ -384,14 +357,14 @@ def test_the_menu_is_drawn_at_desk_width_and_fills_a_phone(page, width):
         expect(title).to_be_visible()
         expect(title.locator("b")).to_have_text("Where this launch goes")
         assert box["x"] == 0 and box["width"] == 390, box
-        # The tab strip scrolls inside itself; the page never scrolls sideways.
+        # The page never scrolls sideways.
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
         title.get_by_role("button", name="Close").click()
         expect(menu).to_have_count(0)
     else:
         expect(title).to_be_hidden()
         assert box["x"] >= 16 and box["x"] + box["width"] <= width - 16, box
-        expect(menu.locator(".keys")).to_contain_text("next kind")
+        expect(menu.locator(".keys")).to_contain_text("open a running agent")
 
 
 @pytest.fixture(scope="module")
@@ -424,7 +397,7 @@ def test_scratch_picked_on_the_line_is_the_launchs_one_place_and_a_dir_turns_it_
     scratch.click()
     expect(menu).to_have_count(0)
     expect(where(piece)).to_have_attribute("data-word", "Scratch")
-    expect(where(piece).locator(".face")).to_contain_text("a throwaway folder")
+    expect(where(piece).locator(".face")).to_contain_text("Scratch")
     expect(piece.locator("textarea")).to_be_focused()
     # A scratch folder has no past session: the + says so and offers no other place's.
     piece.get_by_role("button", name="More ways to start").click()
@@ -511,12 +484,11 @@ def test_a_home_that_never_launched_opens_on_home_then_the_one_project_then_asks
     page.goto("/m/ui/")
     piece = kit.home_prompt(page)
     expect(where(piece)).to_have_attribute("data-word", "Project")
-    expect(where(piece).locator(".face")).to_have_text(re.compile(r"^choose\s*▾$"))
+    expect(where(piece).locator(".face")).to_have_text(re.compile(r"^Agent or project\s*▾$"))
     go = piece.locator(".go")
     expect(go).to_have_text("Launch in slot 2")
     expect(go).to_be_disabled()
     menu = open_where(piece)
-    expect(menu.locator('[role="tab"][data-tab="project"]')).to_have_attribute("aria-selected", "true")
     menu.locator('.prow[data-place="key:proj-b"]').click()
     expect(where(piece).locator(".face")).to_contain_text("proj-b")
     expect(go).to_be_enabled()
@@ -535,15 +507,14 @@ def no_notes(ui_shells, tmp_path_factory, on_path):
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-def test_without_notes_there_is_no_topics_tab_and_no_inbox_row(no_notes, ui_contexts, width):
+def test_without_notes_there_is_no_topics_and_no_inbox(no_notes, ui_contexts, width):
     page = ui_contexts(no_notes).pages[0]
     page.set_viewport_size({"width": width, "height": 844})
     piece = kit.open_home(page)
     menu = open_where(piece)
-    expect(menu.locator('[role="tab"]')).to_have_text(["One-offs2", "Projects1", "Agents1"])
-    assert names(menu) == ["Scratch", "~/work/notes"]
-    to_tab(menu, "agent")
-    menu.locator('.prow[data-place="key:desk-agent"]').click()
+    expect(menu.locator(".group .gh")).to_have_text(["Agents", "Projects", "Neither"])
+    assert names(menu, "neither") == ["Scratch", "~/work/notes"]
+    menu.locator('.group[data-group="agent"] .prow').click()
     expect(where(piece)).to_have_attribute("data-word", "Agent")
     expect(piece.locator('[data-line="place"]')).to_have_count(0)
     body = previewed(page, piece)
@@ -575,9 +546,9 @@ def test_without_projects_a_place_is_a_dir_and_a_pick_of_it_launches_in_that_dir
     expect(where(piece)).to_have_attribute("data-word", "Folder")
     expect(where(piece).locator(".face")).to_contain_text("~/work/proj-a/docs")
     menu = open_where(piece)
-    # One tab: no strip, and the menu is One-offs' list.
-    expect(menu.locator('[role="tab"]')).to_have_count(0)
-    assert names(menu) == ["Scratch", "~/work/proj-a/docs"]
+    # No projects: no Projects or Topics, and the place is a folder under Neither.
+    expect(menu.locator('.group[data-group="project"], .group[data-group="topic"]')).to_have_count(0)
+    assert names(menu, "neither") == ["Scratch", "~/work/proj-a/docs"]
     menu.locator('.prow[data-place="folder:~/work/proj-a/docs"]').click()
     body = previewed(page, piece)
     assert body["values"]["cwd"] == str(root(small, "proj-a/docs")), body

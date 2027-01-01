@@ -243,6 +243,56 @@ def test_a_shared_kit_change_samples_other_modules_in_band_order_up_to_the_cap(r
     assert not (repo.parent / "set" / "rounds_alpha_ranking-390-shown.png").exists()
 
 
+def build_and_target(repo):
+    """A build branched at the start that changes rounds' page, and a target that changes
+    cache's page and the shared kit since: the build's base."""
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "build")
+    commit(repo, "packages/rounds/web/src/board.ts")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "packages/cache/web/src/page.ts", "packages/ui/web/src/kit.ts")
+    git(repo, "checkout", "-q", "build")
+    return base
+
+
+def test_a_merge_of_the_target_brings_in_none_of_the_targets_own_changes(repo):
+    base = build_and_target(repo)
+    git(repo, "merge", "-q", "--no-edit", "main")
+    assert shots.changed_since(repo, base) == ["packages/rounds/web/src/board.ts"]
+    run = Pytest()
+    taken, _ = take(repo, base, run)
+    assert [call["package"] for call in run.calls] == ["rounds"]
+    assert {page: one["why"] for page, one in taken.pages.items()} == {
+        "rounds": "changed", "rounds:alpha/ranking": "changed"}
+
+
+def test_a_merge_that_resolves_a_conflict_in_a_page_file_shoots_it(repo):
+    base = build_and_target(repo)
+    page = repo / "packages/cache/web/src/page.ts"
+    page.parent.mkdir(parents=True)
+    page.write_text("the build's own\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "cache")
+    assert subprocess.run(["git", "merge", "-q", "main"], cwd=repo,
+                          capture_output=True).returncode != 0
+    page.write_text("both, resolved\n")
+    git(repo, "commit", "-q", "-am", "merge main")
+    assert shots.changed_since(repo, base) == ["packages/cache/web/src/page.ts",
+                                               "packages/rounds/web/src/board.ts"]
+    run = Pytest()
+    taken, _ = take(repo, base, run)
+    assert sorted(call["package"] for call in run.calls) == ["cache", "rounds"]
+    assert set(taken.pages) == {"rounds", "rounds:alpha/ranking", "cache"}
+
+
+def test_a_since_that_is_no_ancestor_of_head_reads_every_path_between_them(repo):
+    build_and_target(repo)
+    main = git(repo, "rev-parse", "main")
+    assert shots.changed_since(repo, main) == ["packages/cache/web/src/page.ts",
+                                               "packages/rounds/web/src/board.ts",
+                                               "packages/ui/web/src/kit.ts"]
+
+
 def test_named_pages_are_shot_by_their_packages_tests_or_listed_missing(repo):
     base = git(repo, "rev-parse", "HEAD")
     commit(repo, "packages/cache/src/moxi_cache/cli.py")

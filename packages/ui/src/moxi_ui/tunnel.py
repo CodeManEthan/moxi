@@ -25,6 +25,7 @@ Tunnel is reached only through `moxi.modules.load("tunnel", interface=2)`.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -35,6 +36,8 @@ from moxi.paths import Layout
 
 __all__ = ["GATEWAY", "RETIRED_FILE", "TARGET", "add_retired", "on_change", "read_retired",
            "retired", "upstream"]
+
+_log = logging.getLogger("moxi.ui.tunnel")
 
 MODULE = "ui"
 #: The target's key in tunnel's record.
@@ -160,6 +163,10 @@ def on_change(target: str, old: Any, new: Any, *,
         add_retired(origins, state_dir)
     if new is not None and (old is None or old.host.lower() != new.host.lower()
                             or old.provider != new.provider):
-        from .gateway.devices import Devices
+        from .gateway.devices import Devices, Unread
 
-        Devices.of(state_dir).stale_unless(new.host, new.provider)
+        try:
+            Devices.of(state_dir).stale_unless(new.host, new.provider)
+        except Unread as exc:
+            # The shell's tick marks them once the file can be read again.
+            _log.warning("the phones paired elsewhere aren't marked stale: %s", exc)

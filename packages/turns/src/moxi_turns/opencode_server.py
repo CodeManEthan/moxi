@@ -31,7 +31,10 @@ Measured on OpenCode 1.18.34, and each one a rule here:
     macOS, `moxi.proc.end_tree` on Windows, which has none), waits its grace, and then
     always closes the lifeline, also when the first process, a wrapper perhaps, has
     exited already: what it started ends with it. With `wait`, the stop returns once
-    the last server and its descendants are gone, or after `GONE_WAIT`, logged.
+    the last server and its descendants are gone, or after `GONE_WAIT`, logged: on
+    Windows once each process its job held is gone (`moxi._win.Job.end`, which holds a
+    handle on each from before it terminates the job), and only then is the job closed,
+    since terminating or closing a job only starts its processes' ending.
 """
 
 from __future__ import annotations
@@ -72,7 +75,8 @@ USERNAME = "opencode"
 #: shown.
 DRAIN_WAIT = 2.0
 #: How long a stop that waits gives the server and its descendants to be gone after the
-#: lifeline closed: the watchdog's TERM, its two seconds, and its KILL.
+#: lifeline closed: the watchdog's TERM, its two seconds, and its KILL; on Windows, the
+#: ending of the job's processes.
 GONE_WAIT = 10.0
 #: How long one request may take before it counts as unanswered.
 REQUEST_TIMEOUT = 10.0
@@ -244,6 +248,9 @@ def _untie(proc: subprocess.Popen, *, wait: bool) -> None:
     """Close `proc`'s lifeline: its watchdog (Linux, macOS) or its job (Windows) ends
     what is left of it. With `wait`, until that is done, within `GONE_WAIT`."""
     lifeline = getattr(proc, "lifeline", None)
+    if wait and getattr(proc, "watchdog", None) is None and _is_job(lifeline):
+        _end_job(proc, lifeline)
+        return
     if lifeline is not None:
         with contextlib.suppress(OSError, ValueError):
             lifeline.close()
@@ -255,8 +262,47 @@ def _untie(proc: subprocess.Popen, *, wait: bool) -> None:
             watchdog.wait(timeout=GONE_WAIT)     # it exits once none is left
         proc.wait(timeout=GONE_WAIT)
     except subprocess.TimeoutExpired:
-        log.warning("the last opencode server (pid %s) or what it started was not gone "
-                    "within %gs; the next one starts all the same", proc.pid, GONE_WAIT)
+        _not_gone(proc)
+
+
+def _is_job(lifeline) -> bool:
+    """Whether `lifeline` is a Windows job that can be ended and waited for until its
+    processes are gone (`moxi._win.Job`), and not only closed."""
+    return all(callable(getattr(lifeline, name, None)) for name in ("end", "terminate"))
+
+
+def _end_job(proc: subprocess.Popen, job) -> None:
+    """End `job`, the Windows job `proc` was started in, and return once every process
+    it held is gone, or after `GONE_WAIT`, logged; then close it. Closing a job, or
+    terminating it, only starts its processes' ending, so `job.end` holds a handle on
+    each from before its terminate and waits on those. A process it may not open counts
+    as not gone. Whatever goes wrong while it ends, the job is closed, and the stop
+    waits for `proc` alone, within what is left of `GONE_WAIT`."""
+    deadline = time.monotonic() + GONE_WAIT
+    emptied: bool | None = None         # None: the job could not be asked
+    try:
+        ended = job.end(GONE_WAIT)
+        if ended.error is not None:
+            raise ended.error
+        emptied = not ended.left and not ended.unopened
+    except (OSError, ValueError) as exc:
+        emptied = None
+        log.warning("could not read whether the last opencode server (pid %s) and what "
+                    "it started are gone: %s", proc.pid, exc)
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            job.close()
+    try:
+        proc.wait(timeout=max(deadline - time.monotonic(), 0.0))
+    except subprocess.TimeoutExpired:
+        emptied = False
+    if emptied is False:
+        _not_gone(proc)
+
+
+def _not_gone(proc: subprocess.Popen) -> None:
+    log.warning("the last opencode server (pid %s) or what it started was not gone "
+                "within %gs; the next one starts all the same", proc.pid, GONE_WAIT)
 
 
 class Http:

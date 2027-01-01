@@ -218,19 +218,42 @@ def test_the_first_session_is_waited_for_past_the_request_bound_and_said(
 def test_a_server_that_ends_while_its_first_session_is_awaited_fails_the_launch(
         turns_env, tmp_path, monkeypatch):
     world = World(tmp_path)
-    gate = _slow_first_session(monkeypatch, world)
+    _slow_first_session(monkeypatch, world)
+    gate = world.create_gate = _AskedGate()
     h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                  server_factory=world.factory,
                                  backoff_factory=lambda: itertools.repeat(0.05),
                                  version=lambda _binary: "1.19.6")
-    threading.Timer(1.0, lambda: world.servers[-1].kill()).start()
+
+    def kill_once_asked() -> None:
+        # The server is made and its first session asked for before it is killed.
+        if gate.asked.wait(PROC_WAIT_S):
+            world.servers[-1].kill()
+
+    killer = threading.Thread(target=kill_once_asked, daemon=True)
+    killer.start()
     try:
         with pytest.raises(opencode.OpenCodeOffline,
                            match="the opencode server ended before it answered"):
             opencode._run(h)
     finally:
+        gate.asked.set()
         gate.set()
+        killer.join(PROC_WAIT_S)
         h.close()
+
+
+class _AskedGate(threading.Event):
+    """A gate for the first session's answer that says, by `asked`, when the session was
+    first asked for."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = threading.Event()
+
+    def wait(self, timeout=None) -> bool:
+        self.asked.set()
+        return super().wait(timeout)
 
 
 def test_the_session_answer_says_neither_window_nor_guards(host):
@@ -383,6 +406,9 @@ def test_a_user_message_the_reconcile_found_sent_again_gives_no_later_turn_its_i
     d = s.deliver("x", only_if_idle=True)
     assert until(lambda: len(world.posts()) == 1)
     mid = world.posts()[0]["messageID"]
+    # All the post sets off is over before the stall is lifted, so its busy goes to no
+    # stream and the turn opens from the reconcile alone.
+    assert until(lambda: world.fake.sessions[h.session_id]["running"] is not None)
     with world.fake.lock:
         world.fake.stalled = False
     world.fake.close_streams()

@@ -5,8 +5,13 @@ imports and calls `declared()` whenever it reads services' declarations (`plan`,
 move, the settle step after an install or upgrade), and nothing else writes a user's
 unit. So a written row's unit changes only by changing the row and planning again.
 
-`declared()` returns one entry per written row that is not being removed, under
-`daemons` or `timers` by the row's kind:
+`declared()` returns one entry per written row, under `daemons` or `timers` by the row's
+kind. A row marked as being removed keeps its entry, so an install while its removal
+listeners run never takes its unit away; it loses it once its listeners have all said
+yes, when `leaving()` records, under the core lock, that the removal's last step takes
+its unit away. That record outlives the process: a removal stopped after it, before the
+row went, leaves the row out of every later plan, so no install or upgrade writes its
+unit again or starts it; `moxi services remove NAME` again finishes. An entry has:
 
     argv         the row's command (never `command`)
     cwd          the row's working directory, when it has one
@@ -37,8 +42,49 @@ row is declared.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import moxi.files
+import moxi.paths
+
 from . import store
-from .rows import UserRow
+from .rows import MODULE, UserRow
+
+
+def _gone_path(name: str) -> Path:
+    """Where the removal of row `name` records that its last step takes the unit away."""
+    return moxi.paths.Layout(MODULE).state_dir() / "removing" / f"{name}.unit-gone"
+
+
+def _unit_going(row: UserRow) -> bool:
+    """Whether a removal of this very row, told by its `created`, has begun taking its
+    unit away."""
+    try:
+        return _gone_path(row.name).read_text(encoding="utf-8").strip() == row.created
+    except OSError:
+        return False
+
+
+@contextmanager
+def leaving(row: UserRow) -> Iterator[None]:
+    """Leave marked row `row` out of `declared()` from here on: the removal's last step,
+    which plans and applies its unit away under the core lock, so no other process plans
+    meanwhile. The record stays while the row does, so a run stopped inside the block
+    leaves the row out of every later plan; it goes with the row."""
+    where = _gone_path(row.name)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    moxi.files.atomic_write(where, f"{row.created}\n")  # noqa: MX7 -- a stored machine stamp, never shown
+    try:
+        yield
+    finally:
+        try:
+            now = store.get(row.name)
+        except Exception:  # noqa: BLE001 - an unread store keeps the record, which is safe
+            now = row
+        if now is None or now.created != row.created:
+            where.unlink(missing_ok=True)
 
 
 def entry(row: UserRow) -> dict[str, object]:
@@ -72,7 +118,7 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
 
     out: dict[str, dict[str, dict[str, object]]] = {}
     for row in store.read_rows(strict=True):
-        if row.form != "written" or row.removing:
+        if row.form != "written" or (row.removing and _unit_going(row)):
             continue
         out.setdefault(f"{row.kind}s", {})[row.name] = entry(row)
     for name, found in watch.declared().items():
@@ -80,4 +126,4 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
     return out
 
 
-__all__ = ["declared", "entry"]
+__all__ = ["declared", "entry", "leaving"]

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -844,3 +846,134 @@ def test_a_replaced_fix_job_goes_before_the_new_one_is_added(rounds, tmp_path, o
     done = pull_tick(rounds)
     assert [j.state for j in pulled_jobs()] == ["removed", "waiting"], done.lines
     assert step_events("pull-refused") == []
+
+
+SEND = ("moxi", "rounds", "build", "p/r", "B2", "--cloud", "--wait")
+
+
+def cloud_row(brief, command=SEND) -> dict:
+    """A `build` whose placing stands in the cloud: its brief, and the command that sends
+    it."""
+    return {**row_for(brief), "place": round_pull.CLOUD,
+            "command": list(command) if command is not None else []}
+
+
+def agent_jobs() -> list[queue_store.Job]:
+    return [j for j in pulled_jobs() if not j.is_command]
+
+
+def test_a_build_placed_in_the_cloud_is_one_command_job_with_its_step_and_no_agent_job(
+        rounds, worktree, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [cloud_row(brief)]
+    for _ in range(3):
+        pull_tick(rounds)
+    [job] = pulled_jobs()
+    key = (*round_pull.step_key(row_for(brief)), round_pull.CLOUD)
+    assert round_pull.step_key(rounds.rows[0]) == key
+    assert tuple(job.settings[queue.PULLED]) == key
+    assert job.is_command and job.command == list(SEND)
+    assert (job.job_id, job.cwd, job.notify, job.brief) == (
+        "r-B2-build-1", str(worktree), "the-lead", "")
+    mark = job.settings[round_step.ROUND_STEP]
+    assert (mark["round"], mark["stage"], mark["step"]) == ("p/r", "B2", "build")
+    assert agent_jobs() == []
+    [added] = [e for e in step_events("added") if e.job_seq == job.seq]
+    assert added.step_key == key
+
+
+def test_a_build_placed_here_or_by_an_older_rounds_is_an_agents_job_as_today(
+        rounds, worktree, brief, off):
+    """rounds gives a build placed here, or one of a rounds that places nothing, the row
+    it gave before placings: no `place` and no `command`."""
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief, harness="claude")]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    assert not job.is_command and len(job.settings[queue.PULLED]) == 4
+    assert (job.cwd, job.notify, job.work, job.harnesses) == (
+        str(worktree), "the-lead", "build", ["claude"])
+
+
+def test_a_mark_taken_off_takes_the_waiting_command_out(rounds, brief, off):
+    rounds.rows = [cloud_row(brief)]
+    pull_tick(rounds)
+    rounds.rows = []
+    done = pull_tick(rounds)
+    [gone] = pulled_jobs()
+    assert (gone.state, gone.reason) == ("removed", round_pull.PULL_REMOVED), done.lines
+
+
+def test_a_placing_that_goes_back_takes_the_waiting_job_out_for_the_other(rounds, brief,
+                                                                         off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [cloud_row(brief)]
+    pull_tick(rounds)
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    assert [(j.is_command, j.state) for j in pulled_jobs()] == [
+        (True, "removed"), (False, "waiting")]
+    rounds.rows = [cloud_row(brief)]
+    pull_tick(rounds)
+    assert [(j.is_command, j.state) for j in pulled_jobs()] == [
+        (True, "removed"), (False, "removed"), (True, "waiting")]
+    assert step_events("pull-refused") == []
+
+
+def test_a_cloud_build_that_runs_is_left_alone_when_its_placing_goes_back(rounds, brief,
+                                                                         off):
+    rounds.rows = [cloud_row(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, state="running", runs=[{"n": 1, "request_id": "rq-1"}])
+    rounds.rows = [row_for(brief)]
+    # The pull alone: a tick would settle the run, which has no launch.
+    conn = store.connect()
+    try:
+        round_pull.pull(conn, rounds)
+    finally:
+        conn.close()
+    assert [(j.is_command, j.state) for j in pulled_jobs()] == [(True, "running")]
+
+
+def test_a_cloud_row_with_an_empty_command_adds_and_removes_nothing(rounds, brief, off):
+    rounds.rows = [cloud_row(brief)]
+    pull_tick(rounds)
+    rounds.rows = [cloud_row(brief, command=None)]
+    pull_tick(rounds)
+    assert [(j.is_command, j.state) for j in pulled_jobs()] == [(True, "waiting")]
+
+
+def test_a_waiting_cloud_build_leaves_the_command_count_for_the_next_job(rounds, brief,
+                                                                        off):
+    """The send's command asks to leave the count at its first wait; once out, the place
+    it took in the count is free for another command."""
+    from moxi import proc
+
+    from moxi_launcher import counting
+
+    rounds.rows = [cloud_row(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    me = proc.identity(os.getpid())
+    assert me is not None
+    request_id = str(uuid.uuid4())
+    caps = {"queue.enabled": True, "queue.commands_max": 1, "queue.run_waits_max": 1}
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id=request_id, by="test", harness="command",
+                     target="headless", cwd=job.cwd, values={}, argv=list(SEND), env={},
+                     posture="")
+        store.set_facts(conn, request_id, pid=me.pid, pid_started=me.started)
+        queue_store.update(conn, job.seq, state="running", request_id=request_id,
+                           entry="command", runs=[{"n": 1, "request_id": request_id,
+                                                   "entry": "command",
+                                                   "harness": "command"}])
+        assert counting.counts(conn, counting.caps(caps)).full
+        answer = counting.leave_count(request_id, pid=me.pid, created=me.started,
+                                      waits_on="its cloud session", settings=caps)
+        assert answer.outcome == counting.OUT, answer.words
+        found = counting.counts(conn, counting.caps(caps))
+    finally:
+        conn.close()
+    assert (found.in_count, found.out, found.full) == (0, 1, False)

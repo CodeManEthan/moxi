@@ -1537,6 +1537,7 @@ def _head(found: Shown) -> dict:
             "flow": state.flow, "steps": state.steps,
             "checklist": _marks(state, found.project, settings),
             "broken": small_fixes.broken_of(state),
+            "asked": small_fixes.asked_of(state),
             "step": None if at is None else at.data(),
             "close": (None if state.status != states.OPEN
                       else {"waits": list(closing.waits(
@@ -1877,6 +1878,8 @@ def as_text(found: Shown) -> str:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
     if shown_as["broken"] is not None:
         lines.append(small_fixes.broken_line(shown_as["broken"]))
+    if shown_as["asked"] is not None:
+        lines.append(small_fixes.asked_line(shown_as["asked"]))
     if shown_as["ended"] is not None:
         lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"

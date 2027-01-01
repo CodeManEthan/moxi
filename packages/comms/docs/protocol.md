@@ -56,7 +56,8 @@ Tiers:
 
 - **chosen**: a name a session claims at launch. Its adapter holds the binding token
   while connected.
-- **standing**: provisioned as a durable identity (`"$(uv tool dir)/moxi/bin/moxi-comms-provision" --standing`).
+- **standing**: provisioned as a durable identity with `moxi-comms-provision --standing`,
+  run by its path as [configuration.md](configuration.md) shows.
 - **ephemeral**: an `agent-N` name the daemon mints for a session that claimed none.
 - **operator**: the human, whose lane reads the operator's credential through the
   configured resolver chain.

@@ -142,7 +142,12 @@ test("closed prices counts the models priced", () => {
   assert.equal(pricedWords([not]), "1 model, not priced");
 });
 
-test("the table's date is the link, with its year when another, and Open with none", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-08T12:00:00Z");
+
+test("the table's date is the link, with its year when another, and Open with none", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(updatedWords("2026-11-02", "2026-11-08", UTC), "updated Nov 2");
   assert.equal(updatedWords("2025-12-30", "2026-11-08", UTC), "updated 2025-12-30");
   assert.equal(updatedWords(null, "2026-11-08", UTC), OPEN);
@@ -156,7 +161,8 @@ test("prices reads the answer's models under their providers, or the table alone
   assert.equal(pricesFor(answer([row(null, [group(null, [])])], {})), "api/prices");
 });
 
-test("opened prices has the table once read, the unpriced models and the drawn paragraph", () => {
+test("opened prices has the table once read, the unpriced models and the drawn paragraph", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   const report = answer([row("m-a", [], { cost: 1 }), row("m-x", [], { cost: null, unpriced_models: ["m-x"] })], {},
                         { unpriced_models: ["m-x"] });
   const prices = { effective_date: "2026-11-02", rows: 3000, layers: [], overrides: [], problems: [], matched: 0,

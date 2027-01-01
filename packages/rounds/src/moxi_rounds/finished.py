@@ -55,7 +55,7 @@ list keeps the request.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import state as states
@@ -90,6 +90,8 @@ ASK_KEY = "finished line"
 #: before it for a dropped round.
 DESCRIPTION = "the round's description"
 PART_OF = "Landed part of"
+#: What starts a round's notice ID (`notice_id`).
+NOTICE_PREFIX = "fin-"
 
 
 def problem(text: object) -> str | None:
@@ -207,10 +209,33 @@ def write_line(name: str, text: str, *, by: str, settings=None,
     home = folders.home(project, settings)
     where = write.Where(home.project, home.rounds_dir, slug)
     written = write.record(
-        where, by=by, event=lambda view, result: write.Entry(
+        where, by=by, gates=[lambda view: _seen_unmet(name, view.state)],
+        event=lambda view, result: write.Entry(
             EVENT, {"line": line, "by": by, "source": FINISHED}),
         wait_s=wait_s, at=at)
     return written.events[-1]
+
+
+def _seen_unmet(name: str, state: states.State) -> Unmet | None:
+    """The refusal of a new line for a round whose item was marked seen: the line the
+    person heard does not change. A seen store that can't be read refuses nothing: the
+    item is not seen as far as this machine can tell."""
+    from . import finished_talk
+
+    try:
+        seen = finished_talk.seen_of(finished_talk.read(), notice_id(state))
+    except finished_talk.StoreError:
+        return None
+    if seen is None:
+        return None
+    from moxi import times
+
+    try:
+        when = times.moment(str(seen.get("at")))
+    except (ValueError, OSError, OverflowError):
+        when = "a time not known"
+    return Unmet(f"the item of {name} was marked seen {when} (by {seen.get('by')}), and "
+                 "its line does not change once seen", "moxi rounds finished --told")
 
 
 # -- when the line is due ----------------------------------------------------------------
@@ -341,7 +366,33 @@ def item(state: states.State):
         "line": None if said is None else said["line"],
         "source": None if said is None else said["source"],
         "by": None if said is None else said["by"],
-        "description": state.description, "ask": asks, "asked": asked(state)}
+        "description": state.description, "ask": asks, "asked": asked(state),
+        "notice": notice_id(state), "off": chosen_off(state)}
+
+
+def notice_id(state: states.State) -> str | None:
+    """The round's notice ID: `fin-` and 10 hex digits of the SHA-256 of its log's first
+    event, which a move of the round keeps and a new round that reuses its slug does
+    not share. A line recorded before IDs were given gets the same ID from the same
+    log, with nothing written. None for a log with no event."""
+    import hashlib
+    import json
+
+    if not state.history:
+        return None
+    first = json.dumps(state.history[0], sort_keys=True, ensure_ascii=True,
+                       separators=(",", ":"), default=str)
+    return NOTICE_PREFIX + hashlib.sha256(first.encode("utf-8")).hexdigest()[:10]
+
+
+def chosen_off(state: states.State) -> list[dict]:
+    """The round's switches the operator chose off, closed so: each `{"id", "what",
+    "key"}`. Install steps are none of them."""
+    from . import switches
+
+    return [{"id": one.id, "what": one.what, "key": one.key}
+            for one in switches.of_round(state)
+            if one.kind is None and one.state == switches.RULED_OFF]
 
 
 def began_item(state: states.State):
@@ -460,12 +511,22 @@ class Line:
     dropped: bool = False
     also: bool = False
     switches: tuple[str, ...] = ()
+    #: The round's notice ID (`notice_id`), None from an index row made before it.
+    notice: str | None = None
+    #: Each switch still open as the index holds it, `(id, body)`, and each the
+    #: operator chose off, `{"id", "what", "key"}`: what a bullet's switch words read.
+    open: tuple = field(default=(), compare=False, repr=False)
+    off: tuple = field(default=(), compare=False, repr=False)
+    #: Its seen mark from the seen store (`finished_talk`), `{"at", "by", "route"}`,
+    #: None while it is not seen or the store was not read.
+    seen: dict | None = field(default=None, compare=False)
 
     def data(self) -> dict:
         return {"round": self.name, "text": self.text, "ready": self.ready,
                 "description": self.description, "source": self.source, "by": self.by,
                 "dropped": self.dropped, "also": self.also,
-                "switches": list(self.switches)}
+                "switches": list(self.switches), "notice": self.notice,
+                "seen": None if self.seen is None else dict(self.seen)}
 
 
 @dataclass(frozen=True)
@@ -537,13 +598,18 @@ def of_summaries(own, found, *, historical: tuple[str, ...] | None = None
                 quiet += 1
                 continue
             text, from_description = _text(body, dropped=bool(body.get("dropped")))
+            opened = [item for item in summary.of(index.SWITCH)
+                      if item.body.get("kind") != "install"]
             lines.append(Line(
                 name=summary.name, text=text, ready=str(body["ready_at"]),
                 description=from_description, source=body.get("source"),
                 by=body.get("by"), dropped=bool(body.get("dropped")), also=old,
                 switches=tuple(f"{item.id}: {_switch_said(item.body)}"
-                               for item in summary.of(index.SWITCH)
-                               if item.body.get("kind") != "install")))
+                               for item in opened),
+                notice=body.get("notice"),
+                open=tuple((item.id, dict(item.body)) for item in opened),
+                off=tuple(dict(one) for one in body.get("off") or ()
+                          if isinstance(one, dict))))
     return lines, asks, left, quiet
 
 
@@ -583,17 +649,21 @@ def listed(project: str | None = None, *, settings=None, by: str = "rounds",
                   quiet=quiet, unreadable=tuple(unreadable))
 
 
-def listed_as_text(found: Listed, *, historical: bool = False) -> str:
-    """The list as lines, ending in a line break."""
+def listed_as_text(found: Listed, *, historical: bool = False,
+                   title: str = "finished, ready to use",
+                   actions: Callable[[Line], list[str]] | None = None) -> str:
+    """The list as lines, ending in a line break. `actions` gives what each switch of
+    a line needs, said under it; without, each switch still open is named with a
+    pointer to `list --waiting`."""
     from moxi import times
 
     where = "" if found.project is None else f" in {found.project}"
     current = [one for one in found.lines if not one.also]
     also = [one for one in found.lines if one.also]
-    out = [f"finished, ready to use{where}:"]
-    out += _lines_said(current, times) if current else ["  none"]
+    out = [f"{title}{where}:"]
+    out += _lines_said(current, times, actions) if current else ["  none"]
     if also:
-        out += ["", "Also available:", *_lines_said(also, times)]
+        out += ["", "Also available:", *_lines_said(also, times, actions)]
     if found.quiet:
         out += ["", f"quiet, not listed: {found.quiet}"]
     if found.ask:
@@ -611,37 +681,22 @@ def listed_as_text(found: Listed, *, historical: bool = False) -> str:
     return "\n".join(out) + "\n"
 
 
-def _lines_said(lines: list[Line], times) -> list[str]:
+def _lines_said(lines: list[Line], times, actions=None) -> list[str]:
     out = []
     for one in lines:
         out.append(f"  {one.name}: {one.text}")
-        out.append(f"    ready since {times.moment(one.ready)}")
+        notice = "" if one.notice is None else f", notice {one.notice}"
+        out.append(f"    ready since {times.moment(one.ready)}{notice}")
+        if one.seen is not None:
+            out.append(f"    seen {times.moment(str(one.seen.get('at')))}, marked by "
+                       f"{one.seen.get('by')} in the {one.seen.get('route')}")
+        if actions is not None:
+            out += [f"    switch: {said}" for said in actions(one)]
+            continue
         for switch in one.switches:
             out.append(f"    still open: {switch}; moxi rounds list --waiting gives "
                        "its step")
     return out
-
-
-def pending(found) -> int:
-    """How many lines the projects `found` (each a listing's `Project`) list now, from
-    the index alone and recording nothing; a project whose first use is not on record
-    counts none."""
-    from . import index
-
-    count = 0
-    for project in found:
-        try:
-            own = index.read(project.home.project, project.home.rounds_dir)
-        except UnfencedTest:
-            raise
-        except RoundsError:
-            continue
-        held = historical_of(own)
-        if held is None:
-            continue
-        lines, _asks, _left, _quiet = of_summaries(own, project.rounds, historical=held)
-        count += len(lines)
-    return count
 
 
 # -- the request for a missing sentence --------------------------------------------------
@@ -792,8 +847,8 @@ __all__ = ["EVENT", "KEY", "QUIET", "MOST", "OPTION", "TEXT_WORD", "SOURCES",
            "recorded", "missing_recorded", "designed", "first_commission",
            "typed_unmet", "typed_option", "at_commission", "write_line", "ASKED",
            "BEGAN", "ASK_KEY",
-           "DESCRIPTION", "PART_OF", "Ready", "ready", "pre_upgrade", "asked", "needs_line", "owes_ask",
+           "DESCRIPTION", "PART_OF", "NOTICE_PREFIX", "notice_id", "chosen_off", "Ready", "ready", "pre_upgrade", "asked", "needs_line", "owes_ask",
            "item", "began_item", "historical_of", "began", "first_use",
            "first_use_by_act", "Line", "Listed",
-           "of_summaries", "listed", "listed_as_text", "pending", "request_text", "ask",
+           "of_summaries", "listed", "listed_as_text", "request_text", "ask",
            "ask_owed", "backfill"]

@@ -47,7 +47,7 @@ export class SessionPane extends SessionView {
     const route = this.opened !== null ? `${routeOf(this.opened)}${this.older ? " older" : ""}` : null;
     if (route === this.#shows) return;
     this.#shows = route;
-    this.openSession(this.opened, { older: this.older });
+    this.openSession(this.opened, { archived: this.older });
   }
 
   protected pick(entry: EntryView): void {

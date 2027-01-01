@@ -13,7 +13,7 @@ session's VM). Then, one line per piece, each `done` or `skipped` with the reaso
    (`work_out_project`); then `attach: <owner/name> (not attached)` for each data repo
    the session needs and has no clone of; and when the project's row names a
    `sessions_repo`, the one line `past sessions: moxi cloud past-sessions lists this
-   project's from the last <days> days`, with no `attach:` line for that repo
+   project's newest <most> sessions`, with no `attach:` line for that repo
    (`sessions_line`): the command prints one when a session wants it;
 4. `loadout`: sets loadout's `source` to the loadout folder in its clone, runs `moxi
    loadout install --user`, prints loadout's own line for each item it placed or didn't,
@@ -86,8 +86,8 @@ def sessions_line(project: str | None, rows: list[repos.Row]) -> str | None:
                 and not r.problem), None)
     if row is None or not row.sessions_repo:
         return None
-    return (f"past sessions: moxi cloud past-sessions lists this project's from the last "
-            f"{repos.days(row)} days")
+    return (f"past sessions: moxi cloud past-sessions lists this project's newest "
+            f"{repos.most(row)} sessions")
 
 
 def work_out_project(found: Iterable[clones.Clone], cloud: Cloud, rows: list[repos.Row],

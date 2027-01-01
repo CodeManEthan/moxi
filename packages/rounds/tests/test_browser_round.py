@@ -225,7 +225,34 @@ def test_the_block_shows_each_open_build_s_words_under_its_line(shell, ui_page,
     block = placed(ui_page, ui_component_check, {"round": BUSY})
     box = block.locator(f'section[data-round="{BUSY}"] .box[data-box="{BUSY}"]')
     words = box.locator(".usualin")
-    expect(words.first).to_have_text(re.compile(r"^B\d+ commissioned .* ago, no start recorded$"))
+    expect(words.first).to_have_text(re.compile(
+        r"^B\d+ commissioned .* ago, no start recorded, (usual time not known yet|a guess: built "
+        r"in .+|usually built in .+)( · no guess was saved)?$"))
     # Each row comes straight after its build's line.
     assert words.first.evaluate("(one) => one.parentElement.previousElementSibling"
                                 ".classList.contains('line')")
+
+
+#: A range saved for an open build, as a page server with usage words it.
+SAVED = {"text": "usually 0.2 to 0.8 of the 100 points of Spare's week, if it all ran there; "
+                 "cloud checks not counted",
+         "title": "Usual usage from 30 of the last 31 landed builds."}
+
+
+def test_the_block_shows_the_range_saved_for_each_open_build(shell, ui_page, ui_component_check):
+    def handle(route) -> None:
+        response = route.fetch()
+        body = response.json()
+        if isinstance(body, dict) and "rounds" in body:
+            body["build_usage"] = {f"{one['name']}:{line['stage']}": SAVED
+                                   for one in body["rounds"] for line in one["lines"]
+                                   if line.get("building") and line.get("stage")}
+        route.fulfill(response=response, json=body)
+
+    ui_page.route("**/m/rounds/api/rounds", handle)
+    block = placed(ui_page, ui_component_check, {"round": BUSY})
+    words = block.locator(f'section[data-round="{BUSY}"] .box[data-box="{BUSY}"] .usualin')
+    expect(words.first).to_have_text(re.compile(
+        r"^B\d+ commissioned .* ago, no start recorded, .+ · usually 0\.2 to 0\.8 of the 100 "
+        r"points of Spare's week, if it all ran there; cloud checks not counted$"))
+    expect(words.first).to_have_attribute("title", re.compile(r"from 30 of the last 31 landed"))

@@ -99,7 +99,7 @@ import type { FolderGroup, FolderRow, OpenedRow, Pressed } from "./opened-model.
 import { PANEL_WIDTH_PX } from "./panel.ts";
 import type { PanelAsk } from "./panel.ts";
 import { MAY_BE_ADDED } from "./panel-model.ts";
-import { actedOf } from "./views.ts";
+import { actedOf, warningLine } from "./views.ts";
 import { kindName } from "./words.ts";
 
 const TAG = "moxi-projects-page";
@@ -270,6 +270,7 @@ const STYLES = css`
   .gone button:hover:not(:disabled) { text-decoration: underline; }
   .gone button:disabled { color: var(--moxi-text-dim); cursor: default; }
   .gone p { margin: 2px 0 0; }
+  .gone p.gone-warn { color: var(--moxi-text); }
 
   /* The opened project: one labelled row each, the label dim at the left in a 96 px
      column that keeps 8 px clear of the row's words (a longer label wraps), the link dim
@@ -346,6 +347,8 @@ interface Removed {
   after: string | null;
   sending: boolean;
   said: string | null;
+  /** What the remove could not clear of what was kept under the project's key. */
+  warnings: string[];
 }
 
 export class ProjectsPage extends LitElement {
@@ -735,7 +738,8 @@ export class ProjectsPage extends LitElement {
     const pressed = await this.#sendRemove(project.key, job);
     if (pressed.outcome === "removed") {
       const index = this.#order.indexOf(project.key);
-      this.#removed = { project, after: index > 0 ? this.#order[index - 1] : null, sending: false, said: null };
+      this.#removed = { project, after: index > 0 ? this.#order[index - 1] : null, sending: false, said: null,
+                        warnings: pressed.warnings };
       if (this.#open === project.key) {
         this.#close();
         this.#write();
@@ -1055,6 +1059,8 @@ export class ProjectsPage extends LitElement {
         <span data-line="removed">${removedLine(removed.project.key)}</span><button type="button" data-action="add-back"
           ?disabled=${removed.sending} @click=${() => void this.#addBack()}>${ADD_IT_BACK}</button>
         ${removed.said !== null ? html`<p data-line="said" role="status">${removed.said}</p>` : nothing}
+        ${removed.warnings.map((line) => html`<p class="gone-warn" data-line="remove-warning" role="status">${
+          warningLine(line)}</p>`)}
       </div>
     </div>`;
   }

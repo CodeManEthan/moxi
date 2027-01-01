@@ -273,6 +273,23 @@ def test_the_desktop_mints_a_pairing_url_lists_and_revokes_devices(served):
         _at_desk(shell, desk.revoke, {"id": row["id"]})
 
 
+def test_the_desktop_is_told_the_device_file_cant_be_read_and_its_revoke_still_ends(served):
+    shell = SimpleNamespace(gateway=served.gw, phone=served.access, layout=Layout("ui"))
+    url = _at_desk(shell, desk.pair)["url"]
+    phone = Client(served.world.port)
+    assert phone.pair(url, None) == 200
+    (device,) = served.access.devices.all()
+    path = served.access.devices.path
+    good = path.read_bytes()
+    path.write_bytes(good[:-3])
+    with pytest.raises(Refused, match="can't be read"):
+        _at_desk(shell, desk.devices)
+    with pytest.raises(Refused, match="can't be read"):
+        _at_desk(shell, desk.revoke, {"id": device.id})
+    assert phone.send("GET", "/m/fixture/api/read")[0] == 403
+    assert path.read_bytes() == good[:-3]
+
+
 def test_the_desktop_pairing_refuses_with_no_address_or_no_gateway(served):
     served.gw.address = None
     shell = SimpleNamespace(gateway=served.gw, phone=served.access, layout=Layout("ui"))

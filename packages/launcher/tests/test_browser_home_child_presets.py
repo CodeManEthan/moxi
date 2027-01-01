@@ -176,7 +176,7 @@ def read(file) -> dict:
 
 
 def open_seats(piece):
-    piece.locator('.where [data-item="seat-preset"] button.pre').click()
+    piece.locator('[data-item="seat-preset"] button.pre').click()
     menu = piece.locator('[data-menu="seats"]')
     expect(menu).to_be_visible()
     return menu
@@ -196,7 +196,7 @@ def open_seat_sheet(piece, name: str):
 def apply_seat(piece, name: str) -> None:
     open_seats(piece).locator(f'.pr[data-preset="seat:{name}"]').click()
     expect(piece.locator('[data-menu="seats"]')).to_have_count(0)
-    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_contain_text(name)
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_contain_text(name)
 
 
 def preview(page, piece) -> dict:
@@ -454,7 +454,7 @@ def opened_after_presets(page, path: str):
     page.route(f"**{CATALOG}", hold)
     page.goto(path)
     piece = kit.home_prompt(page)
-    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_be_visible()
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_be_visible()
     wait_for(lambda: page.wait_for_timeout(20) or len(held) >= 1, PROC_WAIT_S, what="the catalog read")
     expect(piece.locator("aside.panel")).to_have_count(0)
     for route in held:
@@ -468,7 +468,7 @@ def test_a_shipped_helpers_address_opens_its_sheet_and_its_copy_saves_under_a_ne
     sheet = piece.locator('[data-sheet="child"]')
     expect(sheet.locator(".ph b")).to_have_text(f"Child preset {CHILD}")
     expect(sheet.get_by_label("Lifetime", exact=True)).to_have_value("until-report")
-    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_contain_text("none")
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_contain_text("none")
     sheet.get_by_role("button", name="Close").click()
     expect(sheet).to_have_count(0)
     expect(piece.locator("textarea")).to_be_focused()
