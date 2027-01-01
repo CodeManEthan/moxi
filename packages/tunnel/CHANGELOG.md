@@ -7,9 +7,12 @@
   Before anyone is asked it checks that the service is a daemon of this system, that no
   Moxi target holds the port, that Tailscale is ready, that the server answers on
   127.0.0.1 and on no other address of the computer, and that it takes the address's
-  name; each refusal names the next step. The yes is bound to the service's `created`
-  time. `--provider cloudflare` is refused for these, and 443, 8443 and 10000 are never
-  taken without `--port`. A new `--loopback-port` keeps the address after a new yes; the
+  name; each refusal names the next step, and a check that can't be completed refuses
+  too. The server's answer has 30 seconds in all. Every yes for an act on such an entry
+  (add, a new port, repair, remove, `--forget`) is bound to the service's `created` time,
+  and an add whose outside port changes while it waits is refused with "run it again".
+  `--provider cloudflare` is refused for these, by any name of the target, and 443, 8443
+  and 10000 are never taken without `--port`. A new `--loopback-port` keeps the address after a new yes; the
   record holds both ports until the new config is read back, and every check of whether a
   live config is Moxi's takes either. The address goes before its service is removed,
   through services' removal listeners; any run may take it off with

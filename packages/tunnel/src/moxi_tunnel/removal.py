@@ -14,8 +14,8 @@ and before its unit and its row go, with no lock held, in a child process of its
   finished here at the next call: one `removing` with its config still live is removed,
   one whose config is gone is dropped.
 - When the address can't be taken off (tailscale can't be read, its live config no longer
-  matches what Moxi applied, the record can't be written, the lock stays held), it raises
-  `Kept`, whose `reason` and `fix` services gives in its refusal, and the service stays.
+  matches what Moxi applied, the record can't be read or written, the lock stays held), it
+  raises `Kept`, whose `reason` and `fix` services gives in its refusal, and the service stays.
 """
 
 from __future__ import annotations
@@ -36,12 +36,21 @@ class Kept(Refused):
     """The address of a service that is being removed could not be taken off."""
 
 
-def _kept(key: str, why: str, hand: str | None = None) -> Kept:
+def _kept(key: str, why: str, hand: str | None = None, *, fix: str | None = None) -> Kept:
     name = own.name_of(key)
-    fix = f"moxi tunnel remove {key}, then moxi services remove {name} again"
+    fix = fix or f"moxi tunnel remove {key}, then moxi services remove {name} again"
     if hand:
         fix += f"; or take it off by hand: {hand}, then moxi tunnel remove {key} --forget"
     return Kept(f"the address of {key} can't be taken off, so the service stays: {why}", fix)
+
+
+def _unreadable(key: str, exc: OSError) -> Kept:
+    """The refusal when tunnel's record can't be read or written: its fix names the file."""
+    path = record.record_path()
+    why = " ".join(str(exc.strerror or exc).split())
+    return _kept(key, f"tunnel's record {path} can't be read or written: {why}",
+                 fix=f"make {path} readable and writable by you (or free space on its disk), "
+                     f"then moxi services remove {own.name_of(key)} again")
 
 
 def on_remove(service_id: str) -> None:
@@ -51,6 +60,8 @@ def on_remove(service_id: str) -> None:
         rec = record.read()
     except TunnelError as exc:
         raise _kept(key, f"tunnel's record can't be read: {exc.reason}") from None
+    except OSError as exc:
+        raise _unreadable(key, exc) from None
     if key not in rec.entries:
         return
     before = None
@@ -80,6 +91,8 @@ def on_remove(service_id: str) -> None:
         raise
     except TunnelError as exc:
         raise _kept(key, exc.reason) from None
+    except OSError as exc:
+        raise _unreadable(key, exc) from None
     finally:
         if act is not None and act.last is not None and before is not None:
             changes.notify(before, act.last)
