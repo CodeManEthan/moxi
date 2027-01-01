@@ -2,9 +2,10 @@
 a real shell that starts sessions' real page server: the contract check, reading only
 sessions' own routes; the session's view; a subagent opened in the block itself, with
 Back; a Claude Code subagent named by the `agent` attribute, and a Codex one, a session of
-its own; `archived` on every read; a session the page server
-can't find, shown with sessions' line; the state the block tells its page; a moment, marked,
-scrolled to once and paged both ways up to 480 records a side; the link that opens
+its own; `archived` on every read, and the usual address on the link when the answer came
+from an archive folder; a session the page server can't find, shown with sessions' line;
+the state the block tells its page; a moment, marked, scrolled to once and paged both ways
+up to 480 records a side; the link that opens
 sessions' page at the session's route; and the 360 px width check.
 
 The records are written by `moxi_sessions.testing`'s builders under the roots the shell's
@@ -191,9 +192,34 @@ def test_an_archived_block_reads_a_live_session_as_its_own(seeded, ui_contexts, 
                                {"harness": "claude", "session": SESSION, "archived": "true"},
                                keep=True).locator
     expect(texts(block, "user")).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
-    # A live folder answered, so the link names no archive.
+    # A live folder answered; the link is the usual address, as it is for an archived one.
     expect(block.get_by_role("link", name="Open in Sessions")).to_have_attribute(
         "href", f"/m/sessions/claude/{SESSION}")
+    ui_times.check(page)
+
+
+def _from_an_archive(route) -> None:
+    """Answers `/api/window` with the page server's own answer, as an archive folder's."""
+    answer = route.fetch()
+    body = answer.json()
+    if "records" in body:
+        body["archive_root"] = "/older/claude-projects"
+    route.fulfill(response=answer, json=body)
+
+
+@pytest.mark.parametrize(("attrs", "href"), [
+    ({"harness": "claude", "session": SESSION, "archived": "true"},
+     f"/m/sessions/claude/{SESSION}"),
+    ({"harness": "claude", "session": SESSION, "agent": AGENT, "archived": "true"},
+     f"/m/sessions/claude/{SESSION}/{AGENT}"),
+])
+def test_an_archived_answer_links_the_usual_address(
+        seeded, ui_contexts, ui_times, ui_component_check, attrs, href):
+    page = ui_times.context().pages[0]
+    page.route("**/m/sessions/api/window?*", _from_an_archive)
+    block = ui_component_check(page, "sessions", "window", attrs, keep=True).locator
+    expect(block.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
+    expect(block.get_by_role("link", name="Open in Sessions")).to_have_attribute("href", href)
     ui_times.check(page)
 
 

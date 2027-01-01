@@ -2032,9 +2032,9 @@ and, for a subagent, `agent`. A Claude Code, Muse Code or Copilot CLI subagent o
 under its session; for every other harness a subagent is a session of its own, so the
 block opens the `agent` id as the session. `archived="true"` looks in archive folders too
 when no live folder has the session, for each read the block makes. It links to the page
-at the address of the session or subagent it shows, with `?archived=1` when the answer
-came from an archive folder. A subagent chosen in the block opens in the block, with Back
-to return.
+at the usual address of the session or subagent it shows, with no query, also when the
+answer came from an archive folder. A subagent chosen in the block opens in the block,
+with Back to return.
 
 With `at`, a moment in epoch seconds, and optionally `kind` (`user`, `assistant`, `tool`
 or `result`), the block shows the records around the moment instead of the last turns,
