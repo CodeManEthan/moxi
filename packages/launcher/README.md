@@ -1155,6 +1155,19 @@ Every key is a catalog row of the preset's harness or one of the launcher's rows
 standing text is `instructions` or `instructions_file`, never both, and a preset names at
 most one place (`cwd`, `project`, `scratch`, `inbox`, or a seat's `home`).
 
+**Listed.** A seat or project preset may set `listed = true` or `listed = false`, which
+says whether Home, the launch box and All agents list it. Without it, a preset is listed
+unless a run queue lane (a `[rotation.NAME]` table) names it as its `preset`, in rotation
+or not: you never start an agent under such a setup yourself, so the lists leave it out,
+and the names the queue starts through it with it. `listed` is no launch setting: no launch
+takes it, the Options panel doesn't show it, `[defaults]` refuses it as an unknown key, and
+any value but `true` or `false` is an error of `presets check` that the lists read as
+unset. `moxi launcher presets set project NAME listed=true` writes it, and the side sheet's
+`Listed` line sets it to `Yes` or `No`, or leaves it out with `Not set`. Nothing of this is
+stored: each read applies the file as it stands, so a lane taken away lists its setup again
+at the next read. `moxi launcher presets list` and a new preset's Start from show every
+preset, listed or not.
+
 **The identity block.** A launched session gets a few lines that say who and where it is,
 then its seat's instructions, then the lines that are new at each launch:
 
@@ -4177,6 +4190,21 @@ waiting), 2 of 4 waiting runs outside it, 1 of 2 watchers`, leaving out a part w
 0), and each running command job's row and `queue show`'s `count:` line say where the job
 stands. Its events are `left-count`, `stayed-counted` and `rejoined-count`.
 
+The `queue` block names each lane's setup on its row (`setup project.codex-queue`), with
+`Edit`, which opens that preset's side sheet on Home (`box/edit-preset/NAME` or
+`box/edit-seat/NAME`); a lane that names none says `no setup`. A line under its Rotation
+heading says that Home doesn't list a setup a lane uses, and that Listed set to Yes in it
+lists it. `moxi launcher presets set rotation NAME` prints a line for each preset the save
+took off the lists, with the command that keeps it there:
+
+    $ moxi launcher presets set rotation codex preset=project.codex-queue
+    rotation.codex: made
+    project.codex-queue is no longer listed on Home, in the launch box or in All agents: a lane uses it. To keep it there: moxi launcher presets set project codex-queue listed=true
+
+It prints one for each preset that is listed again, and so does `presets remove rotation
+NAME`; a change that moves no list, such as `max_running`, prints neither. With `--json`
+both are lists, `unlisted` and `listed_again`.
+
 The `queue` block shows the same counts beside its Running heading (`6 of 8 in the count ·
 3 of 8 waiting runs · 2 of 4 watchers`), leaving out the waiting runs or the watchers when
 that cap is 0 and no job counts in it, while the first part always shows. Each running row
@@ -6196,13 +6224,24 @@ You can save while a count is running or after a count fails. If the form can't 
 list of start texts, it uses your defaults and offers **Try again**.
 
 The row reads `GET /api/agents` when it is placed, when the
-page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
-log of 14,000 launches a read takes about 20 ms. The phone's Home has no Agents row.
+page is shown again and on the `launches` topic, at most once in 5 seconds, and keeps its
+tiles while a read is out, so the page never waits for it. On a real launch log of about
+23,000 launches and 350 names a read takes some hundreds of milliseconds. The phone's Home
+has no Agents row.
 
 `GET /api/agents?limit=N` joins four sources by name, writing nothing: seat presets, the
 names project presets start (their `identity`, else the first name of their sequence and
 their project's associated agents), names in the launch log (a name whose launches all
-failed is left out) and projects of kind `agent`. It works without projects or comms,
+failed is left out) and projects of kind `agent`. A preset that isn't listed (see
+"Listed" under "Presets") gives no row and no line of its own, though a name it shares
+with a listed seat stays as the seat's row. Every launch's row records whether the run
+queue made it (`queued` in its values; a relaunch, a resume and a fork keep what the row
+they come from says, and a row from before the mark is read as the queue's when it holds a
+wall-clock bound). A launch the queue made gives its name only through a preset that says
+`listed = true`; any other launch gives its name through a listed preset, through none,
+through one the file no longer has, or, through a preset that isn't listed, when you made
+it. A running queue agent still has its line in its tool's box, which reads the running
+launches. It works without projects or comms,
 with what it has. It answers `state` (`up`, or `error` with `detail`), `agents`, `total`
 (every row), `more` (the names only the log knows, none running, past the newest `limit`,
 200 unless given; a limit below 0 counts as 0), `projects` (whether projects is installed) and `unread` (why a source,
@@ -6216,7 +6255,8 @@ box opens on the name, or null), `seats` (every seat preset under the name, by p
 `again`: the request id of the newest launch under the name, in any spelling the row
 joined, that you may run again, or null. It is seldom `last_request`: a failed launch, a
 relaunch, a resume, a fork, a scratch launch, another user's and one that recorded no
-sources can't run again. The log is read in one query, however many names it holds.
+sources can't run again, and neither can a launch the queue made. The log is read in one
+query, however many names it holds, and the rule above is a condition in that query.
 
 `GET /api/agents-dir` says where New agent would make an agent its own folder, making
 nothing: `own_folder` (whether projects is installed and offers interface 4; false, with

@@ -784,6 +784,38 @@ def test_presets_list_names_each_preset_its_harness_and_place(capsys, none_shipp
         ["project.planner", "codex", "scratch"]]
 
 
+def test_presets_list_shows_every_setup_listed_or_not(capsys, none_shipped):
+    write_presets('[project.mine]\nharness = "codex"\nscratch = true\n'
+                  '[project.codex-queue]\nharness = "codex"\nscratch = true\n'
+                  '[seat.hidden]\nharness = "claude"\nlisted = false\n'
+                  '[rotation.codex]\nharness = "codex"\npreset = "project.codex-queue"\n')
+    found = presets.read()
+    assert not found.is_listed("project", "codex-queue") and not found.is_listed("seat", "hidden")
+    code, out, _ = run(["presets", "list"], capsys)
+    assert code == codes.OK
+    assert [line.split()[0] for line in out.splitlines()[:3]] == [
+        "seat.hidden", "project.codex-queue", "project.mine"]
+
+
+def test_presets_set_writes_listed_as_true_or_false(capsys, none_shipped):
+    write_presets('[project.mine]\nharness = "codex"\nscratch = true\n')
+    code, out, _ = run(["presets", "set", "project", "mine", "listed=true"], capsys)
+    assert code == codes.OK and "set listed" in out
+    assert presets.read().get("project", "mine").values[presets.LISTED] is True
+    assert "listed = true" in presets.path().read_text()
+    run(["presets", "set", "project", "mine", "listed=false"], capsys)
+    assert presets.read().get("project", "mine").values[presets.LISTED] is False
+    run(["presets", "set", "project", "mine", "--unset", "listed"], capsys)
+    assert presets.LISTED not in presets.read().get("project", "mine").values
+
+
+def test_presets_set_refuses_a_listed_that_is_not_true_or_false(capsys, none_shipped):
+    write_presets('[project.mine]\nharness = "codex"\nscratch = true\n')
+    code, _, err = run(["presets", "set", "project", "mine", "listed=yes"], capsys)
+    assert code != codes.OK and "listed" in err
+    assert presets.LISTED not in presets.read().get("project", "mine").values
+
+
 def test_presets_list_json(capsys):
     write_presets(PRESETS)
     shown = json.loads(run(["presets", "--json"], capsys)[1])

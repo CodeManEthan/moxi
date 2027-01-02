@@ -9,7 +9,8 @@ the box's text, and one with no place on the line, which says why and launches n
 later; the seat line under the box; a seat that pins a slot launching in the slot
 the button names; the line under the box for the rows a preset sets off the user's usual
 values; a tool denied under a preset beside the preset's own rule; and, at phone width, a
-palette that fills the screen with `Close`.
+palette that fills the screen with `Close`; and the Project palette open on a box address
+with a preset a queue lane uses, which it leaves out.
 
 A second, small install holds only ui and the launcher: no projects, so a project
 preset's Project cell is empty, and no sessions, so `Open` opens the launch's row in
@@ -568,6 +569,63 @@ def test_at_each_width_the_palettes_open_inside_the_page(shell, fake, ui_context
     pick_preset(piece, "seat", "seat:planner")
     expect_seat_line(piece, "planner", "not running")
     ui_width_check(page, width=size["width"], height=size["height"])
+
+
+#: The presets, with a project preset in proj-a that a queue lane uses.
+WITH_A_LANE = PRESETS + """
+[project.proj-a-queue]
+project = "proj-a"
+harness = "claude"
+model = "haiku"
+
+[rotation.night]
+harness = "claude"
+preset = "project.proj-a-queue"
+max_running = 1
+"""
+
+
+@pytest.mark.render
+def test_the_project_palette_open_beside_a_preset_a_lane_uses_renders_whole(
+        shell, fake, ui_contexts, ui_render, monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+    file = write_presets(shell, WITH_A_LANE)
+    route = "box/project/proj-b"
+
+    def opened(shown):
+        """The Project palette open on Home's box at `route`, without the lane's preset."""
+        piece = kit.home_prompt(shown)
+        menu = palette(piece, "project")
+        if menu.count() == 0:
+            open_palette(piece, "project")
+        # The listed preset in proj-a stands where the lane's preset in proj-a would be.
+        expect(menu.locator(".pr .nm")).to_have_text(PROJECT_ROWS)
+        expect(menu.locator('.pr[data-preset="project:proj-a"]')).to_be_visible()
+        expect(menu.locator('.pr[data-preset="project:proj-a-queue"]')).to_have_count(0)
+
+    try:
+        page = ui_contexts(shell, viewport=DESK).pages[0]
+        page.goto(f"/m/ui/{route}")
+        expect(kit.home_prompt(page).locator(".where .face")).to_have_text("proj-b▾")
+        opened(page)
+        open_page = browser._open_page
+        flip_band = browser._flip_band
+
+        def open_with_palette(shown, module, route):
+            open_page(shown, module, route)
+            opened(shown)
+
+        def flip_band_beside_palette(shown, *, show):
+            # Under 720 the palette fills the page and covers the band's button.
+            if shown.viewport_size["width"] >= 720:
+                flip_band(shown, show=show)
+            opened(shown)
+
+        monkeypatch.setattr(browser, "_open_page", open_with_palette)
+        monkeypatch.setattr(browser, "_flip_band", flip_band_beside_palette)
+        ui_render(page, module="ui", route=route)
+    finally:
+        file.write_text(PRESETS)
 
 
 # --- the small install -----------------------------------------------------------------------

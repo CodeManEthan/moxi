@@ -269,9 +269,11 @@ CATALOG = {**STANDING,
 PRESET_VALUE = _table(name=_text(), value=_text(nullable=True),
                       items=Out("list", items=Out("string"), nullable=True))
 CHILD_ATTACHMENT = _table(name=_text(), values=Out("list", items=PRESET_VALUE))
+#: `listed`: whether the lists of agents and setups show the preset
+#: (`presets.Presets.is_listed`); every preset is sent, listed or not.
 PRESET = _table(kind=_text(), name=_text(), harness=_text(nullable=True),
                 values=Out("list", items=PRESET_VALUE),
-                children=Out("list", items=CHILD_ATTACHMENT))
+                children=Out("list", items=CHILD_ATTACHMENT), listed=Out("bool"))
 CHILD_PRESET = _table(
     name=_text(), origin=_text(), user=Out("bool"), shadows=_text(nullable=True),
     **{"from": _text(nullable=True)}, attachments=Out("int"),
@@ -781,9 +783,10 @@ REQUEST = {
 }
 
 #: The keys of a preset's table the page can send: every settable row, of the launcher
-#: and of each harness, and a seat's `home`, each spelled as a launch request's `values`
-#: spells it.
-PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX)}
+#: and of each harness, a seat's `home` and a preset's `listed` (`true` or `false`), each
+#: spelled as a launch request's `values` spells it.
+PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX),
+                 "listed": Field("string", required=False, max=QUERY_MAX)}
 #: The most row names a preset save's lists take.
 PRESET_ROWS_MAX = 256
 _ROW_NAMES = Field("list", required=False, max=PRESET_ROWS_MAX,

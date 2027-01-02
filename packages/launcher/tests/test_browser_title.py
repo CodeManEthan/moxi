@@ -284,5 +284,6 @@ def test_a_full_length_title_with_the_field_open_cuts_nothing_and_renders_whole(
             browser.check_clipped(page, widths=[size["width"]], toggle_band=False)
             expect(_lines(page, "claude")).to_have_count(1)
             if scheme == "light" and size is WIDE:
-                ui_render(page, module="ui", fixed_text=True)
+                # Home under an address of its own, beside the other pictures of Home.
+                ui_render(page, module="ui", route="#titles", fixed_text=True)
             page.close()

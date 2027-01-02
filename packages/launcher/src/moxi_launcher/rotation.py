@@ -51,6 +51,7 @@ every other byte; `moxi launcher presets set|remove rotation NAME` runs them.
 
 from __future__ import annotations
 
+import dataclasses
 import tomllib
 import os
 from collections.abc import Callable, Mapping, Sequence
@@ -848,11 +849,60 @@ def _toml(key: str, text: str) -> object:
 
 
 @dataclass(frozen=True)
+class Listing:
+    """What a change of the rotation entries did to the lists of agents and setups
+    (`presets.Presets.is_listed`): the setups it took off them and those it listed again,
+    each `seat.NAME` or `project.NAME`, in the file's order."""
+
+    unlisted: tuple[str, ...] = ()
+    listed_again: tuple[str, ...] = ()
+
+    def lines(self) -> list[str]:
+        """One line for each setup, as the commands that set and remove an entry print it:
+        what left the lists, with the command that keeps it there, then what came back."""
+        out = []
+        for where in self.unlisted:
+            kind, _, name = where.partition(".")
+            out.append(f"{where} is no longer listed on Home, in the launch box or in All "
+                       f"agents: a lane uses it. To keep it there: moxi launcher presets set "
+                       f"{kind} {name} {presets.LISTED}=true")
+        out += [f"{where} is listed again on Home, in the launch box and in All agents: no "
+                "lane uses it now" for where in self.listed_again]
+        return out
+
+
+def listing(found: presets.Presets,
+            rotation_after: Mapping[str, Mapping[str, object]]) -> Listing:
+    """What the file `found` would do to the lists with `rotation_after` as its rotation
+    entries in place of its own: each of its setups listed before and not after, and each
+    listed after and not before."""
+    after = dataclasses.replace(found, rotation=MappingProxyType(dict(rotation_after)))
+    every = found.all()
+    return Listing(
+        tuple(one.where for one in every if found.is_listed(one.kind, one.name)
+              and not after.is_listed(one.kind, one.name)),
+        tuple(one.where for one in every if not found.is_listed(one.kind, one.name)
+              and after.is_listed(one.kind, one.name)))
+
+
+@dataclass(frozen=True)
 class Saved:
+    """A saved entry: whether the file changed, the warnings it meets, whether it was made,
+    and what the save did to the lists (`Listing`)."""
+
     entry: Entry
     changed: bool
     warnings: tuple[Problem, ...] = ()
     is_new: bool = False
+    listing: Listing = Listing()
+
+
+@dataclass(frozen=True)
+class Removed:
+    """A removed entry as it was, and what its removal did to the lists (`Listing`)."""
+
+    entry: Entry
+    listing: Listing = Listing()
 
 
 def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *,
@@ -862,7 +912,8 @@ def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *
     """Write `[rotation.NAME]`: the keys in `values` set (a `limit.KEY` sets that key of
     the limit rule), those in `cleared` removed, every other byte of the file kept; the
     entry is made when the file lacks it. The new entry is checked as `check_entry`
-    checks it; an error refuses the save (`presets.Unsaved`) with nothing written."""
+    checks it; an error refuses the save (`presets.Unsaved`) with nothing written. Its
+    `listing` names the setups the save took off the lists and those it listed again."""
     if not presets._NAME.fullmatch(name):
         raise BadValue(None, f"{name!r} is not an entry name",
                        "use letters, digits, '.', '_' and '-'")
@@ -906,7 +957,8 @@ def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *
                                    check_account=check_account, available=available)
             if any(p.level == ERROR for p in problems):
                 raise presets.Unsaved(problems)
-            kept[:] = [item, problems, held is None]
+            kept[:] = [item, problems, held is None,
+                       listing(found, {**found.rotation, name: new})]
             if held is not None and dict(held) == new:
                 raise presets._Unchanged
             if held is not None:
@@ -925,7 +977,8 @@ def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *
             raise
         raise ConfigError(file, None, f"is not valid TOML ({exc})",
                           "correct the file's TOML syntax") from None
-    return Saved(kept[0], changed=True, warnings=tuple(kept[1]), is_new=kept[2])
+    return Saved(kept[0], changed=True, warnings=tuple(kept[1]), is_new=kept[2],
+                 listing=kept[3])
 
 
 def _inline(value: object) -> object:
@@ -943,8 +996,9 @@ def _plain(value: object) -> object:
     return value
 
 
-def remove(name: str, *, env: Mapping[str, str] | None = None) -> Entry:
-    """Take `[rotation.NAME]` out of the file whole, keeping every other byte."""
+def remove(name: str, *, env: Mapping[str, str] | None = None) -> Removed:
+    """Take `[rotation.NAME]` out of the file whole, keeping every other byte, and say
+    what it was and which setups its removal listed again."""
     file = presets.path(env)
     try:
         with files.edit_toml(file) as doc:
@@ -955,7 +1009,9 @@ def remove(name: str, *, env: Mapping[str, str] | None = None) -> Entry:
             presets._drop_table(doc, "rotation", name)
     except files.LockTimeout as exc:
         raise presets.PresetsBusy(exc.holder) from None
-    return entry(name, held)
+    return Removed(entry(name, held), listing(found, {key: values for key, values
+                                                    in found.rotation.items()
+                                                    if key != name}))
 
 
 class NoEntry(Refused):
@@ -987,9 +1043,11 @@ __all__ = [
     "IGNORED_FORK_BASE_KEYS",
     "KEYS",
     "LIMIT_KEYS",
+    "Listing",
     "MAX_RUNNING",
     "NoEntry",
     "REF_WAIT_S",
+    "Removed",
     "Saved",
     "TARGETS",
     "UNREADABLE",
@@ -1004,6 +1062,7 @@ __all__ = [
     "fork_base",
     "fork_base_problems",
     "line",
+    "listing",
     "off_posture_rows",
     "pair_holds",
     "parse_value",

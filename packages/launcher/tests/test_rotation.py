@@ -260,6 +260,112 @@ def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):
     assert presets.path().read_text().rstrip() == FILE.rstrip()
 
 
+# -- what a lane takes off the lists -----------------------------------------------------------
+
+#: Two project presets and a seat of one harness, none of them named by a lane yet.
+LANES = """\
+[project.codex-queue]
+harness = "codex"
+
+[project.other]
+harness = "codex"
+
+[seat.runner]
+harness = "codex"
+"""
+GONE = ("project.codex-queue is no longer listed on Home, in the launch box or in All agents: "
+        "a lane uses it. To keep it there: moxi launcher presets set project codex-queue "
+        "listed=true")
+BACK = ("project.codex-queue is listed again on Home, in the launch box and in All agents: no "
+        "lane uses it now")
+
+
+def said(argv, capsys) -> tuple[int, list[str]]:
+    code = cli.main(argv)
+    return code, capsys.readouterr().out.splitlines()
+
+
+def test_setting_a_lane_says_which_setup_left_the_lists_and_how_to_keep_it(capsys):
+    write(LANES)
+    code, lines = said(["presets", "set", "rotation", "codex", "preset=project.codex-queue"],
+                       capsys)
+    assert code == 0
+    assert lines == ["rotation.codex: made", GONE]
+    assert not presets.read().is_listed("project", "codex-queue")
+
+
+def test_repointing_a_lane_says_what_left_and_what_came_back(capsys):
+    write(LANES)
+    said(["presets", "set", "rotation", "codex", "preset=project.codex-queue"], capsys)
+    code, lines = said(["presets", "set", "rotation", "codex", "preset=project.other"], capsys)
+    assert code == 0
+    assert lines == [
+        "rotation.codex: changed",
+        "project.other is no longer listed on Home, in the launch box or in All agents: a "
+        "lane uses it. To keep it there: moxi launcher presets set project other listed=true",
+        BACK]
+    code, lines = said(["presets", "set", "rotation", "codex", "preset=seat.runner"], capsys)
+    assert lines[1].startswith("seat.runner is no longer listed") and lines[1].endswith(
+        "moxi launcher presets set seat runner listed=true")
+    assert lines[2].startswith("project.other is listed again")
+
+
+def test_removing_a_lane_says_which_setup_is_listed_again(capsys):
+    write(LANES)
+    said(["presets", "set", "rotation", "codex", "preset=project.codex-queue"], capsys)
+    code, lines = said(["presets", "remove", "rotation", "codex"], capsys)
+    assert code == 0 and lines == ["rotation.codex: removed", BACK]
+    assert presets.read().is_listed("project", "codex-queue")
+
+
+@pytest.mark.parametrize("change", [
+    ["max_running=2"], ["in_rotation=false"], ["accepts=check"],
+], ids=["max-running", "out-of-rotation", "accepts"])
+def test_a_change_of_a_lane_that_moves_no_list_prints_neither(capsys, change):
+    write(LANES)
+    said(["presets", "set", "rotation", "codex", "preset=project.codex-queue"], capsys)
+    code, lines = said(["presets", "set", "rotation", "codex", *change], capsys)
+    assert code == 0 and lines == ["rotation.codex: changed"]
+
+
+@pytest.mark.parametrize("listed", ["true", "false"])
+def test_a_lane_on_a_setup_with_its_own_listed_moves_no_list(capsys, listed):
+    write(LANES.replace('[project.other]\nharness = "codex"\n',
+                        f'[project.other]\nharness = "codex"\nlisted = {listed}\n'))
+    code, lines = said(["presets", "set", "rotation", "codex", "preset=project.other"], capsys)
+    assert code == 0 and lines == ["rotation.codex: made"]
+    code, lines = said(["presets", "remove", "rotation", "codex"], capsys)
+    assert code == 0 and lines == ["rotation.codex: removed"]
+
+
+def test_the_json_of_setting_and_removing_a_lane_names_both_lists(capsys):
+    write(LANES)
+    code, lines = said(["presets", "set", "rotation", "codex", "preset=project.codex-queue",
+                        "--json"], capsys)
+    made = json.loads("\n".join(lines))
+    assert (made["unlisted"], made["listed_again"]) == (["project.codex-queue"], [])
+    code, lines = said(["presets", "set", "rotation", "codex", "preset=project.other",
+                        "--json"], capsys)
+    moved = json.loads("\n".join(lines))
+    assert (moved["unlisted"], moved["listed_again"]) == (["project.other"],
+                                                          ["project.codex-queue"])
+    code, lines = said(["presets", "set", "rotation", "codex", "max_running=3", "--json"],
+                       capsys)
+    kept = json.loads("\n".join(lines))
+    assert (kept["unlisted"], kept["listed_again"]) == ([], [])
+    code, lines = said(["presets", "remove", "rotation", "codex", "--json"], capsys)
+    gone = json.loads("\n".join(lines))
+    assert gone["name"] == "codex" and gone["preset"] == "project.other"
+    assert (gone["unlisted"], gone["listed_again"]) == ([], ["project.other"])
+
+
+def test_a_save_that_changes_nothing_moves_no_list(capsys):
+    write(LANES)
+    said(["presets", "set", "rotation", "codex", "preset=project.codex-queue"], capsys)
+    saved = rotation.save("codex", {"preset": "project.codex-queue"})
+    assert not saved.changed and saved.listing == rotation.Listing()
+
+
 def test_presets_set_rotation_refuses_an_error_and_writes_nothing(capsys):
     write(FILE)
     assert cli.main(["presets", "set", "rotation", "codex", "max_running=40"]) != 0

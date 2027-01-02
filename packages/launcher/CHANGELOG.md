@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A preset a run queue lane names, and the names the queue starts through it, are on no list
+  of Home, the launch box or All agents, unless the preset says `listed = true`; `listed =
+  false` leaves out one no lane names. Each launch's row records `queued`, kept by a
+  relaunch, a resume and a fork, and read from the wall-clock bound on an older row. Run
+  again and From last launch never offer a launch the queue made; Launches keeps them.
+  `/api/presets` sends `listed` on every preset, the side sheet has a `Listed` line, the
+  queue block names each lane's setup with Edit, and setting or removing a lane prints the
+  presets that left the lists or came back (`unlisted` and `listed_again` with `--json`).
 - Every row a preset can set says, in `asks_less`, which of its values let something
   run, reach or through that you would otherwise be asked about or refused; `[]` means
   judged and harmless, and a row or a value nobody judged reads as any value, so the

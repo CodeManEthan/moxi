@@ -483,3 +483,91 @@ def test_without_usage_launcher_components_show_queue_cleanly_at_desk_and_390px(
     expect(page.locator(f"{MODULES} .item[data-module='usage']")).to_have_count(0)
     _assert_no_overflow(page)
     ui_width_check(page)
+
+
+#: Lanes on a project preset, on a seat and on no setup, and a project preset no lane uses.
+LANES = """
+[project.codex-queue]
+harness = "codex"
+
+[project.mine]
+harness = "codex"
+
+[seat.runner]
+harness = "claude"
+
+[rotation.codex]
+harness = "codex"
+preset = "project.codex-queue"
+max_running = 1
+
+[rotation.claude]
+harness = "claude"
+preset = "seat.runner"
+max_running = 1
+
+[rotation.plain]
+harness = "codex"
+max_running = 1
+"""
+
+
+def _queue_card(page):
+    page.goto("/m/ui/modules/launcher/components")
+    card = _module_block(page, "launcher", "queue").locator("moxi-launcher-queue")
+    expect(card).to_be_visible()
+    return card
+
+
+@pytest.mark.parametrize(("lane", "route", "title"), [
+    ("codex", "box/edit-preset/codex-queue", "Project preset codex-queue"),
+    ("claude", "box/edit-seat/runner", "Seat preset runner"),
+], ids=["project-preset", "seat"])
+def test_each_lane_names_its_setup_and_edit_opens_that_setups_sheet(
+        ui_shells, ui_contexts, lane, route, title):
+    shell = ui_shells()
+    _write_presets(shell, LANES)
+    page = ui_contexts(shell, viewport=DESK).pages[0]
+    card = _queue_card(page)
+    expect(card.locator('[data-line="lanes-unlisted"]')).to_have_text(
+        "Home doesn't list a setup a lane uses. To list one, set Listed to Yes in it.")
+    expect(card.locator('li[data-entry="plain"] [data-field="setup"]')).to_have_text("no setup")
+    expect(card.locator('li[data-entry="plain"] [data-field="setup"] a')).to_have_count(0)
+    line = card.locator(f'li[data-entry="{lane}"] [data-field="setup"]')
+    where = title.split()[0].lower() + "." + title.split()[-1]
+    expect(line.locator('[data-field="setup-name"]')).to_have_text(where)
+    link = line.get_by_role("link", name=f"Edit {where}")
+    expect(link).to_have_text("Edit")
+    expect(link).to_have_attribute("href", f"/m/ui/{route}")
+    link.click()
+    expect(page).to_have_url(re.compile(re.escape(f"/m/ui/{route}") + "$"))
+    sheet = kit.home_prompt(page).locator('[data-sheet=""]')
+    expect(sheet.locator(".ph b")).to_have_text(title)
+    expect(sheet.locator('[data-row="name"] input')).to_have_value(title.split()[-1])
+    # The sheet's Listed line reads Not set: the lane alone keeps the setup off Home.
+    expect(sheet.locator('[data-row="listed"] select')).to_have_value("Not set")
+
+
+#: The address the lanes' picture is shot at: the launcher's Components on the Modules page,
+#: which a part past `components` leaves as it is, so the picture has a name of its own
+#: beside the sessions block's picture of the same page.
+LANES_ROUTE = "modules/launcher/components/lanes"
+
+
+@pytest.mark.render
+def test_the_queue_with_lanes_and_their_setups_renders_whole(ui_shells, ui_contexts, ui_render):
+    shell = ui_shells()
+    _write_presets(shell, LANES)
+    page = ui_contexts(shell, viewport=DESK).pages[0]
+    page.goto(f"/m/ui/{LANES_ROUTE}")
+    card = _module_block(page, "launcher", "queue").locator("moxi-launcher-queue")
+    expect(card).to_be_visible()
+    expect(card.locator('[data-field="setup"]')).to_have_count(3)
+    expect(card.locator('li[data-entry="codex"] [data-field="setup-name"]')).to_have_text("project.codex-queue")
+    expect(card.locator('li[data-entry="plain"] [data-field="setup"]')).to_have_text("no setup")
+    # The block ends inside the tiles a shot keeps of this long page.
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+    box = card.bounding_box()
+    bottom = box["y"] + box["height"] + page.evaluate("() => window.scrollY")
+    assert bottom <= browser.SHOT_TILES * browser.shot_height(DESK["width"]), bottom
+    ui_render(page, module="ui", route=LANES_ROUTE)
