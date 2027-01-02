@@ -85,11 +85,19 @@ def index_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _index_bytes_hash(raw: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(raw).hexdigest()
+
+
 def sync(data: dict, expected_old: set[str], *, force: bool = False,
-         standing: bool | None = None) -> bool:
+         standing: bool | None = None, keep: int = 3) -> bool:
     """Write the extension beside its data file while a Pi hook or rule stands, and
     take both files (and the folder, when it is then empty) out with the last one. An
-    index a person edited is left, unless `force`, and False is returned then."""
+    index a person edited is left, unless `force`, and False is returned then. A
+    forced write keeps the displaced bytes in the backups store, as every other
+    file loadout places."""
     import json
 
     from moxi.files import atomic_write
@@ -99,7 +107,7 @@ def sync(data: dict, expected_old: set[str], *, force: bool = False,
         return True
     source = source_text()
     if not standing:
-        if idx.is_file() and (force or index_hash(idx.read_text(encoding="utf-8"))
+        if idx.is_file() and (force or _index_bytes_hash(idx.read_bytes())
                               in expected_old | {index_hash(source)}):
             idx.unlink()
         try:
@@ -114,12 +122,23 @@ def sync(data: dict, expected_old: set[str], *, force: bool = False,
             pass
         return True
     try:
-        current = idx.read_text(encoding="utf-8") if idx.is_file() else None
+        raw = idx.read_bytes() if idx.is_file() else None
     except OSError:
-        current = None
-    if (current is not None and not force
-            and index_hash(current) not in expected_old | {index_hash(source)}):
-        return False
+        raw = None
+    current = None
+    if raw is not None:
+        try:
+            current = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            current = None
+    if raw is not None and (current is None or _index_bytes_hash(raw)
+                            not in expected_old | {index_hash(source)}):
+        if not force:
+            return False
+        if _index_bytes_hash(raw) not in expected_old | {index_hash(source)}:
+            from moxi_loadout import harness as hz
+
+            hz.backup(idx, "pi", raw, keep)
     if current != source:
         extension_dir().mkdir(parents=True, exist_ok=True)
         atomic_write(idx, source, mode=0o644)

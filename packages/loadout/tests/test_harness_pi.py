@@ -260,6 +260,24 @@ def test_pi_extension_edited_missing_and_replaced(loadout_dir, tmp_path, monkeyp
     assert index.is_file()
 
 
+def test_pi_replace_keeps_a_backup_and_unreadable_index_reads_modified(
+        loadout_dir, tmp_path, monkeypatch):
+    from moxi_loadout import stores
+
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    _hooks_manifest(loadout_dir, "guard")
+    assert install.install().code == 0
+    index = agent_dir / "extensions" / "moxi-loadout" / "index.ts"
+    index.write_bytes(b"\xff\xfe mine\n")
+    assert _states(install.status())[("hook", "guard", "pi", "user")] == "modified"
+    assert install.install(replace=["hook:guard@pi"]).code == 0
+    backups = list((stores.backups_dir() / "pi").iterdir())
+    assert backups and b"mine" in backups[0].read_bytes()
+
+
 def test_pi_scoped_hook_run_changes_only_its_own_lines(loadout_dir, tmp_path, monkeypatch):
     loadout_dir = _configure(loadout_dir)
     agent_dir = tmp_path / "pi-agent"

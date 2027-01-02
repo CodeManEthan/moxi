@@ -100,7 +100,7 @@ def _only_loadouts(path: Path, records: list) -> bool:
     if path == pi_files.index_file():
         try:
             return path.read_text(encoding="utf-8") == pi_files.source_text()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return False
 
     try:

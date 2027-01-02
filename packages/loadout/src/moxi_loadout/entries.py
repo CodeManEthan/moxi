@@ -1988,6 +1988,8 @@ def _mark_pi(run: Run, claims: dict) -> None:
     source = pi_files.source_text()
     try:
         current = idx.read_text(encoding="utf-8") if idx.is_file() else None
+    except UnicodeDecodeError:
+        current = "\0unreadable"
     except OSError:
         current = None
     known = {pi_files.index_hash(source)}
@@ -2488,7 +2490,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     _record(run, data, scope)
     try:
         pi_files.sync(data, {h for h in pi_expected if isinstance(h, str)},
-                      force=run.pi_replace,
+                      force=run.pi_replace, keep=keep,
                       standing=(any(isinstance(r, dict) and r.get("harness") == "pi"
                                     and r.get("kind") == "pi-data"
                                     for r in data.get("entries", ()))
