@@ -128,6 +128,7 @@ export default function (pi: ExtensionAPI) {
         done(null);
       }, (timeoutS + 2) * 1000);
       ctx?.signal?.addEventListener?.("abort", kill);
+      child.stdin?.on("error", () => { /* the runner is gone; close settles it */ });
       child.stdout?.on("data", (chunk) => { stdout += String(chunk); });
       child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
       child.on("error", (exc) => {

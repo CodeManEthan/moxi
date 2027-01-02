@@ -89,6 +89,7 @@ const call = async (name, event) => {
 };
 const results = {};
 const tool = { toolName: "bash", toolCallId: "c1", input: { command: "echo one" } };
+if (scenario === "big-input") tool.input.command = "echo " + "x".repeat(262144);
 results.tool_call = await call("tool_call", tool);
 results.after_input = tool.input;
 if (scenario === "ask-no") { confirmResult = false; results.ask_no = await call("tool_call", { toolName: "bash", toolCallId: "c2", input: { command: "echo two" } }); }
@@ -223,6 +224,18 @@ sys.exit(2)
     assert out["results"]["tool_call"]["block"] is True
     lines = (tmp_path / "payload.json").read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[0])["hook_event_name"] == "PreToolUse"
+
+
+def test_a_runner_that_exits_before_reading_keeps_its_refusal(extension, tmp_path):
+    from moxi_dev.testing import console_script
+
+    stub = console_script(tmp_path, "early runner",
+                          "import sys\n"
+                          "sys.stdout.write('{\"decision\": \"deny\", \"reason\": \"no\"}')\n")
+    out = extension([hook("guard", "PreToolUse", _guard())],
+                    scenario="big-input", runner=stub)
+    assert out["results"]["tool_call"] == {"block": True, "reason": "no",
+                                            "terminate": True}
 
 
 def test_a_throw_inside_a_handler_lets_the_call_go_on(extension):
