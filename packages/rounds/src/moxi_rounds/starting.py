@@ -574,7 +574,7 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
             if stage.round is not None:
                 continue
             ctx = _Context(name=name, stage=stage.id, lead=lead_name, by=by,
-                           settings=settings, api=api, env=env, say=say)
+                           settings=settings, api=api, env=env, say=say, state=state)
             built = stages.build_of(state, stage.id)
             if built is not None:
                 cut_off = _cut_off(state, stage.id) if built == stages.BUILDING else None
@@ -740,7 +740,7 @@ def start_named(name: str, stage_id: str, *, by: str, settings=None, comms=telli
         raise shown.unreadable
     lead = leads.of(state, shown.project_lead)
     ctx = _Context(name=name, stage=stage_id, lead=None if lead is None else str(lead["name"]),
-                   by=by, settings=settings, api=api, env=env, say=say)
+                   by=by, settings=settings, api=api, env=env, say=say, state=state)
     built = stages.build_of(state, stage_id)
     if built is not None:
         cut_off = _cut_off(state, stage_id) if built == stages.BUILDING else None
@@ -766,6 +766,7 @@ class _Context:
     api: object
     env: object
     say: Callable[[str], None] | None
+    state: object = None
 
 
 def _held(ctx: _Context, hold: parked.Hold) -> Start:
@@ -815,6 +816,11 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
     session of that name runs; otherwise, and with no queued body given ahead, the
     stage stays uncommissioned."""
     builder = ahead.builder if ahead is not None and ahead.builder else None
+    has_go = ctx.state is not None and bool(getattr(ctx.state, "started", None))
+    if builder is None and has_go and not (ahead is not None and ahead.is_queued):
+        # In a round with a go the lead's name is not used at all: the brief
+        # written below is marked for the queue, which assigns the worker.
+        builder = ctx.lead or ctx.by
     if builder is None and not (ahead is not None and ahead.is_queued):
         if ctx.lead is not None and _runs(ctx.api, ctx.lead):
             builder = ctx.lead
@@ -847,9 +853,65 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
         kept = _parked(ctx, build=made.build, scratch=made.scratch, lines=lines,
                        commissioned=made.event)
         return kept if kept.outcome == PARKED else _ended(kept, made.scratch)
+    if has_go and not (ahead is not None and ahead.is_queued):
+        ahead = _written_brief(ctx) or ahead
     return _ended(_carry(ctx, ahead, build=made.build, scratch=made.scratch, lines=lines,
                          marked=False, goes_in=_goes_in(ctx, made.event, made.level)),
                   made.scratch)
+
+
+def _design_entry(design: Path, stage_id: str) -> list[str]:
+    """The lines of the design's own entry for the stage `stage_id`: its
+    `[[stage]]` table in `design`, empty where the file or the entry is not there."""
+    try:
+        rows = design.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    for at, row in enumerate(rows):
+        if row.strip() != "[[stage]]":
+            continue
+        entry = []
+        for one in rows[at:]:
+            if entry and (one.strip().startswith("[[") or one.strip() == "```"):
+                break
+            entry.append(one)
+        if any(one.strip() == f'id = "{stage_id}"' for one in entry):
+            return entry
+    return []
+
+
+def _written_brief(ctx: _Context) -> Given | None:
+    """The builder's brief rounds writes for the stage of a round with a go, from
+    the stage and the design: its done line, its repo and branch, and the
+    design's own entry for it. Written into the round's folder, for `_carry` to
+    mark for the queue as a brief given ahead is marked."""
+    stage = stages.find(ctx.state, ctx.stage) if ctx.state is not None else None
+    if stage is None:
+        return None
+    project, slug = folders.split(ctx.name)
+    round_dir = folders.home(project, ctx.settings).round_dir(slug)
+    lines = [f"# Build brief for {ctx.stage} of {ctx.name}", "",
+             "Build this stage from the design's entry for it, in slices that each "
+             "test and commit on their own.", "",
+             "## Done when", "",
+             stage.done_when or "The design names no done line for this stage.", ""]
+    if stage.why:
+        lines.extend([f"Why it lands on its own: {stage.why}", ""])
+    lines.extend([f"Repo: {stage.repo}", f"Branch: {stage.branch}", ""])
+    entry = _design_entry(round_dir / "design.md", ctx.stage)
+    if entry:
+        lines.extend(["## The stage in the design", "", "```toml", *entry, "```", ""])
+    lines.extend([
+        "Read the design in the round's folder (`design.md`) for the part this "
+        "stage builds, and the repo's lines for a build in its commission block "
+        "above this brief.", "",
+        "```toml rounds", f'stage = "{ctx.stage}"', "```", ""])
+    path = round_dir / f"brief-build-{ctx.stage}.md"
+    try:
+        _write(path, "\n".join(lines))
+    except OSError:
+        return None
+    return Given(stage=ctx.stage, brief=path.name)
 
 
 def _never_runs(commissioned: dict) -> bool:

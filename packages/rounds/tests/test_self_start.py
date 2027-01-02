@@ -796,6 +796,27 @@ def test_a_lead_with_no_session_is_not_named_and_nothing_is_commissioned(planned
     assert not events(own_dir, "build.commissioned")
 
 
+def test_in_a_go_round_the_self_start_writes_and_queues_the_builders_brief(
+        planned, comms):
+    own_dir = planned(on=False)
+    finished(own_dir)
+    state = folded(own_dir)
+    state.started = {"said": "Yes, go.", "record": PTR}
+    ctx = starting._Context(name=ROUND, stage="B2", lead=LEAD, by="driver",
+                            settings=starting.own.load(), api=comms, env=None,
+                            say=None, state=state)
+
+    done = starting._start(ctx, None)
+
+    assert done.outcome == starting.QUEUED and done.brief is not None
+    text = done.brief.read_text(encoding="utf-8")
+    assert 'stage = "B2"' in text and "## Done when" in text and "tests" in text
+    assert (own_dir / "brief-build-B2.md").is_file()
+    queued = step_workers.queued_steps(folded(own_dir))
+    assert [one.step for one in queued] == [steps.BUILD]
+    assert queued[0].worker is None
+
+
 def test_a_go_turns_the_self_start_on_for_its_round_alone(planned, write_config):
     own_dir = planned(on=False)
     state = folded(own_dir)
