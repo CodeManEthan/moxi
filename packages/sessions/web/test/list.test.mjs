@@ -11,7 +11,7 @@ import {
   problemLine, projectMenu, projectsPath, queryOf, refresh, REST_MAX,
   rowName, rowView,
   sessionPath, SHOW, showMore, showMoreProgram, shownRow, START_ONE, subagentsLead, timeWords, toggleOpen, toggleProgram,
-  TYPED_FIND_PLACEHOLDER, TYPED_FIND_SCOPE, typedPieces, UNDATED,
+  TYPED_FIND_PLACEHOLDER, typedPieces, UNDATED,
 } from "../src/list.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
@@ -575,7 +575,7 @@ test("the find field's results are one group with no label, and the days with no
   assert.equal(view.count, "31 of 62 sessions");
 });
 
-test("prompt matches have their own heading, snippets and scope even beside no named matches", () => {
+test("prompt matches have their own heading and snippets even beside no named matches", () => {
   const query = queryOf({ ...NO_FILTERS, find: "echo" }, TODAY, UTC);
   const empty = (key) => ({ key, count: 0, rows: [], before: null });
   const matched = { ...empty("typed"), count: 2, before: "p",
@@ -583,18 +583,16 @@ test("prompt matches have their own heading, snippets and scope even beside no n
   const view = draw(stateOf([empty("found"), matched], { total: 2, finds_typed: true }, query));
   assert.deepEqual(view.groups.map(({ label, note }) => [label, note]), [["In your prompts", null]]);
   assert.equal(view.findHint, TYPED_FIND_PLACEHOLDER);
-  assert.equal(view.findScope, TYPED_FIND_SCOPE);
+  assert.equal("findScope" in view, false);
   assert.deepEqual(view.groups[0].rows[0].typed, typedPieces("An Echo.", "echo"));
   const state = stateOf([empty("found"), matched], { total: 2, finds_typed: true }, query);
   const page = showMore(state, "typed");
   assert.equal(new URLSearchParams(morePath(page, query).split("?")[1]).has("kind"), false);
   const none = draw(stateOf([empty("found"), empty("typed")], { total: 0, finds_typed: true }, query));
   assert.equal(none.empty.line, NO_MATCH);
-  assert.equal(none.findScope, TYPED_FIND_SCOPE);
   const older = draw(stateOf([empty("found")], { total: 0 }, query));
   assert.equal(older.empty.line, NO_MATCH);
   assert.equal(older.findHint, FIND_PLACEHOLDER);
-  assert.equal(older.findScope, null);
 });
 
 for (const [reason, hasTypedShape] of [["the provider stops answering", true], ["the server uses the older shape", false]]) {
@@ -624,7 +622,6 @@ for (const [reason, hasTypedShape] of [["the provider stops answering", true], [
     assert.equal(showMore(state, "found"), null);
     const view = draw(state);
     assert.equal(view.findHint, FIND_PLACEHOLDER);
-    assert.equal(view.findScope, null);
     assert.equal(view.groups[0].rows.at(-1).open, true);
     assert.equal(view.groups[0].rows.at(-1).typed, null);
   });
@@ -685,7 +682,7 @@ test("a machine with no session reads No sessions yet, with the link only where 
   const state = stateOf([recent([])], { all: 0, total: 0, harnesses: [] });
   assert.deepEqual(draw(state), {
     count: null, summary: [], running: null, groups: [], notices: [], unlisted: null,
-    findHint: FIND_PLACEHOLDER, findScope: null,
+    findHint: FIND_PLACEHOLDER,
     empty: { line: "No sessions yet.", sentence: NO_SESSIONS_SENTENCE, start: null },
   });
   assert.equal(draw(state, { launcher: true }).empty.start, "Start one from Home");

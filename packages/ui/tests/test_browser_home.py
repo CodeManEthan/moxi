@@ -659,7 +659,7 @@ def test_home_renders_open_health_with_worded_and_legacy_fixes(
 
     # Each shot opens a fresh Home. Give this view its own shot name and open Health in each one.
     monkeypatch.setattr(browser, "_open_page", open_health)
-    ui_render(page, module="ui", route="#health")
+    ui_render(page, module="ui", route="#health", fixed_text=True)
 
 
 @pytest.mark.timeout(210, method="thread")    # two runs of the doctor
@@ -1326,4 +1326,4 @@ def test_home_at_the_desk_with_its_count_its_sections_and_the_right_side(render_
     expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
     expect(page.locator("#moxi-side-left .moxi-pinned-row")).to_have_count(5)
     expect(page.locator("#moxi-side-left .moxi-pinned-row").get_by_text("not found", exact=True)).to_be_visible()
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", fixed_text=True)

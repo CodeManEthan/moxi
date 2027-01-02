@@ -17,7 +17,8 @@ read:
   no fill time. Codex's week rises fast in its last readings and fills before it resets;
   Codex's 5-hour window has one reading.
 
-Times are counted back from the moment the seed runs, and a session meant to be today is
+Times are counted back from the moment the seed runs, or from the time `seed_shell` is
+given as `at` (a render test's shot clock), and a session meant to be today is
 kept on today's local date with `today_at`, so the tests hold at any hour.
 
 `put_clock` writes cache's clock record for a session, so Sessions draws its Cache and To
@@ -71,15 +72,17 @@ SESSIONS = [
 ]
 
 #: Writes the sessions of the JSON list in argv[1] under the harness roots of the
-#: environment it runs in, each in its folder under argv[2].
+#: environment it runs in, each in its folder under argv[2], their times counted back from
+#: argv[3] (seconds since the epoch) or, when it is empty, from the moment it runs; today's
+#: in the zone argv[4] names, else the local one.
 SEED = """
 import json, sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
-now = time.time()
+now = float(sys.argv[3]) if sys.argv[3] else time.time()
 specs = json.loads(sys.argv[1])
-zone = sys.argv[3] if len(sys.argv) > 3 else None
+zone = sys.argv[4] if len(sys.argv) > 4 else None
 today = {"zone": zone} if zone is not None else {}
 oldest_today_s = max([s["hours_ago"] for s in specs if s["today"]] or [0]) * 3600
 for spec in specs:
@@ -105,12 +108,14 @@ for spec in specs:
     t.write()
 """
 
-#: Stores plan readings where the environment it runs in keeps them (see the module doc).
+#: Stores plan readings where the environment it runs in keeps them (see the module doc),
+#: their times counted from argv[1] (seconds since the epoch) when it is given, else from
+#: the moment it runs.
 READINGS = """
-import time
+import sys, time
 from moxi_usage import readings
 from moxi_usage.readings import Reading
-now = time.time()
+now = float(sys.argv[1]) if len(sys.argv) > 1 else time.time()
 week_reset = now + 3 * 86400
 found = [
     Reading("claude", "plan", 10080, "seven_day", used, week_reset, now - ago, "session-usage", "s1")
@@ -170,16 +175,20 @@ def build_index(shell) -> None:
     run(shell, sys.executable, "-m", "moxi", "usage", "index")
 
 
-def seed_readings(shell, script: str) -> None:
-    """Runs `script`, one that stores plan readings, such as `READINGS`."""
-    run(shell, sys.executable, "-c", script)
+def seed_readings(shell, script: str, *, at: float | None = None) -> None:
+    """Runs `script`, one that stores plan readings, such as `READINGS`, with `at` as its
+    first argument when given."""
+    run(shell, sys.executable, "-c", script, *([] if at is None else [str(at)]))
 
 
 def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = PROJECTS,
-               readings: bool = True, zone: str | None = None, **options):
+               readings: bool = True, zone: str | None = None, at: float | None = None,
+               **options):
     """A shell of its own with `sessions` written and indexed, `projects` added first
     (none on a shell that leaves projects out) and, with `readings`, `READINGS` stored.
-    Sessions meant to be today use `zone`, or the seed process's local zone when None."""
+    Sessions meant to be today use `zone`, or the seed process's local zone when None.
+    The sessions' and readings' times count back from `at`, else from the moment each
+    seed runs."""
     shell = ui_shells(**options)
     work_dir = Path(shell.env["HOME"]) / "work"
     for name in {spec["folder"] for spec in sessions} | set(projects):
@@ -187,13 +196,14 @@ def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = P
     for key in projects:
         done = shell.moxi("projects", "add", key, "--root", str(work_dir / key))
         assert done.returncode == 0, done.stdout + done.stderr
-    seed_args = [sys.executable, "-c", SEED, json.dumps(sessions), str(work_dir)]
+    seed_args = [sys.executable, "-c", SEED, json.dumps(sessions), str(work_dir),
+                 "" if at is None else str(at)]
     if zone is not None:
         seed_args.append(zone)
     run(shell, *seed_args)
     build_index(shell)
     if readings:
-        seed_readings(shell, READINGS)
+        seed_readings(shell, READINGS, at=at)
     return shell
 
 

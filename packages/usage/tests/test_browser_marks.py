@@ -56,9 +56,9 @@ FLAT = "0190e000-0000-7000-8000-000000000405"
 #: no cache-read price, so a session on it has a context bar and no restart point.
 NO_READ_PRICE = "ai21.jamba-1-5-large-v1:0"
 #: Each session's calls: `requests` of them 20 s apart, the cache read growing by `step` a
-#: call, the last `end_s` before the seed runs, written for an hour where `hour` holds and
-#: else for 5 minutes, on `model` where it is given. So the warm ones stay warm while the
-#: tests run.
+#: call, the last `end_s` before `seeded_at`, written for an hour where `hour` holds and
+#: else for 5 minutes, on `model` where it is given. Which of them is warm is cache's clock
+#: records' word (`put_clock`), taken from the real clock.
 SESSIONS = [{"session": COLD, "project_dir": "atlas-api", "requests": 60, "step": 2000, "end_s": 2400,
              "hour": False},
             {"session": WARM, "project_dir": "kestrel-web", "requests": 55, "step": 2000, "end_s": 30,
@@ -75,13 +75,14 @@ LAUNCHES = [{"request_id": "r-cold", "session": COLD, "name": "builder-1"},
             {"request_id": "r-flat", "session": FLAT, "name": "drifter"}]
 
 #: Writes the sessions of the JSON list in argv[1] under the harness roots of the
-#: environment it runs in, with model argv[2] where a session names none.
+#: environment it runs in, with model argv[2] where a session names none, each call's time
+#: counted back from argv[3] (seconds since the epoch).
 SEED = """
-import json, sys, time
+import json, sys
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
-now = time.time()
+now = float(sys.argv[3])
 for spec in json.loads(sys.argv[1]):
     cwd = "/work/" + spec["project_dir"]
     start = now - spec["end_s"] - 20.0 * spec["requests"]
@@ -136,8 +137,8 @@ def put_clock(shell, session: str, *, cold: bool) -> None:
     os.replace(tmp, records_dir / f"{session}.json")
 
 
-def seed(shell, *, clocks: bool):
-    run(shell, sys.executable, "-c", SEED, json.dumps(SESSIONS), MODEL)
+def seed(shell, *, clocks: bool, at: float):
+    run(shell, sys.executable, "-c", SEED, json.dumps(SESSIONS), MODEL, str(at))
     build_index(shell)
     run(shell, sys.executable, "-c", LAUNCH, json.dumps(LAUNCHES), str(os.getpid()))
     if clocks:
@@ -149,13 +150,26 @@ def seed(shell, *, clocks: bool):
 
 
 @pytest.fixture(scope="module")
-def shell(ui_shells):
-    return seed(ui_shells(), clocks=True)
+def seeded_at() -> float:
+    """The time the sessions are seeded from, and the render test's shots fix the page's
+    clock at: the start of the half hour the module runs in. A session's curve labels the
+    whole hours its calls span, away from its ends; `builder-1`'s calls, from an hour to
+    40 minutes before this time, span none of them away from their ends whether it falls
+    on the hour or the half hour, so its curve draws alike in every run in a zone a whole
+    number of half hours from UTC. The warm
+    sessions' last calls stay within about half an hour of the real clock, so usage reads
+    their hour's cache writes as still warm."""
+    return float(int(time.time()) // 1800 * 1800)
 
 
 @pytest.fixture(scope="module")
-def no_cache(ui_shells):
-    return seed(ui_shells(leave_out=["cache"]), clocks=False)
+def shell(ui_shells, seeded_at):
+    return seed(ui_shells(), clocks=True, at=seeded_at)
+
+
+@pytest.fixture(scope="module")
+def no_cache(ui_shells, seeded_at):
+    return seed(ui_shells(leave_out=["cache"]), clocks=False, at=seeded_at)
 
 
 @pytest.fixture
@@ -321,7 +335,7 @@ def test_a_session_with_no_marks_draws_no_mark_line_crossing_or_ended_sentence(p
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_a_session_past_its_2x_mark_and_cold_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render,
-                                                                            pytestconfig):
+                                                                            pytestconfig, seeded_at):
     """The tab of `builder-1`, past its 2x mark and cold: with `--ui-shots` its shots; else
     the clipped-text check at each width with the band of pages shown and hidden, which
     finds nothing cut but what lies past the shown edge of a box that scrolls by design."""
@@ -331,7 +345,7 @@ def test_a_session_past_its_2x_mark_and_cold_cuts_off_no_text_at_any_width(shell
     expect(tab.locator("[data-part=ended] span.moxi-need")).to_be_visible()
     expect(tab.locator("[data-part=cache]")).to_have_text(re.compile(r"^Cold since "))
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route=route)
+        ui_render(page, module="usage", route=route, fixed_text=True, clock_at=seeded_at)
         return
     read = _browser.read_clipped(page, module="usage", route=route)
     assert len(read) == 16

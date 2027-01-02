@@ -133,7 +133,7 @@ def test_the_sessions_are_one_table_grouped_warm_and_cold_with_marks(shell, ui_c
     ui_times.check(panel)
     # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
     # `--ui-shots`, the page shot for the judge.
-    ui_render(page, module="cache")
+    ui_render(page, module="cache", fixed_text=True)
 
 
 #: A row's cells that carry a label and show something: each one's label, and what its
@@ -164,7 +164,7 @@ def test_a_fresh_reading_and_no_record_is_the_empty_state(shell, ui_contexts, ui
     expect(panel.get_by_text("Cache settings")).to_have_count(0)
     expect(panel.get_by_text("Watcher")).to_have_count(0)
     # No text or control cut off at 390 to 1920 px, the band hidden and shown.
-    ui_render(page, module="cache")
+    ui_render(page, module="cache", fixed_text=True)
 
 
 @pytest.mark.parametrize(("tick", "listed", "said"), [(600, 600, r"^Stopped at "), (1, None, r"^Not reading$")],

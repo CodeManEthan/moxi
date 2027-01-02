@@ -6,6 +6,24 @@
   core's `accounts` setting lists, and names each one that isn't signed in with
   claude.ai by its id and config folder. Its fix says that a signed-out default account
   stops pulls for all accounts.
+- A session's page whose turns are refused, as an older session's while its folder isn't
+  answering, draws no `Subagents` box with the server's raw refusal; the status line says
+  why. The older sessions' heading keeps its count chip after its words at every width.
+- An older session opens in place and on its own page from the Sessions list: the page asks
+  the archive folders once when no live folder has the session, and keeps asking there for
+  its earlier turns, subagents, pane and shells. It says where the session is kept and that
+  it can't be resumed from there, and draws no `Resume`, command or message box. Shells that
+  couldn't all be read are said so; the window block and other pages never ask.
+- The Sessions find looks through the older sessions too and shows their matches under
+  the group's heading, and the line that said it left them out is gone. The address
+  keeps how far the group was opened (`more=archived:N`, `program=archived:N`). A late
+  projects lookup of the older sessions no longer names an archive folder as slow.
+- The Sessions list ends in one closed group of the older sessions kept in the
+  configured archive folders, with its count, `Show`, the sessions a program started
+  and a line for each folder that is being read, isn't answering or couldn't be read
+  whole. `/api/archived` counts each folder's sessions under the request's filters.
+- Antigravity runs keep going when a timer fires while a background command is still
+  running.
 - Sessions' `window` block opens at a moment: with `at` (epoch seconds) and `kind` it
   shows the records around the moment, marks the nearest with a border, a tint and `The
   moment you opened` for a screen reader, scrolls to it once, and pages with `Show
