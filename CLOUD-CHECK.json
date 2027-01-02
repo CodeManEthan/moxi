@@ -1,0 +1,41 @@
+{
+  "tip": "e14c37ca71c23080bb9f0e4d216bd2e84e2a3dd0",
+  "base": "f94dfeeabc9bfb6025cfe295202ab6808018f31f",
+  "command": "uv run --locked moxi-dev check --base f94dfeeabc9bfb6025cfe295202ab6808018f31f",
+  "exit": 124,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "secrets": "passed",
+    "memory": "passed",
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_hosted_hold.py::test_a_stated_reset_in_the_future_is_the_deadline[acp]",
+    "tests/test_hosted_hold.py::test_a_stated_reset_in_the_past_takes_the_first_step[acp]",
+    "tests/test_hosted_hold.py::test_a_stated_reset_in_the_past_takes_the_first_step[codex]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 269,
+    "sessions": 37,
+    "turns": 46,
+    "cache": 8,
+    "comms": 78,
+    "usage": 5,
+    "secrets": 2,
+    "memory": 9
+  },
+  "failure_text": {
+    "tests/test_hosted_hold.py::test_a_stated_reset_in_the_future_is_the_deadline[acp]": "launch = <function launch.<locals>.build at 0x7faf175f0cc0>\ntold = [(('comms', 'comms-notices', ('limit-hold', 'planner@proj-a', '1798868767'), ('lead@proj-a',), 'comms holds mail for p...sage limit with no model request, and it resets at 2027-01-02 06:46. A successful request ends the hold sooner.'), {})]\n\n    def test_a_stated_reset_in_the_future_is_the_deadline(rig, launch, told):\n        run = launch()\n        send(rig, \"until the reset\")\n        assert wait_until(lambda: run.handed() == 1)\n        run.ends(\"error\", error=\"usage limit\", synthetic=True, error_kind=\"rate_limit\",\n                 resets_at=time.time() + 3600)\n>       assert run.adapter.limit_hold\nE       assert False\nE        +  where False = <moxi_comms.adapters.acp.AcpAdapter object at 0x7faf1711e360>.limit_hold\nE        +    where <moxi_comms.adapters.acp.AcpAdapter object at 0x7faf1711e360> = <test_hosted_hold.Launch object at 0x7faf83486ed0>.adapter\n\ntests/test_hosted_hold.py:216: AssertionError",
+    "tests/test_hosted_hold.py::test_a_stated_reset_in_the_past_takes_the_first_step[acp]": "rig = Rig(backend='mock', record=<moxi_comms.mock_record.MockRecord object at 0x7faf834857f0>, daemon=<moxi_comms.daemon.Dae...b'), ('herald', 'global')], operator_user_id='900001', operator_token_written=False), store=None, shims=[], holders={})\nlaunch = <function launch.<locals>.build at 0x7faf887949a0>, told = []\n\n    def test_a_stated_reset_in_the_past_takes_the_first_step(rig, launch, told):\n        run = launch()\n        send(rig, \"past reset\")\n        assert wait_until(lambda: run.handed() == 1)\n        run.ends(\"error\", error=\"usage limit\", synthetic=True, error_kind=\"rate_limit\",\n                 resets_at=time.time() - 30)\n>       assert run.adapter.limit_hold\nE       assert False\nE        +  where False = <moxi_comms.adapters.acp.AcpAdapter object at 0x7faf803f6360>.limit_hold\nE        +    where <moxi_comms.adapters.acp.AcpAdapter object at 0x7faf803f6360> = <test_hosted_hold.Launch object at 0x7faf803f5d30>.adapter\n\ntests/test_hosted_hold.py:230: AssertionError",
+    "tests/test_hosted_hold.py::test_a_stated_reset_in_the_past_takes_the_first_step[codex]": "launch = <function launch.<locals>.build at 0x7faf887134c0>\ntold = [(('comms', 'comms-notices', ('limit-hold', 'planner@proj-a', '1798868770'), ('lead@proj-a',), 'comms holds mail for p...ed; it tries again at 2027-01-02 05:47, backing off to every 30 min. A successful request ends the hold sooner.'), {})]\n\n    def test_a_stated_reset_in_the_past_takes_the_first_step(rig, launch, told):\n        run = launch()\n        send(rig, \"past reset\")\n        assert wait_until(lambda: run.handed() == 1)\n        run.ends(\"error\", error=\"usage limit\", synthetic=True, error_kind=\"rate_limit\",\n                 resets_at=time.time() - 30)\n>       assert run.adapter.limit_hold\nE       assert False\nE        +  where False = <moxi_comms.adapters.codex.CodexAdapter object at 0x7faf171b1430>.limit_hold\nE        +    where <moxi_comms.adapters.codex.CodexAdapter object at 0x7faf171b1430> = <test_hosted_hold.Launch object at 0x7faf835b2450>.adapter\n\ntests/test_hosted_hold.py:230: AssertionError"
+  },
+  "duration_s": 3706,
+  "notes": "BOUND (3600 s) cut the check during the launcher suite, so no summary line was printed: the check reported 14 packages; 8 suites (moxi, sessions, turns, cache, comms, usage, secrets, memory) finished, launcher was cut, and the rest never ran (names unknown without a summary). The 3 comms test_hosted_hold failures passed alone (flaky). git 2.43.0 (git-core PPA blocked by proxy); npm ci ok; Chromium 1243 symlinked as 1248, launch ok."
+}
