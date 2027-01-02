@@ -26,7 +26,10 @@
 //
 // It previews the links' questions for the current fields below More settings, one asked
 // yes or no with a suggested answer drawn as a tick box. A press while questions are still
-// unseen shows and focuses them. The next press sends their answers with `/api/add`. The
+// unseen shows them and owes the first one the focus until that question is drawn, once.
+// The wait ends when someone moves the focus, types, closes the form, or the questions
+// on screen are for a different ask, so a late draw leaves the focus where it is. The
+// next press sends their answers with `/api/add`. The
 // form shows the project, notes, warnings and unasked questions, or the refusal with its fix.
 // When no answer comes back it can't know whether the add was made, so it says so, and
 // that the directory may exist after a create. After every add that was made or may have
@@ -279,6 +282,11 @@ export class ProjectsAdd extends LitElement {
   #packages = new PackagesList((route) => api("projects", route), () => this.requestUpdate());
   #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
   #reviewing = false;
+  /** The questions route a press is still waiting to focus, until that question is drawn
+   * or the wait ends. */
+  #owedRoute: string | null = null;
+  /** True while this form moves the focus to the owed question, so that move doesn't end the wait. */
+  #givingFocus = false;
   #connected = 0;
   #pointerPress: { done: Promise<void>; end: () => void } | null = null;
   #shown = (): void => {
@@ -287,6 +295,11 @@ export class ProjectsAdd extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    // A move between two controls of this form stays inside the shadow root and never
+    // reaches the host, so the host's listener would leave the owed focus in place.
+    this.addEventListener("focusin", this.#onFocusIn);
+    this.renderRoot.addEventListener("focusin", this.#onFocusIn);
+    this.addEventListener("input", this.#onInput);
     this.#connected += 1;
     this.#wanted = this.getAttribute("kind") || null;
     const feed = new Feed<Kinds>(() => api("projects", "api/kinds"), parseKinds, () => {
@@ -303,6 +316,10 @@ export class ProjectsAdd extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.#owedRoute = null;
+    this.removeEventListener("focusin", this.#onFocusIn);
+    this.renderRoot.removeEventListener("focusin", this.#onFocusIn);
+    this.removeEventListener("input", this.#onInput);
     super.disconnectedCallback();
     this.#pointerPress?.end();
     this.#connected += 1;
@@ -412,6 +429,40 @@ export class ProjectsAdd extends LitElement {
 
   protected updated(): void {
     this.#preview.rendered();
+    this.#giveOwed();
+  }
+
+  /** Someone moved the focus: the press no longer owes it. */
+  #onFocusIn = (): void => {
+    if (this.#owedRoute === null || this.#givingFocus) return;
+    this.#owedRoute = null;
+  };
+
+  /** Someone typed: the press no longer owes the focus. */
+  #onInput = (): void => {
+    this.#owedRoute = null;
+  };
+
+  /** Focuses the first question when it is on screen for the route the press asked, once.
+   * A question drawn for a different ask, or no ask at all, ends the wait. */
+  #giveOwed(): void {
+    const owed = this.#owedRoute;
+    if (owed === null || !this.isConnected) return;
+    const now = this.#questionsRoute();
+    if (now === null) {
+      this.#owedRoute = null;
+      return;
+    }
+    const first = this.renderRoot.querySelector<HTMLElement>("[data-question]");
+    if (now !== owed) {
+      if (first !== null) this.#owedRoute = null;
+      return;
+    }
+    if (first === null) return;
+    this.#givingFocus = true;
+    first.focus();
+    this.#givingFocus = false;
+    if ((this.renderRoot as ShadowRoot).activeElement === first) this.#owedRoute = null;
   }
 
   #questionsRoute(): string | null {
@@ -834,6 +885,7 @@ export class ProjectsAdd extends LitElement {
   };
 
   #cancel = (): void => {
+    this.#owedRoute = null;
     this.dispatchEvent(new Event(CANCEL_EVENT, { bubbles: true, composed: true }));
   };
 
@@ -876,12 +928,16 @@ export class ProjectsAdd extends LitElement {
         return;
       }
       const route = this.#questionsRoute();
+      const showsQuestions = route !== null && this.renderRoot.querySelector("[data-question]") === null;
+      if (showsQuestions) this.#owedRoute = route;
       press = await this.#preview.press(route);
-      if (press.action === "show") {
-        await this.updateComplete;
-        if (this.isConnected && route === this.#questionsRoute()) {
-          this.renderRoot.querySelector<HTMLElement>("[data-question]")?.focus();
-        }
+      if (!this.isConnected) return;
+      if (this.#owedRoute === route && (press.action === "show" || press.action === "stale")) {
+        if (press.action === "show") await this.updateComplete;
+        if (!this.isConnected) return;
+        this.#giveOwed();
+      } else if (this.#owedRoute === route) {
+        this.#owedRoute = null;
       }
       if (press.action !== "send" || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     } finally {

@@ -23,18 +23,7 @@ from moxi_turns.codex import CodexHarness, rows
 from moxi_turns.procs import with_stdin
 from moxi_turns.endpoint import Endpoint
 from test_codex_host import FakeAppServer, FakeClient
-
-
-@pytest.fixture
-def bare_path(monkeypatch, tmp_path):
-    """A PATH with no `codex` on it, and a short temporary root for a pull's socket."""
-    empty = tmp_path / "empty-bin"
-    empty.mkdir()
-    monkeypatch.setenv("PATH", str(empty))
-    short = Path(tempfile.mkdtemp(prefix="mtp"))
-    monkeypatch.setattr(tempfile, "tempdir", str(short))
-    yield empty
-    shutil.rmtree(short, ignore_errors=True)
+from test_codex_limits import bare_path  # noqa: F401 - a fixture
 
 
 @pytest.fixture

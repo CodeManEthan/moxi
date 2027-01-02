@@ -371,11 +371,13 @@ def round_log_of(tmp_path: Path, name: str) -> Path:
 def ready(repo, configure, capsys, tmp_path):
     """`ready(name, branch, file, text)`: B1 of the round `name` opened, declared,
     commissioned, its branch reset to `base` when given, one commit writing `text` to
-    `file` (none when `file` is None), checked, verified and joined. Returns the
-    worktree's repo."""
+    `file` (none when `file` is None), checked, verified and joined. Seed the passing
+    check result unless `run_check` asks for the whole command. Return the worktree's
+    repo."""
 
     def make(name: str = ROUND, branch: str = "work", file: str | None = "work.txt",
-             text: str | None = None, *, joins: bool = True, base: str | None = None):
+             text: str | None = None, *, joins: bool = True, base: str | None = None,
+             run_check: bool = False):
         opening.open_round(name, description="a placeholder round", by="planner",
                            flow="fix")
         path = round_log_of(tmp_path, name)
@@ -386,14 +388,28 @@ def ready(repo, configure, capsys, tmp_path):
         tree = type(repo)(made.worktree)
         if base is not None:
             tree.git("reset", "-q", "--hard", base)
-        if file is not None:
-            tree.commit(file, text if text is not None else f"the work of {name}")
-        checking.check(name, "B1", by="coder")
+        tip = (tree.rev() if file is None else
+               tree.commit(file, text if text is not None else f"the work of {name}"))
+        if run_check:
+            checking.check(name, "B1", by="coder")
+        else:
+            conf = settings.load()
+            declared = checking.as_written(conf, made.repo)
+            assert declared is not None
+            argv = checking.scoped(conf, made.repo) or checking.declared(conf, made.repo)
+            assert argv is not None
+            merge_base = tree.git("merge-base", made.target, tip)
+            log.append(path, checking.RAN, {
+                "stage": "B1", "step": checking.CHECK, "commit": tip,
+                "merge_base": merge_base, "declared": checking.recorded_argv(declared),
+                "argv": checking.recorded_argv(checking.fill_base(argv, merge_base)),
+                "exit_code": 0,
+            }, by="coder")
         report = path.parent / "build-report-B1.md"
         report.write_text("# report\n\n```toml rounds\n" + "\n".join([
             'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"',
-            f'head = "{tree.rev()}"']) + "\n```\n", encoding="utf-8")
+            f'head = "{tip}"']) + "\n```\n", encoding="utf-8")
         verdicts.record(name, report, by="critic")
         if joins:
             joining.join(name, "B1", by="coder")
@@ -545,7 +561,7 @@ def test_while_paused_a_group_with_no_urgent_member_keeps_no_urgent_member_waiti
 
 def test_a_lone_member_lands_by_a_fast_forward_and_is_finished_as_found(
         repo, ready, fake, lander_pass, tmp_path):
-    tree = ready()
+    tree = ready(run_check=True)
     tip, before = tree.rev(), repo.rev("main")
     lander_pass()
     batch = queue().running()
@@ -1596,31 +1612,88 @@ def test_a_landed_run_is_cancelled_while_other_work_needs_runners(
     assert fake.cancels == [("101",)]
 
 
-@pytest.mark.parametrize("later_join", [False, True], ids=["stays-quiet", "becomes-busy"])
-def test_a_landed_run_stays_owed_in_a_quiet_queue(
-        repo, ready, fake, lander_pass, configure, later_join):
+def test_a_landed_run_is_cancelled_in_an_empty_queue(
+        repo, ready, fake, lander_pass, configure):
     configure(CANCEL_LANDED_CI)
     fake.going = lambda: True
     ready()
     lander_pass()
     batch = queue().running()
     lander_pass()
-    lander_pass()
-
     assert queue().batch(batch.id).why == batching.LANDED_WHY
-    assert fake.cancels == []
-    assert [one["state"] for one in queue().events if one.get("event") == queue_file.CANCEL
-            and one.get("batch") == batch.id] == ["owed"]
+    assert not queue().running() and not queue().waiting()
+    assert fake.cancels == [("101",)]
 
-    if later_join:
-        ready(OTHER, branch="other", file="other.txt")
-        lander_pass()
-        assert fake.cancels == [("101",)]
-        lander_pass()
-        assert fake.cancels == [("101",)]
-        assert next(one for one in reversed(queue().events)
-                    if one.get("event") == queue_file.CANCEL
-                    and one.get("batch") == batch.id)["state"] == "done"
+    lander_pass()
+    assert fake.cancels == [("101",)]
+    assert next(one for one in reversed(queue().events)
+                if one.get("event") == queue_file.CANCEL
+                and one.get("batch") == batch.id)["state"] == "done"
+
+
+@pytest.mark.parametrize("failure", ["read", "cancel", "still running"])
+def test_an_owed_landed_cancel_stops_retrying_in_a_paused_queue(
+        repo, ready, fake, lander_pass, configure, monkeypatch, failure):
+    configure(CANCEL_LANDED_CI)
+    fake.going = lambda: True
+    ready()
+    lander_pass()
+    batch = queue().running()
+    reads = []
+    read_batch = fake.read
+
+    def read(place, commit, _ref):
+        if (commit == batch.candidate
+                and queue().batch(batch.id).why == batching.LANDED_WHY):
+            reads.append(commit)
+            if failure == "read":
+                raise ci.ReadFailed(["gh", "run", "list"], "no network")
+        return read_batch(place, commit)
+
+    monkeypatch.setattr(fake, "read_batch", read, raising=False)
+    if failure == "cancel":
+        fake.cancel_refusal = "no network"
+    elif failure == "still running":
+        monkeypatch.setattr(fake, "_going", lambda _run: True)
+
+    said = lander_pass()
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert not queue().running() and not queue().waiting()
+    queue_file.append("proj-a", {"event": queue_file.PAUSED, "reason": "maintenance"})
+    for attempt in range(1, 7):
+        said += lander_pass(attempt * (queue_ci.PUSH_TIMEOUT_S + 1))
+
+    assert queue().paused == "maintenance"
+    assert len(reads) == (4 if failure == "still running" else 3)
+    assert fake.cancels == ([] if failure == "read" else [("101",)] * 3)
+    [refused] = [one for one in queue().events if one.get("event") == queue_file.CANCEL
+                 and one.get("batch") == batch.id and one.get("state") == "refused"]
+    assert refused["attempts"] == 3
+    [notice] = [line for line in said if "cancellation of unfinished candidate runs" in line]
+    assert "after 3 attempts" in notice
+    assert ("no network" if failure != "still running" else "101") in notice
+
+
+def test_an_owed_landed_cancel_recovers_in_a_paused_queue(
+        repo, ready, fake, lander_pass, configure):
+    configure(CANCEL_LANDED_CI)
+    fake.going = lambda: True
+    fake.cancel_refusal = "no network"
+    ready()
+    lander_pass()
+    batch = queue().running()
+    lander_pass()
+    assert fake.cancels == [("101",)]
+
+    queue_file.append("proj-a", {"event": queue_file.PAUSED, "reason": "maintenance"})
+    fake.cancel_refusal = None
+    lander_pass()
+    lander_pass()
+    assert queue().paused == "maintenance"
+    assert fake.cancels == [("101",), ("101",)]
+    assert next(one for one in reversed(queue().events)
+                if one.get("event") == queue_file.CANCEL
+                and one.get("batch") == batch.id)["state"] == "done"
 
 
 def test_an_absent_run_is_pushed_again_under_the_next_number_then_pauses(

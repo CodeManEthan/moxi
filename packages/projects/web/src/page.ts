@@ -12,7 +12,8 @@
 //   Folder (in `~` form), Kind, Status (what other modules report), Last active, Act
 //   (`Change folder` on a closed row whose folder is missing), and the row element's
 //   chevron. The Project cell also holds `<moxi-ui-pin own>` of the kind `project`,
-//   beside the name, shown while the row is hovered or holds the focus; it pins the
+//   at the cell's end, shown while the row is hovered or holds the focus (and beside
+//   the name on a device without hover); it pins the
 //   project to the front of Home's Projects row, and a press on it doesn't reach the row. Under 960 px of box Kind goes first, then Folder under 800 px (both stay
 //   readable in the opened row); at 720 px and under each row is a stacked card with its
 //   column labels. Each row is a `<moxi-ui-row layout="table">`: its chevron (or a click
@@ -239,12 +240,26 @@ const STYLES = css`
      last card's background then stays inside the rounded border, at any width. */
   .moxi-box > .moxi-table:last-child > :last-child {
     border-bottom-left-radius: var(--moxi-radius-lg); border-bottom-right-radius: var(--moxi-radius-lg); }
-  /* The project's cell: its mark and name, with the pin beside them. On a device with
-     hover, Pin shows while the row is hovered or holds the focus. */
-  .projects-table .c-project { display: flex; align-items: center; gap: 4px; }
+  /* The project's cell: its mark and name take the column's width, and the pin sits out
+     of the flow at the cell's end so the row's height and the name's place stay the same
+     when Pin shows on hover or focus. On a device without hover, Pin always shows, so it
+     stays in the flow beside the name and never overlaps it. */
+  .projects-table .c-project { position: relative; display: flex; align-items: center; }
   .projects-table .c-project .moxi-state { flex: 0 1 auto; min-width: 0; }
-  .projects-table .c-project moxi-ui-pin { margin-left: auto; }
+  .projects-table .c-project moxi-ui-pin {
+    position: absolute; z-index: 1; right: 12px; top: 50%; transform: translateY(-50%);
+    border-radius: var(--moxi-radius);
+  }
   .projects-table moxi-ui-row:hover, .projects-table moxi-ui-row:focus-within { --moxi-pin-shown: 1; }
+  .projects-table moxi-ui-row:hover .c-project moxi-ui-pin { background: var(--moxi-bg-hover); }
+  .projects-table moxi-ui-row:focus-within:not(:hover) .c-project moxi-ui-pin { background: var(--moxi-bg-raised); }
+  .projects-table moxi-ui-row[open]:focus-within:not(:hover) .c-project moxi-ui-pin { background: var(--moxi-bg); }
+  @media (hover: none) {
+    .projects-table .c-project { gap: 4px; }
+    .projects-table .c-project moxi-ui-pin {
+      position: static; transform: none; margin-left: auto; background: none;
+    }
+  }
 
   /* Folders that are not projects: Folder, Activity, Last active, Act (no chevron). */
   .folders-table { --moxi-row-columns: minmax(0, 1.8fr) minmax(0, 1.6fr) minmax(0, 1.2fr) 64px; }

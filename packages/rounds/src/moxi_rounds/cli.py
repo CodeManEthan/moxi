@@ -53,6 +53,7 @@
     moxi rounds mark ROUND|PROJECT Q<n>|P<n> --put --record PTR [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
+    moxi rounds mark ROUND --broken use|data|landings --proof PTR [--as NAME]
     moxi rounds mark ROUND C<n> --tags LIST [--as NAME]
     moxi rounds mark PROJECT S<n> --tags LIST [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
@@ -550,11 +551,13 @@ def _declare_open(verbs) -> None:
                              "none for no item. Required when the round's project has a "
                              "checklist")
     parser.add_argument("--broken", metavar="use|data|landings",
-                        help="for a flow with no design step (--flow fix) where the project keeps "
-                             "small fixes on its list (small_fixes = \"grouped\"): what "
-                             "the fix is for is broken now, in use, losing messages or "
-                             "data, or stopping other builds from landing; recorded, "
-                             "shown and told to the project's lead. It never speaks for "
+                        help="for a round whose flow, once open, has a level above it "
+                             "in the tiers or no design step: what the fix is for is "
+                             "broken now, in use, losing messages or data, or stopping "
+                             "other builds from landing; recorded and shown, and, where "
+                             "the flow has no design step, told to the project's lead, "
+                             "since there it goes past the small fixes' list "
+                             "(small_fixes = \"grouped\"). It never speaks for "
                              "something that may break later: that goes on the list, "
                              "moxi rounds fix add. Given with --proof")
     parser.add_argument("--proof", metavar="PTR",
@@ -672,8 +675,8 @@ def _declare_go(verbs) -> None:
                              "apply, as open takes them; required when the round's "
                              "project has a checklist")
     parser.add_argument("--broken", metavar="use|data|landings",
-                        help="for a flow with no design step, what is broken now, as "
-                             "open takes it; given with --proof")
+                        help="what is broken now, as open takes it: for a flow with "
+                             "a level above it or no design step; given with --proof")
     parser.add_argument("--proof", metavar="PTR",
                         help="with --broken, a pointer to what shows it broken")
     _writes(parser)
@@ -694,7 +697,8 @@ def _go(args, out) -> int:
 
 def _broken_lines(opened) -> list[str]:
     """What an opening with `--broken` or `--asked` prints: what is broken or where
-    the person asked for it, and whether the project's lead was told."""
+    the person asked for it, and whether the project's lead was told; an opening that
+    tells nobody, in a flow with a design step, prints the first alone."""
     from . import small_fixes
 
     state = _opened_state(opened)
@@ -703,6 +707,8 @@ def _broken_lines(opened) -> list[str]:
             else small_fixes.asked_line(small_fixes.asked_of(state)))
     if line is None:
         return []
+    if not opened.tells:
+        return [line]
     told = ("the project's lead was told" if opened.untold is None
             else f"nobody was told: {opened.untold}")
     return [line, told]
@@ -1817,7 +1823,8 @@ def _declare_mark(verbs) -> None:
             "stage wait for more stages, park or release a stage or a project, "
             "mark a minor finding of a build fixed, answer a stage's done-when line, mark "
             "a waiting item done or misfiled, mark a switch's step done, settle a minor decision that is not the "
-            "operator's or make a decision major, move a round up to a heavier flow, decide a "
+            "operator's or make a decision major, move a round up to a heavier flow, "
+            "mark a round as a fix for something broken, decide a "
             "thread of the design's "
             "verification, size a worker's brief, record that a message put a question, "
             "set a ruling's tags, or repair a record: "
@@ -1931,6 +1938,14 @@ def _declare_mark(verbs) -> None:
                            "own flow, to take the steps the config has for it now "
                            "when they have every step it follows; any other move "
                            "is the operator's (rule flow:NAME)")
+    form.add_argument("--broken", metavar="use|data|landings",
+                      help="mark the open round as a fix for something broken now, in "
+                           "use, losing messages or data, or stopping other builds "
+                           "from landing, as --broken at its opening does; with "
+                           "--proof; refused on a flow with no level above it that has "
+                           "a design step, on a small-fix group's round, on one opened "
+                           "with --asked and on one marked already; it tells nobody and "
+                           "opens no way past the small fixes' list")
     form.add_argument("--lead", metavar="NAME",
                       help="the agent who leads the round from now on: letters, "
                            "digits, . _ -, and at most one @scope; anyone may name "
@@ -2027,6 +2042,8 @@ def _declare_mark(verbs) -> None:
                              "changes nothing a command, hook or page reads, "
                              "decides, writes, refuses or accepts; a fix that does "
                              "gets a re-check of its diff")
+    parser.add_argument("--proof", metavar="PTR",
+                        help="with --broken, a pointer to what shows it broken")
     parser.add_argument("--ran", metavar="TEXT",
                         help="with --done-when, what was run, in one line")
     parser.add_argument("--saw", metavar="TEXT",
@@ -2072,6 +2089,8 @@ def _mark(args, out) -> int:
                           f"{args.prog} mark {named} --park --record PTR")
     if args.park or args.release:
         return _mark_park(args, out)
+    if args.broken is not None or args.proof is not None:
+        return _mark_broken(args, out)
     if (args.start_builder is not None or args.start_queued or args.start_clear
             or args.start_kind is not None):
         return _mark_start(args, out)
@@ -2624,6 +2643,25 @@ def _mark_flow(args, out) -> int:
     print(f"{stepped.name}   flow {stepped.flow} ({steps})   was: {stepped.was}",
           file=out)
     _warn_of(stepped.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_broken(args, out) -> int:
+    """`mark ROUND --broken use|data|landings --proof PTR`: mark an open round as a fix
+    for something broken, which anyone may do."""
+    from . import small_fixes
+
+    if args.id is not None:
+        raise BadArgument("--broken marks the round itself and names nothing in it",
+                          f"leave {args.id} out: {args.prog} mark ROUND --broken "
+                          f"{'|'.join(small_fixes.BROKEN_REASONS)} --proof PTR")
+    if args.record is not None:
+        raise BadArgument("--record is not used with --broken: --proof is the pointer "
+                          "to what shows it broken", "leave --record out")
+    marked = small_fixes.mark_broken(args.target, args.broken, args.proof,
+                                     by=_actor(args))
+    print(f"{marked.name}   {small_fixes.broken_line(marked.event)}", file=out)
+    _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
 
 

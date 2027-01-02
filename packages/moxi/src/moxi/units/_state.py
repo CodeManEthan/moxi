@@ -34,9 +34,14 @@ def path() -> Path:
 
 
 def read() -> dict[str, dict]:
-    """Every entry; an empty table when the file is missing or unreadable."""
+    """Every entry; an empty table when the file is missing or unreadable. On Windows a
+    read refused while another process replaces the file is tried again for a moment
+    (`moxi.files.windows_retry`) before it counts as unreadable."""
+    from .. import files
+
     try:
-        data = json.loads(path().read_text(encoding="utf-8"))
+        data = json.loads(files.windows_retry(
+            lambda: path().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

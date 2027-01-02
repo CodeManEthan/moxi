@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Mapping
 from urllib.parse import urlencode
 
@@ -670,10 +671,16 @@ def test_a_dir_whose_stat_doesnt_answer_is_never_listed(tmp_path, monkeypatch):
 def test_the_listing_gets_what_the_two_stats_left_of_the_one_bound(tmp_path, monkeypatch):
     there = tmp_path / "there"
     there.mkdir()
+    now = [100.0]
+    spent_s = [0.1]
+    monkeypatch.setattr(pagestat, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    pool = pagestat.Pool()
 
-    def stat(path):
-        time.sleep(0.1)
-        return os.stat(path)
+    class Stats:
+        def look(self, paths):
+            seen = pool.look(paths, timeout_s=PROC_WAIT_S)
+            now[0] += spent_s[0]
+            return seen
 
     given: list[float] = []
 
@@ -682,10 +689,14 @@ def test_the_listing_gets_what_the_two_stats_left_of_the_one_bound(tmp_path, mon
             given.append(timeout_s)
             return dict.fromkeys(paths, True)
 
-    monkeypatch.setattr(pagestat, "_POOL", pagestat.Pool(stat=stat))
+    monkeypatch.setattr(pagestat, "_POOL", Stats())
     monkeypatch.setattr(pagestat, "_EMPTY_POOL", Listing())
     assert pagestat.look_dir(str(there)) == (pagestat.DIR, pagestat.MISSING, True)
-    assert len(given) == 1 and 0 <= given[0] <= pagestat.BOUND_S - 0.1
+    assert given == [pytest.approx(pagestat.BOUND_S - 0.1, abs=1e-9)]
+    # Stats that used up the whole bound leave the listing zero seconds, never negative.
+    spent_s[0] = pagestat.BOUND_S + 0.05
+    assert pagestat.look_dir(str(there)) == (pagestat.DIR, pagestat.MISSING, True)
+    assert given[-1] == 0.0
 
 
 def test_a_last_segment_that_fails_the_key_rules_gives_no_key(tmp_path, own_pool):
