@@ -589,3 +589,98 @@ def test_the_page_fits_a_phone(seeded, ui_shell, ui_page, ui_width_check):
     row(panel, "alpha").locator('[data-part="foot"] [data-action="edit"]').click()
     expect(panel.locator('moxi-projects-panel [data-part="panel"]')).to_be_visible()
     ui_width_check(ui_page)
+
+
+# --- name cell and pin --------------------------------------------------------------------------
+
+def _name_box(item) -> tuple[list[dict[str, float]], float, float]:
+    """The name's client rects relative to the row, the row's height, and the cell's inner
+    width."""
+    rects, height, inner = item.evaluate("""row => {
+      const cell = row.querySelector('.c-project');
+      const name = row.querySelector('[data-line="name"]');
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const rowBox = row.getBoundingClientRect();
+      const cellStyle = getComputedStyle(cell);
+      const inner = cell.getBoundingClientRect().width
+        - parseFloat(cellStyle.paddingLeft) - parseFloat(cellStyle.paddingRight);
+      const rects = Array.from(range.getClientRects(), ({top, left, right, bottom}) => ({
+        top: Math.round((top - rowBox.top) * 10) / 10,
+        left: Math.round((left - rowBox.left) * 10) / 10,
+        right: Math.round((right - rowBox.left) * 10) / 10,
+        bottom: Math.round((bottom - rowBox.top) * 10) / 10,
+      }));
+      return [rects, Math.round(rowBox.height * 10) / 10, Math.round(inner * 10) / 10];
+    }""")
+    return rects, height, inner
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_name_uses_the_columns_width_and_stays_put_when_pin_shows(
+        small_shell, ui_contexts, width):
+    medium = "reviewer-home"
+    wide_phone = "a-project-name-using-the-cell"
+    long_key = "long-project-name-that-wraps-cleanly-across-narrow-widths"
+    for key in (medium, wide_phone, long_key):
+        if shown(small_shell, key) is None:
+            add(small_shell, key)
+    page = ui_contexts(small_shell, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_panel(page)
+    single_line = medium if width == 1280 else wide_phone
+    for key in (single_line, long_key):
+        item = row(panel, key)
+        pin = item.get_by_role("button", name=f"Pin {key}", exact=True)
+        expect(pin).to_be_attached()
+        page.mouse.move(1, 1)
+        expect(pin).to_have_css("opacity", "0")
+        idle_rects, idle_height, cell_inner = _name_box(item)
+        idle_lines = sorted({r["top"] for r in idle_rects})
+        if key == single_line:
+            assert len(idle_lines) == 1, (key, width, idle_rects, cell_inner)
+        else:
+            # The wrapped name spans most of the cell's inner width rather than stopping
+            # short to reserve room for the hidden Pin.
+            span = max(r["right"] for r in idle_rects) - min(r["left"] for r in idle_rects)
+            assert span > cell_inner - 50, (key, width, span, cell_inner, idle_lines)
+        # Showing Pin by hover keeps the row's height and the name's place unchanged.
+        item.locator('[data-line="name"]').hover()
+        expect(pin).to_have_css("opacity", "1")
+        assert _name_box(item) == (idle_rects, idle_height, cell_inner)
+        # Showing Pin by keyboard focus keeps them unchanged too.
+        page.mouse.move(1, 1)
+        expect(pin).to_have_css("opacity", "0")
+        pin.focus()
+        expect(pin).to_be_focused()
+        expect(pin).to_have_css("opacity", "1")
+        assert _name_box(item) == (idle_rects, idle_height, cell_inner)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_on_a_touch_screen_pin_shows_without_hover_and_keeps_the_name_in_place(
+        small_shell, ui_contexts, width):
+    medium = "reviewer-home"
+    long_key = "long-project-name-that-wraps-cleanly-across-narrow-widths"
+    for key in (medium, long_key):
+        if shown(small_shell, key) is None:
+            add(small_shell, key)
+    page = ui_contexts(small_shell, has_touch=True, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_panel(page)
+    assert page.evaluate('matchMedia("(hover: none)").matches')
+    for key in ("atlas-api", medium, long_key):
+        item = row(panel, key)
+        pin = item.get_by_role("button", name=f"Pin {key}", exact=True)
+        expect(pin).to_have_css("opacity", "1")
+        before = _name_box(item)
+        # Without hover Pin is always shown, clears the name, and stays inside its cell.
+        pin_box = pin.bounding_box()
+        cell_box = item.locator(".c-project").bounding_box()
+        row_box = item.bounding_box()
+        assert pin_box is not None and cell_box is not None and row_box is not None
+        max_name_right = max(row_box["x"] + r["right"] for r in before[0])
+        assert pin_box["x"] >= max_name_right + 3, (key, width, pin_box, max_name_right)
+        assert pin_box["y"] >= cell_box["y"] - 1
+        assert pin_box["y"] + pin_box["height"] <= cell_box["y"] + cell_box["height"] + 1
+        pin.focus()
+        expect(pin).to_be_focused()
+        assert _name_box(item) == before
