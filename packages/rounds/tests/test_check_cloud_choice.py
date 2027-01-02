@@ -78,6 +78,12 @@ def place(waits, write_config, tmp_path, monkeypatch):  # noqa: F811 -- the fixt
     return waits
 
 
+@pytest.fixture
+def longer_line_poll(monkeypatch):
+    """Advance the fake check-line clock ten seconds per poll in long cloud waits."""
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 10.0)
+
+
 def _count_real_polls(place, monkeypatch) -> None:
     """A lane table keeps the real clock, so the stand-in's sessions take real time. Count
     each machines-line poll on that clock and call `place.on_poll`."""
@@ -420,7 +426,7 @@ def test_a_higher_level_goes_ahead_of_a_check_waiting_for_the_full_cloud(
     assert nothing_held()
 
 
-def test_a_check_only_the_cloud_fits_waits_out_a_full_cloud(place):
+def test_a_check_only_the_cloud_fits_waits_out_a_full_cloud(place, longer_line_poll):
     place.set('["cloud"]', at_once=1)
     counted = _fill(place)
     takes = []
@@ -656,7 +662,7 @@ def test_a_lane_takes_the_check_the_cloud_put_off(place, holder):
     assert place.run().passed and the_run(place)["place"] == "first" and nothing_held()
 
 
-def test_with_only_the_cloud_left_a_check_tries_until_it_takes_it(place):
+def test_with_only_the_cloud_left_a_check_tries_until_it_takes_it(place, longer_line_poll):
     place.set('["cloud"]')
     place.cloud.answers = [answer(**AWAY)] * 3
     place.on_sleep = at_sleep(1, place.answer)
@@ -667,7 +673,7 @@ def test_with_only_the_cloud_left_a_check_tries_until_it_takes_it(place):
 
 
 def test_with_only_the_cloud_left_a_check_ends_as_one_to_run_again_after_its_wait(
-        place, capsys):
+        place, capsys, longer_line_poll):
     place.set('["cloud"]')
     place.cloud.answers = [answer(**AWAY)] * 99
     assert main(["check", ROUND, "B1", "--wait"]) == 75

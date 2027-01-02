@@ -18,6 +18,18 @@
   sends no message and opens no way past the small fixes' list, which the opening and
   the commission decide as before. An older rounds reads a log with the event as before,
   without the mark.
+- Identify pull-request jobs in `ci look` when their conditions read a bracketed event
+  number, a workflow environment value, or a needed job output tied to pull requests.
+
+- Report unknown required checks when GitHub returns a malformed branch protection
+  checks list.
+
+- Retry unfinished landed-run cancellations up to three attempts and report once if
+  they are still unfinished.
+
+- Cancel unfinished candidate runs after a landing even when the queue is empty or paused,
+  if the project has enabled landed-run cancellation.
+
 - Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
   open and not started, with the person's words, which are required; `list --ideas`
   lists the ideas, which are in neither the open nor the ended listing; `show` prints an

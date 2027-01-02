@@ -143,6 +143,15 @@ def test_a_free_refusal_of_one_read_alone_is_not_known(gh, tmp_path, which):
 # -- case 3, they can't be known ---------------------------------------------------------------
 
 
+@pytest.mark.parametrize("checks", ["bad", {}, 0, False])
+def test_protection_with_malformed_checks_is_not_known(gh, tmp_path, checks):
+    gh.answer(PATHS["protection"], {"required_status_checks": {"checks": checks}})
+    gh.answer(PATHS["rules"], [])
+    found = required(gh, tmp_path)
+    assert found.case == ci_github.NOT_KNOWN
+    assert found.why == "the protection of main gave required checks that can't be read"
+
+
 @pytest.mark.parametrize(("status", "message"), [
     (403, "Resource not accessible by integration"),
     (404, "Not Found"),
