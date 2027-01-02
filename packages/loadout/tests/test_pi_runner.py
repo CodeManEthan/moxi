@@ -191,6 +191,41 @@ def test_no_pi_hook_reads_ok_yet():
     assert found.partly and not found.off
 
 
+def test_readme_says_what_pis_runner_takes_from_its_tables():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    tables: dict[str, list[list[str]]] = {}
+    rows = None
+    for line in readme.splitlines():
+        if not line.startswith("|"):
+            rows = None
+            continue
+        cells = [c.strip().replace("`", "") for c in line.strip().strip("|").split("|")]
+        if rows is None:
+            rows = tables.setdefault(" | ".join(cells), [])
+        elif not set(line) <= set("|-: "):
+            rows.append(cells)
+    [event_rows] = [r for heading, r in tables.items()
+                    if heading.startswith("Event | Coverage through the runner in Pi")]
+    assert dict(event_rows) == {
+        **{event: f"partly. {why}" for event, why in pi_calls.EVENTS.items()},
+        **{event: f"off. {why}" for event, why in pi_calls.OFF_EVENTS.items()},
+    }
+    [tool_rows] = [r for heading, r in tables.items() if heading.startswith("Pi tool")]
+    assert {tuple(row) for row in tool_rows} == {
+        (own, ", ".join(call.names),
+         ", ".join(f"{before} → {after}"
+                   for before, after in sorted((call.fields | call.part_fields).items())))
+        for own, call in pi_calls.CALLS.items() if call.fields or call.part_fields
+    }
+    for own, call in pi_calls.CALLS.items():
+        for word in (own, *call.names, call.parts, *call.keep):
+            if word:
+                assert f"`{word}`" in readme, (own, word)
+    for fields in pi_calls.ANSWER_FIELDS.values():
+        for name in fields:
+            assert name in readme, name
+
+
 def test_pi_rules_deny_and_ask(runner, monkeypatch):
     pytest.importorskip("moxi_turns")
     start, cwd = runner

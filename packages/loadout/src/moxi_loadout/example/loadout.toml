@@ -59,8 +59,8 @@
 #harnesses = ["claude", "codex"]
 
 # A shell rule names a command's leading words; Claude, Codex, OpenCode and Antigravity
-# take each harness's own form. Muse takes portable ask and deny shell rules with the
-# Moxi turns module installed. Pi takes no loadout permission form.
+# take each harness's own form. Muse and Pi take portable ask and deny shell rules
+# with the Moxi turns module installed, through the hook runner.
 #[permissions.git-reads]
 #allow = [{ shell = ["git", "status"] }, { shell = ["git", "diff"] }]
 #claude = { allow = ["WebFetch(domain:docs.python.org)"] }

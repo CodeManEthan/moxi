@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Pi gets hooks and permission rules through one small extension of loadout's,
+  placed in `extensions/moxi-loadout/` in Pi's agent folder only while a hook or a
+  rule needs it, with one data file beside it that names the runner, the hook
+  table, and for each event the hooks and Pi tools each is started for. The
+  runner's `pi` way gives a guard Pi's call in Claude's names and fields and
+  answers in loadout's own form; an ask is Pi's confirm dialog, and with nobody
+  to ask the call is refused. Every Pi hook and rule reads `partly` until a live
+  run through the extension shows it. Pi's agent files still read `off`.
 - Antigravity (`agy`) gets skills, agent files, the global text, permission rules, MCP
   servers and hooks. Its home is `~/.gemini/config`, and its permission rules go in
   `~/.gemini/antigravity-cli/settings.json`; it is present while either folder holds

@@ -73,8 +73,11 @@ and `moxi loadout status` says what has drifted.
    extends by plugins), Grok's `config.toml` and `hooks/moxi-loadout.json`, Muse's
    `settings.json`, Antigravity's `hooks.json`, `mcp_config.json` and
    `antigravity-cli/settings.json`, and Pi's `mcp.json`. Grok, Muse and Antigravity get
-   hooks, permission rules and MCP servers. Pi gets MCP servers and shows `off` for hooks
-   and permission rules.
+   hooks, permission rules and MCP servers. Pi gets MCP servers in `mcp.json` and its
+   hooks and permission rules through loadout's own Pi extension, placed in
+   `extensions/moxi-loadout/` in Pi's agent folder with one data file beside it; the
+   extension stands only while a hook or a rule needs it and goes with the last one.
+   Pi's agent files still read `off`: Pi has no place for them yet.
    With turns
    installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
@@ -663,6 +666,105 @@ one agy would ignore without a word, such as `Bash(git status:*)`, a trailing ` 
 and ask beats allow. agy splits `&&` and `;`, but a deny doesn't see inside `$(...)`,
 `bash -c '...'` or a command named by its full path, such as `/usr/bin/git push`: agy
 asks there instead. A new rule takes effect in a new agy session.
+
+**Pi's manifest hooks and permission rules.** Pi has no hook or rule file of its
+own, so loadout places one small extension of its own, `extensions/moxi-loadout/`
+in Pi's agent folder (`$PI_CODING_AGENT_DIR`, else `~/.pi/agent`), only while a
+hook or a permission rule needs it. It holds `index.ts` and one data file,
+`moxi-loadout.json`, beside it that names the runner, the hook table, and for
+each event the hooks and the Pi tools each is started for. It stands with
+`--replace` rules like every other file loadout places: an edit of `index.ts`
+isn't overwritten without `--replace`, the folder goes with the last hook or
+rule, and a file of yours in it keeps the folder. Pi reads extensions at start
+and at `/reload`, so a new one takes effect then. `pi --no-extensions` runs
+without any of it, and an extension runs with your full rights inside Pi, as
+Pi's own docs warn for every extension.
+
+The extension starts the runner, `moxi-loadout-hook pi <table> <name>`, with an
+argument list and no shell, hands the event over on stdin and applies the
+runner's answer, which is loadout's own form: a refusal with its reason, an ask
+with its reason, a whole changed input under Pi's names, text to add, a replaced
+result, or a stop of the turn. Its fields are `decision` and `reason` for a
+refusal or an ask, `updatedInput` for a changed input, `additionalContext` for
+text to add, and `updatedToolOutput` for a replaced result; a field outside
+that list is a fault and never a yes. It holds no reading of rules, matchers or names
+itself. A file, table or runner that is gone or can't be read lets the call go
+on, with one warning a session, and `status` tells it. A hook that fails in any
+other way lets the call go on too, and the extension shows the runner's one
+line about it. Before a call the hooks that match run side by side: a refusal
+wins over an ask, an ask over a changed input, and two hooks that change one
+input differently refuse the call. A changed input takes the place of the whole
+input. An ask is Pi's own confirm dialog with the tool, the whole command or
+path, and the reason; with nobody to ask, the call is refused and the reason
+says so, and a dialog that is closed, aborted or fails is a no. Several asks
+for one call are one dialog. A call inside a `codemode` script comes by the
+same way and is judged like any other; what you type with `!` starts no hook.
+When Pi's own handlers of other extensions change a call after loadout's, nobody
+judges it again.
+
+| Event | Coverage through the runner in Pi |
+|---|---|
+| `PreToolUse` | partly. No live run has shown this event through loadout's Pi extension yet, and Pi stops early only when every call of a batch is refused with terminate |
+| `PostToolUse` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `PostToolUseFailure` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `UserPromptSubmit` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `SessionStart` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `SessionEnd` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `Stop` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `PreCompact` | partly. No live run has shown this event through loadout's Pi extension yet, and text for the summary is lost there |
+| `PostCompact` | partly. No live run has shown this event through loadout's Pi extension yet |
+| `Notification` | off. Pi starts no Notification hook; only extension dialogs come near it |
+| `PermissionRequest` | off. Pi asks nobody by itself, so no PermissionRequest hook starts |
+| `SubagentStart` | off. Pi has no subagents for loadout's extension to report |
+| `SubagentStop` | off. Pi has no subagents for loadout's extension to report |
+
+The hook sees a prompt's text before Pi opens a `/skill:` or a template. A
+prompt an extension sent isn't yours and starts no hook. At `SessionStart`,
+`startup`, `resume` and `fork` keep their names, `new` is `clear`, and a
+compaction starts the hooks for `compact`; `reload` starts none. At
+`SessionEnd`, `new` is `clear`, `resume` is `resume`, `quit` and `fork` are
+`other`, and `reload` starts none. After an abort Pi doesn't come to `Stop`.
+At `PreCompact`, `manual` is `manual` and `threshold` and `overflow` are
+`auto`; a block cancels, and text for the summary is lost. Text a hook adds
+before a call reaches the model with that call's result, and for a refused
+call it stands in the reason. After a call, the tool's own result stays whole
+and first, images too, and its structured content goes back with it; added
+text, a block's reason and exit 2's stderr stand behind it, and a replaced
+result takes the text's place.
+
+| Pi tool | Claude name | Input mapping |
+|---|---|---|
+| `edit` | `Edit` | `newText` → `new_string`, `oldText` → `old_string`, `path` → `file_path` |
+| `read` | `Read` | `path` → `file_path` |
+| `write` | `Write` | `path` → `file_path` |
+
+Pi's `bash` is `Bash` and its `powershell` is `PowerShell`, and a `powershell`
+call counts for a matcher on `Bash` too; on Windows Pi's `bash` is Git Bash, as
+Claude's is. `grep` is `Grep` and `find` is `Glob`, `ls` is `LS`, and an MCP
+tool is `mcp__<server>__<tool>` already; any other tool keeps its own name.
+`path` is `file_path` for `read`, `write` and `edit`, always absolute. An
+`edit` holds `edits`, whose parts are asked about once each, one refusal
+refuses the call, and a changed part goes back to its own place. Fields a
+guard gets beside the mapped ones: `command` for `bash` and `powershell`;
+`offset` and `limit` for `read`; `content` for `write`; `pattern`, `path` and
+`glob` for `grep`; `pattern` and `path` for `find`; and `path` for `ls`. Pi's
+`timeout` is in seconds where Claude's is not, so a guard doesn't get it;
+`grep`'s `ignoreCase`, `literal`, `context` and `limit`, `find`'s `limit` and
+`ls`'s `limit` have no Claude fields, so a guard doesn't get them either, and
+each row says so.
+
+**Pi's permission rules.** With turns installed, the runner judges every
+`bash` and `powershell` call, after any hook has changed it. Deny beats ask,
+and prefixes match whole words, inside compound commands too. An ask asks
+through the extension's dialog, and with nobody to ask the call is refused.
+An allow rule holds only as an exception to an ask, since Pi asks nobody by
+itself. Without turns the rows read `blocked` and say what to install.
+
+Pi silently lets calls through if you remove Moxi by hand and the extension,
+the runner or the table is gone. Use `moxi loadout disable hook:NAME@pi` or
+`moxi loadout disable permissions:NAME@pi` to take a Pi placement out. To
+recover a missing runner, restore the Loadout installation, then run
+`moxi loadout install` to rebuild the extension, its data and the table.
 
 ## The push
 

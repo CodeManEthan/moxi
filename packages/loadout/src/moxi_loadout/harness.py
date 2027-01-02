@@ -24,8 +24,9 @@ places (`moxi.paths.home`):
   OpenCode reads skills and agents from the XDG folder and from `$OPENCODE_CONFIG_DIR`
   both, so the XDG row reaches it either way.
 - Pi: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`, as `moxi.paths.pi_agent_dir`
-  resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Pi has no agent,
-  hook or permission-rule form in loadout.
+  resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Its hooks and
+  permission rules stand through loadout's extension in `extensions/moxi-loadout/`;
+  Pi has no agent form in loadout.
 - Grok: `$GROK_HOME`, else `~/.grok`: `config.toml` (permission rules and MCP servers, which
   loadout writes itself), `AGENTS.md`, `skills/` and `agents/`.
 - Antigravity: two folders and no variable that moves them. `~/.gemini/config`, its home
