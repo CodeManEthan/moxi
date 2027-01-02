@@ -7,6 +7,8 @@ matches and whose conditions all hold acts; none matching does nothing.
 | Row | Step in `next` | Act | Switch |
 |---|---|---|---|
 | 1 | `commission` ready | the self-start (`starting`): commission, queue the brief given ahead, tell the lead | `start_when_ready` |
+| 2 | `verify-design` ready, no verdict at the design's current version | write the checker's brief, then mark `verify-design` for the queue with no worker named, as rows 3 and 5 mark a build's check | a go on the round, also with `drive` off |
+| 7 | the newest design verdict sent the design back at its current version | a design job with the report, through the go's own request (`going.brief_for`, its worker mark and its try), at most twice since the last publishable verdict, then the lead is told | a go on the round, also with `drive` off |
 | 3 | `verify-build` ready, no build verdict | with the newest hand-in at the tip reading `state: done`: `brief --role check`, then `mark --step verify-build --queued` | `drive` |
 | 4 | `fix` ready | below `drive_fix_passes` fix passes, on a stage that declared no slices: `brief --role fix --report R --goes fix`, then `mark --step fix --queued` | `drive` |
 | 5 | `verify-build` ready with a build verdict | `brief --role check --report R` (the newest verdict's report), then `mark --step verify-build --queued` | `drive` |
@@ -97,9 +99,9 @@ from pathlib import Path
 from moxi import files, times
 
 from . import (briefing, builds, checking, commissioning, findings, fix_step, flows,
-               folders, go_look, hand_in, later_look, leads, log, next_step, parked, paths,
-               queue_file, queue_read, report_block, showing, stages, starting,
-               step_workers, steps, telling, write)
+               folders, go_look, going, hand_in, later_look, leads, log, next_step, parked,
+               paths, queue_file, queue_read, report_block, showing, stages, standing,
+               starting, step_workers, steps, telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -343,12 +345,19 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
         made += _row_one(name, settings=settings, dry_run=dry_run, api=api, say=say)
     drive_on = is_on(settings, project) and not is_kept_from(settings, name)
     lands = land_command(settings, project)
-    if not drive_on and not lands:
-        return made
     found = showing.show(name, settings=settings, refresh=False)
-    if found.unreadable is not None:
-        raise found.unreadable
-    if found.state is None or found.state.status != states.OPEN:
+    state = found.state
+    has_go = (state is not None and state.status == states.OPEN
+              and bool(state.started))
+    if has_go or drive_on or lands:
+        if found.unreadable is not None:
+            raise found.unreadable
+    if state is None or state.status != states.OPEN:
+        return made
+    if has_go:
+        made += _design_rows(name, found, settings=settings, dry_run=dry_run,
+                             api=api, say=say)
+    if not drive_on and not lands:
         return made
     if not any(one.ended is None for one in builds.builds(found.state)):
         return made
@@ -415,6 +424,136 @@ def _would_start(found: showing.Shown, stage: states.Stage) -> Decision | None:
                         "self-start would not start it")
     return Decision(stage.id, steps.COMMISSION, 1, WOULD_QUEUE,
                     "commission reads ready: the self-start would commission it")
+
+
+def _tell_lead(api, say, lead: str | None, key: tuple[str, ...], line: str) -> None:
+    """Tell a round's lead once under `key`, and say the line."""
+    if say is not None:
+        say(line)
+    if api is None or lead is None:
+        return
+    try:
+        api.tell(telling.MODULE, telling.SENDER, key, [lead], line,
+                 retry_reserved=True)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- comms' teller retries its own keys
+        return
+
+
+def _design_rows(name: str, found: showing.Shown, *, settings, dry_run: bool,
+                 api, say) -> list[Decision]:
+    """Rows 2 and 7 for a round with a go: the design's check, and the design job
+    after a check that sent it back. They run also with the project's `drive`
+    off; `drive(name)` is reached for such a round through its go, which
+    `_any_on_round` reads, where a project with only `drive` off and no go on
+    the round is refused."""
+    state = found.state
+    round_dir = found.round_dir
+    made: list[Decision] = []
+    now = log.stamp()
+    read = queue_read.read(state.started["at"], launches=True)
+    lead = leads.of(state, found.project_lead)
+    lead_name = None if lead is None else str(lead["name"])
+    verdicts = [one for one in state.verdicts if one.kind == report_block.DESIGN]
+    current = state.versions[-1].n if state.versions else None
+
+    def busy(step: str) -> str | None:
+        claim = standing.claim_of(state, name, round_dir, step, read,
+                                  settings=settings, now=now)
+        if claim is not None and claim.counts:
+            return "a session is on it"
+        job = going.open_job(going.jobs_of(read, name, step))
+        if job is not None:
+            return f"job {queue_read.field(job, 'job_id')} carries it"
+        for one in step_workers.of_round(state):
+            if one.stage is None and one.step == step:
+                return ("it is marked for the queue" if one.queued
+                        else f"it is marked for {one.worker}")
+        return None
+
+    verify = steps.one(state, steps.VERIFIES, name=name, register=found.register)
+    if (current is not None and verify is not None
+            and verify.state == steps.READY
+            and not any(one.design == current for one in verdicts)):
+        held = busy(steps.VERIFIES)
+        if held is not None:
+            made.append(Decision(None, steps.VERIFIES, 2, DECLINED, held))
+        elif dry_run:
+            made.append(Decision(None, steps.VERIFIES, 2, WOULD_QUEUE,
+                                   "write a check brief and queue it"))
+        else:
+            brief = _check_brief(name, found)
+            where = write.Where(found.project, round_dir.parent, found.slug)
+            write.record(where, by=ACTOR,
+                         event=lambda _view, _result: [
+                             going.worker_mark(state, steps.VERIFIES, brief=brief)])
+            made.append(Decision(None, steps.VERIFIES, 2, QUEUED,
+                                   "marked verify-design for the queue",
+                                   brief=str(brief)))
+
+    newest = verdicts[-1] if verdicts else None
+    if (newest is not None and newest.verdict == report_block.FOLD_FIRST
+            and newest.design == current):
+        published = max((one.n or 0 for one in verdicts
+                         if one.verdict == report_block.PUBLISHABLE), default=0)
+        sent_back = [one for one in verdicts if (one.n or 0) > published
+                     and one.verdict == report_block.FOLD_FIRST]
+        returns = sum(1 for event in state.history
+                      if event.get("type") == going.TRY
+                      and event.get("step") == steps.DESIGN
+                      and event.get("how") == "queue"
+                      and (event.get("n") or 0) > (sent_back[0].n or 0))
+        held = busy(steps.DESIGN)
+        if held is not None:
+            made.append(Decision(None, steps.DESIGN, 7, DECLINED, held))
+        elif returns >= 2:
+            line = (f"{name}: the design has been sent back twice and is still "
+                    f"not checked; read it with: moxi rounds show {name}")
+            if not dry_run:
+                _tell_lead(api, say, lead_name,
+                           ("drive", name, steps.DESIGN, "design-returns"), line)
+            made.append(Decision(None, steps.DESIGN, 7, TOLD, line,
+                                   code="design-returns"))
+        elif dry_run:
+            made.append(Decision(None, steps.DESIGN, 7, WOULD_QUEUE,
+                                   "write a design brief with the report and queue it"))
+        else:
+            report = fix_step.report_path(newest, round_dir)
+            brief = going.brief_for(
+                state, name, round_dir, steps.DESIGN, fresh=True,
+                register=found.register,
+                previous=("The check sent the design back. Its report: "
+                          f"{report}. Read it, fold the design and freeze the "
+                          "new version."))
+            where = write.Where(found.project, round_dir.parent, found.slug)
+            number = standing.request_number(state) + 1
+            write.record(where, by=ACTOR,
+                         event=lambda _view, _result: [
+                             going.worker_mark(state, steps.DESIGN, brief=brief),
+                             going.tried(steps.DESIGN, "queue", number=number)])
+            made.append(Decision(None, steps.DESIGN, 7, QUEUED,
+                                   "marked design for the queue with the report",
+                                   brief=str(brief)))
+    return made
+
+
+def _check_brief(name: str, found: showing.Shown) -> Path:
+    """The checker's brief rounds writes for the design of the round `name`."""
+    state = found.state
+    drawer = state.versions[-1].actor if state.versions else "the designer"
+    lines = [f"First command: `moxi rounds claim {name} --step verify-design`.", "",
+             f"# {state.description}", "",
+             "## Check the design", "",
+             f"The design was drawn by {drawer}. The checker is another than "
+             "the one who drew it; if that is you, do not take this job.", "",
+             f"Read what the step requires with `moxi rounds next {name}`.",
+             f"Read the design schema with `moxi rounds next {name} --schema design`.",
+             "Write the report in the round's folder, with the data block the "
+             "schema prints, and record it with `moxi rounds verdict`.", ""]
+    path = found.round_dir / "brief-verify-design.md"
+    files.atomic_write(path, "\n".join(lines))
+    return path
 
 
 def _row_of(group: Mapping, ctx: _Round, *, drive_on: bool, lands: bool) -> int | None:
@@ -767,7 +906,8 @@ def after_writes(written: Iterable[write.Written], *, settings=None,
     settings = own.load() if settings is None else settings
     for name in dict.fromkeys(names):
         try:
-            if _rows_on(settings, folders.split(name)[0]):
+            if (_rows_on(settings, folders.split(name)[0])
+                    or starting.go_round_on(name, settings=settings)):
                 drive(name, settings=settings, comms=comms)
         except UnfencedTest:
             raise
@@ -1118,7 +1258,8 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
             driven.append(Driven(name, put_back=errors[name]))
             continue
         try:
-            if _wanted(settings, folders.split(name)[0], start=start):
+            if (_wanted(settings, folders.split(name)[0], start=start)
+                    or starting.go_round_on(name, settings=settings)):
                 one = drive(name, settings=settings, start=start, comms=comms,
                             say_fault=say)
                 answers[name] = one.put_back

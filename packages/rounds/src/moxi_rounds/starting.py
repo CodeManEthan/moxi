@@ -473,6 +473,23 @@ def is_on_for(settings, project: str, state) -> bool:
     return not start_off_written(settings, project)
 
 
+def go_on_for(settings, project: str, state) -> bool:
+    """Whether the round `state` is of has its go's own turn-on: a go on record
+    and no `off` the person wrote for its project."""
+    return (state is not None and bool(state.started)
+            and not start_off_written(settings, project))
+
+
+def go_round_on(name: str, *, settings=None) -> bool:
+    """Whether the one round `name` has its go's own turn-on."""
+    settings = own.load() if settings is None else settings
+    try:
+        shown = showing.show(name, settings=settings, refresh=False)
+    except RoundsError:
+        return False
+    return go_on_for(settings, name.partition("/")[0], shown.state)
+
+
 def round_on(name: str, *, settings=None) -> bool:
     """Whether the self-start is on for the one round `name`, go included."""
     settings = own.load() if settings is None else settings
@@ -1204,7 +1221,8 @@ __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "PARKED_KEY",
            "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "NOBODY",
            "TAKEN", "NOT_STARTED",
            "GONE", "PARKED", "PASSED_OVER", "Given", "SetStart", "Start", "given", "set_start",
-           "is_on", "is_on_for", "round_on", "start_off_written",
+           "is_on", "is_on_for", "round_on", "go_on_for", "go_round_on",
+           "start_off_written",
            "start_ready", "start_round", "after_finish", "code_of",
            "ALL_PLANNED", "PLAN_WAITING", "PLAN_MISSING", "PLAN_NEVER", "PLAN_BUILT",
            "PLAN_RESUME", "PLAN_PARKED", "PLAN_UNREAD", "SILENT_WAITS", "Missing",

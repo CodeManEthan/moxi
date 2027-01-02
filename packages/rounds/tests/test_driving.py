@@ -22,9 +22,11 @@ from test_self_start import PTR as SELF_PTR
 from test_self_start import ROUND as SELF_ROUND
 from test_self_start import FakeComms, finished, planned, repo  # noqa: F401
 
-from moxi_rounds import (builds, checking, claiming, driving, hand_in, log, marking,
-                         opening, next_step, places, starting, step_launch, step_workers,
-                         verdicts)
+import design_kit
+
+from moxi_rounds import (builds, checking, claiming, driving, freezing, going, hand_in,
+                         log, marking, opening, next_step, places, starting, step_launch,
+                         step_workers, verdicts)
 from moxi_rounds import state as states
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -887,3 +889,95 @@ def test_with_every_switch_off_and_no_end_the_due_file_is_not_written(
     assert driving.drive_due((), comms=comms) == []
 
     assert writes == [] and not driving.due_file().exists()
+
+
+# -- the design rows of a round with a go -------------------------------------------------
+
+@pytest.fixture
+def designed(repo, tmp_path, capsys, write_config):
+    """The full-flow round of `test_self_start`, frozen and not skipped, with a go
+    on its folded state. Returns its folder."""
+    from test_self_start import stage_rows
+
+    def plan():
+        write_config("")
+        opening.open_round(SELF_ROUND, description="a placeholder round", by="planner",
+                           flow="full", lead=SELF_LEAD)
+        own_dir = tmp_path / "notes" / "rounds" / "a-round"
+        (own_dir / "design.md").write_text(design_kit.with_rows(
+            design_kit.with_round_line(
+                "# A design\n\n```toml rounds\n" + stage_rows() + "\n```\n")),
+            encoding="utf-8")
+        freezing.freeze(SELF_ROUND, by="scout")
+        capsys.readouterr()
+        return own_dir
+
+    return plan
+
+
+def _go_found(own_dir):
+    state = folded(own_dir)
+    state.started = {"said": "Yes, go.", "record": SELF_PTR,
+                     "at": "2026-01-02T12:00:00Z", "n": 1}
+    register = states.State()
+    return SimpleNamespace(state=state, round_dir=own_dir, register=register,
+                           project_lead=None, project="proj-a", slug="a-round",
+                           name=SELF_ROUND)
+
+
+def _sent_back(own_dir, found, verdict_n=None):
+    (own_dir / "verify-1.md").write_text("# Check\n\nFold first.\n", encoding="utf-8")
+    last_n = max(one["n"] for one in log.read(log.round_log(own_dir)))
+    found.state.verdicts.append(states.Verdict(
+        n=last_n if verdict_n is None else verdict_n, kind="design", pass_="full",
+        verdict="fold-first", step=None,
+        design=1, stage=None, head=None, merge_base=None, model=None, by="checker-1",
+        report="verify-1.md", sha256=None, findings=(), flags=(), applied=(),
+        not_applied=(), actor="checker-1", at="2026-01-03T12:00:00Z"))
+
+
+def test_the_design_check_is_queued_with_no_worker_named(designed, comms):
+    own_dir = designed()
+
+    made = driving._design_rows(SELF_ROUND, _go_found(own_dir),
+                                settings=own.load(), dry_run=False, api=comms,
+                                say=None)
+
+    [one] = [d for d in made if d.row == 2]
+    assert one.act == driving.QUEUED and one.step == "verify-design"
+    assert (own_dir / "brief-verify-design.md").is_file()
+    queued = step_workers.queued_steps(folded(own_dir))
+    assert [q.step for q in queued] == ["verify-design"] and queued[0].worker is None
+
+
+def test_a_sent_back_design_is_queued_again_with_the_report(designed, comms):
+    own_dir = designed()
+    found = _go_found(own_dir)
+    _sent_back(own_dir, found)
+
+    made = driving._design_rows(SELF_ROUND, found, settings=own.load(),
+                                dry_run=False, api=comms, say=None)
+
+    [one] = [d for d in made if d.row == 7]
+    assert one.act == driving.QUEUED
+    assert "verify-1.md" in Path(one.brief).read_text(encoding="utf-8")
+    assert events(own_dir, going.TRY)[-1]["how"] == "queue"
+
+
+def test_after_two_returns_the_lead_is_told_and_no_job_is_queued(designed, comms):
+    own_dir = designed()
+    found = _go_found(own_dir)
+    for number in (2, 3):
+        log.append(log.round_log(own_dir), going.TRY,
+                   {"step": "design", "number": number, "how": "queue"}, by="driver")
+    fresh = folded(own_dir)
+    fresh.started = found.state.started
+    found.state = fresh
+    _sent_back(own_dir, found, verdict_n=2)
+
+    made = driving._design_rows(SELF_ROUND, found, settings=own.load(),
+                                dry_run=False, api=comms, say=None)
+
+    [one] = [d for d in made if d.row == 7]
+    assert one.act == driving.TOLD and one.code == "design-returns"
+    assert comms.told
