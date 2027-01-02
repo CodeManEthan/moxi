@@ -1,0 +1,17 @@
+{
+  "tip": "5d557972548fe3d3ad9238a3378aa50e614752b7",
+  "base": "17ccc1637f860556d3724494cbd81007fcd1dea5",
+  "command": "uv run --locked moxi-dev check --base 17ccc1637f860556d3724494cbd81007fcd1dea5",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2996,
+  "notes": "git 2.43.0 (git-core PPA blocked by sandbox proxy); Playwright chromium 1248 symlinked to preinstalled 1243 and launched fine. All steps and suites passed, browser tests included."
+}
