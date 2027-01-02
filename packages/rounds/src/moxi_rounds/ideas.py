@@ -34,8 +34,8 @@ the project has them then. The gates left out at the idea are run here
 that is missing. Where the flow has no design step and the project keeps small fixes on
 its list, the go's own pointer is where the person asked to have it now, so the
 person's go is never refused for that. It asks for no worker: its answer says so, and
-what comes next, from the first step of the round's flow (`went_lines`). A second go
-gives the same answer and writes nothing.
+what comes next, from the first step of the round's flow (`went_lines`). The command
+adds its worker request in this same write through `going.go`.
 
 `item(state)` is what the index keeps of an idea: whose it is, its line, its newest
 note and how many notes it has. A round that is no idea has none.
@@ -44,7 +44,7 @@ note and how many notes it has. A round that is no idea has none.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import (acts, dropping, ending, flows, folders, heard, log, opening, pointers,
                queue_read, ruling, small_fixes, stepping, write)
@@ -63,6 +63,7 @@ AGENT = "agent"
 #: Who calls `idea` that nobody talks to (`unheard`).
 QUEUE_JOB = "a queue job"
 SUBAGENT = "a subagent"
+GO_WORDS = "(--said TEXT [--record PTR] | --record PTR)"
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,8 @@ def words(*, said: str | None, record: str | None, again: str,
     if said is None:
         raise BadArgument("the person's words are required, and nothing is written "
                           "without them",
-                          f"{again} --said TEXT, the words as the person said them, or "
-                          "--record comms:ID for a message that carries them")
+                          f"{again} --said TEXT [--record PTR], or use --record "
+                          "comms:ID for a message that carries the words")
     return Words(said=said, record=pointer(record=record, door=door, caller_=caller_,
                                            at=at), typed=typed)
 
@@ -308,8 +309,7 @@ def drop(name: str, *, words_: Words, by: str, settings=None,
 
 @dataclass(frozen=True)
 class Went:
-    """A go: the round's name, its first step, the events written (none for a second
-    go), and `failed` as the write path gives it."""
+    """The round's name and first step, the events written and any after-write failures."""
 
     name: str
     step: str | None
@@ -318,76 +318,81 @@ class Went:
 
     @property
     def again(self) -> bool:
-        """Whether the go was given before, so nothing was written."""
-        return not self.events
+        """Whether the go was given before."""
+        return all(event["type"] != "round.started" for event in self.events)
 
 
-def go(name: str, *, words_: Words, by: str, checklist=None, broken: str | None = None,
-       proof: str | None = None, settings=None, wait_s: float = write.WAIT_S,
+def go(name: str, *, words_: Words | None, by: str, checklist=None, broken: str | None = None,
+       proof: str | None = None, description: str | None = None, origin=None,
+       request=None, settings=None, wait_s: float = write.WAIT_S,
        at: str | None = None) -> Went:
-    """Record the go of the idea `name`: a ruling of the round with the person's words
-    (`words_`), and `round.started` with the project's flow and its steps as they are
-    now, in one append. `checklist`, `broken` and `proof` are what `open` takes of them.
+    """Record a go and, if supplied, append the worker entries from `request`.
 
-    A second go writes nothing and gives the same answer. Raises `BadArgument` for
-    `broken` without `proof`, or the other way, and `Refused` for a round that is no
-    idea and has had no go, a flow the config does not have, and what the gates of
-    starting work refuse, each naming `moxi rounds go NAME` with the missing flag."""
+    The request sees the round under lock with the go's entries already folded.
+    `description` opens a new round, and `origin` records where the go came from.
+    The gates take the same checklist and proof as a go on an existing idea.
+    """
     project, slug = folders.split(name)
     small_fixes.check_broken(broken, proof, None)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     where = write.Where(home.project, home.rounds_dir, slug)
-    again = f"moxi rounds go {name} --said TEXT"
-    try:
-        seen = write.look(where, wait_s=wait_s)
-    except NoLog:
-        raise NoRound(name) from None
-    if seen.state.started is not None and not states.ended(seen.state.status):
-        return Went(name=name, step=first_step(seen.state.steps))
-    flow = own.round_setting(settings, home.project, "flow")
+    round_dir = home.round_dir(slug)
+    again = f"moxi rounds go {name} {GO_WORDS}"
+    if description is not None and not description.strip():
+        raise BadArgument("--description is empty", f"{again} --description TEXT")
+    flow = own.new_round_flow(settings, home.project)
     steps = flows.read(settings).get(flow)
     marked = None if checklist is None else tuple(dict.fromkeys(checklist))
-    # Marks that step the round up give it a design step, and so no need of asked.
-    asked = (words_.record if steps is not None and not flows.has(steps, DESIGN)
+    asked = (words_.record if words_ is not None and steps is not None
+             and not flows.has(steps, DESIGN)
              and broken is None and not marked
              and small_fixes.is_grouped(settings, home.project) else None)
+    at = log.stamp() if at is None else at
 
-    def is_an_idea(view):
-        if view.state.started is not None and not states.ended(view.state.status):
+    def gates(view):
+        if description is not None:
+            if view.events:
+                return Unmet(f"{name} already has a description", again)
+            if (round_dir / opening.NOTE_FILE).exists():
+                return Unmet(f"{round_dir} already holds a round note",
+                             f"pick another slug and run {again}")
+        elif view.state.started is not None and not states.ended(view.state.status):
             return None
-        return _not_an_idea(view.state, name, "takes no go")
-
-    def flow_exists(view):
-        if steps is not None:
-            return None
-        return Unmet(f"the flow setting of the project {home.project} names {flow!r}, "
-                     f"which is no flow; the config's flows are "
-                     f"{', '.join(flows.read(settings))}",
-                     f"name one in rounds' config as the flow of {home.project}, then "
-                     f"{again}")
-
-    def starting_held(view):
+        elif (unmet := _not_an_idea(view.state, name, "takes no go")) is not None:
+            return unmet
+        if words_ is None:
+            raise BadArgument("the person's words are required for the first go", again)
         if steps is None:
-            return None
+            return Unmet(f"the flow setting of {home.project} names {flow!r}, "
+                         f"which is no flow; the config's flows are "
+                         f"{', '.join(flows.read(settings))}",
+                         f"name one in rounds' config as the flow of {home.project}, "
+                         f"then {again}")
         return opening.starting_unmet(name=name, project=home.project, flow=flow,
                                       steps=steps, marked=marked, broken=broken,
                                       proof=proof, asked=asked, group=None,
                                       settings=settings, again=again, go=True)
 
-    def started(view, result):
+    def started(view, _result):
         if view.state.started is not None:
-            return None
+            return request(view) if request else None
+        entries = []
+        recorded_steps = flows.recorded(steps)
+        if description is not None:
+            round_dir.mkdir(parents=True, exist_ok=True)
+            entries.append(write.Entry("round.opened", {
+                "description": description, "flow": flow, "steps": recorded_steps,
+                "ruling_search": True, "idea": True, "whose": PERSON}))
         ruling_id = ruling.next_id("C", view.state.rulings)
-        said_from = heard.TYPED if words_.typed else heard.MESSAGE
-        entries = [write.Entry("ruling.recorded", {
-            "id": ruling_id, "text": f"Go: {view.state.description}",
+        entries.append(write.Entry("ruling.recorded", {
+            "id": ruling_id, "text": f"Go: {description or view.state.description}",
             "record": words_.record, "kind": ruling.SUBSTANCE,
             "stages": ruling.EVERY_STAGE, "said": words_.said,
-            "said_from": said_from})]
-        fields = {**words_.fields(), "ruling": ruling_id, "flow": flow,
-                  "steps": flows.recorded(steps)}
+            "said_from": heard.TYPED if words_.typed else heard.MESSAGE}))
+        fields = {**words_.fields(), **(origin or {}), "ruling": ruling_id,
+                  "flow": flow, "steps": recorded_steps}
         if marked is not None:
             fields["marked"] = list(marked)
         fields.update(small_fixes.opened_fields(settings=settings, group=None,
@@ -395,17 +400,21 @@ def go(name: str, *, words_: Words, by: str, checklist=None, broken: str | None 
                                                 asked=asked))
         entries.append(write.Entry("round.started", fields))
         if marked and not flows.has(steps, DESIGN):
-            move = stepping.judge_from(flow, flows.recorded(steps),
-                                               stepping.FULL, settings)
+            move = stepping.judge_from(flow, recorded_steps, stepping.FULL, settings)
             entries.append(write.Entry("flow.changed", {
                 "was": flow, "flow": move.flow, "steps": flows.recorded(move.steps),
                 "by": stepping.LEAD, "marked": list(marked)}))
+        if request:
+            pending = [*view.events, *(
+                {**entry.fields, "type": entry.type, "at": at, "actor": by,
+                 "n": len(view.events) + number}
+                for number, entry in enumerate(entries, 1))]
+            entries.extend(request(replace(view, state=states.fold(pending))))
         return entries
 
     try:
-        written = write.record(where, by=by,
-                               gates=[is_an_idea, flow_exists, starting_held],
-                               event=started, wait_s=wait_s, at=at)
+        written = write.record(where, by=by, gates=[gates], event=started,
+                               opens=description is not None, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
     after = states.fold(list(written.round_events))

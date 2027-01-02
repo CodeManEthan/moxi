@@ -121,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 54
+DERIVED = 55
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -144,7 +144,7 @@ VERSION = "version"
 PENDING = "pending"
 VERDICT = "verdict"
 THREAD = "thread"
-#: And the step the round is at.
+#: And the step the round is at, with `go` true when its go is on record.
 STEP = "step"
 #: And each build that is open, under its stage: its commission, readings and finish
 #: tips, which with the round's landings make the build again (`builds.from_item`).
@@ -206,7 +206,12 @@ def _step(folded: state.State):
     # this one: it is loaded when a log is first read, not with this module.
     from . import steps
     # An idea is at no step until its go.
-    return () if folded.status == state.IDEA else steps.at(folded)
+    if folded.status == state.IDEA:
+        return
+    for key, body in steps.at(folded):
+        if folded.started:
+            body["go"] = True
+        yield key, body
 
 
 def _stages(folded: state.State):

@@ -501,6 +501,8 @@ def section_lines(found: Mapping[str, Any], now: str,
         head.append(_by_where("Questions", [where(one) for one in questions]))
     if decisions:
         head.append(_by_where("Decisions", [where(one) for one in decisions]))
+    for one in found.get("stuck", ()):
+        head.append(f"Stuck: {one['round']}. {one['text']}")
     unreadable = found["unreadable"]
     if unreadable:
         logs = "round log" if unreadable == 1 else "round logs"

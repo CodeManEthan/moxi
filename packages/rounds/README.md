@@ -174,7 +174,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds finished ROUND --backfill --line TEXT --record PTR` | admit a round that was ready at the list's first use, with its line and the pointer that says why it is owed; refused unless the round's landings and installs are on record |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
 | `moxi rounds idea ROUND [--description TEXT] (--said TEXT \| --record PTR) [--asked TEXT] [--so-far TEXT] [--next TEXT]` | write an idea down at its first mention, with the person's words, or add a note to an idea there already (see Ideas) |
-| `moxi rounds go ROUND (--said TEXT \| --record PTR) [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | record the person's go for an idea: a ruling with their words, and the round under way in the project's flow; nobody is put on it, and a second go writes nothing (see Ideas) |
+| `moxi rounds go ROUND (--said TEXT [--record PTR] \| --record PTR) [--here] [--description TEXT] [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | record the person's go and ask for a design worker (see Ideas) |
 | `moxi rounds list [PROJECT] --ideas [--json]` | the ideas, each with whose it is, its line, the person's newest words, how far it got and what's next; an idea is in neither the open nor the `--closed` listing |
 | `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
@@ -261,9 +261,36 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   a commission read.
 - **The go** records a ruling of the round with the person's words, and
   `round.started` with the project's flow and its steps as they are at that moment. It
-  puts nobody on the round: its answer says so, and what comes next, from the flow's
-  first step. A second go gives the same answer and writes nothing. The history prints
-  the go as "go recorded".
+  writes the designer's brief and marks the design for the launcher queue when a
+  draft lane can take it. With `--here`, the session running the command claims the
+  design. With `--here`, a waiting job for the design is taken out of the launcher
+  queue while the queue's tick is kept off. A launcher command typed by hand at the
+  same moment is not kept off, so look at `moxi launcher queue show JOB` if both
+  happened. With `--description`, the go opens a new round. A second go asks for a
+  worker again when the step has no holder. The history prints "go recorded".
+- **A design starts with a claim.** The claim must name a session and follow the go.
+  The launcher confirms a queued run or a session it knows. For a session it cannot
+  confirm, `show` and `list` give the last sign of work. The claim counts for three
+  times `go.look_minutes` after that sign, 30 minutes by default.
+- **The look follows a go.** The launcher queue's minute tick, the rounds notice
+  timer, a session's start, and `go` and `show` can wake it, at most once a minute.
+  When no round follows a go, a session's start makes no folder and writes no file
+  for the look.
+  It asks for a first design job when a draft lane becomes available. `show` and
+  `list` show whether a job waits, is held by hand in the queue, or runs while the
+  design still has no claim. A held job's line gives the reason the queue recorded,
+  when it recorded one, and `moxi launcher queue release JOB`. With the queue off,
+  they give the command to take the step here.
+- **When the designer is lost.** If the job or its session ends before the design
+  arrives, the look asks again with a fresh brief. `go.tries` includes the first
+  request and defaults to two. Once those tries are used, a new go can ask again.
+  For a quiet claim the launcher cannot vouch for, the look reports the last sign.
+- **When a go needs attention.** Late and stuck notices show under stuck in
+  `list --waiting` and at startup, and ring the linked chat where the go was given.
+  A live design claim clears the list entry. Agent mail requires a comms version
+  that reports how it would deliver to each name before it sends. The look checks
+  the session that gave the go, the round lead, the project lead and the queue
+  owner in that order. If mail is held, the notice also stays on the list.
 - **Where an idea shows.** `list --ideas` lists it; it is in neither the open nor the
   ended listing, and the page leaves it out of both. `show` prints its entry (the
   person's newest words, how far it got, what's next) in place of a step, and `next`

@@ -24,6 +24,23 @@
   `sweep.refs_armed` let it. Its records are `owned.branch` events, which no reader of the
   `ci` table meets.
 
+- Retry a design job that ends before it produces a design. List late and stuck
+  design work and ring the go's linked chat. Mail to agents starts when comms can
+  report how it would deliver to each name before sending.
+
+- Follow a go when the queue or notice timer ticks, a session starts, or you run
+  `go` or `show`. Ask for a first job when a draft lane becomes available and show
+  where the queue job stands while it has yet to claim the design. A held job is
+  held by hand in the queue. The line gives the reason the queue recorded, when it
+  recorded one, and `moxi launcher queue release JOB`. When no round follows a go,
+  a session's start makes no folder and writes no file for the look.
+
+- Show whether a design claim is live and when an unverified session last showed
+  work. A quiet unverified claim expires after 30 minutes by default.
+
+- `moxi rounds go` writes a design brief and asks the launcher queue for a worker.
+  Use `--here` to claim the design in this session, or `--description` to start a new
+  round. Design timing starts at the go for work that began as an idea.
 - `moxi rounds open --broken use|data|landings --proof PTR` is taken in every project, on
   every flow with a level above it and on every flow with no design step, judged on the
   flow the round follows once its checklist marks have stepped it up: with the shipped

@@ -590,6 +590,23 @@ label = "Minutes between the driver's sweeps"
 line = "At least 0. At 0, nothing sweeps."
 unit = "minutes"
 
+[go.look_minutes]
+type = "int"
+default = 10
+doc = "Minutes before an approved design waiting on the launcher is late. An unverified claim counts for three times this many minutes after its last sign of life."
+read = "use"
+label = "Minutes before approved design work is late"
+line = "Set to at least 1 minute."
+unit = "minutes"
+
+[go.tries]
+type = "int"
+default = 2
+doc = "How many requests for a designer one go can make, including the first. A new go resets the count."
+read = "use"
+label = "Designer requests per go"
+line = "Set to at least 1."
+
 [check_lock.at_once]
 type = "int"
 default = 1

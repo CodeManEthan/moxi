@@ -664,10 +664,14 @@ def _idea(args, out) -> int:
 
 
 def _declare_go(verbs) -> None:
-    said = ("Record the person's go for an idea: a ruling of the round with their words, "
-            "and the round under way in the project's flow. It asks for no worker, and "
-            "a second go writes nothing.")
-    parser = verbs.add_parser("go", help=said, description=said)
+    from .ideas import GO_WORDS
+
+    said = ("Record the person's go and ask for a worker. A second go asks again "
+            "when nobody holds the step. A job the queue holds is held by hand. "
+            "The answer gives its reason when the queue recorded one, and the "
+            "command moxi launcher queue release JOB.")
+    parser = verbs.add_parser("go", help=said,
+                              description=f"{said} Give the go with ROUND {GO_WORDS}.")
     parser.add_argument("round", metavar="ROUND", help="the idea, <project>/<slug>")
     _person_words(parser, "required with no --record that carries them")
     parser.add_argument("--checklist", metavar="LIST|none",
@@ -679,17 +683,23 @@ def _declare_go(verbs) -> None:
                              "a level above it or no design step; given with --proof")
     parser.add_argument("--proof", metavar="PTR",
                         help="with --broken, a pointer to what shows it broken")
+    parser.add_argument("--description", metavar="TEXT",
+                        help="the line of a new round opened by this go")
+    parser.add_argument("--here", action="store_true",
+                        help="claim the design for the session above this command, "
+                             "with no words needed if the go is already recorded")
     _writes(parser)
 
 
 def _go(args, out) -> int:
-    from . import ideas
+    from . import going
 
-    words = _words_of(args, f"moxi rounds go {args.round}")
-    went = ideas.go(args.round, words_=words, by=_actor(args),
-                    checklist=_marked(args.checklist), broken=args.broken,
-                    proof=args.proof)
-    for line in ideas.went_lines(went):
+    words = (None if args.here and args.said is None and args.record is None
+             else _words_of(args, f"moxi rounds go {args.round}"))
+    went = going.go(args.round, words_=words, by=_actor(args), here=args.here,
+                    description=args.description, checklist=_marked(args.checklist),
+                    broken=args.broken, proof=args.proof)
+    for line in went.lines:
         print(line, file=out)
     _warn_of(went.failed, args.prog, args.verb)
     return codes.OK
@@ -5166,7 +5176,7 @@ def _declare_show(verbs) -> None:
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
             "ended, its numbers; to a person, with no launch stamp, each open build's "
-            "usual usage too. Nothing is recorded. A project's rounds are listed "
+            "usual usage too. Wakes the look that follows a go. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -5175,10 +5185,18 @@ def _declare_show(verbs) -> None:
 
 
 def _show(args, out) -> int:
-    from . import showing
+    import json
+
+    from . import showing, standing
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
-    out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    lines = standing.of(found.state, found.name, found.round_dir, settings=found.settings)
+    if args.as_json and lines:
+        out.write(json.dumps({**showing.data(found), "go_standing": lines},
+                             indent=2, ensure_ascii=False) + "\n")
+    else:
+        out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+        out.writelines(f"{line}\n" for line in lines)
     if not args.as_json and found.state is not None:
         from . import build_usage
 
@@ -5489,8 +5507,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
     from . import needs, quiet, write
 
     try:
+        if args.verb in {"find", "show"}:
+            from . import go_look
+
+            go_look.look()
         with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
+        if args.verb == "go":
+            from . import go_look
+
+            go_look.look()
         _say_closed(writes, sys.stdout)
         if code == 0 and args.verb in _WAKES_DRIVER:
             from . import driving
