@@ -208,7 +208,9 @@ ACCOUNTS = {**STANDING, "accounts": Out("list", items=ACCOUNT)}
 #: shipped default spelled as the command line spells it; `flag` is the launcher's option.
 #: A row this install doesn't offer is `needs_absent`, with `note` saying why.
 #: `group`, `sub` and `label` say where the launch options draw the row and what they call
-#: it; `danger` lists its values that can hurt; `carry` is false for a row never filled
+#: it; `danger` lists its values that can hurt, and `asks_less` the marks of those that ask
+#: less (`*` for a row nobody judged; null for a row a preset can't set); `carry` is false
+#: for a row never filled
 #: from an earlier launch; `modes` names the commands the row composes into, none for a
 #: launcher row. `shown` is false for a row to leave undrawn here: one this install
 #: doesn't offer, or one drawn only with a module that is absent. `typed` is false for a
@@ -229,7 +231,8 @@ FIELD = _table(
     needs_absent=Out("bool"),
     note=_text(nullable=True),
     group=_text(nullable=True), sub=_text(nullable=True), label=_text(),
-    danger=_texts(), carry=Out("bool"), modes=_texts(),
+    danger=_texts(), asks_less=Out("list", items=Out("string"), nullable=True),
+    carry=Out("bool"), modes=_texts(),
     shown=Out("bool"), typed=Out("bool"), not_yet=_texts(),
     targets=Out("table", items=_table(needs_absent=Out("bool"), shown=Out("bool"),
                                       note=_text(nullable=True))),

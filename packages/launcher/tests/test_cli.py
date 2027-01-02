@@ -1684,7 +1684,7 @@ def test_every_danger_mark_and_shipped_default_is_printed(capsys):
         for row in found:
             entry = rows[row.name]
             for value in row.danger:
-                assert value in entry.split("can do harm: ")[1], (group, row.name)
+                assert value in entry.split("can do harm")[1], (group, row.name)
             if row.type == "enum":
                 for value in row.values:
                     assert value in entry, (group, row.name, value)
