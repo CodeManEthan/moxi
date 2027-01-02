@@ -78,8 +78,13 @@
   setup prints that, and `moxi doctor sessions` shows it at any time.
 - A new install starts reading past sessions in the background without asking. To keep
   them out from the start, use `moxi install memory --set ingest.old_sessions=false`.
-  Search, status and the doctor show how far the first read has got. A later turn can
+  Search, status and the doctor show how far the first read has got, and
+  `moxi memory search --json` adds `old_sessions` with that progress. A later turn can
   pick up an interrupted read.
+- On Windows, an open reader holding the old index file no longer makes a rebuild fail
+  when switching to the new index: the old file stays until a later read removes it.
+  Turning old sessions on, setup, and `moxi doctor memory` now also say when the file
+  naming the index can't be read.
 - memory no longer removes its index when `index.current`, the small file naming the index
   in use, is lost: missing, cut off, or naming a file that is gone. It began an empty index
   then, and the sessions whose transcripts are gone couldn't be read again. With one index
@@ -95,19 +100,22 @@
   Codex fork of an old thread are missing, as are those of a fork whose first thread can't
   be found.
 - `moxi memory old-sessions remove` takes what was read of old sessions out of memory once
-  they are off, and `disable --remove` does both. It says how many sessions go and how many of
-  them can't be read again, and asks first; without a person at a terminal it needs `--yes`.
+  they are off, and `disable --remove` does both. It says how many sessions go (including
+  sessions from excluded harnesses and entries held only in the session table) and how
+  many of them can't be read again (including files whose folders or files can't be
+  opened), and asks first; without a person at a terminal it needs `--yes`.
   Newer sessions stay, also those whose files are gone, but for two things of Codex: a
   session forked from an older one, which can hold copied lines of it and is left out until
   old sessions are read, and lines whose age can't be told in a session without a file. It
   names the memory snapshots and exports that still hold old sessions and leaves them. It
-  is finished after a held lock or a kill, and `enable` calls it off.
+  is finished after a held lock or a kill, and `enable` calls it off. A `moxi memory
+  reindex` (with or without `--relabel`) asked for while a removal is pending joins that
+  removal so newer sessions whose files are gone stay. Over an index damaged in part,
+  `remove` stops cleanly, exits 1 and says how to build anew, and `disable` turns old
+  sessions off and says what was read stays.
 - An update starts no read of old sessions that you hadn't started: where none had begun,
   it turns `ingest.old_sessions` off, and setup says so and names the command that turns it
   on. Where one had begun it stays on.
-- Setup's question about the first full read says what a no does: it turns old sessions
-  off. Setup asks it only while old sessions are on, none have been read yet and your
-  config doesn't set the switch, so an update no longer asks again.
 - `moxi memory ingest` and `reindex` say from when on sessions are read while old sessions
   are off. Before memory's setup has run nothing is read, and both say so and exit 1.
 - A read or rebuild that can't open the small file naming the index in use stops and
@@ -145,7 +153,7 @@
   index's lock and SQLite's, lasts only what is left of it. A search of any length, a NUL
   in it or in a prompt included, is answered. It leaves out a launcher's brief or
   handoff, a slash command's wrapper, output wrappers, and on Pi a message that opens
-  with an attached file's or a skill's body. Nothing calls it yet.
+  with an attached file's or a skill's body.
 - `index.open_read` takes `deadline`, a `time.monotonic()` value: each of its waits, for
   the generation's lock and for SQLite, then lasts what is left of it.
 - `moxi memory import` writes a row whose key it has already written as an upsert, as

@@ -112,11 +112,12 @@
   and the list it ends with names the three switches;
   `moxi config set sessions cowork.enabled true` turns one on. With Cowork on, setup's
   line is as it was.
-- Sessions checks older launches for pins as filters or Find reveal their rows, and
-  stops paging once the launch history covers the sessions shown.
-- A session the launcher launched can be pinned from its row on the Sessions page.
-  The control is on that row, including one that is still running, and a session
-  started by hand has none. Pinning it shows the session on the left side.
+- A session the launcher launched can be pinned from its row on the Sessions page,
+  including one that is still running (a session started by hand has none), and Sessions
+  checks older launches for pins as filters or Find reveal their rows, stopping once the
+  launch history covers the sessions shown. Pinning it shows the session on the left
+  side. This needs a newer `moxi-ui` and `moxi-launcher` than 0.2.10 and 0.1.6; with
+  those releases no pin control shows.
 - Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
   When two endpoints share a Sessions route, their cards show the requests without
   links or launcher locations, and the shared row carries no ask summary.
@@ -137,7 +138,7 @@
   `typed`, each row carries its newest matching prompt's time and line, and the folders
   count them in; `finds_typed` and `typed_late` say whether prompts can be searched and
   whether the answer was late. memory's entry point `moxi.sessions.typed` answers it when
-  memory is installed. The page doesn't draw it yet.
+  memory is installed.
 - The live chat's note that the agent started work on its own stands in from the box's edge,
   as everything around it does.
 - On the phone, a chat tool row no longer shows what the tool printed, which could hold a
@@ -172,6 +173,7 @@
   problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
   opened row shows the row's own message from the start, before the session's read answers
   and when it fails. The empty list is the kit's empty state.
+
 ## 0.2.14 (2026-12-29)
 
 - Tests only: the test of a pull's environment leaves the core's own test-fence name

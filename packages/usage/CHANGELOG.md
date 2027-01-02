@@ -4,6 +4,14 @@
 
 ## 0.2.4 (2027-01-01)
 
+- An early reset of a plan window is recorded and told once per reset time it passed over
+  (within 60 s), where duplicate readings from two sources or a late stale reading could
+  record and send it up to four times.
+- Stored cloud rows take their lane's new rank when live lanes shift the ranks, in the
+  same transaction as claiming their keys, matching how archive rows move.
+- On the Sessions tab, `To resume` reads `no cost` while the cache is warm (dropping
+  `warm,`, which the adjacent Cache cell already shows), so rows fit on one line from
+  1280 px up. Compare and a session's own tab keep `warm, no cost`.
 - The Overview's calendar heads its weeks with their months' names, `Dec` and `Jan`,
   on both sides of a new year: a week of another year no longer stands under its whole
   date, and the heads no longer print over each other.
@@ -49,19 +57,15 @@
   before the job's predicted share. The connector and Usage page explain the absence,
   and `moxi doctor usage` counts direct answers when it lists the windows read.
 
-- Usage can read an idle Claude account's 5-hour and weekly limits on installs without
-  turns.
-
 - With a core that lists what an install chose, `moxi install usage` no longer asks about
   the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
   the notices stay off until you turn them on, and the list at the end of the install
   gives the command for each.
 - Usage explains when Claude Code got no new limits from Anthropic and keeps any
   previous reading at its original time.
-
-- With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
-  account without a prompt or model request. Direct answers carry Claude Code's fetch
-  time and stay separate from session history.
+- With or without turns installed, usage can read the 5-hour and 7-day limits of an idle
+  Claude account without a prompt or model request. Direct answers carry Claude Code's
+  fetch time and stay separate from session history.
 - `moxi doctor usage` names the live recipients of notices set to steer when comms
   says those notices will wait for the turn to end.
 

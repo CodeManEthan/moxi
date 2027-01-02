@@ -5,7 +5,7 @@
 ## 0.2.15 (2027-01-01)
 
 - The Claude Code runner waits up to 12 s for the endpoint's first line on Linux and
-  macOS too, as it does on Windows, where it waited 2 s, so a slow machine no longer
+  macOS too (where it waited 2 s), as it does on Windows, so a slow machine no longer
   starts a session without it. An endpoint that ends before that line still ends the
   wait at once.
 - On OpenCode 2, mail that goes in right behind a prompt you typed gets its own turn
@@ -18,6 +18,8 @@
   ended, until it was killed; or make the Codex, OpenCode and ACP hosts report a failed
   launch ("release unlocked lock") and exit 1, and the Claude host exit without ending its
   session.
+- Refusals of a named Grok or Muse session in its own terminal now advise running `grok`
+  or `muse` by itself in place of "leave the name out".
 
 ## 0.2.14 (2026-12-30)
 
