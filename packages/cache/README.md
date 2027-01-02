@@ -268,4 +268,4 @@ systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-cache-v0.1.9/packages/cache/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-cache-v0.1.10/packages/cache/LICENSE).

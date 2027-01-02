@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.15 (2027-01-01)
+
 - The Claude Code runner waits up to 12 s for the endpoint's first line on Linux and
   macOS too, as it does on Windows, where it waited 2 s, so a slow machine no longer
   starts a session without it. An endpoint that ends before that line still ends the

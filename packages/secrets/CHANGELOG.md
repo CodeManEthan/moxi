@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3 (2027-01-01)
+
 - Doctor warnings and failures say what is wrong in one sentence, and separate the
   instructions from the command. A broken google-re2 or python-stdnum is named for
   reinstalling by hand, since installing the extra again skips it. The module has a

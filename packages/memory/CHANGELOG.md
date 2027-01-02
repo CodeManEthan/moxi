@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3 (2027-01-01)
+
 - `moxi memory search` answers its filters from the index's own indexes and ranks inside
   them, so a search with a common word on a large index prints in seconds; the hits and
   their order are as before. A session whose project label changed is found whole under

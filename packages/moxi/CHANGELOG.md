@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.18 (2027-01-01)
+
 - On Windows an act on a unit is no longer told as failed when it reads Moxi's record of
   the units it wrote while another process replaces that file: the read is tried again
   for a moment. A record that stays refused is still named as one that can't be read.

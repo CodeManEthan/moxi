@@ -1,6 +1,6 @@
 [project]
 name = "moxi-memory"
-version = "0.1.2"
+version = "0.1.3"
 description = "Search past sessions: a stemmed keyword index of every harness's transcripts, read where the harness keeps them"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -41,13 +41,13 @@ classifiers = [
 # asks its one question through `moxi.choices`, which also reads the lines memory announces
 # in `CHOICES`. No released core carries either yet. The core release that ships them sets
 # the new floor.
-dependencies = ["moxi>=0.1.16,<0.2", "moxi-turns>=0.2.13,<0.3", "moxi-sessions>=0.2.13,<0.3",
-                "moxi-secrets>=0.1.2,<0.2"]
+dependencies = ["moxi>=0.1.18,<0.2", "moxi-turns>=0.2.15,<0.3", "moxi-sessions>=0.2.15,<0.3",
+                "moxi-secrets>=0.1.3,<0.2"]
 
 [project.optional-dependencies]
 # Each session's identity at start, read from comms' claim socket. memory reaches comms
 # only through moxi.modules.load("comms").
-comms = ["moxi-comms>=0.3.4,<0.4"]
+comms = ["moxi-comms>=0.3.6,<0.4"]
 # Each session's launch kind, which keeps scratch launches out of default search and the
 # start lists, chat recall from the recall tool, and the retired marker for memory's old
 # subconscious child. The launcher 0.1.5 release reads the marker and gives an export
@@ -76,7 +76,7 @@ repo = ["moxi-repo>=0.1.4,<0.2"]
 # already a dependency and `connector` brings the set's python-stdnum, so this adds
 # nothing today. search_memory needs secrets' `chat_redact`, which no released secrets
 # carries yet; without it the tool refuses.
-secrets = ["moxi-secrets[personal-data]>=0.1.2,<0.2"]
+secrets = ["moxi-secrets[personal-data]>=0.1.3,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

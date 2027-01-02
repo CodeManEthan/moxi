@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.6 (2027-01-01)
+
 - **A hosted session whose model fails no longer gets the same waiting mail again and
   again.** Before, each turn that took mail and failed handed it back, and its end let
   the other waiting mail in, so two mails took turns without end while the model failed.

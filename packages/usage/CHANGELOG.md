@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.4 (2027-01-01)
+
 - The Overview's calendar heads its weeks with their months' names, `Dec` and `Jan`,
   on both sides of a new year: a week of another year no longer stands under its whole
   date, and the heads no longer print over each other.

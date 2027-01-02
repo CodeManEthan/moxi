@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.15 (2027-01-01)
+
 - A session's page whose turns are refused, as an older session's while its folder isn't
   answering, draws no `Subagents` box with the server's raw refusal; the status line says
   why. The older sessions' heading keeps its count chip after its words at every width.
