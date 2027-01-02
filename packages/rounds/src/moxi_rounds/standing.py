@@ -213,11 +213,30 @@ def work_of(state, name: str, round_dir: Path, read: queue_read.Read, *,
 
 def of(state, name: str, round_dir: Path, *, settings=None, now: str | None = None,
        read: queue_read.Read | None = None) -> list[str]:
-    """The lines about the go that show and the list read in common."""
+    """The lines about the go that show and the list read in common: who is on the
+    design while it is being designed, and, once a design stands, whether it is
+    to be checked, was sent back, or stands checked."""
     answers: list[str] = []
+    if state is None or state.status != states.OPEN or not state.started:
+        return answers
     if follows(state):
         settings = own.load() if settings is None else settings
         now = log.stamp() if now is None else now
         read = queue_read.read(state.started["at"], launches=True) if read is None else read
         answers.append(work_of(state, name, round_dir, read, settings=settings, now=now).line)
+        return answers
+    from . import report_block
+
+    verdicts = [one for one in state.verdicts if one.kind == report_block.DESIGN]
+    current = state.versions[-1].n if state.versions else None
+    newest = verdicts[-1] if verdicts else None
+    if (newest is not None and newest.verdict == report_block.FOLD_FIRST
+            and newest.design == current):
+        answers.append("the check sent the design back")
+        return answers
+    verify = steps.one(state, steps.VERIFIES)
+    if verify is not None and verify.state == steps.READY:
+        answers.append("design to be checked, nobody on it")
+    elif verify is not None and verify.settled:
+        answers.append("design checked")
     return answers

@@ -79,6 +79,15 @@ def test_queues_a_brief_and_starts_the_design_clock(run_go):
     assert build_times.spans(found)[0]["from_at"] == GO
 
 
+def test_the_designers_brief_ends_with_the_fold_and_the_briefs_ahead(run_go):
+    open_idea()
+    run_go.run()
+    brief = (run_go.round_dir / going.BRIEF).read_text(encoding="utf-8")
+    assert "## Last step" in brief
+    assert f"`moxi rounds fold {NAME}`" in brief
+    assert f"`moxi rounds mark {NAME} B<n> --start-queued --brief FILE`" in brief
+
+
 def test_go_opens_a_new_round_and_records_the_go(run_go):
     run_go.run(description=DESCRIPTION)
     events = run_go.events()

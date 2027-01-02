@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Name no builder whose session does not run. The self-start fills in a lead's name
+  as a stage's builder only while a session of that name runs, and otherwise leaves
+  the stage uncommissioned, reading "ready, nobody on it". A round with a go turns
+  `start_when_ready` on for its own round where the setting stands as shipped; an
+  `off` the person wrote is honoured and the go's answer says so.
+- In a round with a go, write the builder's brief from the stage and the design when
+  none was given ahead, and mark the stage for the queue with no worker named. The
+  driver queues the design's check from a brief it writes, and a design job with the
+  report after a check sent the design back, at most twice before the lead is told;
+  both rows run also with the project's `drive` off. The designer's brief ends with
+  its fold, then giving each first stage its builder's brief ahead.
+
 - Owned CI branches send the build's first-parent commits since its commission base
   plus eligible landed history. Each push or removal rechecks approval and uses the
   named GitHub login. Git confirms the destination and ref status, and every owned

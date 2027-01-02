@@ -25,8 +25,8 @@ from test_self_start import FakeComms, finished, planned, repo  # noqa: F401
 import design_kit
 
 from moxi_rounds import (builds, checking, claiming, driving, freezing, going, hand_in,
-                         log, marking, opening, next_step, places, starting, step_launch,
-                         step_workers, verdicts)
+                         log, marking, opening, next_step, places, standing, starting,
+                         step_launch, step_workers, verdicts)
 from moxi_rounds import state as states
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -962,6 +962,17 @@ def test_a_sent_back_design_is_queued_again_with_the_report(designed, comms):
     assert one.act == driving.QUEUED
     assert "verify-1.md" in Path(one.brief).read_text(encoding="utf-8")
     assert events(own_dir, going.TRY)[-1]["how"] == "queue"
+
+
+def test_standing_says_the_design_is_to_be_checked_and_sent_back(designed, comms):
+    own_dir = designed()
+    found = _go_found(own_dir)
+
+    assert standing.of(found.state, SELF_ROUND, own_dir) == [
+        "design to be checked, nobody on it"]
+    _sent_back(own_dir, found)
+    assert standing.of(found.state, SELF_ROUND, own_dir) == [
+        "the check sent the design back"]
 
 
 def test_after_two_returns_the_lead_is_told_and_no_job_is_queued(designed, comms):

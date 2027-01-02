@@ -1413,7 +1413,18 @@ lists one that is left, since it is under `full_ref`'s prefix.
 
 **The self-start.** With `defaults.start_when_ready` on (off as shipped; a project's own
 table may set it), rounds commissions every stage by itself once every stage in its
-`after` and every build in its `needs` has finished. It looks after each finish, at the
+`after` and every build in its `needs` has finished. A round with a go turns it on for
+its own round alone where the setting stands as shipped, and nothing is written into
+the project's settings for that; an `off` the person wrote, in the project's own table
+or in `defaults`, is honoured, and the go's answer says so. The lead's name fills in as
+a stage's builder only while a session of that name runs; otherwise, and with no
+queued body given ahead, the stage stays uncommissioned and reads "ready, nobody on
+it". In a round with a go the name is not used at all: with no brief given ahead,
+rounds writes one from the stage and the design, with its done line and the design's
+entry for the stage, and marks the stage for the queue with no worker named. The
+driver also queues a go round's design check, from a brief rounds writes, and a design
+job with the report after a check sent the design back, at most twice before the lead
+is told; those rows run also where the project's `drive` is off. It looks after each finish, at the
 finished round and at every round with a stage that needs it, and at each pass of the
 notice timer, so a stage a ruling frees starts too. It goes through `commission`'s own
 gates, with the builder `mark --start-builder` named, else the round's lead; writes the
