@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- A preset a run queue lane names, and the names the queue starts through it, are on no list
+  of Home, the launch box or All agents, unless the preset says `listed = true`; `listed =
+  false` leaves out one no lane names. Each launch's row records `queued`, kept by a
+  relaunch, a resume and a fork, and read from the wall-clock bound on an older row. Run
+  again and From last launch never offer a launch the queue made; Launches keeps them.
+  `/api/presets` sends `listed` on every preset, the side sheet has a `Listed` line, the
+  queue block names each lane's setup with Edit, and setting or removing a lane prints the
+  presets that left the lists or came back (`unlisted` and `listed_again` with `--json`).
+- Every row a preset can set says, in `asks_less`, which of its values let something
+  run, reach or through that you would otherwise be asked about or refused; `[]` means
+  judged and harmless, and a row or a value nobody judged reads as any value, so the
+  launcher's tests fail while a shipped row has none, and a value the row's own check
+  refuses reads as any value too. `settings` is judged by its keys as the launch judges
+  them, with `apiKeyHelper`, `env` and `permissions.additionalDirectories` marked
+  besides, and settings that lose a deny or ask rule, a sandbox or a mode your defaults'
+  settings hold are marked; Codex `config`, OpenCode `permission` (as the launch reads
+  each entry) and passed-on words by the entry; a tool limit by what it lists; the
+  folder (`cwd`, `project`) when it differs from the one the launch takes anyway and
+  either the tool has settings of its own in it or nobody can tell; and some rows
+  against your `[defaults]`, such as a `disallowed_tools` that drops an entry they block
+  or a `headless_exit` that drops its `after=` bound. `moxi launcher catalog` prints
+  them after `can do harm, asks less:`, in words, every `danger` value among them;
+  `--json` and Home's catalog answer gain `asks_less`. A launch and a preset are
+  accepted or refused as before.
+- Home opens Options automatically only when the side panels leave room beside the box.
+  The agent card reports a failed form read for the selected preset, shows Pi's thinking
+  level, and links bare comms names to live sessions from the roster. Its Model row opens
+  the model menu in front of Options, and its other rows clear the search to show their
+  groups. `Use no preset` clears the identity supplied by the pick and keeps a typed one.
+
+- A pick of an agent in the menu of Home's place button shows its card on top of Options:
+  whether it runs, its model, permissions, tools and skills as the launch takes them, a
+  project preset's names, what its preset sets off your usual and the helpers it starts,
+  with `Edit` and `Use no preset`; from 1100 px the pick opens Options beside the column.
+  `From last launch` moves from the line above the box into Options, under the card, and
+  the Options word counts its values (`Options · 3 from last launch`), in the warning
+  colour when one can do harm. The presets file's own faults stand on top of Options, and
+  the word stands while a preset is applied even when the launch form can't be read.
+
 - The tick's pull queues the build of a stage rounds places in the cloud as one command
   job, the command rounds names, carrying the build step, and no agent's job. A placing
   that goes back here, or a mark taken off, takes the waiting command out; one that runs

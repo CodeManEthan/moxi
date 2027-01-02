@@ -1,5 +1,7 @@
 // The open round's dependency path. Its lines follow the laid-out boxes, including
-// boxes that grow when a branch wraps or the font changes.
+// boxes that grow when a branch wraps or the font changes. Under it, in the order they
+// are drawn: the round's bar, the lines of builds still with their builder, and the door
+// to each build's time.
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
@@ -8,7 +10,9 @@ import { repeat } from "lit/directives/repeat.js";
 import type { Times } from "/m/ui/client.js";
 
 import type { Board } from "./feed.ts";
-import { headingWorker, plannedWords, savedUsage, sessionRoute, usualWords, type Lengths } from "./model.ts";
+import {
+  headingWorker, landedWords, plannedWords, savedUsage, sessionRoute, stageLanded, usualWords, type Lengths,
+} from "./model.ts";
 import { buildName, buildStep, designSettled, layoutPath, pathState, START } from "./path-model.ts";
 import { splitRound, type Round } from "./row-model.ts";
 
@@ -18,6 +22,15 @@ interface PathHands {
   hasSessions: boolean;
   onRecord: (column: string, stage: string | null) => void;
   onSession: (route: string) => void;
+}
+
+/** The round's time parts, which stand under its path (`roundTimes`): its bar, drawn
+ * before the lines of the builds still with their builder, and the door to each build's
+ * time, drawn after them. The document holds them in that order, so a keyboard and a
+ * screen reader meet them as they are drawn. */
+export interface PathTime {
+  bar: TemplateResult | typeof nothing;
+  each: TemplateResult | typeof nothing;
 }
 
 const positioned = new WeakSet<Element>();
@@ -82,7 +95,7 @@ function columnHeading(index: number, count: number): string {
   return `${index === 1 ? "" : "then "}${count} side by side`;
 }
 
-export function roundPath(round: Round, board: Board, hands: PathHands): TemplateResult {
+export function roundPath(round: Round, board: Board, hands: PathHands, time: PathTime): TemplateResult {
   const { builds, design } = splitRound(round, board.columns);
   const { columns, lines } = layoutPath(builds);
   const boxes = new Map(builds.map((build) => [build.id, {
@@ -132,6 +145,11 @@ export function roundPath(round: Round, board: Board, hands: PathHands): Templat
     .filter(({ build: { line }, saved }) => line.building && (line.building.handed_over_at === null || saved))
     .map(({ build, saved }) => usualWords({ ...build.line, stage: buildName(build) }, board.usual, board.columns,
                                           hands.lengths, saved)).filter((one) => one !== null);
+  // A build whose newest build landed: how it held against the range saved for it.
+  const landed = builds.filter((build) => !build.line.building).map((build) => {
+    const words = stageLanded(board, round.name, build.line.stage);
+    return words ? landedWords(buildName(build), words) : null;
+  }).filter((one) => one !== null);
   const planned = builds.map((build) => plannedWords({ ...build.line, stage: buildName(build) }, board.usual,
     board.usual_usage, board.columns, hands.lengths)).filter((one) => one !== null);
 
@@ -155,8 +173,10 @@ export function roundPath(round: Round, board: Board, hands: PathHands): Templat
       ${loops.map(() => html`<div class="path-loop" aria-hidden="true"></div>`)}
     </div>
   </div>
-  ${usual.length || planned.length ? html`<div class="path-usual">${[...usual, ...planned].map((one) => html`<p class="usual"
-    title=${one.title || nothing}>${one.text}</p>`)}</div>` : nothing}`;
+  ${time.bar}
+  ${usual.length || landed.length || planned.length ? html`<div class="path-usual">${[...usual, ...landed, ...planned].map((one) => html`<p class="usual"
+    title=${one.title || nothing}>${one.text}</p>`)}</div>` : nothing}
+  ${time.each}`;
 }
 
 export const PATH_STYLES = css`

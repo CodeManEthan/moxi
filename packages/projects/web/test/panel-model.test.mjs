@@ -320,6 +320,21 @@ test("a press joins the read in flight and can send answers only after the field
   });
 });
 
+test("a press keeps the answers on the page when it started", async () => {
+  const { preview, reads } = previewKit();
+  const first = preview.press("scout");
+  reads[0].finish(QUESTIONS);
+  assert.deepEqual(await first, { action: "show" });
+  preview.rendered();
+  preview.pick("fake.clean", "no");
+  const atPress = preview.snapshot();
+  preview.pick("fake.push", "yes");
+  preview.rendered();
+  assert.deepEqual(await preview.press("scout", atPress), {
+    action: "send", answers: ["fake.clean=no", "fake.push=no"],
+  });
+});
+
 test("a late answer for another lead is dropped and picks stay only for matching questions", async () => {
   const { preview, reads, run } = previewKit();
   const q = (key, fields = {}) => ({ ...QUESTIONS[0], key, ...fields });

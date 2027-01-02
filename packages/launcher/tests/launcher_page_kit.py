@@ -104,10 +104,7 @@ def first_on_path(bin_dir: Path) -> Iterator[None]:
 
 @contextmanager
 def for_the_test(shell: Any) -> Iterator[Any]:
-    """`shell`, stopped with its page servers when the block ends. `ui_shells` stops the
-    shells it started only when the module ends, so a function-scoped fixture yields its
-    shell from this block: a shell made for each test would otherwise stay up through the
-    module's later tests, on every worker the module's tests reach."""
+    """`shell`, stopped with its page servers when the block ends."""
     try:
         yield shell
     finally:
@@ -591,22 +588,21 @@ def day_stamps(times: Any) -> str:
 
 
 class PerArrangement:
-    """What a module-scoped fixture makes once for each time arrangement: `each(times)` is
-    `make(times.clock)`, made the first time a test in that arrangement asks and the same
-    thing after. A module's tests then share a shell in each arrangement, as they shared
-    one before they ran in two, and the arrangements never see each other's launches."""
+    """Make one value per time arrangement during module fixture setup.
+
+    `each(times)` returns the value for `times.clock`, so a module can share a shell
+    within each arrangement and keep their launches separate.
+    """
 
     def __init__(self, make: Callable[[str], Any]):
-        self._make = make
-        self._made: dict[str, Any] = {}
+        times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
+        self._made = {clock: make(clock) for clock in times.ARRANGEMENTS}
 
     def __call__(self, times: Any) -> Any:
         return self.of(times.clock)
 
     def of(self, clock: str) -> Any:
         """The thing made for the arrangement whose root's clock is `clock`."""
-        if clock not in self._made:
-            self._made[clock] = self._make(clock)
         return self._made[clock]
 
 
@@ -701,6 +697,28 @@ def open_home(page: Any) -> Any:
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece
+
+
+def pick_in_box(piece: Any, seat: str | None = None, *, preset: str | None = None,
+                name: str | None = None) -> None:
+    """Picks an agent in the menu of the box's place button and waits for the menu to close:
+    the seat preset `seat`, under its own name unless `name` gives another, or the project
+    preset `preset` under the agent name `name`. The menu has one row per name, and one per
+    preset under a name that several presets start, so either row is pressed. The name is
+    typed in the menu's find field first: unsearched, the menu shows only its first few
+    agents."""
+    from playwright.sync_api import expect
+
+    assert (seat is None) != (preset is None), "a seat or a project preset"
+    who = name or seat
+    assert who, "a project preset is picked under a name"
+    kind, of = ("seat", seat) if seat is not None else ("project", preset)
+    piece.locator(".where .face").click()
+    menu = piece.locator('[data-menu="where"]')
+    expect(menu).to_be_visible()
+    menu.locator(".find").fill(who)
+    menu.locator(f'.prow[data-place="agent:{who}"], .prow[data-place="agent:{who}:{kind}:{of}"]').click()
+    expect(menu).to_have_count(0)
 
 
 #: Whether the page, or the shell's panel, scrolls sideways.

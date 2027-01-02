@@ -265,6 +265,14 @@ def test_agy_card_matches_each_real_capture(name):
     assert held.rows[held.option].lstrip().startswith("> 1.")
 
 
+def test_agy_card_matches_the_1_6_7_command_capture():
+    name = "agy-1.6.7-command-211x47.plain.txt"
+    text = (FIXTURES.parent / name).read_text(encoding="utf-8")
+    held = match(AGY_CARD, text, width_of(name))
+    assert held.present and held.full, held.why
+    assert held.rows[held.marked] == "> 1. Yes, run command"
+
+
 def test_agy_card_matches_a_synthetic_wrapped_option():
     held = match(AGY_CARD, synthetic_wrapped_card(80), 80)
     assert held.present and held.full, held.why

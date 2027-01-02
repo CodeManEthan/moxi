@@ -270,8 +270,8 @@ from moxi import proc
 
 from . import (builds, check_line, check_places, check_temp, check_wait, done_when,
                findings, flows, folders, gitreads, kept_rows, levels, log, open_builds,
-               paths, places, proof_gate, queue_count, queue_file, quiet, render_step,
-               report_block, skips, write)
+               page_look, paths, places, proof_gate, queue_count, queue_file, quiet,
+               render_step, report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -860,6 +860,7 @@ def seen_of(state: states.State, name: str, *, settings,
             render = (render_step.owed(state, build, git, head=head,
                                        settings=settings)
                       if flows.has(state.steps, render_step.RENDER) else None)
+            look = page_look.owed(state, build, git, head=head)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -891,7 +892,7 @@ def seen_of(state: states.State, name: str, *, settings,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
-            render=render, systems=system_check.now_of(settings, build.repo),
+            render=render, look=look, systems=system_check.now_of(settings, build.repo),
             places_left=check_places.places_left(state, build.stage, name=name,
                                                  settings=settings, tip=head))
     return found

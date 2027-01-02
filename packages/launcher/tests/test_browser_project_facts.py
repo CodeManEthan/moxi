@@ -920,7 +920,7 @@ def test_opened_project_with_long_agent_name_cuts_off_no_text_at_any_width(
     expect(lines(item, "Agents here")).to_have_count(6)
     expect(item.locator('[data-part="opened"] [data-label="Agents here"]')).to_contain_text(LONG_AGENT)
     ui_clip_check(page)
-    ui_render(page, module="projects", route="open/Beta_1.2")
+    ui_render(page, module="projects", route="open/Beta_1.2", fixed_text=True)
 
 
 # Each labelled row of the opened project: how far its label's own words end before the

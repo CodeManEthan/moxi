@@ -426,8 +426,10 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             expect(piece.locator('[data-menu="perm"]')).to_be_visible()
             shoot(page, "perm", width, scheme)
             page.keyboard.press("Escape")
-            # The named project shares the row with Tools. At 1280 px the chip moves into Options.
-            if width == 1280:
+            # The named project shares the row with Tools, and so does the Options word, which
+            # counts the lead's name filled by default. At 1280 and 1440 px the chip moves into
+            # Options.
+            if width in (1280, 1440):
                 expect(tools_chip(piece)).to_have_count(0)
             else:
                 expect(tools_chip(piece)).to_be_visible()
@@ -443,6 +445,6 @@ def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, u
             page.keyboard.press("Escape")
             shoot(page, "danger", width, scheme)
             if scheme == "light" and width == 1280:
-                ui_render(page, module="ui", route="box/project/proj-a")
+                ui_render(page, module="ui", route="box/project/proj-a", fixed_text=True)
             page.close()
-    assert len(shots) == 38
+    assert len(shots) == 36

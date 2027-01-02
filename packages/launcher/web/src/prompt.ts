@@ -33,8 +33,8 @@
 // line under the box, `Agent <key> running in slot 3 · Open`. A pick sets the place, and the
 // place's last launch fills the comms name: where that name is a seat's (`lineSeat`), the
 // box applies that seat, as the name's own address does, and the button stays on the place
-// picked. The line above the box holds the preset lists and `From last launch`, and is not
-// drawn while none of them is.
+// picked. The line above the box holds the preset lists, and is not drawn while none of them
+// is.
 //
 // While it is connected the piece listens on `document` for the event projects' add form
 // sends once an add succeeds (`PROJECT_ADDED_EVENT`). It reads `/api/places` again, puts
@@ -254,6 +254,14 @@
 // fixed to the window, with the box and the button still in use beside it. The piece tells
 // Home the panel's width with `moxi-home-side` when it opens and 0 when it closes or the
 // piece leaves, and Home moves its column aside where the window has the room. The panel
+// starts with what is wrong in the presets file as a whole, in the file's own words with its
+// hint, then the card of the agent the box has on (agent-card.ts: its model, permissions,
+// tools and skills, with Edit, Use no preset and its helpers) and the filled values. A pick
+// of an agent in the place button's menu opens it where the shell leaves room beside Home's
+// column, the caret staying in the box, and the word then names the
+// agent; closed after a pick it stays closed until another agent is picked. With a preset
+// applied or a fault in the file the word stands even with no rows to draw (the form or the
+// catalog can't be read), and the panel holds the fault and the card alone. Then it
 // holds a find field and the launch form's other rows in the catalog's groups, each group
 // and subgroup opening in place and saying, while closed, which of its values differ from
 // the shipped defaults. Each row is drawn by the shell's form renderer; a value changed
@@ -284,9 +292,12 @@
 // names changes (a place picked, a seat applied or taken off), never on a launch, so
 // nothing fills under the user's hands; an answer for a key the line no longer names fills
 // nothing. The values that launch gave fill the rows the form leaves at their shipped
-// defaults, the harness first, and `From last launch` on the line above the box names them,
-// with `Clear` for each in its list and under its row in the panel. A filled value is not a
-// change; one the user edits becomes one, and leaves the item. A filled value that can do
+// defaults, the harness first. Options lists them in its `From last launch` block, under the
+// agent's card or on top with none (`Default` for a default identity), each with `Clear`,
+// and under its row; the Options word counts them (`Options · 3 from last launch`), in the
+// warning colour, and said for a screen reader, when one can do harm. `Clear` on the last
+// takes the block away and leaves Options open. A filled value is not a change; one the
+// user edits becomes one, and leaves the block. A filled value that can do
 // harm asks nothing and stays after a launch. A filled comms identity comms refuses a
 // launch under (held, reserved, retired) shows comms' refusal beside it, in the list and
 // under its row, and so does the note when a live session holds the same name in a project
@@ -453,6 +464,7 @@ import {
   keptOptions,
   modeOf,
   offRows,
+  optionsLabel,
   optionsWord,
   otherRules,
   panelFields,
@@ -499,7 +511,6 @@ import {
   PROJECT_ADDED_EVENT,
   addedProject,
   childLeaveOutFlag,
-  fillFace,
   fillIn,
   fillNote,
   fillOf,
@@ -529,6 +540,7 @@ import {
 import type {
   // keep-sorted start
   AddedProject,
+  FillRow,
   Last,
   LastKey,
   // keep-sorted end
@@ -708,6 +720,9 @@ import {
   whereFace,
   // keep-sorted end
 } from "./prompt-model.ts";
+import { agentCard } from "./agent-card-model.ts";
+import type { AgentCard, CardHelper, CardRow } from "./agent-card-model.ts";
+import { CARD_STYLES, cardView } from "./agent-card.ts";
 import { go } from "./go.ts";
 import {
   // keep-sorted start
@@ -1009,6 +1024,11 @@ import type { StartTextOffChange } from "./start-cost.ts";
 import "./start-cost.ts";
 
 const TAG = "moxi-launcher-prompt";
+/** The page widths Home needs left beside Options for its regular and desk columns. */
+const CLEAR_PX = 700;
+const DESK_CLEAR_PX = 600;
+/** Auto-opening starts at this window width, including when the desk column could fit sooner. */
+const OPENS_BESIDE_PX = PANEL_WIDTH_PX + CLEAR_PX;
 /** A child's act in the preview, the line under it once one is left out, and its undo. */
 const LEAVE_OUT = "Leave out";
 const LEFT_OUT_HERE = "left out of this launch, as";
@@ -1193,7 +1213,7 @@ const STYLES = css`
   .model [data-list="harness"] .row { grid-template-columns: 20px auto 1fr; align-items: center; }
   .model [data-list="harness"] .row .name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .open > .chip { border-color: var(--moxi-border-strong); }
-  .menu.model { top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
+  .menu.model { z-index: 6; top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
   .cols { display: grid; grid-template-columns: 1.3fr 1fr 1fr; }
   .cols > div { min-width: 0; }
   .hd { padding: 0 10px 0 34px; color: var(--moxi-text-dim); font-size: 13px; line-height: 24px; }
@@ -1237,6 +1257,7 @@ const STYLES = css`
   .opt { padding: 8px 6px; border: 0; background: none; color: var(--moxi-text-dim); font: 14px/1 var(--moxi-font-sans);
          font-variant-numeric: tabular-nums; white-space: nowrap; }
   .opt.on { color: var(--moxi-text); }
+  .opt.dg { color: var(--moxi-danger); font-weight: 600; }
   .lab { margin: 4px 0; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
   .pick { width: 100%; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--moxi-border); border-radius: 7px;
     background: none; color: var(--moxi-text); font: inherit; font-size: 13px; }
@@ -1280,8 +1301,13 @@ const STYLES = css`
   .btns button { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
   .btns button:first-child { color: var(--moxi-text-dim); }
   .btns button:disabled { cursor: default; opacity: 0.5; }
-  .menu.fill { width: 540px; padding: 6px 0 0; }
-  .fr { display: grid; grid-template-columns: 104px 1fr auto; align-items: baseline; gap: 0 10px; padding: 7px 14px; }
+  .fblock { min-width: 0; margin: 0 0 14px; border: 1px solid var(--moxi-border); border-radius: 6px; }
+  .fblock h3 { margin: 0; padding: 10px 14px 2px; font-size: 14px; font-weight: 600; }
+  .pfaults { margin: 0 0 14px; }
+  .pfaults .fprob { margin: 0 0 6px; color: var(--moxi-warn); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+  .pfaults .fprob .hint { margin-left: 8px; color: var(--moxi-text-dim); }
+  .fr { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; align-items: baseline; gap: 0 10px; padding: 7px 14px; }
+  .fr > span:first-child { min-width: 0; overflow-wrap: anywhere; }
   .fr .d { min-width: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .fr.dg .d, .fr.dg > span { color: var(--moxi-danger); }
   .fr button, .came button { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
@@ -1518,7 +1544,7 @@ interface Shown {
 }
 
 export class LauncherPrompt extends LitElement {
-  static styles = [STYLES, TITLE_STYLES, PREVIEW_STYLES];
+  static styles = [STYLES, TITLE_STYLES, PREVIEW_STYLES, CARD_STYLES];
 
   static properties = {
     brief: { state: true },
@@ -1587,7 +1613,7 @@ export class LauncherPrompt extends LitElement {
   places: Place[] = [];
   /** The menu that is open: the line's (`where`), the chip's (`chip`), the button's
    * (`run`), or none. */
-  menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "fill" | "name-add" | "name-date" | "plus"
+  menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "name-add" | "name-date" | "plus"
     | "notes" | "perm" | "tools" = "";
   /** The groups of the place menu shown whole, past their cut. */
   whole: ReadonlySet<Group> = new Set();
@@ -1704,8 +1730,7 @@ export class LauncherPrompt extends LitElement {
   sheetNamesRead: SheetNames | null = null;
   /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
   agentNames: AgentNames | null = null;
-  /** Where sessions shows each session comms' roster names, for a seat a session this
-   * launcher did not start holds; none where comms' roster is not read. */
+  /** Where sessions shows each live session comms' roster names. */
   heldPlaces: HeldPlaces = NO_HELD_PLACES;
   /** A taken-name relabel waiting for a second button press; null when none is active. */
   relabel: NameRelabel | null = null;
@@ -1718,6 +1743,8 @@ export class LauncherPrompt extends LitElement {
   #saidMine = 0;
   #agentNamesAsked = 0;
   #heldAsked = 0;
+  /** The comms name the open card checks in the roster when it has no seat. */
+  #cardRosterName = "";
   #sheetNamesAsked = 0;
   /** The names read the sheet last asked for; null for none. */
   #sheetNamesPath: string | null = null;
@@ -1783,6 +1810,12 @@ export class LauncherPrompt extends LitElement {
   #stops: (() => void)[] = [];
   #catalog: Catalog | null = null;
   #form: Form | null = null;
+  /** The agent whose pick opened Options and whose card the user closed Options on: a pick of
+   * the same agent again leaves Options closed, a pick of another opens it. */
+  #keptClosed: string | null = null;
+  /** The agent last picked in the box's menu, which the Options word names for a screen
+   * reader while its card is on. */
+  #menuAgent: string | null = null;
   /** The preset the form was read for. */
   #formChoice: Choice = NO_PRESET;
   /** The form read with no preset for the form's harness; null while it is the form. */
@@ -1834,6 +1867,8 @@ export class LauncherPrompt extends LitElement {
   #againFor: Run | null = null;
   /** The name address's identity has been set, so an edit of it stands. */
   #nameHeld = false;
+  /** The identity option still comes from the pick or address. */
+  #nameFromAddress = false;
   /** Whether the presets have been read for a name address, so whether its name is a
    * seat's is known; and whether it is, so the box opened on that seat, whose preset gives
    * the comms name (not a seat that sets none, opened by its preset name). */
@@ -1948,11 +1983,13 @@ export class LauncherPrompt extends LitElement {
     void this.#readPlaces();
   };
 
-  /** Lets go of a comms name set in the panel, waiting for `Turn on`, or given by the
-   * page's address, so nothing holds the row against a fill. */
-  #dropName(): void {
+  /** Lets go of the address's comms name, and of one set in the panel unless
+   * `onlyAddress` is set. */
+  #dropName(onlyAddress = false): void {
     this.#addressName = null;
     this.#nameLeft = true;
+    if (onlyAddress && !this.#nameFromAddress) return;
+    this.#nameFromAddress = false;
     if (this.pending?.name === "identity") this.pending = null;
     if (Object.hasOwn(this.options, "identity")) {
       this.options = Object.fromEntries(Object.entries(this.options).filter(([name]) => name !== "identity"));
@@ -2079,6 +2116,11 @@ export class LauncherPrompt extends LitElement {
     this.#fitTools();
     this.#launchPicked();
     this.#holdName();
+    const cardRosterName = this.panel && this.#currentForm && this.preset.kind !== "seat" ? this.#identity : "";
+    if (cardRosterName !== this.#cardRosterName) {
+      this.#cardRosterName = cardRosterName;
+      void this.#readHeldPlaces();
+    }
     const side = ["panel", "sheet", "childSheet"].some((name) => changed.has(name) && changed.get(name) !== undefined);
     if (side) this.#side(this.panel || this.sheet !== null || this.childSheet !== null ? PANEL_WIDTH_PX : 0);
     // The modes of a launch under a comms name are not those of one under none.
@@ -2252,13 +2294,14 @@ export class LauncherPrompt extends LitElement {
    * seat whose preset gives the name. */
   #holdName(): void {
     const name = this.#addressName;
-    if (name === null || this.#nameHeld || this.fields.length === 0) return;
+    if (name === null || this.#nameHeld || !this.#currentForm) return;
     const fields = this.fields as PanelField[];
     const field = fields.find((row) => row.name === "identity");
     if (field === undefined) return;
     this.#nameHeld = true;
     this.#edited("identity");
     this.options = withOption(this.options, field, name, fields);
+    this.#nameFromAddress = Object.hasOwn(this.options, "identity");
   }
 
   #box(): HTMLTextAreaElement | null {
@@ -2439,7 +2482,10 @@ export class LauncherPrompt extends LitElement {
    * target some row is taken on while that target is not read yet. */
   #refill(): void {
     if (this.#form === null) return;
-    if (this.#catalog !== null && this.#catalog.state === "up") this.unread = "";
+    if (this.#catalog?.state === "up" && this.#currentForm) {
+      this.unread = this.#catalog.harnesses.some(({ name }) => name === this.harness)
+        ? "" : `the catalog has no form for ${harnessName(this.harness)}`;
+    }
     const target = this.#target;
     this.#rowsFor = target;
     const on = target === "" ? undefined : target;
@@ -2562,13 +2608,13 @@ export class LauncherPrompt extends LitElement {
     } else {
       this.filled = withoutFill(this.filled, name);
     }
-    if (Object.keys(this.filled).length > 0) return;
-    this.menu = this.menu === "fill" ? "" : this.menu;
+    if (Object.keys(this.filled).length > 0 || this.panel) return;
     void this.updateComplete.then(() => this.#box()?.focus());
   }
 
   /** A filled row the user edits is the user's change from now on, no longer filled. */
   #edited(...names: string[]): void {
+    if (names.includes("identity")) this.#nameFromAddress = false;
     if (names.some((name) => Object.hasOwn(this.filled, name))) this.filled = withoutFill(this.filled, ...names);
   }
 
@@ -2613,14 +2659,13 @@ export class LauncherPrompt extends LitElement {
     void this.#readHeldPlaces();
   }
 
-  /** Reads comms' roster for the sessions that hold seats' names, while comms says a live
-   * session holds one and comms and sessions are both installed; else holds none. Only the
-   * latest read's answer is taken, and one that fails gives none. */
+  /** Reads comms' roster for a card's name or for seats that comms says are held, while
+   * comms and sessions are both installed. Only the latest answer is taken. */
   async #readHeldPlaces(): Promise<void> {
     const asked = (this.#heldAsked += 1);
     const names = this.agentNames;
-    const wanted = installed("comms") && installed("sessions") && namesShown(names) && names.checked
-      && names.seats.some((item) => item.state === RUNNING);
+    const seatHeld = namesShown(names) && names.checked && names.seats.some((item) => item.state === RUNNING);
+    const wanted = installed("comms") && installed("sessions") && (this.#cardRosterName !== "" || seatHeld);
     if (!wanted) {
       this.heldPlaces = NO_HELD_PLACES;
       return;
@@ -3056,6 +3101,35 @@ export class LauncherPrompt extends LitElement {
       navigate("ui", boxRoute("again", pick.request));
       return;
     }
+    this.#putAgent(pick);
+    this.#menuAgent = pick.name;
+    this.#openForPick(pick.name);
+  }
+
+  /** Opens Options after a pick of the agent `name` in the box's menu, where the window has
+   * room for it beside Home's column, unless the user closed it on that agent's card; the
+   * caret stays in the box. */
+  #openForPick(name: string): void {
+    if (this.#keptClosed !== null && this.#keptClosed === name) return;
+    this.#keptClosed = null;
+    if (typeof window === "undefined" || window.innerWidth < OPENS_BESIDE_PX || this.#onPast || this.#cloud) return;
+    if (!this.panel) {
+      const area = document.querySelector("#moxi-shell .moxi-page-area")?.getBoundingClientRect();
+      const root = this.getRootNode();
+      const desk = root instanceof ShadowRoot && root.host.matches("moxi-ui-home[desk]");
+      // The right side's width comes out of the space Options itself takes. The page's
+      // left edge moves with the left panel and its strip.
+      const room = window.innerWidth - (area?.left ?? 0) - PANEL_WIDTH_PX;
+      if (room < (desk ? DESK_CLEAR_PX : CLEAR_PX)) return;
+      this.#closeSheet(false);
+      this.childSheet = null;
+      this.panel = true;
+    }
+    void this.updateComplete.then(() => this.#box()?.focus());
+  }
+
+  /** What `#pickAgent` puts into the box for `pick`. */
+  #putAgent(pick: Exclude<AgentPick, { kind: "again" }>): void {
     this.#dropName();
     this.#nameLeft = false;
     this.#nameHeld = false;
@@ -3118,7 +3192,9 @@ export class LauncherPrompt extends LitElement {
       this.#closePanel();
       return;
     }
-    const face = this.renderRoot.querySelector<HTMLElement>(".anchor.open > button");
+    const cardModel = this.menu === "chip" && this.panel
+      ? this.renderRoot.querySelector<HTMLElement>('[data-card-row="model"]') : null;
+    const face = cardModel ?? this.renderRoot.querySelector<HTMLElement>(".anchor.open > button");
     this.menu = "";
     face?.focus();
   }
@@ -3157,16 +3233,15 @@ export class LauncherPrompt extends LitElement {
     </div>`;
   }
 
-  /** The line above the box: the project preset's trigger, `From last launch`, and at its
-   * right the seat preset's and the child presets' triggers; not drawn while none is. */
+  /** The line above the box: the project preset's trigger, and at its right the seat
+   * preset's and the child presets' triggers; not drawn while none is. */
   #above() {
     if (this.pick === null) return nothing;
     const project = this.#trigger("project");
-    const fill = this.#fillItem(project !== nothing);
     const seat = this.#trigger("seat");
     const kids = this.#childTrigger();
-    if ([project, fill, seat, kids].every((part) => part === nothing)) return nothing;
-    return html`<div class="above">${project}${fill}<span class="grow"></span>${seat}${kids}</div>`;
+    if ([project, seat, kids].every((part) => part === nothing)) return nothing;
+    return html`<div class="above">${project}<span class="grow"></span>${seat}${kids}</div>`;
   }
 
   /** The button in the box that says where the launch works, and the agent beside it, and
@@ -3206,25 +3281,35 @@ export class LauncherPrompt extends LitElement {
     return this.last === null ? "" : lastWhen(this.#fillAt ?? "", times, Date.now() / 1000);
   }
 
-  /** `· From last launch <label>` on the line, once a value is filled, or `· Default <label>`
-   * for the default filled with no launch, and its list while it is open: each value with
-   * `Clear`, then where the values came from. */
-  #fillItem(after = true) {
-    if (this.#cloud) return nothing;
-    const rows = fillRows(this.#fill, this.fields as PanelField[], this.#home);
-    const face = fillFace(rows);
-    if (face === null || this.last === null) return nothing;
-    const open = this.menu === "fill";
+  /** The values filled from the last launch, as Options lists them; none while Cloud is
+   * picked or no last launch is read. */
+  get #fillList(): FillRow[] {
+    if (this.#cloud || this.last === null) return [];
+    return fillRows(this.#fill, this.fields as PanelField[], this.#home);
+  }
+
+  /** `From last launch` in Options, under the card or on top with none: each filled value
+   * with its label, its value and `Clear`, comms' refusal beside a name, and where the values
+   * came from; `Default` for the default filled with no launch. Nothing while none is. */
+  #fillBlock() {
+    const rows = this.#fillList;
+    if (rows.length === 0 || this.last === null) return nothing;
     const from = this.#fillAt === null ? BY_DEFAULT : FROM_LAST;
-    return html`${after ? html`<span class="sep" aria-hidden="true">·</span>` : nothing}<span class="k">${from}</span><span
-      class=${open ? "anchor open" : "anchor"} data-item="fill"><button type="button" class="pre" aria-haspopup="true"
-        aria-expanded=${open ? "true" : "false"} aria-label=${`${from} ${face.text}`}
-        @click=${() => { this.menu = open ? "" : "fill"; }}><span class=${face.danger ? "dg" : ""}>${face.text}</span><span
-        class="v" aria-hidden="true">▾</span></button>${open ? html`<div class="menu fill" data-menu="fill">
-        ${rows.map((row) => html`<div class=${row.danger ? "fr dg" : "fr"} data-fill=${row.name}><span>${row.label}</span><span
-          class="d">${row.text}</span><button type="button" aria-label=${`${CLEAR} ${row.label}`}
-          @click=${() => this.#clear(row.name)}>${CLEAR}</button>${this.#refusedBeside(row.name)}</div>`)}
-        <p class="fnote">${fillNote(this.last.key, this.#lastWhen, rows.length)}</p></div>` : nothing}</span>`;
+    return html`<section class="fblock" role="region" aria-label=${from} data-block="fill"><h3>${from}</h3>
+      ${rows.map((row) => html`<div class=${row.danger ? "fr dg" : "fr"} data-fill=${row.name}><span>${row.label}</span><span
+        class="d">${row.text}</span><button type="button" aria-label=${`${CLEAR} ${row.label}`}
+        @click=${() => this.#clear(row.name)}>${CLEAR}</button>${this.#refusedBeside(row.name)}</div>`)}
+      <p class="fnote">${fillNote(this.last.key, this.#lastWhen, rows.length)}</p></section>`;
+  }
+
+  /** What is wrong in the presets file as a whole, on top of Options in the file's own words
+   * with its hint; nothing while the file has no problem of its own. */
+  #fileFaults() {
+    const found = fileProblems(this.problems);
+    if (found.length === 0) return nothing;
+    return html`<div class="pfaults" data-panel-line="file">${found.map((problem) => html`<p class="fprob"
+      data-problem=${problem.code}>${problem.problem}${problem.hint === "" ? nothing : html`<span class="hint">${
+      problem.hint}</span>`}</p>`)}</div>`;
   }
 
   /** A preset trigger on the line, `Project preset <name>` or `Seat preset <name>`, and its
@@ -3981,6 +4066,7 @@ export class LauncherPrompt extends LitElement {
   /** Closes the panel, and the name's editor with it, and gives the focus back to the word
    * that opens it. */
   #closePanel(): void {
+    this.#keptClosed = this.#agentCard?.name ?? null;
     this.panel = false;
     this.query = "";
     this.draft = null;
@@ -4031,6 +4117,7 @@ export class LauncherPrompt extends LitElement {
   #reset(): void {
     this.options = {};
     this.pending = null;
+    this.#nameFromAddress = false;
   }
 
   /** The rows changed in the panel, as the line under the box names them. */
@@ -4038,13 +4125,101 @@ export class LauncherPrompt extends LitElement {
     return changes(this.fields as PanelField[], this.options);
   }
 
-  /** The word beside the chip that opens the panel, once there is a form to draw in it,
-   * with the number of changed rows. */
+  /** The word beside the chip that opens the panel, once there is something to draw in it,
+   * with the number of changed rows and of values filled from the last launch, in the
+   * warning colour while a filled value can do harm. */
   #optionsWord() {
-    if (this.fields.length === 0) return nothing;
+    if (!this.#optionsSays) return nothing;
     const count = this.#changes.length;
-    return html`<button type="button" class=${count > 0 ? "opt on" : "opt"} aria-expanded=${this.panel ? "true" : "false"}
-      ?disabled=${this.#onPast || this.#cloud} @click=${this.#togglePanel}>${optionsWord(count)}</button>`;
+    const filled = this.#fillList;
+    const danger = filled.some((row) => row.danger);
+    const word = optionsWord(count, filled.length, this.#fillAt === null);
+    const shown = this.#agentCard?.name ?? "";
+    const agent = shown !== "" && shown === this.#menuAgent ? shown : "";
+    const classes = ["opt", ...(count > 0 || filled.length > 0 ? ["on"] : []), ...(danger ? ["dg"] : [])];
+    return html`<button type="button" class=${classes.join(" ")} aria-expanded=${this.panel ? "true" : "false"}
+      aria-label=${optionsLabel(word, agent, danger)} ?disabled=${this.#onPast || this.#cloud}
+      @click=${this.#togglePanel}>${word}</button>`;
+  }
+
+  /** Whether Options has something to say: the form's rows, else a preset applied or a
+   * problem of the presets file, which it then holds with no rows. */
+  get #optionsSays(): boolean {
+    return this.fields.length > 0 || this.preset.kind !== "" || fileProblems(this.problems).length > 0;
+  }
+
+  /** Whether the form was read for the preset now in the box. */
+  get #currentForm(): boolean {
+    return this.#form !== null && sameChoice(this.#formChoice, this.preset);
+  }
+
+  /** The card of the agent the box has on, on top of Options; null while none is. An agent
+   * is on while a seat or a project preset is applied, or a comms name is set. */
+  get #agentCard(): AgentCard | null {
+    if (this.pick === null) return null;
+    const on = this.#agentOn;
+    const choice = this.preset.kind === "" ? null : this.preset;
+    const current = this.#currentForm;
+    const projectName = current ? this.#buttonAgentName : null;
+    const name = (current ? on.name : null) ?? on.seat ?? (choice?.kind === "project" ? projectName ?? choice.name : null);
+    if (name === null || name === "") return null;
+    const fields = current ? this.fields as PanelField[] : [];
+    const rows = offRows(fields, this.baseFields as PanelField[], this.options, this.#fill);
+    const off = choice === null || !current ? null : presetOff(choice, fields, this.options, rows);
+    const names = choice?.kind === "project" && projectName !== null ? namesLine(this.agentNames, choice) : null;
+    return agentCard({
+      name, choice, preset: choice === null ? null : this.#presetOf(choice), harness: this.harness, fields,
+      values: { ...this.#panelValues, ...this.chosen }, mode: this.#mode, fixed: new Set(this.#lockedFixed.map((item) => item.name)),
+      refused: current && this.#form?.refused != null, running: this.running, names: this.agentNames, held: this.heldPlaces,
+      nameLine: names, off, children: choice === null ? [] : this.#attached,
+      childPresets: this.childPresets, problems: this.problems,
+    });
+  }
+
+  /** The card drawn with its acts. */
+  #cardPart(card: AgentCard) {
+    return cardView(card, {
+      edit: () => { if (card.preset !== null) this.#editPreset(card.preset); },
+      noPreset: () => this.#useNoPreset(),
+      openRow: (row: CardRow) => this.#openCardRow(row),
+      helper: (helper: CardHelper, mode: "copy" | "edit") => {
+        if (helper.summary !== null) this.#openChildSheet(openChild(helper.summary, mode === "copy" ? "copy" : "edit"));
+      },
+      openHref: (holder: RunningEntry) => hrefOf(this.#openPlace(holder)),
+      openHolder: (event: MouseEvent, holder: RunningEntry) => this.#openHolder(event, holder),
+      placeHref: (place: SessionPlace) => hrefOf(place),
+      openPlace: (event: MouseEvent, place: SessionPlace) => this.#openAt(event, place),
+    });
+  }
+
+  /** The card's `Use no preset`: takes the preset off, keeps the place, and lets go of a comms
+   * name the pick filled. Options stays open while it has something to say; with no rows
+   * to draw and nothing else to hold it closes, and the caret goes back to the box. */
+  #useNoPreset(): void {
+    this.#dropName(true);
+    this.#pickPreset(NO_PRESET);
+    if (this.#optionsSays) return;
+    this.panel = false;
+    void this.updateComplete.then(() => this.#box()?.focus());
+  }
+
+  /** A press on a row of the card: opens its group, and its subgroup, in Options and brings
+   * it into view; the Model row opens the harness and model chip's menu. */
+  #openCardRow(row: CardRow): void {
+    if (row.group === "") {
+      this.menu = "chip";
+      this.older = false;
+      void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(
+        '[data-menu="chip"] [data-list="model"] [data-current="true"]')?.focus());
+      return;
+    }
+    this.query = "";
+    this.opened = new Set([...this.opened, row.group, ...(row.sub === "" ? [] : [`${row.group}/${row.sub}`])]);
+    void this.updateComplete.then(() => {
+      const at = this.renderRoot.querySelector<HTMLElement>(
+        row.sub === "" ? `.panel [data-group="${row.group}"]` : `.panel [data-sub="${row.group}/${row.sub}"]`);
+      at?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   /** The line under the box that names each changed row, with `Reset`; absent with none. */
@@ -4076,10 +4251,18 @@ export class LauncherPrompt extends LitElement {
   }
 
   #panel() {
-    const fields = this.fields as PanelField[];
+    const current = this.#currentForm;
+    const fields = current ? this.fields as PanelField[] : [];
     const finding = this.query.trim() !== "";
+    const card = this.#agentCard;
+    const head = html`<div class="ph"><b>Options</b><button type="button" class="close" @click=${this.#closePanel}>Close</button></div>
+      ${this.#fileFaults()}${card === null ? nothing : this.#cardPart(card)}${current ? this.#fillBlock() : nothing}`;
+    if (fields.length === 0) {
+      return html`<aside class="panel" aria-label="Options" data-panel>${head}${this.unread === null || this.unread === ""
+        ? nothing : html`<p class="punread" data-panel-line="unread">The launch form can't be read: ${this.unread}.</p>`}</aside>`;
+    }
     return html`<aside class="panel" aria-label="Options" data-panel>
-      <div class="ph"><b>Options</b><button type="button" class="close" @click=${this.#closePanel}>Close</button></div>
+      ${head}
       <input class="pfind" type="text" aria-label="Find an option" placeholder="Find an option" autocomplete="off"
         spellcheck="false" .value=${this.query}
         @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value; }}>

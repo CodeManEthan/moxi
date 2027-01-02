@@ -356,7 +356,7 @@ def test_projects_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, p
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     _panel, tab = projects(page)
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route="projects")
+        ui_render(page, module="usage", route="projects", fixed_text=True)
         return
     expect(tab.locator("[data-part=range-line] [data-part=range]")).to_be_visible()
     read = read_clipped(page, module="usage", route="projects")

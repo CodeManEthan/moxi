@@ -27,9 +27,10 @@
 // A filled comms identity comms refuses a launch under shows the refusal beside it, and one
 // whose name a live session holds in a project scope shows a note naming that binding.
 //
-// A filled value is not a change. It is named on its own item on the line above the box,
-// with what it is, where it came from and `Clear`, and under its row in the panel. One the
-// user edits becomes a change and leaves the item. A filled value that can do harm asks
+// A filled value is not a change. It is named in Options, in its own block under the agent's
+// card (on top with no agent), with what it is, where it came from and `Clear`, and under its
+// row; the Options word counts them. One the user edits becomes a change and leaves the
+// block. A filled value that can do harm asks
 // nothing: the launch it came from confirmed it, and the page draws it in the warning
 // colour wherever it is named.
 //
@@ -54,10 +55,10 @@ function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-/** The words in front of the item on the line above the box. */
+/** The heading of the block in Options that lists the values filled from the last launch. */
 export const FROM_LAST = "From last launch";
 
-/** The words in front of the item when no launch was made there and the default filled. */
+/** The heading of that block when no launch was made there and the default filled. */
 export const BY_DEFAULT = "Default";
 
 /** The control that takes a filled value back to what the form is filled with. */
@@ -290,7 +291,7 @@ export function fillText(field: FieldDescriptor, value: FormValue, home: string)
   return value === null ? "empty" : value.startsWith("/") ? tilde(value, home) : value;
 }
 
-/** One filled value in the item's list. */
+/** One filled value in Options' block. */
 export interface FillRow {
   name: string;
   label: string;
@@ -299,7 +300,7 @@ export interface FillRow {
   danger: boolean;
 }
 
-/** The filled values as the item's list gives them, in the fields' order. */
+/** The filled values as Options' block lists them, in the fields' order. */
 export function fillRows(filled: Readonly<Record<string, FormValue>>, fields: readonly PanelField[],
                          home: string): FillRow[] {
   const danger = new Set(dangerNames(fields, filled));
@@ -307,13 +308,6 @@ export function fillRows(filled: Readonly<Record<string, FormValue>>, fields: re
     name: field.name, label: rowLabel(field), text: fillText(field, filled[field.name], home),
     danger: danger.has(field.name),
   }));
-}
-
-/** The item's face: the one filled row's label, or `n settings` for several, marked when a
- * value it stands for can do harm; null with nothing filled. */
-export function fillFace(rows: readonly FillRow[]): { text: string; danger: boolean } | null {
-  if (rows.length === 0) return null;
-  return { text: rows.length === 1 ? rows[0].label : `${rows.length} settings`, danger: rows.some((row) => row.danger) };
 }
 
 /** When what `filled` holds was set, for a form drawn for `harness`: the last launch's time
@@ -346,7 +340,7 @@ export function refusalNote(found: Pick<Refusal, "problem" | "hint">): string {
   return found.hint ? `${found.problem}. ${found.hint}.` : `${found.problem}.`;
 }
 
-/** Whose last launch the line names, as the item's sentence says it. */
+/** Whose last launch the line names, as the block's sentence says it. */
 export const WHOSE: Readonly<Record<LastKey, string>> = {
   seat: "this agent's", project: "this project's", cwd: "this folder's",
 };
@@ -358,7 +352,7 @@ export function lastWhen(at: string, times: Times, now: TimeAt): string {
   return times.near(at, { now, sayToday: true });
 }
 
-/** The dim sentence under the item's list: `Filled from this project's last launch, today
+/** The dim sentence under the block's list: `Filled from this project's last launch, today
  * 18:45. The preset sets nothing for it.`, `them` for several values; with no launch (`when`
  * empty), `Filled with this project's default comms identity, as no launch here set one.`. */
 export function fillNote(key: LastKey, when: string, count: number): string {

@@ -434,9 +434,27 @@ export function changes(fields: readonly PanelField[], options: Readonly<Record<
   return [...out.filter((change) => change.danger), ...out.filter((change) => !change.danger)];
 }
 
-/** The word that opens the panel, with the number of changed rows once there is one. */
-export function optionsWord(count: number): string {
-  return count > 0 ? `${OPTIONS} · ${count}` : OPTIONS;
+/** The word that opens the panel: `Options`, `Options · 1` with a changed row, `Options · 3
+ * from last launch` with values filled from the last launch, `Options · 1 · 3 from last
+ * launch` with both, and `by default` for values filled with no launch behind them. */
+export function optionsWord(count: number, filled = 0, byDefault = false): string {
+  const parts = [OPTIONS];
+  if (count > 0) parts.push(String(count));
+  if (filled > 0) parts.push(`${filled} ${byDefault ? BY_DEFAULT_COUNT : FROM_LAST_COUNT}`);
+  return parts.join(" · ");
+}
+
+/** How the Options word counts values filled with a launch behind them, and without. */
+export const FROM_LAST_COUNT = "from last launch";
+export const BY_DEFAULT_COUNT = "by default";
+/** What the Options word's name adds while a value it counts can do harm. */
+export const CAN_DO_HARM = "one can do harm";
+
+/** The Options word's name for a screen reader: its words, the agent the box has on, and
+ * whether a value it counts can do harm: `Options · 3 from last launch, planner, one can do
+ * harm`. */
+export function optionsLabel(word: string, agent: string, danger: boolean): string {
+  return [word, ...(agent === "" ? [] : [agent]), ...(danger ? [CAN_DO_HARM] : [])].join(", ");
 }
 
 // --- a value that can do harm, picked by hand -----------------------------------------------

@@ -576,6 +576,59 @@ def test_the_box_of_usual_times_opens_and_closes_by_keyboard_alone(times_shell, 
     expect(link).to_be_focused()
 
 
+#: The parts under an open round's door, in the order the document holds them, with the
+#: top each is drawn at; and for the element holding the focus, the part it is in.
+DOOR_PARTS = """(row) => [...row.querySelector('.door').children]
+  .filter((one) => one.getClientRects().length)
+  .map((one) => ({ part: one.className, top: one.getBoundingClientRect().top }))"""
+FOCUSED_PART = """(row) => {
+  let focused = row.getRootNode().activeElement;
+  while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) {
+    focused = focused.shadowRoot.activeElement;
+  }
+  const door = row.querySelector('.door');
+  if (!focused || !door.contains(focused)) return null;
+  let part = focused;
+  while (part.parentElement !== door) part = part.parentElement;
+  return part.className;
+}"""
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844)])
+def test_an_open_round_s_parts_are_met_by_keyboard_and_reader_in_the_drawn_order(
+        times_shell, times_page, width, height):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    row = panel.locator(f'[data-round-row="{SIX_BUILDS}"]')
+    expect(row.locator("[data-round-time]")).to_be_visible()
+    row.get_by_role("button", name="Show each build's time").click()
+    expect(row.locator("[data-each-time] .trow").first).to_be_visible()
+
+    # A screen reader meets the parts in the document's order: the door's head, the path,
+    # the round's bar, the builds still with their builder, each build's time.
+    parts = row.evaluate(DOOR_PARTS)
+    names = [one["part"] for one in parts]
+    assert names == ["doorhead span", "path-frame", "tround", "path-usual", "teach"], parts
+    tops = [one["top"] for one in parts]
+    assert tops == sorted(tops), parts
+
+    # Tab from the row's button meets each part that takes the focus in the same order.
+    row.locator("[data-round-btn]").focus()
+    met = []
+    for _press in range(60):
+        page.keyboard.press("Tab")
+        part = row.evaluate(FOCUSED_PART)
+        if part is None:
+            if met:
+                break
+            continue
+        if not met or met[-1] != part:
+            met.append(part)
+    drawn = [name for name in names if name in met]
+    assert met == drawn, (met, names)
+    assert met[0] == "doorhead span" and met[-1] == "teach", met
+
+
 def test_a_project_usual_times_address_selects_the_project(times_shell, times_page):
     panel = time_panel(times_page(times_shell), "usual/osprey")
     expect(panel.get_by_text("Too few builds have finished to say.", exact=True)).to_be_visible()
@@ -763,6 +816,341 @@ def test_the_range_saved_for_a_commissioned_build_cuts_off_no_text(
     ui_render(page, module="rounds", route=f"round/{SIX_BUILDS}")
 
 
+#: The words of the six-build round's landed builds, by stage: one judged, with a cloud
+#: check and an account whose rate is not steady; one whose runs weren't all counted; one
+#: with no saved guess.
+LANDED = {
+    "B1": {"text": "inside its usual range: about 0.3 of the 100 points of Spare's week, if "
+                   "it had all run there (usual: 0.1 to 0.5); Day: rate not steady yet; cloud "
+                   "checks not counted",
+           "title": "Judged by its size against the usual range saved at its commission, "
+                    "from 30 of the last 31 landed builds."},
+    "B2": {"text": "not known: at least 0.2 of the 100 points of Spare's week, if it had all "
+                   "run there (usual: 0.1 to 0.5)",
+           "title": "A lower bound: 2 of its 6 runs were not counted, so the build's total "
+                    "is at least its counted part, which is what each figure shows."},
+    "B3": {"text": "about 0.4 of the 100 points of Spare's week, if it had all run there; no "
+                   "guess was saved",
+           "title": "No usual range was saved at its commission, so it is not judged."},
+}
+
+
+#: More words for the six-build round's three landed builds, so that each way a landed
+#: build reads is drawn once: above on two accounts, below, above with runs not counted
+#: and a cloud check; a guess with no range, no steady rate, and inside with a lower
+#: figure on two accounts.
+MORE_LANDED = {
+    "B1": {"text": "above its usual range: about 0.9 of the 100 points of Spare's week, if it "
+                   "had all run there (usual: 0.1 to 0.5); about 1.8 of the 100 points of "
+                   "Day's week, if it had all run there (usual: 0.2 to 1.0)",
+           "title": "Judged by its size against the usual range saved at its commission, "
+                    "from 30 of the last 31 landed builds. Each figure is in points of that "
+                    "account's week at today's typical rate, the range saved for it too, as "
+                    "if the whole build had run there; a build that ran on several accounts "
+                    "used part of each, and the parts are never added."},
+    "B2": {"text": "below its usual range: under 0.1 of the 100 points of Spare's week, if it "
+                   "had all run there (usual: 0.1 to 0.5)", "title": ""},
+    "B3": {"text": "above its usual range: at least 0.7 of the 100 points of Spare's week, if "
+                   "it had all run there (usual: 0.1 to 0.5); cloud checks not counted",
+           "title": "A lower bound: 1 of its 5 runs was not counted, so the build's total is "
+                    "at least its counted part, which is what each figure shows. Cloud checks "
+                    "not counted: rounds sent 1 check to the cloud, where no run record is "
+                    "kept."},
+}
+LAST_LANDED = {
+    "B1": {"text": "about 0.2 of the 100 points of Spare's week, if it had all run there; no "
+                   "usual range was known yet",
+           "title": "The usual range saved at its commission needed 20 landed builds with "
+                    "every run counted and had 7, so it is not judged."},
+    "B2": {"text": "inside its usual range; Day: rate not steady yet", "title": ""},
+    "B3": {"text": "inside its usual range: under 0.1 of the 100 points of Spare's week, if "
+                   "it had all run there (usual: under 0.1 to 0.2); about 0.1 of the 100 "
+                   "points of Day's week, if it had all run there (usual: under 0.1 to 0.3)",
+           "title": ""},
+}
+
+
+def with_landed(target, landed=LANDED, builds=None, *, name=SIX_BUILDS, lines=None) -> None:
+    """Answer each read of the board on `target` (a page or a whole context) with the page
+    server's, with `landed`'s words for the round `name`'s landed builds, by their
+    stage: those among its recent ones, or, with `lines` (each stage's commission line),
+    those builds however long ago they were acted on; and `builds` as the ranges saved
+    for its open builds."""
+
+    def handle(route) -> None:
+        response = route.fetch()
+        body = response.json()
+        if isinstance(body, dict) and "rounds" in body:
+            body["usual_usage"] = USAGE
+            if builds is not None:
+                body["build_usage"] = builds
+            given = ({stage: line for stage, line in lines.items()} if lines is not None
+                     else {one["stage"]: one["build"] for one in body.get("recent", ())
+                           if one["round"] == name and (one.get("on") or {}).get("step")
+                           == "landed"})
+            body["landed_usage"] = {f"{name}:{stage}:{line}": landed[stage]
+                                    for stage, line in given.items() if stage in landed}
+        route.fulfill(response=response, json=body)
+
+    target.route("**/m/rounds/api/rounds", handle)
+
+
+def commission_lines(own, name) -> dict[str, int]:
+    """The line of each stage's newest commission in the round `name` under `own`."""
+    project, slug = name.split("/")
+    with page_kit.under(own):
+        history = log.read_round(log.round_log(
+            page_kit.shell_home(own) / f"{project}-notes" / "rounds" / slug))
+    return {one["stage"]: one["n"] for one in history
+            if one.get("type") == "build.commissioned"}
+
+
+#: The key under which a test keeps the landed words every context of it is given.
+LANDED_SEED = pytest.StashKey[tuple]()
+
+
+@pytest.fixture
+def ui_contexts(ui_contexts, request):
+    """The kit's contexts; for a test that keeps landed words under `LANDED_SEED`, each
+    context it opens, the fresh ones a render's shots open too, answers the board with
+    them (`with_landed`)."""
+
+    def context(*args, **kwargs):
+        made = ui_contexts(*args, **kwargs)
+        seed = request.node.stash.get(LANDED_SEED, None)
+        if seed is not None:
+            landed, builds, name, lines = seed
+            with_landed(made, landed, builds, name=name, lines=lines)
+        return made
+
+    return context
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,height,zoom", [(1440, 900, 1), (390, 844, 1), (390, 844, 2)])
+def test_a_landed_build_says_how_it_held_against_the_range_saved_for_it(
+        times_shell, times_page, theme, width, height, zoom):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    with_landed(page, builds=SAVED)
+    page.emulate_media(color_scheme=theme)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    if zoom != 1:
+        page.evaluate("(zoom) => { document.documentElement.style.zoom = String(zoom); }", zoom)
+    usual = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual')
+    for n, words in enumerate(LANDED.values(), start=1):
+        said = usual.locator("p", has_text=f"time-six-build-{n} landed:")
+        expect(said).to_have_text(f"time-six-build-{n} landed: {words['text']}")
+        expect(said).to_have_attribute("title", words["title"])
+    # The open builds keep the range saved for them, and no landed build shows a range
+    # saved or today's.
+    expect(usual.locator("p", has_text="landed:")).to_have_count(3)
+    expect(usual.locator("p", has_text="no start recorded")).to_contain_text(
+        "usually 0.2 to 0.8 of the 100 points of Spare's week")
+    expect(usual.locator("p", has_text="landed").filter(has_text="usually")).to_have_count(0)
+    fits = panel.evaluate(USAGE_FITS)
+    # Twice as large, the page's other parts may scroll sideways; the words still wrap.
+    assert fits["wide"] == [] and (zoom != 1 or fits["sideways"] == 0), fits
+
+
+def test_a_landed_build_of_an_older_server_or_with_no_usage_says_nothing_of_usage(
+        times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1280, "height": 800})
+    # The real server with no usage words for a landed build: none are drawn.
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    usual = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual')
+    expect(usual.locator("p", has_text="not commissioned yet")).to_have_count(1)
+    expect(usual.locator("p", has_text="landed")).to_have_count(0)
+
+
+def test_a_landed_builds_strip_card_gives_its_words_on_hover(times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1440, "height": 900})
+    with_landed(page)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    cards = panel.locator(".strip .card", has_text="time-six")
+    landed = cards.filter(has=page.locator(".on", has_text="landed"))
+    expect(landed).to_have_count(3)
+    titles = {one.get_attribute("title") for one in landed.all()}
+    assert {f"{one['text']}. {one['title']}" for one in LANDED.values()} >= titles - {None}
+    assert titles - {None}
+    # A card of a build not landed has no title.
+    for one in cards.all():
+        if "landed" not in (one.locator(".on").text_content() or ""):
+            assert one.get_attribute("title") is None
+
+
+#: Every way a landed build reads, one to each landed build of the twelve-build round.
+EVERY_LANDED = {f"B{n}": words for n, words in enumerate(
+    [*LANDED.values(), *MORE_LANDED.values(), *LAST_LANDED.values()], start=1)}
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_words_of_a_landed_build_cut_off_no_text(
+        ui_shells, ui_shell_options, ui_contexts, ui_render, request):
+    """The render test of a round's landed builds' usage, each way it reads, in one case,
+    on the twelve-build round: inside, above on two accounts, below, above and not known
+    with runs not counted, no saved guess, a guess with no range and no steady rate; a
+    cloud check on two. Every context it is drawn in, each shot's too, is given the
+    words."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    request.node.stash[LANDED_SEED] = (EVERY_LANDED, None, TWELVE_BUILDS,
+                                       commission_lines(own, TWELVE_BUILDS))
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = time_panel(page, f"round/{TWELVE_BUILDS}")
+    expect(panel.locator(f'[data-round-row="{TWELVE_BUILDS}"] .path-usual p',
+                         has_text="landed:")).to_have_count(len(EVERY_LANDED))
+    ui_render(page, module="rounds", route=f"round/{TWELVE_BUILDS}")
+
+
+def test_every_context_of_a_landed_builds_render_gets_its_words(
+        ui_shells, ui_shell_options, ui_contexts, request):
+    """A shot's fresh context, opened after the test's first page, is given the words
+    too."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    request.node.stash[LANDED_SEED] = (EVERY_LANDED, None, TWELVE_BUILDS,
+                                       commission_lines(own, TWELVE_BUILDS))
+    ui_contexts(own, viewport={"width": 1280, "height": 900})
+    later = ui_contexts(own, viewport={"width": 390, "height": 844}, color_scheme="dark")
+    panel = time_panel(later.pages[0], f"round/{TWELVE_BUILDS}")
+    expect(panel.locator(f'[data-round-row="{TWELVE_BUILDS}"] .path-usual p',
+                         has_text="landed:")).to_have_count(len(EVERY_LANDED))
+
+
+def test_a_landed_build_off_the_strip_says_how_it_held_on_its_round(times_shell, times_page):
+    """The twelve-build round's landed builds are older than the strip's acts, and its
+    page still says how each held."""
+    page = times_page(times_shell, viewport={"width": 1440, "height": 900})
+    with_landed(page, EVERY_LANDED, name=TWELVE_BUILDS,
+                lines=commission_lines(times_shell, TWELVE_BUILDS))
+    page.goto("/m/rounds/")
+    expect(page.locator("#moxi-panel > moxi-rounds-page").locator(".strip .card").first
+           ).to_be_visible()
+    panel = time_panel(page, f"round/{TWELVE_BUILDS}")
+    said = panel.locator(f'[data-round-row="{TWELVE_BUILDS}"] .path-usual p',
+                         has_text="time-twelve-build-1 landed:")
+    expect(said).to_have_text(f"time-twelve-build-1 landed: {LANDED['B1']['text']}")
+
+
+def popover(panel):
+    return panel.locator(".pop")
+
+
+def focus_by_tab(page, panel, locator, *, most=300) -> None:
+    """Press Tab until `locator`, in `panel`'s shadow root, holds the focus."""
+    handle = locator.element_handle()
+    for _ in range(most):
+        if panel.evaluate("(panel, one) => panel.shadowRoot.activeElement === one"
+                          " || document.activeElement === one", handle):
+            return
+        page.keyboard.press("Tab")
+    raise AssertionError("Tab never reached it")
+
+
+def test_a_landed_builds_words_and_longer_form_open_by_keyboard_alone(times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1440, "height": 900})
+    with_landed(page)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    card = panel.locator(".strip .card", has_text="time-six").filter(
+        has=page.locator(".on", has_text="landed")).first
+    expect(card).to_be_visible()
+    focus_by_tab(page, panel, card)
+    page.keyboard.press("Enter")
+    usage = popover(panel).locator(".sec", has=page.locator("h3", has_text="Usage"))
+    expect(usage).to_be_visible()
+    words = [one for one in LANDED.values() if one["text"] in (usage.text_content() or "")]
+    assert len(words) == 1, usage.text_content()
+    [words] = words
+    expect(usage).not_to_contain_text(words["title"])
+    more = usage.get_by_role("button", name="How to read this figure")
+    focus_by_tab(page, panel, more)
+    page.keyboard.press("Enter")
+    expect(usage).to_contain_text(words["title"])
+
+
+def test_a_landed_builds_words_and_longer_form_open_by_touch_on_a_phone(
+        times_shell, ui_times):
+    page = ui_times.context(times_shell, has_touch=True, is_mobile=True,
+                            viewport={"width": 390, "height": 844}).pages[0]
+    # Of the five builds the phone lists, the few-build round's landed one.
+    with_landed(page, {"B1": LANDED["B1"]}, name=FEW_BUILDS)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    # The phone's recent entries draw the words as text.
+    recent = panel.locator(".recent .usage")
+    expect(recent.first).to_be_visible()
+    expect(recent).to_have_text([f"B1 landed: {LANDED['B1']['text']}"])
+    page.unroute("**/m/rounds/api/rounds")
+    with_landed(page)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    row = panel.locator(f'[data-round-row="{SIX_BUILDS}"]')
+    row.locator('[data-path-stage="B1"]').get_by_role(
+        "button", name=re.compile(r": build record$")).tap()
+    usage = panel.locator(".sheet .sec", has=page.locator("h3", has_text="Usage"))
+    expect(usage).to_contain_text(f"B1 landed: {LANDED['B1']['text']}")
+    usage.get_by_role("button", name="How to read this figure").tap()
+    expect(usage).to_contain_text(LANDED["B1"]["title"])
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+def test_a_closed_rounds_landed_build_reads_its_words_where_the_round_is_opened(
+        ui_shells, ui_shell_options, ui_contexts):
+    """A closed round has no path: its card, where it is opened, gives the words of each
+    of its landed builds on the strip, their longer form behind the section's button."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    with page_kit.under(own):
+        log.append(log.round_log(page_kit.shell_home(own) / "kestrel-notes" / "rounds"
+                                 / "time-six"), "round.closed", {}, by="lead")
+    page = ui_contexts(own, viewport={"width": 1440, "height": 900}).pages[0]
+    with_landed(page)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    fold = panel.locator(".closedfold button")
+    expect(fold).to_be_visible()
+    fold.click()
+    panel.locator(f'.line.closed button[data-name="{SIX_BUILDS}"]').click()
+    usage = popover(panel).locator(".sec", has=page.locator("h3", has_text="Usage"))
+    expect(usage).to_have_count(3)
+    for n, words in enumerate(LANDED.values(), start=1):
+        one = usage.filter(has_text=f"B{n} landed: {words['text']}")
+        expect(one).to_have_count(1)
+        one.get_by_role("button", name="How to read this figure").click()
+        expect(one).to_contain_text(words["title"])
+
+
+def test_an_open_page_gives_a_builds_landed_words_in_place_of_its_range_with_no_reload(
+        ui_shells, ui_shell_options, ui_contexts):
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    page = ui_contexts(own, viewport={"width": 1440, "height": 900}).pages[0]
+    landed = {"B4": {"text": "above its usual range: about 0.9 of the 100 points of Spare's "
+                             "week, if it had all run there (usual: 0.2 to 0.8)",
+                     "title": "Judged by its size against the usual range saved at its "
+                              "commission, from 30 of the last 31 landed builds."}}
+    with_landed(page, landed, builds=SAVED)
+    panel = time_panel(page, f"round/{SIX_BUILDS}")
+    usual = panel.locator(f'[data-round-row="{SIX_BUILDS}"] .path-usual')
+    saved = usual.locator("p", has_text=SAVED[f"{SIX_BUILDS}:B4"]["text"])
+    expect(saved).to_have_count(1)
+    expect(usual.locator("p", has_text="time-six-build-4 landed:")).to_have_count(0)
+    page.evaluate("() => { window.notReloaded = true; }")
+
+    # The stuck build lands while the page is open.
+    with page_kit.under(own):
+        log.append(log.round_log(page_kit.shell_home(own) / "kestrel-notes" / "rounds"
+                                 / "time-six"),
+                   "finish.done", {"stage": "B4", "tip": "4" * 40}, by="lead")
+
+    expect(usual.locator("p", has_text="time-six-build-4 landed:")).to_have_text(
+        f"time-six-build-4 landed: {landed['B4']['text']}", timeout=60_000)
+    expect(saved).to_have_count(0)
+    assert page.evaluate("() => window.notReloaded === true")
+
+
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_the_usual_usage_of_a_stage_not_yet_commissioned_cuts_off_no_text(
@@ -796,7 +1184,7 @@ def test_the_time_parts_cut_off_no_text_at_any_width(ui_shells, ui_shell_options
                   "usual", "usual/osprey"):
         if shots and selected and f"rounds:{route}" not in selected:
             continue
-        ui_render(page, module="rounds", route=route)
+        ui_render(page, module="rounds", route=route, fixed_text=True)
 
 
 # --- the kit's boxes, buttons and pickers -----------------------------------------------

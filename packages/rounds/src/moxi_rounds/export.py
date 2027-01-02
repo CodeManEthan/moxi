@@ -424,7 +424,7 @@ def waiting(home: folders.Home, *, settings=None, env=None) -> Rows:
     for summary in found:
         if summary.unreadable is not None:
             unreadable.append(summary.unreadable)
-        elif summary.status == states.OPEN:
+        elif summary.status in (states.OPEN, states.IDEA):
             covers, declared = _landed(summary)
             unratified = _unratified(summary)
             # Of the decisions, a major one waits here, said to be put to the operator

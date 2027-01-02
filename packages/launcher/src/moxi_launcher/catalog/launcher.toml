@@ -18,6 +18,7 @@ doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
 label = "Harness"
+asks_less = ["opencode", "pi"]
 
 [cwd]
 type = "path"
@@ -25,6 +26,7 @@ default = ""
 doc = "The directory the session starts in; the caller's own when unset."
 fork = "copy"
 label = "Folder"
+asks_less = ["<folder>"]
 carry = false
 
 [project]
@@ -33,6 +35,7 @@ default = ""
 doc = "A project key, whose directory the session starts in."
 fork = "copy"
 label = "Project"
+asks_less = ["<folder>"]
 carry = false
 shown_with = "projects"
 look_up = "moxi projects list"
@@ -44,6 +47,7 @@ doc = "Start in a new scratch directory."
 fork = "copy"
 group = "config"
 label = "Scratch folder"
+asks_less = []
 carry = false
 
 [inbox]
@@ -53,6 +57,7 @@ requires = "notes"
 doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch."
 fork = "copy"
 label = "Inbox folder"
+asks_less = ["*"]
 carry = false
 
 [account]
@@ -63,6 +68,7 @@ fork = "copy"
 group = "config"
 sub = "Roots"
 label = "Account"
+asks_less = ["*"]
 look_up = "moxi config moxi"
 
 [profile_dir]
@@ -74,6 +80,7 @@ fork = "copy"
 group = "config"
 sub = "Roots"
 label = "Harness profile folder"
+asks_less = ["*"]
 
 [usage_state_home]
 type = "path"
@@ -85,6 +92,7 @@ fork = "copy"
 group = "config"
 sub = "Roots"
 label = "Usage state root"
+asks_less = ["*"]
 
 [memory_snapshot]
 type = "string"
@@ -96,6 +104,7 @@ fork = "copy"
 group = "config"
 sub = "Roots"
 label = "Memory snapshot"
+asks_less = ["*"]
 
 [memory_snapshot_sandboxed]
 type = "bool"
@@ -107,6 +116,7 @@ fork = "copy"
 group = "config"
 sub = "Roots"
 label = "Memory snapshot sandboxed"
+asks_less = ["false"]
 
 [memory_snapshot_session]
 type = "string"
@@ -119,6 +129,7 @@ fork = "drop"
 group = "config"
 sub = "Roots"
 label = "Memory snapshot session"
+asks_less = ["*"]
 
 [identity]
 type = "string"
@@ -128,6 +139,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Comms identity"
+asks_less = ["*"]
 shown_with = "comms"
 
 [scope]
@@ -138,6 +150,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Comms scope"
+asks_less = ["*"]
 shown_with = "comms"
 
 [director]
@@ -150,6 +163,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Directors"
+asks_less = ["*"]
 shown_with = "comms"
 
 [takes_policy_directors]
@@ -161,6 +175,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Takes policy directors"
+asks_less = []
 shown_with = "comms"
 
 [steered_by]
@@ -173,6 +188,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Who may steer it"
+asks_less = ["anyone", "<drops-defaults>"]
 shown_with = "comms"
 
 [comms_tools]
@@ -184,6 +200,7 @@ fork = "copy"
 group = "seat"
 sub = "Comms"
 label = "Always gets comms' tools"
+asks_less = ["true"]
 shown_with = "comms"
 
 [instructions]
@@ -194,6 +211,7 @@ fork = "drop"
 group = "seat"
 sub = "Instructions"
 label = "Standing instructions (inline)"
+asks_less = []
 
 [instructions_file]
 type = "path"
@@ -203,6 +221,7 @@ fork = "drop"
 group = "seat"
 sub = "Instructions"
 label = "Standing instructions (file)"
+asks_less = ["*"]
 
 [writing_skill]
 type = "string"
@@ -212,6 +231,7 @@ fork = "copy"
 group = "seat"
 sub = "Instructions"
 label = "Writes in my name"
+asks_less = ["*"]
 
 [brief]
 type = "string"
@@ -219,6 +239,7 @@ default = ""
 doc = "The brief, sent as the session's first turn."
 fork = "drop"
 label = "Brief"
+asks_less = []
 carry = false
 
 [brief_file]
@@ -227,6 +248,7 @@ default = ""
 doc = "A file holding the brief, sent as the session's first turn."
 fork = "drop"
 label = "Brief from a file"
+asks_less = ["*"]
 carry = false
 
 [handoff]
@@ -236,6 +258,7 @@ doc = "A handoff file, sent as the session's first turn."
 fork = "drop"
 group = "seat"
 label = "Handoff file as first turn"
+asks_less = ["*"]
 carry = false
 
 [handoff_to]
@@ -245,6 +268,7 @@ doc = "The file the session writes its hand-off to before it stops."
 fork = "drop"
 group = "seat"
 label = "Write hand-off to"
+asks_less = ["*"]
 carry = false
 
 [posture]
@@ -256,6 +280,7 @@ fork = "drop"
 group = "seat"
 sub = "Comms"
 label = "Start posture"
+asks_less = []
 typed_with = "comms"
 
 [target]
@@ -270,6 +295,7 @@ values = [
 doc = "Where the session runs: this terminal, headless, a slot, or turns' ACP host (acp)."
 fork = "own"
 label = "Where it runs"
+asks_less = ["acp", "headless"]
 carry = false
 
 [slot]
@@ -279,6 +305,7 @@ requires = "slots"
 doc = "The slot a slot launch goes into, made again when missing; when unset, the lowest slot with no session running."
 fork = "own"
 label = "Slot"
+asks_less = []
 carry = false
 look_up = "moxi slots list"
 
@@ -290,6 +317,7 @@ fork = "copy"
 group = "config"
 sub = "Pass-through"
 label = "Extra harness flags"
+asks_less = ["<entries>"]
 
 [tool_limit]
 type = "enum"
@@ -301,6 +329,7 @@ fork = "copy"
 group = "access"
 sub = "Tool limit"
 label = "Tool limit"
+asks_less = ["<drops-defaults>"]
 
 [tool_limit_list]
 type = "list"
@@ -312,6 +341,7 @@ fork = "copy"
 group = "access"
 sub = "Tool limit"
 label = "Tool list"
+asks_less = ["edit", "codemode", "command:*"]
 
 [tracker_access]
 type = "bool"
@@ -321,6 +351,7 @@ fork = "own"
 group = "access"
 sub = "Tracker"
 label = "Tracker access"
+asks_less = ["true"]
 
 # No `requires`, and stamped on a plain harness's launch too (Grok, Muse in plain mode,
 # Antigravity), though those link no usage: the stamp is read by `moxi usage`, which runs
@@ -335,6 +366,7 @@ fork = "copy"
 group = "access"
 sub = "Usage commands"
 label = "Usage commands"
+asks_less = ["own", "all"]
 
 # No `requires`, for the same reason: a plain harness's links leave turns out, though turns
 # gives start text to its sessions over ACP and in turns' terminal host. The launch warns
@@ -348,6 +380,7 @@ fork = "copy"
 group = "seat"
 sub = "Instructions"
 label = "Start texts left out"
+asks_less = []
 
 [skills]
 type = "list"
@@ -358,6 +391,7 @@ fork = "copy"
 group = "tools"
 sub = "Skills"
 label = "Skills kept"
+asks_less = ["<adds-to-defaults>"]
 
 [run_limit_s]
 type = "int"
@@ -368,6 +402,7 @@ fork = "copy"
 group = "lifecycle"
 sub = "Run limit"
 label = "Run limit (seconds)"
+asks_less = ["<drops-defaults>"]
 
 [run_limit_calls]
 type = "int"
@@ -378,6 +413,7 @@ fork = "copy"
 group = "lifecycle"
 sub = "Run limit"
 label = "Run limit (calls)"
+asks_less = ["<drops-defaults>"]
 
 [name]
 type = "string"
@@ -387,6 +423,7 @@ fork = "drop"
 group = "seat"
 sub = "Name & notes"
 label = "Session name"
+asks_less = []
 carry = false
 
 [notes_dir]
@@ -398,6 +435,7 @@ fork = "drop"
 group = "seat"
 sub = "Name & notes"
 label = "Notes folder"
+asks_less = ["*"]
 
 [warn_at]
 type = "string"
@@ -408,6 +446,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Warn at context mark"
+asks_less = []
 
 [keep_warm]
 type = "enum"
@@ -420,6 +459,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Cache"
 label = "Keep warm"
+asks_less = []
 
 [recycle_on_expiry]
 type = "enum"
@@ -432,6 +472,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Cache"
 label = "Recycle on cache expiry"
+asks_less = []
 
 [handoff_before_expiry]
 type = "enum"
@@ -444,6 +485,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Cache"
 label = "Handoff before cache expiry"
+asks_less = []
 
 [recycle_at_limit]
 type = "enum"
@@ -456,6 +498,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Recycle at limit"
+asks_less = ["relaunch"]
 
 [recycle_at_limit.when.relaunch]
 requires = ["slots"]
@@ -476,6 +519,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Stop mark"
+asks_less = ["<drops-defaults>"]
 
 [stop_at_commit]
 type = "bool"
@@ -486,6 +530,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Stop at commit"
+asks_less = ["false"]
 
 [hand_in_root]
 type = "path"
@@ -496,6 +541,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Hand-in folder"
+asks_less = ["*"]
 
 [headless_exit]
 type = "list"
@@ -507,6 +553,7 @@ fork = "drop"
 group = "lifecycle"
 sub = "Headless"
 label = "Headless exit"
+asks_less = ["<drops-defaults>"]
 shown_with = "comms"
 
 [lead_fleet]
@@ -518,6 +565,7 @@ fork = "drop"
 group = "seat"
 sub = "Role"
 label = "Fleet lead"
+asks_less = []
 
 [subconscious]
 retired = "memory's subconscious is no longer an option or a shipped preset; remove subconscious and make a child preset of your own in presets.toml"

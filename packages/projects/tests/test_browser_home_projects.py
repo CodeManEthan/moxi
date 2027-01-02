@@ -16,7 +16,11 @@ tests verify:
   folder first and makes it with its Git repo, and one that didn't answer goes ahead; the
   lead box under the name holds the name and `-lead` until typed in, a cleared one stays
   empty, a press right after the name is typed sends nothing until the prefilled lead's
-  questions show, and a lead cleared while its read is out drops them;
+  questions show, that press keeps the first question's focus until the question is drawn
+  (the draw landing after the press's update, or the questions' route moving and coming
+  back) and gives it up when someone moves the focus, types, closes the form or the
+  questions on screen are for a different ask, and a lead cleared while its read is out
+  drops them;
 - `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
   ones left out and names that differ by case alone kept apart, opens a folder and goes
   back up its path, and `Use this folder` fills the parent box; it works by
@@ -726,11 +730,157 @@ def _held(page, held: list) -> None:
     raise AssertionError("no questions request was held")
 
 
+def _hold_every_question(page) -> dict:
+    """Holds every questions read until `release` lets the ones already held continue."""
+    gate = {"holding": True, "held": []}
+
+    def handle(route) -> None:
+        if gate["holding"]:
+            gate["held"].append(route)
+        else:
+            route.continue_()
+
+    page.route("**/m/projects/api/questions?*", handle)
+    gate["release"] = lambda: _release_questions(gate)
+    return gate
+
+
+def _release_questions(gate: dict) -> None:
+    gate["holding"] = False
+    held = gate["held"]
+    gate["held"] = []
+    for route in held:
+        route.continue_()
+
+
+def _named_and_pressed(questions_shell, ui_contexts):
+    """Opens Add project, holds the lead's questions, types the name and presses Enter.
+
+    The press is waiting on that held read when this returns: the question is not drawn."""
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    gate = _hold_every_question(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "lead=robotics-lead" in req.url):
+        name.fill("robotics")
+    _held(page, gate["held"])
+    name.press("Enter")
+    return page, dialog, add, name, gate
+
+
+def _hold_draws(add) -> None:
+    """The next draws wait. `updateComplete` resolves while they wait, so a press that
+    looks for the question at that moment finds it not drawn yet."""
+    add.evaluate("""(el) => {
+      const orig = el.requestUpdate.bind(el);
+      el.__holdDraws = true;
+      el.__deferredDraws = [];
+      el.requestUpdate = function(...args) {
+        if (el.__holdDraws) {
+          el.__deferredDraws.push(() => orig(...args));
+          return;
+        }
+        return orig(...args);
+      };
+      Object.defineProperty(el, "updateComplete", {
+        configurable: true,
+        get() { return Promise.resolve(true); },
+      });
+    }""")
+
+
+def _flush_draws(page, add) -> None:
+    """Waits until a draw was held and the press has run past it, then lets the draw happen."""
+    for _ in range(400):
+        if add.evaluate("el => (el.__deferredDraws || []).length > 0"):
+            break
+        page.wait_for_timeout(25)
+    else:
+        raise AssertionError("no draw was held")
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(add.locator("[data-question]")).to_have_count(0)
+    add.evaluate("""(el) => {
+      el.__holdDraws = false;
+      const runs = el.__deferredDraws || [];
+      el.__deferredDraws = [];
+      for (const run of runs) run();
+    }""")
+
+
 def _record_adds(page) -> list:
     posts = []
     page.on("request", lambda request: posts.append(request.post_data_json)
             if request.method == "POST" and request.url.endswith("/m/projects/api/add") else None)
     return posts
+
+
+@pytest.mark.parametrize("gesture", ["enter", "click"])
+@pytest.mark.parametrize("first_reply", ["folder", "questions"])
+def test_a_press_reviews_questions_drawn_while_checking_the_root(
+        questions_shell, ui_contexts, gesture, first_reply):
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    root_checks = []
+
+    def checks_root(req):
+        url = urlsplit(req.url)
+        path = parse_qs(url.query).get("path", [""])[0]
+        return url.path == "/m/projects/api/folder" and path.replace("\\", "/") == "~/code/robotics"
+
+    def hold_root_check(route):
+        if checks_root(route.request):
+            root_checks.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/m/projects/api/folder?*", hold_root_check)
+    questions = _hold_lead_questions(page, "robotics-lead")
+    posts = _record_adds(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    submit = add.get_by_role("button", name="Add project", exact=True)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    name.fill("robotics")
+    expect(submit).to_be_enabled()
+    if gesture == "enter":
+        name.press("Enter")
+    else:
+        submit.click()
+    _held(page, root_checks)
+    _held(page, questions)
+    expect(first).to_have_count(0)
+
+    if first_reply == "folder":
+        with page.expect_request_finished(checks_root):
+            root_checks[0].continue_()
+        expect(first).to_have_count(0)
+        assert posts == []
+        questions[0].continue_()
+    else:
+        questions[0].continue_()
+        expect(first).to_be_visible()
+        assert posts == []
+        with page.expect_request_finished(checks_root):
+            root_checks[0].continue_()
+
+    expect(first).to_be_focused()
+    expect(first).to_be_checked()
+    assert posts == []
+    first.uncheck()
+    if gesture == "enter":
+        name.press("Enter")
+    else:
+        submit.click()
+    expect(dialog).to_have_count(0)
+    assert len(posts) == 1
+    assert posts[0]["root"].replace("\\", "/") == "~/code/robotics"
+    assert "fixture.start=no" in posts[0]["answers"]
+    assert ["robotics", "start", "no"] in kit.answers(questions_shell)
 
 
 @pytest.mark.parametrize("gesture", ["enter", "click"])
@@ -764,6 +914,125 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
     assert posts[0]["lead"] == "robotics-lead" and posts[0]["root"] == "~/code/robotics"
     assert "fixture.start=yes" in posts[0]["answers"]
     assert ["robotics", "start", "yes"] in kit.answers(questions_shell)
+
+
+@pytest.mark.parametrize("after_enter", ["stay", "tab"])
+def test_enter_while_add_reads_the_project_list(questions_shell, ui_contexts, after_enter):
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    expect(_row_section(page).get_by_role("button", name="Add project", exact=True)).to_be_visible()
+    project_reads = []
+    projects_route = "**/m/projects/api/projects"
+    page.route(projects_route, lambda route: project_reads.append(route))
+    with page.expect_request_finished(lambda req: req.url.endswith("/api/new-folder")):
+        _dialog, add = _add_dialog(page)
+
+    posts = _record_adds(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    submit = add.get_by_role("button", name="Add project", exact=True)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    name.fill("robotics")
+    expect(submit).to_be_disabled()
+    name.press("Enter")
+    expect(name).to_be_focused()
+
+    if after_enter == "tab":
+        name.press("Tab")
+        expect(add.get_by_label("Lead agent", exact=True)).to_be_focused()
+
+    with page.expect_response(projects_route):
+        (project_read,) = project_reads
+        project_read.continue_()
+
+    expect(first).to_be_checked()
+    if after_enter == "tab":
+        expect(add.get_by_label("Lead agent", exact=True)).to_be_focused()
+    else:
+        expect(first).to_be_focused()
+    assert posts == []
+
+
+def test_a_press_focuses_the_first_question_when_it_is_drawn_after_the_update(
+        questions_shell, ui_contexts):
+    page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    _hold_draws(add)
+    with page.expect_response(lambda res: "/api/questions?" in res.url and "lead=robotics-lead" in res.url):
+        gate["release"]()
+    _flush_draws(page, add)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_visible()
+    expect(first).to_be_checked()
+    expect(first).to_be_focused()
+
+
+def test_a_press_focuses_the_first_question_when_its_route_comes_back(
+        questions_shell, ui_contexts):
+    page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    # The lead changes and comes back while the press waits, so the read answers stale,
+    # and the same question is drawn afterwards.
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'other-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("other-lead")
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'robotics-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("robotics-lead")
+    gate["release"]()
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_visible()
+    expect(first).to_be_checked()
+    expect(first).to_be_focused()
+
+
+def test_a_press_leaves_the_focus_where_someone_moved_it(questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    name.press("Shift+Tab")
+    moved = add.evaluate("""el => {
+      const active = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!active) return "";
+      return active.getAttribute("name") || active.getAttribute("data-action") || "";
+    }""")
+    assert moved not in ("", "name")
+    gate["release"]()
+    expect(add.get_by_label("Set up how robotics-lead starts?")).to_be_visible()
+    still = add.evaluate("""el => {
+      const active = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!active) return "";
+      return active.getAttribute("name") || active.getAttribute("data-action") || "";
+    }""")
+    assert still == moved
+
+
+def test_a_press_leaves_the_focus_when_someone_types(questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    name.press("x")
+    expect(name).to_have_value("roboticsx")
+    gate["release"]()
+    expect(add.get_by_label("Set up how roboticsx-lead starts?")).to_be_visible()
+    expect(name).to_be_focused()
+
+
+def test_a_press_gives_the_focus_to_nothing_after_the_form_is_closed(questions_shell, ui_contexts):
+    page, dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    add.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    button = _row_section(page).get_by_role("button", name="Add project", exact=True)
+    expect(button).to_be_focused()
+    with page.expect_response(lambda res: "/api/questions?" in res.url and "lead=robotics-lead" in res.url):
+        gate["release"]()
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(button).to_be_focused()
+    expect(page.locator("[data-question]")).to_have_count(0)
+
+
+def test_a_press_gives_no_focus_when_the_questions_are_for_a_different_ask(
+        questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'other-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("other-lead")
+    gate["release"]()
+    other = add.get_by_label("Set up how other-lead starts?")
+    expect(other).to_be_visible()
+    expect(name).to_be_focused()
+    expect(other).not_to_be_focused()
 
 
 def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lead(
@@ -812,7 +1081,7 @@ def test_home_add_of_a_new_root_with_its_lead_renders_at_phone_and_desktop_width
     monkeypatch.setattr(browser, "_open_page", open_new_root)
     monkeypatch.setattr(browser, "_flip_band", lambda _page, *, show: None)
     page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
-    ui_render(page, module="ui", route="#projects-add-new")
+    ui_render(page, module="ui", route="#projects-add-new", fixed_text=True)
 
 
 @pytest.mark.render
@@ -833,7 +1102,7 @@ def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
     monkeypatch.setattr(browser, "_open_page", open_home_add)
     monkeypatch.setattr(browser, "_flip_band", keep_band_behind_dialog)
     page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
-    ui_render(page, module="ui", route="#projects-add")
+    ui_render(page, module="ui", route="#projects-add", fixed_text=True)
 
 
 def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_contexts,
@@ -1492,7 +1761,7 @@ def test_the_projects_page_with_data_cuts_off_no_text(ui_shells, ui_contexts, ui
     expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
     expect(panel.locator("moxi-ui-row")).to_have_count(len(RENDER_ROWS))
     expect(panel.get_by_role("button", name="Unpin kestrel", exact=True)).to_be_attached()
-    ui_render(page, module="projects")
+    ui_render(page, module="projects", fixed_text=True)
 
 
 @pytest.mark.render
@@ -1502,4 +1771,4 @@ def test_home_with_a_pinned_project_cuts_off_no_text(desk_shell, pins_page, ui_r
     page = pins_page
     page.goto("/m/ui/#projects")
     _expect_tiles(page, [long_key, *TODAY[:3]])
-    ui_render(page, module="ui", route="#projects")
+    ui_render(page, module="ui", route="#projects", fixed_text=True)

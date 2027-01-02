@@ -216,7 +216,7 @@ def round_data(name: str) -> dict:
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
     "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
-    "switches", "unreadable", "no_folder"}`.
+    "switches", "stuck", "unreadable", "no_folder"}`.
     `open`, `answered` and `parked` hold the questions, each as the entry a questions
     export gives it: `open` those put to the operator, each with `since`, the rulings
     made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
@@ -234,6 +234,8 @@ def waiting() -> dict:
     the log and the core, one `moxi config <module> show --json` per module in the
     listing; a key whose install question the core reads answered is listed only when
     the operator still owes its mark.
+    `stuck` holds notices about a go without a live claim and still owed to the
+    operator, each as `{"round", "text", "at"}`.
     `unreadable` names each log that can't be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
@@ -298,7 +300,7 @@ def builds(repo: str | None = None) -> dict:
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
     git and no build listed. `{"open", "decisions", "waits",
-    "unreadable", "jobs", "answered", "owed", "switches"}`.
+    "unreadable", "jobs", "answered", "owed", "switches", "stuck"}`.
 
     `open` holds every open question and `decisions` every decision put to the operator,
     major or minor, as `waiting()` lists them. A decision not put to the operator is
@@ -319,7 +321,8 @@ def operator_items() -> dict:
     answered and an agent owes. `owed` counts the other work agents owe: those fixes and
     the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
     subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
-    read, whose items are therefore not here. Parked questions and builds are left out.
+    read, whose items are therefore not here. `stuck` holds the go notices from
+    `waiting()`. Parked questions and builds are left out.
 
     The `questions` section of the connector's `startup` tool is built from this alone;
     the shape of that section is written in the connector's provider interface, in its
@@ -338,6 +341,7 @@ def operator_items() -> dict:
         "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
                  + len(found["misfiled"])),
         "switches": [_switch_item(entry) for entry in found["switches"]],
+        "stuck": found["stuck"],
     }
 
 

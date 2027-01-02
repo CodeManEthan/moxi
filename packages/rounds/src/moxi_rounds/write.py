@@ -47,6 +47,14 @@ verb to report. Whatever such a step keeps is rebuilt by the next verb's write.
 inside it, in order. Whatever runs a verb for a person uses it to say what a write did
 beyond the verb's own lines: that it closed the round.
 
+**An idea.** A round that is an idea (`state.IDEA`) takes only the writes that belong to
+an idea, by event type: `ON_IDEA`. The gate runs with the verb's own gates, before its
+act, from the types the verb says it writes (`writes`); a verb with an act that says
+nothing of its types is refused there, so no act runs on an idea for a write that would
+then be refused. The entries themselves are held to `ON_IDEA` too before they are
+appended. Every other write on an idea is refused with the command that gives the go.
+A verb that opens a round is left to its own gate, which names the go.
+
 A verb stopped between its act and its append is simply run again, so an act must be safe
 to repeat or leave something a rerun finds.
 """
@@ -76,6 +84,32 @@ WAIT_S = 30.0
 ROUND = "round"
 #: The project's log, as the log an `Entry` goes to.
 PROJECT = "project"
+
+#: The event types a write may append to a round that is an idea: its notes, a put-off,
+#: taking in another idea, its go and what the go writes beside it, its questions, a
+#: ruling and its tags, its lead, its finished line and its drop.
+ON_IDEA = frozenset({
+    # keep-sorted start
+    "finished.line",
+    "go.tried",
+    "idea.later",
+    "idea.noted",
+    "idea.taken_in",
+    "lead.changed",
+    "question.answered",
+    "question.asked",
+    "question.changed",
+    "question.put",
+    "question.replied",
+    "round.dropped",
+    "round.started",
+    "ruling.recorded",
+    "ruling.tagged",
+    # keep-sorted end
+})
+#: The event type of an idea's go: what a write appends after it is held to no idea's
+#: set.
+GO = "round.started"
 
 #: The folder of the locks folder that holds each project's folder of round locks.
 ROUND_LOCKS_DIR = "rounds"
@@ -246,6 +280,7 @@ def record(where: Where, *, by: str,
            on_append: Sequence[Callable[[Written], None]] | None = None,
            after_append: Callable[[Written], None] | None = None,
            render_wait_s: float | None = None,
+           writes: Iterable[str] | None = None,
            env=None) -> Written:
     """Run one verb's write on `where` and return what it wrote.
 
@@ -269,6 +304,8 @@ def record(where: Where, *, by: str,
     - `after_append`: an additional callback, run with the lock still held.
     - `render_wait_s`: how long the generated files wait for their render lock; the
       module's `WAIT_S` when left out, read when this call starts.
+    - `writes`: the event types the verb may append, which the gate for a round that is
+      an idea reads before the act; None says nothing of them.
 
     An unreadable log raises `Unreadable` at the read, before any gate.
     """
@@ -286,6 +323,10 @@ def record(where: Where, *, by: str,
 
     def append(view: View, result: object) -> Written:
         entries = _entries(event(view, result), where, with_project=with_project)
+        if not opens:
+            unmet = _on_idea(view, _before_the_go(entries))
+            if unmet:
+                raise Refused(unmet)
         return _append(view, entries, result, by=by, at=at, callbacks=callbacks)
 
     def finish(written: Written) -> Written:
@@ -305,6 +346,8 @@ def record(where: Where, *, by: str,
     with hold():
         view = _read(where, facts, opens=opens)
         unmet = _unmet(gates, view)
+        if not opens:
+            unmet += _on_idea(view, writes, has_act=act is not None)
         if unmet:
             raise Refused(unmet)
         if not long_act:
@@ -442,6 +485,41 @@ def _unmet(gates: Sequence[Gate], view: View) -> list[Unmet]:
     return unmet
 
 
+def _on_idea(view: View, types: Iterable[str] | None, *,
+             has_act: bool = False) -> list[Unmet]:
+    """Why a write of the event types `types` can't go on the round `view` read, when
+    it is an idea; nothing for a round that is none. With `types` None, a write with an
+    act is refused, since its act would run before its types are known."""
+    if view.state.status != state.IDEA or view.where.slug is None:
+        return []
+    name = f"{view.where.project}/{view.where.slug}"
+    if types is None:
+        if not has_act:
+            return []
+        wanted = {None}
+    else:
+        wanted = set(types)
+    unmet = []
+    if wanted - ON_IDEA:
+        unmet.append(Unmet(f"{name} is an idea, and this write waits for its go: say go "
+                           f"first: moxi rounds go {name}",
+                           f"moxi rounds go {name} --said TEXT"))
+    return unmet
+
+
+def _before_the_go(entries: Iterable[Entry]) -> list[str]:
+    """The types of the round's entries a write appends before its go, `round.started`:
+    the ones an idea's gate holds. What follows the go is written on a round."""
+    types = []
+    for entry in entries:
+        if entry.log != ROUND:
+            continue
+        types.append(entry.type)
+        if entry.type == GO:
+            break
+    return types
+
+
 def _entries(found: Entry | Iterable[Entry] | None, where: Where, *,
              with_project: bool) -> list[Entry]:
     """The verb's entries as a list, each checked before any is written: once the first
@@ -513,7 +591,7 @@ def _append(view: View, entries: list[Entry], result: object, *, by: str,
     return done
 
 
-__all__ = ["WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
+__all__ = ["ON_IDEA", "GO", "WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
            "ROUND_RENDER_LOCKS_DIR", "PROJECT_RENDER_LOCKS_DIR", "ON_APPEND",
            "round_lock", "project_lock", "round_render_lock", "project_render_lock",
            "Where", "Entry", "View", "Written", "Gate", "record", "look", "watching"]

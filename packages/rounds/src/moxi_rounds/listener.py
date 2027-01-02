@@ -28,14 +28,15 @@ def ready(event) -> None:
     run started more than `EVERY_S` ago."""
     from moxi import config
 
+    from . import go_look, sweeping
     from . import settings as own
-    from . import sweeping
 
     try:
         settings = own.load()
     except config.ConfigError:
         # The doctor's settings row says what is wrong; a session's start goes on.
         return None
+    go_look.look(settings=settings, env=getattr(event, "env", None))
     if not (settings["sweep.at_start"] and settings["sweep.armed"]):
         return None
     if not due(sweeping.started_file()):

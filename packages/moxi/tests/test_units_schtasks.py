@@ -1,7 +1,6 @@
 """The Task Scheduler backend on Linux: the task XML it renders (parsed with
 `xml.etree`), and apply, the acts and status driven through a fake `schtasks.exe` and a
-fake PowerShell read. Nothing here runs a real supervisor; the rows that need Windows are
-at the end and skip elsewhere."""
+fake PowerShell read. The live rows at the end run only on Windows."""
 
 from __future__ import annotations
 
@@ -9,6 +8,7 @@ import ast
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import types
@@ -23,7 +23,7 @@ import moxi.paths
 from moxi import files, proc, terminal, units
 from moxi.units import _backend, _state, _written
 from moxi.units._backend import Backend, RenderError, Schedule, Spec, UnitRef
-from moxi.units._fence import Fence
+from moxi.units._fence import TASKS_SCRIPT, Fence, task_refs_env
 from moxi.units._schtasks import BACKEND, NS, SchtasksBackend
 from moxi.units._types import UnitChange
 from moxi_dev.testing import PROC_WAIT_S, console_script
@@ -1277,6 +1277,17 @@ def test_a_marked_timer_without_powershell_reads_active_and_says_why(w):
     assert (read.state, read.enabled) == ("active", None) and "Access is denied" in read.detail
 
 
+def test_a_marked_timer_status_names_a_scheduled_tasks_module_import_failure(w):
+    snap = registered(w, "timer")
+    reason = ("Import-Module : The specified module 'ScheduledTasks.psd1' was not loaded "
+              "because no valid module file was found in any module directory.")
+    w.sup.fail[("tasks", None)] = reason
+    [read] = w.backend.status([snap], w.fence)
+    assert (read.state, read.enabled) == ("active", None)
+    assert read.detail.startswith("listed; whether it is disabled could not be checked: ")
+    assert read.detail.endswith(f"failed: {reason}")
+
+
 def test_a_failed_query_reads_unknown(w):
     relay = registered(w)
     w.sup.fail[("/query", None)] = "ERROR: The RPC server is unavailable."
@@ -1601,8 +1612,6 @@ def test_task_status_codes_is_task_schedulers_success_band():
 
 
 def test_the_task_read_script_reads_the_tasks_own_enabled_setting():
-    from moxi.units._fence import TASKS_SCRIPT
-
     assert "enabled = [bool]$t.Settings.Enabled; " in TASKS_SCRIPT
 
 
@@ -2340,8 +2349,6 @@ def test_a_disabled_marked_timer_keeps_its_running_state_without_a_next_run(w):
 
 
 def test_the_task_read_asks_for_the_next_run():
-    from moxi.units._fence import TASKS_SCRIPT
-
     assert "next_run = $(if ($i.NextRunTime) { $i.NextRunTime.ToString('o') }" in TASKS_SCRIPT
 
 
@@ -2397,6 +2404,51 @@ def test_a_tasks_schedule_from_the_triggers_that_are_on(w, xml, every, at, days)
         every, at, days, None, None)
 
 
+# The cmdlets that need modules. PowerShell loads Import-Module at startup.
+TASK_READ_CMDLETS = (
+    "ConvertFrom-Json",
+    "ConvertTo-Json",
+    "Get-ScheduledTask",
+    "Get-ScheduledTaskInfo",
+    "New-Object",
+)
+
+
+def test_task_read_imports_the_modules_for_every_cmdlet_before_using_them():
+    called = set(re.findall(r"\b[A-Z][A-Za-z]*-[A-Z][A-Za-z]*\b", TASKS_SCRIPT))
+    assert called - {"Import-Module"} == set(TASK_READ_CMDLETS)
+    assert TASKS_SCRIPT.startswith(
+        "$ErrorActionPreference = 'Stop'; "
+        r"Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility"
+        r"\Microsoft.PowerShell.Utility.psd1'); "
+        r"Import-Module ($PSHOME + '\Modules\ScheduledTasks\ScheduledTasks.psd1'); "
+    )
+    assert '"' not in TASKS_SCRIPT
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows PowerShell")
+def test_task_read_loads_no_module_from_psmodulepath(tmp_path, monkeypatch):
+    trap_dir = tmp_path / "modules" / "MoxiTrap"
+    trap_dir.mkdir(parents=True)
+    sprung = trap_dir / "sprung"
+    (trap_dir / "MoxiTrap.psm1").write_text("".join(
+        f"function {name} {{ [IO.File]::WriteAllText("
+        f"[IO.Path]::Combine($PSScriptRoot, 'sprung'), '{name}'); exit 97 }}\n"
+        for name in TASK_READ_CMDLETS), encoding="utf-8")
+    exported = ", ".join(f"'{name}'" for name in TASK_READ_CMDLETS)
+    (trap_dir / "MoxiTrap.psd1").write_text(
+        "@{ RootModule = 'MoxiTrap.psm1'; ModuleVersion = '1.0'; "
+        f"FunctionsToExport = @({exported}) }}\n", encoding="utf-8")
+    monkeypatch.setenv("PSModulePath",
+                       f"{trap_dir.parent};{os.environ.get('PSModulePath', '')}")
+    monkeypatch.setenv("MOXI_TEST_REAL_SUPERVISOR", "1")
+    [env] = task_refs_env([("\\", f"moxi-test-{secrets.token_hex(16)}")])
+    ran = Fence("schtasks").run("tasks", env=env)
+    assert not sprung.exists(), f"autoloaded {sprung.read_text(encoding='utf-8')}"
+    assert ran.ok, ran.failure()
+    assert ran.stdout.strip() == "[]"
+
+
 #: Whether this run is on one of GitHub's own Windows runners, a machine thrown away after
 #: the run: the one place a test registers tasks without being asked to. Read at import,
 #: since the test fence takes `GITHUB_ACTIONS` out of the environment a test sees.
@@ -2413,10 +2465,9 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
     3, each under `\\\\MoxiTest\\\\` with a name of its own, and reads them through the
     backend: the timer's next run and schedule, no next run once it is disabled, and the
     daemon's exit once it has ended. Both are deleted whatever happens. A task the
-    runner's account may not register skips with what Task Scheduler answered. The first
-    PowerShell read on a busy runner can run past its limit, so a read that gave no answer
-    is asked again, twice at most, and a failure names every reason."""
-    import secrets
+    runner's account may not register skips with what Task Scheduler answered. Each
+    status read runs once and a failure gives its reason. The daemon is polled until it
+    ends."""
     import time
 
     from moxi.units._fence import Fence as RealFence
@@ -2451,13 +2502,9 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
             pytest.skip(f"Task Scheduler refused to register {task} here: {ran.failure()}")
 
     def read_timer(unit: UnitRef):
-        whys = []
-        for _ in range(3):
-            [state] = owner.status([unit], fence)
-            if state.enabled is not None:
-                return state
-            whys.append(state.detail)
-        pytest.fail("no read of the task said whether it is disabled: " + "; ".join(whys))
+        [state] = owner.status([unit], fence)
+        assert state.enabled is not None, state.detail
+        return state
 
     try:
         register(timer_task, task_xml(
@@ -2487,6 +2534,7 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
         deadline = time.monotonic() + 60
         while True:
             [state] = other.status([daemon], fence)
+            assert state.state not in ("unknown", "missing"), state.detail
             if state.state != "active" and state.exit is not None:
                 break
             assert time.monotonic() < deadline, f"the task did not end: {state}"

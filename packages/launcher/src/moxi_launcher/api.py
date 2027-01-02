@@ -224,6 +224,12 @@ headless or slot waiter reads it and ends the run's tree once the harness has ru
 long. No catalog composes it into a flag, and a replay of the row (a relaunch, resume or
 fork) does not carry it: a launch the queue did not make is bounded by nothing.
 
+**The queue's mark**: every launch's row says in its values whether the run queue made it
+(`waiter.QUEUED`, true or false), from the request's `queued`. A relaunch, a resume and a
+fork, by hand or by a child, keep what the row they come from says (`waiter.is_queued`),
+which for a row from before the mark is whether it held a wall-clock bound, so a launch the
+queue made stays the queue's when it is made again.
+
 **A session's launch kind** (interface 1) is read from the launch log: `fork`, `scratch`,
 `seat`, `project` or `one-off` for the launch a session id belongs to, by the order in
 `store.LaunchRow.kind`, and None for a session the launcher didn't start (`store.kinds`).
@@ -1730,12 +1736,15 @@ def _recorded(request, resolved, values: Mapping[str, object], *,
     """The values a launch's row records: `values` as they are for a replay, the stored
     model put back over a model pin it applied; for a fresh launch, with `sources` and
     `filled` and `requested_left_out`. Each records the launch's `lead` (`lead.find`)
-    under `lead.LEAD`, and no such key without one."""
+    under `lead.LEAD`, and no such key without one, and whether the queue made it
+    (`waiter.QUEUED`): a fresh launch's request says, a replay keeps its row's word."""
     stamps = dict(getattr(request, "stamps", None) or {})
     if lead:
         values = {**values, lead_mod.LEAD: lead}
     if getattr(request, "replay", False):
         values = {k: v for k, v in values.items() if k != waiter.BOUND}
+        values[waiter.QUEUED] = waiter.is_queued(
+            getattr(getattr(request, "row", None), "values", None))
         bound = getattr(request, "wall_clock_s", None)
         if bound is not None:
             values[waiter.BOUND] = int(bound)
@@ -1772,6 +1781,7 @@ def _recorded(request, resolved, values: Mapping[str, object], *,
     if sources.get("identity") == presets.FILLED and "identity" not in filled:
         filled.append("identity")
     kept: dict[str, object] = {STAMPS: stamps} if stamps else {}
+    kept[waiter.QUEUED] = bool(getattr(request, "queued", False))
     stable_prefix = getattr(request, "stable_prefix", None)
     if stable_prefix is not None:
         kept[STABLE_PREFIX] = bool(stable_prefix)

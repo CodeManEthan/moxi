@@ -139,19 +139,30 @@ def cold_shim(rig, who: dict) -> Any:
     return rig.shim(**who, session_id=session_id)
 
 
+#: The hour and minute in the shell's zone every session of `warm_today_shim` starts at
+#: today: one digit for the hour in the 12-hour clock, so its start is as short as a start
+#: of today can be written in either clock.
+SHORT_START = (9, 5)
+
+
 def warm_today_shim(rig, who: dict, zone: str) -> Any:
-    """A shim whose session started today in `zone`, and whose cache is warm until a time
-    that is still today there. A request made now keeps it warm for an hour, so in the last
-    hour of a day its request lies far enough back that the hour ends a second before
-    midnight. The session starts with that request: a start in another year is written with
-    its year, which is longer."""
+    """A shim whose session started today in `zone` at `SHORT_START`, whatever the time is
+    now, and whose cache is warm until a time that is still today there. The start is the
+    stamp of the transcript's first line, where sessions reads it; before `SHORT_START` it
+    lies ahead of now, which the page words by its day alone (`started today` and the
+    time), and which the cache clock passes over, as it reads the request and no prompt
+    stamped after it. A request made now keeps the cache warm for an hour, so in the last
+    hour of a day the request lies far enough back that the hour ends a second before
+    midnight. Today is in this year, so the start is never written with its year."""
     now = time.time()
     today = datetime.fromtimestamp(now, ZoneInfo(zone))
     midnight = (today + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    hour, minute = SHORT_START
+    started = today.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
     session_id = str(uuid.uuid4())
     asked = assistant_line(max(0.0, now + WARM_S + 1 - midnight.timestamp()), now=now)
     write_transcript(session_id, lines=[
-        {"type": "user", "timestamp": asked["timestamp"],
+        {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(started)),
          "message": {"role": "user", "content": "hello"}}, asked])
     return rig.shim(**who, session_id=session_id)
 
@@ -434,7 +445,7 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
     page.set_viewport_size({"width": 1280, "height": 900})
     # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
     # `--ui-shots`, the page shot for the judge.
-    ui_render(page, module="comms")
+    ui_render(page, module="comms", fixed_text=True)
 
 
 #: A row's cells that carry a label and show something: each one's label, and what its

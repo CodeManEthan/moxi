@@ -16,6 +16,7 @@ Options, and the reverse. On a narrow page the sheet fills the screen. The sheet
 the focus from the moment it opens, so Escape closes it while its form is still read.
 A sheet opened before a save's presets read answers holds the table that save wrote.
 A names line that arrives after the Name field took the focus leaves the caret there.
+A seat set off the lists opens at its address with its Listed line, reading No, in view.
 """
 
 from __future__ import annotations
@@ -1321,4 +1322,50 @@ def test_a_saved_seat_sheet_with_its_start_renders_whole(page, shell, preset_fil
 
     monkeypatch.setattr(browser, "_open_page", open_sheet_page)
     monkeypatch.setattr(browser, "_flip_band", flip_band_beside_sheet)
-    ui_render(page, module="ui", route="box/edit-seat/planner")
+    ui_render(page, module="ui", route="box/edit-seat/planner", fixed_text=True)
+
+
+#: The presets, with the seat pilot set off the lists.
+PILOT_UNLISTED = PRESETS.replace('[seat.pilot]\nharness = "claude"\n',
+                                 '[seat.pilot]\nharness = "claude"\nlisted = false\n', 1)
+
+
+@pytest.mark.render
+def test_a_seat_sheet_at_its_top_with_its_listed_line_renders_whole(page, shell, preset_file, ui_render,
+                                                                    monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+    write_presets(shell, PILOT_UNLISTED)
+    route = "box/edit-seat/pilot"
+
+    def listed_line(shown):
+        sheet = kit.home_prompt(shown).locator('[data-sheet=""]')
+        return sheet, sheet.locator('[data-row="listed"]')
+
+    def show(shown):
+        _cost_routes(shown)
+        shown.goto(f"/m/ui/{route}")
+        sheet, listed = listed_line(shown)
+        expect(sheet.locator(".ph b")).to_have_text("Seat preset pilot")
+        expect(listed.locator("select")).to_have_value("No")
+        # The sheet opens at its top, with its Listed line in view.
+        expect(listed).to_be_in_viewport()
+
+    show(page)
+    open_page = browser._open_page
+    flip_band = browser._flip_band
+
+    def open_sheet_page(shown, module, route):
+        open_page(shown, module, "")
+        show(shown)
+
+    def flip_band_beside_sheet(shown, *, show):
+        # At 720 and under the sheet fills the page and covers the band's button.
+        if shown.viewport_size["width"] > 720:
+            flip_band(shown, show=show)
+        _sheet, listed = listed_line(shown)
+        listed.scroll_into_view_if_needed()
+        expect(listed).to_be_in_viewport()
+
+    monkeypatch.setattr(browser, "_open_page", open_sheet_page)
+    monkeypatch.setattr(browser, "_flip_band", flip_band_beside_sheet)
+    ui_render(page, module="ui", route=route)

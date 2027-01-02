@@ -103,7 +103,10 @@ declarations or the run queue's events. `presets` lists, shows or checks the sea
 lists child origins and shadows. `presets set` writes the rows it is given to one seat,
 project or child preset, making it when the file lacks it, and removes the rows `--unset`
 names, keeping every other byte of the file; each value is read as its row's type and a
-child report key uses `report.KEY`. `presets remove` takes one out whole. `catalog` lists the flag rows this
+child report key uses `report.KEY`. `presets remove` takes one out whole. Setting and
+removing a rotation entry print a line for each setup the change took off the lists of
+agents and setups, or listed again (`rotation.Listing`); `--json` gives them as `unlisted`
+and `listed_again`. `catalog` lists the flag rows this
 install offers, each with its values, its default and yours; `catalog presets` the keys
 each kind of preset takes beside them. `handoff dir` prints the handoff folder for this session; `handoff take`
 records a handoff as picked, this session's waiting one when no FILE is named, so its seat's
@@ -782,11 +785,15 @@ def _rotation_set(args: argparse.Namespace) -> int:
         print(_dump({"outcome": outcome, "kind": "rotation", "name": args.name,
                      "file": str(_presets_path()), "set": list(values), "unset": unset,
                      "entry": saved.entry.as_json(),
-                     "warnings": [p.as_json() for p in saved.warnings]}))
+                     "warnings": [p.as_json() for p in saved.warnings],
+                     "unlisted": list(saved.listing.unlisted),
+                     "listed_again": list(saved.listing.listed_again)}))
     elif not saved.changed:
         print(f"{saved.entry.where}: unchanged, already as given")
     else:
         print(f"{saved.entry.where}: {outcome}")
+        for line in saved.listing.lines():
+            print(line)
     for problem in saved.warnings:
         print(f"{problem} [{problem.code}]", file=sys.stderr)
     return codes.OK
@@ -798,9 +805,13 @@ def _rotation_remove(args: argparse.Namespace) -> int:
     removed = rotation.remove(args.name)
     if args.json:
         print(_dump({"outcome": "removed", "file": str(_presets_path()),
-                     "kind": "rotation", **removed.as_json()}))
+                     "kind": "rotation", **removed.entry.as_json(),
+                     "unlisted": list(removed.listing.unlisted),
+                     "listed_again": list(removed.listing.listed_again)}))
     else:
-        print(f"{removed.where}: removed")
+        print(f"{removed.entry.where}: removed")
+        for line in removed.listing.lines():
+            print(line)
     return codes.OK
 
 
@@ -1045,7 +1056,7 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
                 print(f"      {facts}")
             settable += bool(row["option"] and row["offered"])
         print(f"  {settable} of these rows a preset can set here; each other row says why "
-              "not")
+              "not, and one with no 'asks less' asks nothing less with any value")
     return codes.OK
 
 
@@ -1082,12 +1093,14 @@ def _look_up_text(command: str | None) -> str | None:
 
 def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | None,
            default: object, *, look_up: str | None = None,
-           danger: Sequence[str] = (), yours: object = None, low: object = None,
-           high: object = None, unlisted: str | None = None) -> str:
+           danger: Sequence[str] = (), asks_less: Sequence[str] = (),
+           yours: object = None, low: object = None, high: object = None,
+           unlisted: str | None = None) -> str:
     """One row's or key's facts on a line: the values it takes, or `for example:` where
     they are only suggestions, or, where another module holds the values and can't give
     them, `unlisted`, why; its bounds, the shipped default, `yours:` from your
-    `[defaults]`, where to look its values up and the values that can do harm."""
+    `[defaults]`, where to look its values up and the values that can do harm: those that
+    ask less (`asks_less`, in words), which hold every `danger` value, else `danger`."""
     from . import catalog
 
     out: list[str] = []
@@ -1108,18 +1121,28 @@ def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | No
     looked = _look_up_text(look_up)
     if looked:
         out.append(looked)
-    if danger:
+    if asks_less:
+        out.append("can do harm, asks less: " + ", ".join(
+            [*asks_less, *(value for value in danger if value not in asks_less)]))
+    elif danger:
         out.append("can do harm: " + ", ".join(danger))
     return "; ".join(out)
 
 
 def _row_facts(row: Mapping[str, object], yours: Mapping[str, object]) -> str:
-    """The facts line of one described catalog row."""
+    """The facts line of one described catalog row: a row a preset can set says which of
+    its values ask less, in words."""
+    from . import catalog
+
     suggested = row["type"] in ("string", "path")
     values = None if suggested else row["values"]
     examples = row["values"] if suggested else None
+    harness, name = str(row["harness"]), str(row["name"])
+    found = (catalog.launcher() if harness == catalog.LAUNCHER
+             else catalog.load(harness)).rows.get(name)
+    words = catalog.mark_words(found) if found is not None and found.settable else ()
     return _facts(str(row["type"]), values, examples, row["default"],
-                  look_up=row["look_up"], danger=row["danger"],
+                  look_up=row["look_up"], danger=row["danger"], asks_less=words,
                   yours=yours.get(str(row["name"])))
 
 
@@ -1150,6 +1173,11 @@ def _preset_keys() -> dict[str, list[dict]]:
                    + ".", "default": "", "values": None, "examples": None, "low": None,
             "high": None, "items": None, "look_up": "moxi projects list",
             "case": "a seat only"}
+    listed = {"name": presets.LISTED, "type": "bool",
+              "doc": "Whether the lists of agents and setups show the preset; left out, "
+                     "it is shown unless a lane of the run queue uses it.",
+              "default": None, "values": None, "examples": None, "low": None,
+              "high": None, "items": None, "look_up": None, "case": None}
     refused = [{"name": name, "type": catalog.row(catalog.LAUNCHER, name).type
                 if catalog.row(catalog.LAUNCHER, name) else "string",
                 "doc": f"Refused in [defaults]: {why}.", "default": None, "values": None,
@@ -1189,7 +1217,7 @@ def _preset_keys() -> dict[str, list[dict]]:
                               "default": None, "values": None, "examples": None,
                               "low": None, "high": None, "items": None, "look_up": None,
                               "case": "ignored"})
-    return {"seat": [home, child_table], "project": [child_table],
+    return {"seat": [home, listed, child_table], "project": [listed, child_table],
             "defaults": [child_table, *refused], "child": child,
             "rotation": rotation_keys}
 

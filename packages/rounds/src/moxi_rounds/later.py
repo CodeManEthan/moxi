@@ -970,7 +970,10 @@ def _startable(stage: str, *, settings) -> Unmet | None:
         raise
     except RoundsError as exc:
         return Unmet(f"{name} can't be read: {exc.reason}", show)
-    if folded.status != states.OPEN:
+    if folded.status == states.IDEA:
+        return Unmet(f"{name} is an idea; say go first",
+                     f"moxi rounds go {name} --said TEXT")
+    if states.ended(folded.status):
         return Unmet(f"{name} has ended ({folded.status}), so {stage_id} won't start", show)
     in_plan, said = reaching.stage_in_plan(name, stage_id, settings=settings)
     if not in_plan:

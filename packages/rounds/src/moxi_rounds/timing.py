@@ -10,7 +10,7 @@ A step not due yet (or not built) has neither. A step that is ready or waits has
 `from_at` alone. A settled step has both, a skipped one only its `done_at`: the `at` of
 the ruling that skips it. A step of the user's own has none.
 
-- `design`: due from `round.opened`; done at the first `design.frozen`.
+- `design`: due from the go or opening; done at the first `design.frozen`.
 - `verify-design`: due from the `design.frozen` of the version its verified standing's
   verdict read, else of the current version; done at what gave the current version its
   verified standing: the verdict, the lead's decision on a thread, or the freezing of a
@@ -188,7 +188,8 @@ class _Reading:
                      if skip.step == one.step and skip.stage == one.stage), None)
 
     def design(self, _one: steps.Step):
-        return self._first("round.opened"), self._first("design.frozen")
+        start = self._first("round.started") or self._first("round.opened")
+        return start, self._first("design.frozen")
 
     def verify_design(self, _one: steps.Step):
         standing = versions.standing(self.state)

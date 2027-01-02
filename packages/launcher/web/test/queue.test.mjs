@@ -324,3 +324,18 @@ test("the Running header says nothing of the counted waits or the runs wanting b
 test("with no counts the Running header has no text", () => {
   assert.equal(countsText(null), "");
 });
+
+test("a lane names its setup with Edit to that setup's side sheet, and says no setup for none", async () => {
+  const { EDIT_SETUP, LANES_UNLISTED, laneSetup, NO_SETUP } = await import("../src/queue-model.ts");
+  assert.deepEqual(laneSetup({ preset: "project.codex-queue" }),
+                   { where: "project.codex-queue", route: "box/edit-preset/codex-queue" });
+  assert.deepEqual(laneSetup({ preset: "seat.runner" }), { where: "seat.runner", route: "box/edit-seat/runner" });
+  // A preset's name may hold a dot of its own.
+  assert.equal(laneSetup({ preset: "project.v1.2" }).route, "box/edit-preset/v1.2");
+  for (const preset of [null, "", "codex-queue", "child.x", "project."]) {
+    assert.equal(laneSetup({ preset }), null, String(preset));
+  }
+  assert.equal(NO_SETUP, "no setup");
+  assert.equal(EDIT_SETUP, "Edit");
+  assert.equal(LANES_UNLISTED, "Home doesn't list a setup a lane uses. To list one, set Listed to Yes in it.");
+});

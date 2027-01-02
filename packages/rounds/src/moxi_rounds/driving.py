@@ -97,7 +97,7 @@ from pathlib import Path
 from moxi import files, times
 
 from . import (briefing, builds, checking, commissioning, findings, fix_step, flows,
-               folders, hand_in, later_look, leads, log, next_step, parked, paths,
+               folders, go_look, hand_in, later_look, leads, log, next_step, parked, paths,
                queue_file, queue_read, report_block, showing, stages, starting,
                step_workers, steps, telling, write)
 from . import settings as own
@@ -1072,6 +1072,7 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
     # The look runs at every tick and pass, before any switch is read; only the queue's
     # tick (`tick`) lets it start a build an item names.
     later_look.look(settings=settings, comms=comms, env=env, say=say, tick=tick)
+    go_look.look(settings=settings, env=env, say=say)
     if not first and not _any_wanted(settings, start=start):
         return [], [], None
     now = time.time()

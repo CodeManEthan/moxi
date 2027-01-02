@@ -3,7 +3,10 @@
 //
 // The sheet opens on a preset the palette names, or on a new one of either kind. A Preset
 // group comes first: Name, Project where this install shows that row or the preset already
-// sets it, Home for a seat, and Identity for a seat where it is shown or already set. A
+// sets it, Home for a seat, Identity for a seat where it is shown or already set, and
+// Listed. Listed is no catalog row and no launch setting: `Not set` leaves `listed` out of
+// the table, so the lists follow the run queue's lanes, and `Yes` and `No` write it true or
+// false. Like any row the preset holds, another edit sends it again as it is. A
 // new preset also offers Start from, which copies another preset of the same kind, or
 // starts from the user's defaults with no rows set. Then every catalog row of the
 // preset's harness, in the catalog's groups, including the rows the Options panel leaves
@@ -134,6 +137,19 @@ export const HOME = "home";
 
 /** The row name of the name field, which is not a catalog row. */
 export const NAME = "name";
+
+/** The row name of whether the lists of agents and setups show the preset, which is not a
+ * catalog row and no launch setting. */
+export const LISTED = "listed";
+
+/** The Listed line's label. */
+export const LISTED_LABEL = "Listed";
+
+/** The Listed line's three choices: the file leaves the row out, `listed = true`, and
+ * `listed = false`. */
+export const LISTED_UNSET = "Not set";
+export const LISTED_YES = "Yes";
+export const LISTED_NO = "No";
 
 /** A save whose table on disk differs from the one the sheet opened on. */
 export const CHANGED_CODE = "preset-changed";
@@ -394,6 +410,7 @@ function underValue(sheet: Sheet, field: PanelField): FormValue {
 export function fieldValue(sheet: Sheet, field: PanelField): FormValue {
   if (field.name === NAME) return sheet.name;
   if (Object.hasOwn(sheet.edited, field.name)) return sheet.edited[field.name];
+  if (field.name === LISTED) return sheet.cleared.includes(LISTED) ? LISTED_UNSET : listedWord(heldRow(sheet.held, LISTED));
   if (sheet.cleared.includes(field.name)) return underValue(sheet, field);
   if (field.name === HOME) return heldRow(sheet.held, HOME)?.value ?? "";
   return shownValue(field);
@@ -406,7 +423,7 @@ export function sheetSource(sheet: Sheet, name: string): Source {
     return formRow(sheet.base, name)?.source === "defaults" ? "defaults" : "shipped";
   }
   if (Object.hasOwn(sheet.edited, name) || sheet.replacing.includes(name)) return "preset";
-  if (name === HOME) return heldHas(sheet, HOME) ? "preset" : "shipped";
+  if (name === HOME || name === LISTED) return heldHas(sheet, name) ? "preset" : "shipped";
   if (name === NAME) return "preset";
   const source = formRow(sheet.form, name)?.source;
   return source === "preset" || source === "defaults" ? source : "shipped";
@@ -494,13 +511,25 @@ function textField(name: string, label: string): PanelField {
   return { name, type: "string", label };
 }
 
+/** The Listed line's field: a pick of its three choices. */
+export function listedField(): PanelField {
+  return { name: LISTED, type: "enum", label: LISTED_LABEL, values: [LISTED_UNSET, LISTED_YES, LISTED_NO] };
+}
+
+/** The Listed choice the preset's own `listed` reads as. */
+function listedWord(row: PresetValue | undefined): string {
+  if (row?.value === "true") return LISTED_YES;
+  if (row?.value === "false") return LISTED_NO;
+  return LISTED_UNSET;
+}
+
 function leadField(sheet: Sheet, name: string, label: string): PanelField | null {
   const found = sheet.fields.find((field) => field.name === name);
   if (found !== undefined && (inSheet(found) || heldHas(sheet, name))) return found;
   return null;
 }
 
-/** Name, then Project, Home for a seat, and Identity for a seat. */
+/** Name, then Project, Home for a seat, Identity for a seat, and Listed. */
 export function leadLines(sheet: Sheet): SheetLine[] {
   const lines: SheetLine[] = [lineFor(sheet, textField(NAME, NAME_LABEL))];
   const project = leadField(sheet, "project", "Project");
@@ -510,6 +539,7 @@ export function leadLines(sheet: Sheet): SheetLine[] {
     const identity = leadField(sheet, "identity", "Identity");
     if (identity !== null) lines.push(lineFor(sheet, identity));
   }
+  lines.push(lineFor(sheet, listedField()));
   return lines;
 }
 
@@ -531,7 +561,8 @@ function lineFor(sheet: Sheet, field: PanelField, where = ""): SheetLine {
 }
 
 function wordsOf(lines: readonly SheetLine[]): Word[] {
-  const fields = lines.filter((line) => line.name !== NAME && line.name !== HOME).map((line) => line.field);
+  const fields = lines.filter((line) => line.name !== NAME && line.name !== HOME && line.name !== LISTED)
+    .map((line) => line.field);
   const set = Object.fromEntries(lines.map((line) => [line.name, line.value]));
   return summaryWords(fields, set);
 }
@@ -640,6 +671,7 @@ function isEmpty(field: PanelField, value: FormValue): boolean {
  * Home is the preset's own text. */
 function originalValue(sheet: Sheet, field: PanelField): FormValue {
   if (field.name === HOME) return heldRow(sheet.held, HOME)?.value ?? "";
+  if (field.name === LISTED) return listedWord(heldRow(sheet.held, LISTED));
   const found = sheet.fields.find((item) => item.name === field.name);
   return shownValue(found ?? field);
 }
@@ -656,7 +688,8 @@ export function editField(sheet: Sheet, field: PanelField, change: FormChange): 
   let replacing = sheet.replacing.filter((name) => name !== field.name);
   // A value put back to the one the preset itself filled is untouched. A value the user
   // sets equal to the layers under the preset is still theirs: it holds if those layers change.
-  const pinned = formRow(sheet.form, field.name)?.source === "preset" || (field.name === HOME && heldHas(sheet, HOME));
+  const pinned = formRow(sheet.form, field.name)?.source === "preset"
+    || ((field.name === HOME || field.name === LISTED) && heldHas(sheet, field.name));
   if (same(next, originalValue(sheet, field)) && pinned) {
     delete edited[field.name];
     cleared = cleared.filter((item) => item !== field.name);
@@ -720,11 +753,11 @@ export function adoptForms(sheet: Sheet, fields: readonly PanelField[], form: Fo
                            harnessChanged: boolean): Sheet {
   const names = new Set(fields.map((field) => field.name));
   const edited = Object.fromEntries(Object.entries(sheet.edited).filter(([name]) =>
-    name === HOME || name === NAME || names.has(name)));
+    name === HOME || name === NAME || name === LISTED || names.has(name)));
   const cleared = [...sheet.cleared];
   if (harnessChanged) {
     for (const row of sheet.held.values) {
-      if (row.name === HOME || names.has(row.name) || cleared.includes(row.name)) continue;
+      if (row.name === HOME || row.name === LISTED || names.has(row.name) || cleared.includes(row.name)) continue;
       cleared.push(row.name);
     }
   }
@@ -760,6 +793,7 @@ export function canSave(sheet: Sheet): boolean {
 
 /** A value as the save spells it; null when the row sets nothing. */
 function sendValue(field: PanelField | undefined, value: FormValue): string | string[] | null {
+  if (field?.name === LISTED) return value === LISTED_YES ? "true" : value === LISTED_NO ? "false" : null;
   if (Array.isArray(value)) return value.length > 0 ? [...value] : null;
   if (field?.optional_value === true) {
     if (value === null) return null;
@@ -854,6 +888,7 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
   if (sheet.kind === "seat" || heldHas(sheet, HOME) || Object.hasOwn(sheet.edited, HOME) || sheet.cleared.includes(HOME)) {
     consider(HOME, textField(HOME, HOME_LABEL));
   }
+  consider(LISTED, listedField());
   // A row the new harness does not offer was cleared without a field left to draw.
   for (const name of sheet.cleared) {
     if (heldHas(sheet, name)) cleared.add(name);

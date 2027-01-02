@@ -472,7 +472,7 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
     found = data(capsys, "--waiting")
 
     assert list(found) == ["computed", "project", "open", "answered", "parked", "later", "waits",
-                           "misfiled", "decisions", "builds", "switches", "unreadable",
+                           "misfiled", "decisions", "builds", "switches", "stuck", "unreadable",
                            "no_folder"]
     assert found["computed"] == NOW and found["project"] is None
     assert [(one["holder"], one["id"]) for one in found["open"]] == [

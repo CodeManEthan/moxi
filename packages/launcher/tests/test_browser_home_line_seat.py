@@ -228,7 +228,7 @@ def test_no_seat_preset_takes_the_seat_off_and_it_stays_off_on_that_project(page
     expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)orchard▾$"))
     expect(piece.locator(".chip")).not_to_contain_text("opus")
     # The project still fills its lead's name, as a bare name, and applies no seat again.
-    expect(piece.locator('[data-item="fill"] > button')).to_have_text("Comms identity▾")
+    expect(piece.locator(".opt")).to_have_text(re.compile(r"^Options · 1 (from last launch|by default)$"))
     body = previewed(page, piece)
     assert "seat" not in body and body["values"]["project"] == "orchard", body
     assert body["values"]["identity"] == "orchard-lead", body
@@ -325,7 +325,7 @@ def test_a_projects_address_applies_its_leads_seat_and_renders(page, shell, ui_r
     expect(piece.locator(".where .face")).to_have_text(re.compile(r"(^|\s)meadow▾$"))
     expect_seat(piece, "meadow-lead", "sonnet")
     expect(piece.locator('[data-line="seat"]')).to_have_text(re.compile(r"^Seat meadow-lead · not running"))
-    ui_render(page, module="ui", route="box/project/meadow")
+    ui_render(page, module="ui", route="box/project/meadow", fixed_text=True)
 
 
 def test_a_project_address_with_no_leads_seat_applies_none(page, shell):

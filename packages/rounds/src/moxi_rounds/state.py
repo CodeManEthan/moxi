@@ -54,6 +54,11 @@ lacked join that verdict's lists, at the verdict's place in the log. `with_rerea
 gives the history with each verdict's event as its rereads left it, for every reader
 of a verdict's lists.
 
+A round opened as an idea (`round.opened` with `idea`) is `IDEA` until its go,
+`round.started`, makes it `OPEN` with the flow and steps the go recorded. Its notes,
+`idea.noted`, are kept oldest first (`notes`), and the go's event is `started`. `ended`
+says whether a status is over: an idea is not.
+
 A round that was dropped is `DROPPED` from that event on, and the event is the whole of
 the drop in the round's log: it says who dropped the round, and where each question
 that was open or parked went, which the fold applies to the question as a change. A
@@ -75,6 +80,15 @@ OPEN = "open"
 DROPPED = "dropped"
 #: The status of a round whose work is done: it closed itself.
 CLOSED = "closed"
+#: The status of a round opened as an idea that has had no go yet: neither under way
+#: nor ended.
+IDEA = "idea"
+
+
+def ended(status: str | None) -> bool:
+    """Whether a round of `status` is over: closed or dropped. An idea is not, and
+    neither is an open round."""
+    return status in (CLOSED, DROPPED)
 
 #: Where a drop says a question went when it was withdrawn with its round. A question
 #: that went to the project's list has its id there in this place.
@@ -101,6 +115,8 @@ class Ended:
     questions: tuple[tuple[str, str], ...] = ()
     #: The round's numbers, as the event holds them; None for one that holds none.
     numbers: dict | None = None
+    #: The round or idea this idea was taken into when dropped, or None.
+    taken_into: str | None = None
 
 
 def _numbers(event: dict) -> dict | None:
@@ -481,6 +497,9 @@ class Verdict:
     #: For a render report: the mark of the set its judge read (`render_step.set_mark`),
     #: None where the report names none.
     set_mark: str | None = None
+    #: For a build report: each page look it lists, `{"page", "saw"}`; empty where it
+    #: lists none.
+    looks: tuple[dict, ...] = ()
 
 
 #: The two states a `hold.marked` event gives: waiting on purpose, and so no longer.
@@ -532,8 +551,22 @@ class State:
     #: Whether its opening holds its design to the ruling search (`tracing.check`);
     #: false for a round opened before openings said so.
     ruling_search: bool = False
-    #: `OPEN`, `CLOSED` or `DROPPED`, or None for a log that opened no round.
+    #: `OPEN`, `IDEA`, `CLOSED` or `DROPPED`, or None for a log that opened no round.
     status: str | None = None
+    #: Whose idea the round was opened as, `person` or `agent`; None for a round not
+    #: opened as an idea.
+    idea: str | None = None
+    #: The open round an idea was opened for (`--for`), which becomes `parent` at go.
+    for_round: str | None = None
+    #: Each `idea.noted` event of an idea, oldest first: the newest is what stands.
+    notes: list[dict] = field(default_factory=list)
+    #: The newest `idea.later` event while the idea is put off, cleared by its go
+    #: or a new `idea.later`; None for an active idea or any other round.
+    later: dict | None = None
+    #: Each `idea.taken_in` event recorded on this round or idea, oldest first.
+    taken_in: list[dict] = field(default_factory=list)
+    #: The go of a round opened as an idea, its `round.started` event, or None.
+    started: dict | None = None
     #: How the round ended, or None while it has not.
     ended: Ended | None = None
     #: The rulings the log recorded, oldest first. A project's are its register.
@@ -594,7 +627,46 @@ def _round_opened(state: State, event: dict) -> None:
     state.marked = ([str(one) for one in marked] if isinstance(marked, list) else None)
     state.lead = event["lead"] if isinstance(event.get("lead"), str) else None
     state.ruling_search = event.get("ruling_search") is True
+    if event.get("idea") is True:
+        state.status = IDEA
+        state.idea = event["whose"] if isinstance(event.get("whose"), str) else "person"
+        state.for_round = (event["for_round"]
+                           if isinstance(event.get("for_round"), str) else None)
+    else:
+        state.status = OPEN
+
+
+def _idea_noted(state: State, event: dict) -> None:
+    """One more note of the idea, kept as written; any put-off date stands."""
+    state.notes.append(copy.deepcopy(event))
+
+
+def _idea_later(state: State, event: dict) -> None:
+    """The idea is put off until the date the event carries."""
+    if state.status == IDEA:
+        state.later = copy.deepcopy(event)
+
+
+def _idea_taken_in(state: State, event: dict) -> None:
+    """Another idea was taken into this round or idea."""
+    state.taken_in.append(copy.deepcopy(event))
+
+
+def _round_started(state: State, event: dict) -> None:
+    """The idea's go: the round is open from then on and follows the flow and steps the
+    go recorded. A go on a round that is no idea, and a second one, change nothing."""
+    if state.status != IDEA:
+        return
     state.status = OPEN
+    state.started = copy.deepcopy(event)
+    state.later = None
+    if isinstance(event.get("parent"), str):
+        state.parent = event["parent"]
+    if isinstance(event.get("flow"), str) and isinstance(event.get("steps"), list):
+        state.flow = event["flow"]
+        state.steps = copy.deepcopy(event["steps"])
+    if isinstance(event.get("marked"), list):
+        state.marked = [str(one) for one in event["marked"]]
 
 
 def _lead_changed(state: State, event: dict) -> None:
@@ -621,9 +693,11 @@ def _round_dropped(state: State, event: dict) -> None:
     went = tuple((key, where) for key, where in went.items()
                  if isinstance(where, str)) if isinstance(went, dict) else ()
     state.status = DROPPED
+    taken_into = (event["taken_into"]
+                  if isinstance(event.get("taken_into"), str) else None)
     state.ended = Ended(how=DROPPED, by=event.get("by"), record=event.get("record"),
                         actor=event["actor"], at=event["at"], questions=went,
-                        numbers=_numbers(event))
+                        numbers=_numbers(event), taken_into=taken_into)
     for question_id, where in went:
         change = ({"state": _WITHDRAWN} if where == _WITHDRAWN else
                   {"state": _MOVED, "moved_to": where})
@@ -1196,6 +1270,9 @@ def _verdict_recorded(state: State, event: dict) -> None:
                                if isinstance(one.get("id"), str)))),
         done_when=(copy.deepcopy(event["done_when"])
                    if isinstance(event.get("done_when"), dict) else None),
+        looks=tuple({"page": str(one["page"]), "saw": str(one.get("saw") or "")}
+                    for one in event.get("looks") or ()
+                    if isinstance(one, dict) and isinstance(one.get("page"), str)),
         **who))
     for one in applied:
         if one.what == QUESTION:
@@ -1295,6 +1372,7 @@ def with_rereads(state: State) -> Iterable[dict]:
 _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "round.opened": _round_opened,
     "flow.changed": _flow_changed,
+    "round.broken": _kept,
     "lead.changed": _lead_changed,
     "design.frozen": _design_frozen,
     "verdict.recorded": _verdict_recorded,
@@ -1343,6 +1421,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "check.split-requested": _kept,
     "check.unfinished": _kept,
     "ci.read": _kept,
+    "owned.branch": _kept,
     "precheck.ran": _kept,
     "render.ran": _kept,
     "precheck.started": _kept,
@@ -1371,6 +1450,12 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "thread.decided": _thread_decided,
     "repair": _repair,
     "round.closed": _round_closed,
+    "idea.noted": _idea_noted,
+    "idea.later": _idea_later,
+    "idea.taken_in": _idea_taken_in,
+    "round.started": _round_started,
+    "go.tried": _kept,
+    "go.told": _kept,
     "queue.join": _kept,
     "queue.urgent": _kept,
     "queue.left": _kept,
@@ -1382,7 +1467,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "queue.released": _kept,
 }
 
-__all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
+__all__ = ["OPEN", "DROPPED", "CLOSED", "IDEA", "ended", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
            "Ended", "Ruling", "Mark", "Change", "PreparedOption", "Prepared", "Question",
            "Stage", "Pending", "Version",
            "Decided", "Verdict", "HELD", "PARKED", "RELEASED", "HoldMark", "State", "fold", "folding", "without", "BASE", "REPORT",

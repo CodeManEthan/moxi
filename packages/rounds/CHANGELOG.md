@@ -2,6 +2,117 @@
 
 ## Unreleased
 
+- Find, doubles, put-off ideas, and questions on ideas: `moxi rounds find` searches
+  ideas, open and ended rounds, put-off items, waiting small fixes and open questions
+  across all projects or one (`--project`), matching any word with most matches first,
+  up to eight rows and a count, each showing where it stands, from a new searchable
+  words table in rounds' index (`index.DERIVED` raised); `moxi rounds search`'s help
+  now begins with "rulings only". `moxi rounds idea` refuses a new entry that shares
+  more than half of its content words with a standing entry of the same project
+  (`--new` bypasses), and `list --ideas` marks doubles written before. `idea` now
+  supports `--for ROUND` (tells the round's lead once and makes it the parent at `go`),
+  `--taken-into ROUND|IDEA --record PTR` (lists it as taken in, not built, while the
+  source stays readable), and `--later DATE` (stands as `later` until its date and
+  comes back as an idea by itself; a note keeps its date, only its date, a new
+  `--later` or a go ends the wait; `index.wait_rounds` reads status `idea`). Questions
+  on an idea are now accepted by the write gate and appear on the person's list, and
+  waits or needs on an idea, its stage or its question stay waiting and never read as
+  ended or gone.
+- Owned CI branches send the build's first-parent commits since its commission base
+  plus eligible landed history. Each push or removal rechecks approval and uses the
+  named GitHub login. Git confirms the destination and ref status, and every owned
+  name stays available for cleanup under its original commission.
+
+- `moxi rounds rule ROUND skip-ci-wait:B<n> --record PTR` records the person's own skip of
+  the wait for a project's CI for one stage, taken back with `revoke:`. It covers that
+  wait and nothing else: a skip of the check step doesn't cover it, and it skips no step
+  and no pre-check. No gate reads it yet.
+- Rounds can push a build to a branch of its own on its project's repo on GitHub, under
+  the person's yes, and remove it at the build's end; no command uses it yet. The yes is
+  one entry, `KEY=OWNER/NAME:VISIBILITY@LOGIN`, read again before every write: origin's
+  addresses, GitHub's name and visibility for the repo, the push right and gh's account.
+  A difference ends it and a failed read stops the write, each in its own words. Only the
+  build's own commits, those a landed build had sent there by a push recorded as made,
+  and the merges of such landings go out, to a branch `moxi/<branch>-<6 characters>`
+  written down before it is made, under one address (git 2.46.0 or later), with no tags
+  and no submodules. The removal works from the records alone, and one that fails is
+  tried again by `drop --leftovers --refs --remove` where `sweep.armed` and
+  `sweep.refs_armed` let it. Its records are `owned.branch` events, which no reader of the
+  `ci` table meets.
+
+- Retry a design job that ends before it produces a design. List late and stuck
+  design work and ring the go's linked chat. Mail to agents starts when comms can
+  report how it would deliver to each name before sending.
+
+- Follow a go when the queue or notice timer ticks, a session starts, or you run
+  `go` or `show`. Ask for a first job when a draft lane becomes available and show
+  where the queue job stands while it has yet to claim the design. A held job is
+  held by hand in the queue. The line gives the reason the queue recorded, when it
+  recorded one, and `moxi launcher queue release JOB`. When no round follows a go,
+  a session's start makes no folder and writes no file for the look.
+
+- Show whether a design claim is live and when an unverified session last showed
+  work. A quiet unverified claim expires after 30 minutes by default.
+
+- `moxi rounds go` writes a design brief and asks the launcher queue for a worker.
+  Use `--here` to claim the design in this session, or `--description` to start a new
+  round. Design timing starts at the go for work that began as an idea.
+- `moxi rounds open --broken use|data|landings --proof PTR` is taken in every project, on
+  every flow with a level above it and on every flow with no design step, judged on the
+  flow the round follows once its checklist marks have stepped it up: with the shipped
+  flows `track`, `fix` and `small`, and no longer only where a project keeps its small
+  fixes on a list. `full` refuses it, and so does `fix` with marks that step it up to
+  `full`; the refusal names the flow to give. Every other refusal names the round's own
+  flow, without `--checklist none` for a flow with a design step. An opening with a
+  design step tells nobody and prints the `broken:` line alone.
+- `moxi rounds mark ROUND --broken use|data|landings --proof PTR` marks an open round as
+  a fix for something broken after its opening, with the new event `round.broken`.
+  `show` and `list` read it as they read the mark from the opening. It is refused
+  without `--proof`, on a flow that takes no mark, on a small-fix group's round, on a
+  round opened with `--asked`, on a round marked already and on one that has ended. It
+  sends no message and opens no way past the small fixes' list, which the opening and
+  the commission decide as before. An older rounds reads a log with the event as before,
+  without the mark.
+- Identify pull-request jobs in `ci look` when their conditions read a bracketed event
+  number, a workflow environment value, or a needed job output tied to pull requests.
+
+- Report unknown required checks when GitHub returns a malformed branch protection
+  checks list.
+
+- Retry unfinished landed-run cancellations up to three attempts and report once if
+  they are still unfinished.
+
+- Cancel unfinished candidate runs after a landing even when the queue is empty or paused,
+  if the project has enabled landed-run cancellation.
+
+- A landed build's usage words stay on its open round's page once newer acts push it off
+  the strip; its step's popover or sheet, a round's card (where a closed round opens) and
+  the phone's recent builds give them as text, their longer form behind the section's
+  button, by keyboard and by touch. An incomplete build's longer form says its total is at
+  least its counted part. A repo whose openings can't be read keeps its range's words.
+- A landed build on its round's page says how it held against the range of usage saved
+  at its commission, in place of that range: `B2 landed: inside its usual range: about
+  0.3 of the 100 points of acct-a's week, if it had all run there (usual: 0.1 to 0.5)`,
+  or `above` or `below`, one part per account and never added, with no figures where an
+  account's rate is not steady; a build whose runs weren't all counted reads `above its
+  usual range` or `not known: at least ...`, its title saying it is a lower bound and how
+  many runs weren't counted; a build with no saved guess gives its figure and `no guess
+  was saved`; and `cloud checks not counted` ends the words where rounds sent one. The
+  same words show on the strip card's hover. Only for the landed builds among the builds
+  last acted on, with usage installed, in the page's route alone (`landed_usage`), never
+  in usage's own size; usage's openings of a repo are read once for its open and landed
+  builds together.
+- Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
+  open and not started, with the person's words, which are required; `list --ideas`
+  lists the ideas, which are in neither the open nor the ended listing; `show` prints an
+  idea's entry and `next` names its go. `moxi rounds go` records the person's go as a
+  ruling and `round.started`, takes the gates the idea left out (`--checklist`,
+  `--broken` with `--proof`), puts nobody on it and says so; a second go writes nothing.
+  `drop --said` drops an idea with the person's words. Every other write on an idea is
+  refused, naming the go. The words never need a pointer: one is found or minted. The
+  index's rows are made again (`index.DERIVED`). After the update, restart a server
+  that keeps running, such as the connector or the ui shell, and update rounds on every
+  other machine: until then they show an idea as an open round at its design step.
 - `moxi rounds ci KEY` waits for a job whose condition reads a job that calls another
   workflow, directly or through the jobs it needs; names as skipped with a skipped job only
   the jobs with no condition of their own, and never one that needs a job meant for a pull
@@ -43,6 +154,16 @@
   between them. Where a word can't fit beside a card's rail, every card of that row
   puts its state on a line of its own under its rail, so no word breaks inside itself
   and a row's rails and words each stand at one height.
+- Where a project sets no `render.command`, a build's reviewer opens its changed pages in
+  a browser and lists each in the build report as a `[[look]]` (`page`, `saw`): `moxi
+  rounds verdict` refuses a publishable build report with none while a look is owed at
+  its head, naming the changed files, and the `verify-build` row, which `finish` reads,
+  is not done while one is owed at the tip, so a later commit that changes a page file
+  owes another. `moxi rounds next` and the check's brief ask for it on a `look:` line
+  beforehand, in place of the warning `changes web files ... so no agent looks at its
+  pages`, which is gone. A commission now records `config_keys`, the keys of the
+  project's render table; a build commissioned before owes no look. The render
+  command question's `off` option now says that it ends the look too.
 - Chat hold notices follow a question's full move history. Puts, completed calls and
   set-asides hand notices to one sender thread, and each drain limits when it can start
   an attempt, including retries.

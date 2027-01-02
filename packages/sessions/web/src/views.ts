@@ -3,7 +3,7 @@
 
 import type { Entry, Failure, Header, Listing, Row, WindowAnswer, WindowState } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
-import type { Times } from "/m/ui/client.js";
+import type { ApiResult, Times } from "/m/ui/client.js";
 
 /** The harnesses whose sessions the page reads. */
 export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"] as const;
@@ -105,6 +105,18 @@ export function routeOf(target: Target): string {
 
 // -- the routes' queries --------------------------------------------------------------------
 
+/** The query key a read of an older session carries, which lets the page server look in
+ * the folders kept for older sessions, and its one value. */
+export const OLDER_KEY = "archived";
+export const OLDER_ASKED = "1";
+
+/** `path` with the older sessions' key when `older`, else as it is: for the reads that
+ * take no `Ask`, the session's facts (`/api/session`), its shells and its head. */
+export function withOlder(path: string, older: boolean): string {
+  if (!older) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams({ [OLDER_KEY]: OLDER_ASKED })}`;
+}
+
 /** What a read of a session asks besides the session. */
 export interface Ask {
   /** Look in archive folders too when no live folder has the session (`archived=1`). */
@@ -164,7 +176,7 @@ export function windowPath(target: Target, before: string | null = null, ask: As
     if (ask.earlier !== undefined) query.set("earlier", String(ask.earlier));
     if (ask.later !== undefined) query.set("later", String(ask.later));
   }
-  if (ask.archived === true) query.set("archived", "1");
+  if (ask.archived === true) query.set(OLDER_KEY, OLDER_ASKED);
   if (ask.withState === true) query.set("with_state", "1");
   return `api/window?${query}`;
 }
@@ -173,15 +185,83 @@ export function windowPath(target: Target, before: string | null = null, ask: As
  * `ask` says `archived`. */
 export function subagentsPath(target: Target, ask: Ask = {}): string {
   const query = new URLSearchParams({ harness: target.harness, session: target.session });
-  if (ask.archived === true) query.set("archived", "1");
+  if (ask.archived === true) query.set(OLDER_KEY, OLDER_ASKED);
   return `api/subagents?${query}`;
 }
 
-/** The sessions page's route that opens what `answer` shows of `target`: with
- * `?archived=1` when the answer came from an archive folder. */
-export function openRoute(target: Target, answer: WindowAnswer | null): string {
-  const route = routeOf(target);
-  return typeof answer?.archive_root === "string" && answer.archive_root !== "" ? `${route}?archived=1` : route;
+/**
+ * One opening of a session on sessions' page, and whether its reads carry the older
+ * sessions' key.
+ *
+ * A read is asked as always, with the `Ask` the view holds. When the page server refuses it (a 422: no folder it reads
+ * for the list has the session), it is asked once more with the key, once per opening:
+ * the opening itself and each press on `Refresh` (`again`), never a later read on a
+ * timer. The ask once more is the same `Ask` with `archived` set. When that one answers,
+ * the session is an older one: every later read carries `archived`, and `found` is called
+ * so that the view sets it in its own `Ask` and the reads made without it are made again. When it
+ * is refused too, its own sentence stands, also for the later reads refused without the
+ * key; any other answer (an older server's 400, which knows no such key) keeps the first
+ * refusal. `kept` starts an opening that already knows the session is an older one.
+ */
+export class OlderAsk {
+  #older: boolean;
+  #again: boolean;
+  #refused: ApiResult | null = null;
+  #found: () => void;
+
+  constructor(found: () => void = () => {}, { kept = false }: { kept?: boolean } = {}) {
+    this.#older = kept;
+    this.#again = !kept;
+    this.#found = found;
+  }
+
+  /** Whether the reads carry the key. */
+  get older(): boolean {
+    return this.#older;
+  }
+
+  /** Whether the ask with the key was refused in the page server's own words: no live
+   * folder has the session, and a folder kept for older sessions was asked. */
+  get refused(): boolean {
+    return this.#refused !== null;
+  }
+
+  /** A press on `Refresh`: the next refused read asks once more with the key. */
+  again(): void {
+    if (!this.#older) this.#again = true;
+  }
+
+  /** One read of `ask` through `send`, with `archived` set in it once the session is an
+   * older one, or for the ask once more. */
+  async read(ask: Ask, send: (ask: Ask) => Promise<ApiResult>): Promise<ApiResult> {
+    const keyed: Ask = { ...ask, archived: true };
+    if (this.#older) return send(keyed);
+    const first = await send(ask);
+    if (first.status !== 422) {
+      if (first.status === 200) this.#refused = null;
+      return first;
+    }
+    if (!this.#again) return this.#refused ?? first;
+    this.#again = false;
+    const second = await send(keyed);
+    if (second.status === 200) {
+      this.#older = true;
+      this.#refused = null;
+      this.#found();
+      return second;
+    }
+    if (second.status === 422) {
+      this.#refused = second;
+      return second;
+    }
+    return first;
+  }
+}
+
+/** The sessions page's route that opens `target`: its usual address, with no query, also
+ * when an archive folder holds it. */
+export function openRoute(target: Target): string {
+  return routeOf(target);
 }
 
 // -- numbers and times ----------------------------------------------------------------------

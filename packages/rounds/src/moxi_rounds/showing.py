@@ -18,6 +18,10 @@ own rulings, each with its pointer, the operator's words kept with it, the quest
 decision it answers with the option it chose, and its tags; and its history, every
 event, oldest first.
 
+An idea is shown as its entry in place of a step: whose it is, the person's newest
+words with their pointer, how far it got and what's next, its older notes, and the
+command that gives its go. Its go is in the history as "go recorded".
+
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
 is shown with how it ended, each decision of a finished build it left open, and the
@@ -434,12 +438,17 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
     return of if isinstance(of, str) and of else None
 
 
+#: The words the history prints for an event type in place of its name.
+HISTORY_WORDS = {"round.started": "go recorded"}
+
+
 def _history_lines(events: list) -> list[str]:
     lines = [f"history: {len(events)} event{'' if len(events) == 1 else 's'}"]
     for event in events:
         of = history_of(event, here=True)
+        kind = HISTORY_WORDS.get(str(event.get("type")), event.get("type"))
         lines.append(f"  {event.get('n')}  {times.moment(event.get('at'), show_seconds=True)}  {event.get('actor')}  "
-                     f"{event.get('type')}{f'  {of}' if of else ''}")
+                     f"{kind}{f'  {of}' if of else ''}")
     return lines
 
 
@@ -1500,10 +1509,29 @@ def _later_lines(listed: list) -> list[str]:
     return ["put-off work:", *(f"  {one['line']}" for one in listed)] if listed else []
 
 
+def _taken_in(found: Shown) -> list[dict]:
+    """Ideas taken into this round or idea, listed as taken in rather than built."""
+    return [{"idea": one.get("idea"), "record": one.get("record"),
+             "description": one.get("description"), "said": one.get("said"),
+             "by": one.get("actor"), "at": one.get("at")}
+            for one in found.state.taken_in]
+
+
+def _taken_in_lines(listed: list) -> list[str]:
+    if not listed:
+        return []
+    lines = ["taken in (not built):"]
+    for one in listed:
+        desc = f"   {one['description']}" if one.get("description") else ""
+        lines.append(f"  {one['idea']}   record {one['record']}{desc}")
+    return lines
+
+
 SECTIONS: tuple[Section, ...] = (
     Section("builds", _builds, _build_lines),
     Section("waits", _waits, _wait_lines),
     Section("later", _later, _later_lines),
+    Section("taken_in", _taken_in, _taken_in_lines),
     Section("switches", _switches, _switch_lines),
     Section("decisions", _decisions, _decision_lines),
     Section("questions", _questions, _question_lines),
@@ -1526,9 +1554,10 @@ def _head(found: Shown) -> dict:
     state = found.state
     settings = own.load() if found.settings is None else found.settings
     seen = checking.seen_of(state, found.name, settings=settings, heads=found.heads)
-    at = steps.current(state, name=found.name, on_closed=found.on_closed,
-                       register=found.register, seen=seen)
-    return {**head, "status": state.status,
+    at = (None if state.status == states.IDEA else
+          steps.current(state, name=found.name, on_closed=found.on_closed,
+                        register=found.register, seen=seen))
+    return {**head, "status": state.status, "idea": _idea(state),
             "ended": _ended(state, ratify=lambda: closing.ratify_of(settings,
                                                                      found.name)),
             "description": state.description,
@@ -1553,6 +1582,56 @@ def _head(found: Shown) -> dict:
             "threads": _threads(state),
             "register_unreadable": (None if found.register_unreadable is None
                                     else found.register_unreadable.reason)}
+
+
+def _idea(state: states.State) -> dict | None:
+    """An idea's entry: whose it is, any `--for` round, any active put-off date, and
+    its notes, oldest first; None for a round that is no idea."""
+    if state.status != states.IDEA:
+        return None
+    put_off = None
+    if state.later is not None and isinstance(state.later.get("until"), str):
+        if time.time() < times.read_local(state.later["until"]):
+            put_off = {"until": state.later["until"], "said": state.later.get("said"),
+                       "record": state.later.get("record"),
+                       "typed": state.later.get("typed") is True,
+                       "by": state.later.get("actor"), "at": state.later.get("at")}
+    return {"whose": state.idea,
+            "for_round": state.for_round,
+            "later": put_off,
+            "notes": [{"said": one.get("said"), "record": one.get("record"),
+                       "typed": one.get("typed") is True, "asked": one.get("asked"),
+                       "so_far": one.get("so_far"), "next": one.get("next"),
+                       "by": one.get("actor"), "at": one.get("at")}
+                      for one in state.notes]}
+
+
+def idea_lines(name: str, idea: Mapping) -> list[str]:
+    """An idea's entry as lines: its newest note, how many came before, and its go."""
+    notes = list(idea.get("notes") or ())
+    lines = [f"idea: {idea.get('whose') or 'person'}'s, not started"]
+    if idea.get("for_round"):
+        lines.append(f"for round: {idea['for_round']}")
+    put_off = idea.get("later")
+    if isinstance(put_off, Mapping) and put_off.get("until"):
+        lines.append(f"later: until {times.moment(put_off['until'])} "
+                     f"(said: {put_off.get('said')})")
+    if notes:
+        newest = notes[-1]
+        if newest.get("asked"):
+            lines.append(f"asked: {newest['asked']}")
+        typed = ", typed" if newest.get("typed") else ""
+        lines.append(f"said: {newest.get('said')}   (record {newest.get('record')}"
+                     f"{typed}, by {newest.get('by')} at "
+                     f"{times.moment(newest.get('at'))})")
+        if newest.get("so_far"):
+            lines.append(f"so far: {newest['so_far']}")
+        if newest.get("next"):
+            lines.append(f"next to settle: {newest['next']}")
+        if len(notes) > 1:
+            lines.append(f"earlier notes: {len(notes) - 1}")
+    lines.append(f"when the person says go: moxi rounds go {name} --said TEXT")
+    return lines
 
 
 def _marks(state: states.State, home: str, settings) -> dict | None:
@@ -1793,9 +1872,12 @@ def _ended(state: states.State, *,
     left = ()
     if any(one.state == decisions.OPEN for one in decisions.reached(state)):
         left = decisions.left_open(state, ratify() if setting is None else setting)
-    return {"how": end.how, "by": end.by, "record": end.record, "actor": end.actor,
+    data = {"how": end.how, "by": end.by, "record": end.record, "actor": end.actor,
             "at": end.at, "questions": dict(end.questions), "numbers": held,
             "left_open": list(left)}
+    if end.taken_into is not None:
+        data["taken_into"] = end.taken_into
+    return data
 
 
 def ended_line(ended: dict, *, format_times: bool = False) -> str:
@@ -1807,8 +1889,9 @@ def ended_line(ended: dict, *, format_times: bool = False) -> str:
         return f"{ended['how']} at {at}"  # noqa: MX7 -- generated notes keep UTC ISO
     went = ", ".join(f"{one} {'withdrawn' if where == 'withdrawn' else 'to ' + where}"
                      for one, where in ended["questions"].items())
+    into = f", taken into {ended['taken_into']}" if ended.get("taken_into") else ""
     return (f"{ended['how']} by {ended['by']} at {at}, record "  # noqa: MX7 -- generated notes keep UTC ISO
-            f"{ended['record']}{f'; questions: {went}' if went else ''}")
+            f"{ended['record']}{into}{f'; questions: {went}' if went else ''}")
 
 
 def lead_line(lead: dict | None, name: str) -> str:
@@ -1851,10 +1934,16 @@ def as_text(found: Shown) -> str:
             lines.append(found.notice)
         return "\n".join(lines) + "\n"
     steps = ", ".join(str(step.get("step")) for step in shown_as["steps"]) or "no steps"
-    lines = [f"round {found.name}   {shown_as['status']}   flow {shown_as['flow']} "
-             f"({steps})",
-             f"description: {shown_as['description']}",
-             lead_line(shown_as["lead"], found.name), f"folder: {found.round_dir}"]
+    if shown_as["idea"] is not None:
+        lines = [f"round {found.name}   {shown_as['status']}",
+                 f"description: {shown_as['description']}",
+                 lead_line(shown_as["lead"], found.name), f"folder: {found.round_dir}",
+                 *idea_lines(found.name, shown_as["idea"])]
+    else:
+        lines = [f"round {found.name}   {shown_as['status']}   flow {shown_as['flow']} "
+                 f"({steps})",
+                 f"description: {shown_as['description']}",
+                 lead_line(shown_as["lead"], found.name), f"folder: {found.round_dir}"]
     lines += step_lines(shown_as["step"])
     if shown_as["close"] is not None:
         lines.append(closing.said(shown_as["close"]["waits"]))
@@ -1904,7 +1993,7 @@ def as_text(found: Shown) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
+__all__ = ["ci_line", "HISTORY_WORDS", "idea_lines", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
            "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "placed_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",

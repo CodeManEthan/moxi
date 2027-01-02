@@ -208,7 +208,9 @@ ACCOUNTS = {**STANDING, "accounts": Out("list", items=ACCOUNT)}
 #: shipped default spelled as the command line spells it; `flag` is the launcher's option.
 #: A row this install doesn't offer is `needs_absent`, with `note` saying why.
 #: `group`, `sub` and `label` say where the launch options draw the row and what they call
-#: it; `danger` lists its values that can hurt; `carry` is false for a row never filled
+#: it; `danger` lists its values that can hurt, and `asks_less` the marks of those that ask
+#: less (`*` for a row nobody judged; null for a row a preset can't set); `carry` is false
+#: for a row never filled
 #: from an earlier launch; `modes` names the commands the row composes into, none for a
 #: launcher row. `shown` is false for a row to leave undrawn here: one this install
 #: doesn't offer, or one drawn only with a module that is absent. `typed` is false for a
@@ -229,7 +231,8 @@ FIELD = _table(
     needs_absent=Out("bool"),
     note=_text(nullable=True),
     group=_text(nullable=True), sub=_text(nullable=True), label=_text(),
-    danger=_texts(), carry=Out("bool"), modes=_texts(),
+    danger=_texts(), asks_less=Out("list", items=Out("string"), nullable=True),
+    carry=Out("bool"), modes=_texts(),
     shown=Out("bool"), typed=Out("bool"), not_yet=_texts(),
     targets=Out("table", items=_table(needs_absent=Out("bool"), shown=Out("bool"),
                                       note=_text(nullable=True))),
@@ -266,9 +269,11 @@ CATALOG = {**STANDING,
 PRESET_VALUE = _table(name=_text(), value=_text(nullable=True),
                       items=Out("list", items=Out("string"), nullable=True))
 CHILD_ATTACHMENT = _table(name=_text(), values=Out("list", items=PRESET_VALUE))
+#: `listed`: whether the lists of agents and setups show the preset
+#: (`presets.Presets.is_listed`); every preset is sent, listed or not.
 PRESET = _table(kind=_text(), name=_text(), harness=_text(nullable=True),
                 values=Out("list", items=PRESET_VALUE),
-                children=Out("list", items=CHILD_ATTACHMENT))
+                children=Out("list", items=CHILD_ATTACHMENT), listed=Out("bool"))
 CHILD_PRESET = _table(
     name=_text(), origin=_text(), user=Out("bool"), shadows=_text(nullable=True),
     **{"from": _text(nullable=True)}, attachments=Out("int"),
@@ -778,9 +783,10 @@ REQUEST = {
 }
 
 #: The keys of a preset's table the page can send: every settable row, of the launcher
-#: and of each harness, and a seat's `home`, each spelled as a launch request's `values`
-#: spells it.
-PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX)}
+#: and of each harness, a seat's `home` and a preset's `listed` (`true` or `false`), each
+#: spelled as a launch request's `values` spells it.
+PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX),
+                 "listed": Field("string", required=False, max=QUERY_MAX)}
 #: The most row names a preset save's lists take.
 PRESET_ROWS_MAX = 256
 _ROW_NAMES = Field("list", required=False, max=PRESET_ROWS_MAX,

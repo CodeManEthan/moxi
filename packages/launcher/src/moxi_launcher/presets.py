@@ -92,6 +92,9 @@ FILE = "presets.toml"
 KINDS = ("seat", "project")
 #: The seat key that is not a catalog row: where the seat starts, a path or a project key.
 HOME = "home"
+#: The key of a seat or project preset that is no catalog row and no launch setting: whether
+#: the lists of agents and setups show it (`Presets.is_listed`), true or false.
+LISTED = "listed"
 #: The row of config overrides, `key=value` each; one keyed as a posture row is refused.
 CONFIG = "config"
 #: The texts a launch takes inline or from a file: the pairs of rows that spell each.
@@ -381,6 +384,18 @@ class Presets:
         """Every preset: the seats, then the project presets, each by name."""
         return [*(self.seats[n] for n in sorted(self.seats)),
                 *(self.projects[n] for n in sorted(self.projects))]
+
+    def is_listed(self, kind: str, name: str) -> bool:
+        """Whether the lists of agents and setups show the preset `name` of `kind`: its own
+        `listed` when that is true or false, else whether no rotation entry of the file
+        names it as its `preset` (`seat.NAME` or `project.NAME`), in rotation or not. A
+        preset the file lacks is answered by the entries alone."""
+        preset = self.table(kind).get(name)
+        own = None if preset is None else preset.values.get(LISTED)
+        if isinstance(own, bool):
+            return own
+        where = f"{kind}.{name}"
+        return not any(values.get("preset") == where for values in self.rotation.values())
 
 
 def schema() -> Schema:
@@ -1196,6 +1211,13 @@ def _check_preset(preset: Preset, base_harness: str, avail,
         target = preset.values.get("target")
     values: dict = {}
     for key, value in preset.values.items():
+        if key == LISTED:
+            # No launch takes it, so it stays out of the values a launch reads.
+            if not isinstance(value, bool):
+                problems.append(Problem(where, key, f"listed is {value!r}, not true or false",
+                                        "set listed = true or listed = false, or leave it "
+                                        "out"))
+            continue
         if key == HOME and preset.kind == "seat":
             if not isinstance(value, str) or not value.strip():
                 problems.append(Problem(where, key, "home is not a path or a project key",
@@ -2280,8 +2302,11 @@ def _row_of(harness: str, key: str) -> catalog.Row | None:
 
 
 def _typed_value(kind: str, harness: str, key: str, value: object) -> object:
-    """A value as the table writes it: text read as its row's type; anything else, and a
-    key no row of `harness` has (a seat's `home`, or one the check refuses), as given."""
+    """A value as the table writes it: text read as its row's type, `listed`'s `true` or
+    `false` as the bool; anything else, and a key no row of `harness` has (a seat's
+    `home`, or one the check refuses), as given."""
+    if key == LISTED and value in ("true", "false"):
+        return value == "true"
     row = None if (kind == "seat" and key == HOME) else _row_of(harness, key)
     if row is None or not isinstance(value, str):
         return value
@@ -4546,6 +4571,7 @@ __all__ = [
     "INLINE_TEXT",
     "KINDS",
     "LEFT_OUT",
+    "LISTED",
     "LaunchRule",
     "Layered",
     "MODE_FROM_DEFAULTS",

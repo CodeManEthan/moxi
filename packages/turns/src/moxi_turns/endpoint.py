@@ -165,6 +165,8 @@ NOT_IN_HELLO = ("guards", "window")
 #: How often a reporting child's wait for its awaited steer reads the run limit again:
 #: the limit signals nothing, so the wait ends within this of it.
 AWAIT_STEP_S = 0.5
+#: How often a wait for the endpoint's end looks at whether it has ended (`_Closed`).
+CLOSED_STEP_S = 0.1
 #: The after-tool floor row sent at 0 while hidden wake items wait, and left out once
 #: they are taken. Not a listener row: an ask that names it asks no listener.
 WAKE_FLOOR_ROW = "turns.wake"
@@ -311,6 +313,49 @@ class _Worker:
                 job()
             except Exception:  # noqa: BLE001 - one hand-off never ends the worker
                 log.exception("a hand-off to the harness failed")
+
+
+class _Closed:
+    """Whether the endpoint has ended, and a wait for that end.
+
+    A process host's main thread waits here, and its stop signal raises wherever that
+    thread is, also between taking `_gate` and letting it go. So `set` takes no lock and
+    waits for nothing: it lets the gate go once, and a second call does nothing. And no
+    wait rests on another waiter's letting the gate go: each looks at the flag at least
+    every `CLOSED_STEP_S`, so a gate kept by an interrupted waiter holds up no one."""
+
+    def __init__(self):
+        self._ended = False
+        #: Taken once, by the first `set`: a pop is whole, so two callers can't both get it.
+        self._once = [True]
+        #: Held from the start; let go by `set`, after `_ended`.
+        self._gate = threading.Lock()
+        self._gate.acquire()
+
+    def set(self) -> None:
+        try:
+            self._once.pop()
+        except IndexError:
+            return
+        self._ended = True
+        self._gate.release()
+
+    def is_set(self) -> bool:
+        return self._ended
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """True once the endpoint has ended, waiting up to `timeout` seconds for it (no
+        wait at 0 or less, no limit at None), as `threading.Event.wait` does."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self._ended:
+            left = CLOSED_STEP_S if deadline is None \
+                else min(CLOSED_STEP_S, deadline - time.monotonic())
+            if left <= 0:
+                break
+            if self._gate.acquire(timeout=left):
+                # Let go for the next waiter; a stop that lands before this is harmless.
+                self._gate.release()
+        return self._ended
 
 
 class _Joined:
@@ -522,7 +567,7 @@ class Endpoint:
         self._interactions: dict[str, dict[str, Any]] = {}
         self._asks = itertools.count(1)
         self._gone: str | None = None
-        self._closed = threading.Event()
+        self._closed = _Closed()
         self._stopping = threading.Event()
         #: The loop that serves the address, its server and its thread, once open.
         self._loop: Any = None

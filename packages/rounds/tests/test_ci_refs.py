@@ -104,6 +104,24 @@ def pushed(repo, bare, configure, tmp_path, capsys):
     return path, tree
 
 
+def test_a_record_of_an_owned_branch_is_not_one_the_ci_table_reads(pushed, repo, bare,
+                                                                   configure):
+    path, _tree = pushed
+    state = states.fold(log.read_round(path))
+    build = builds.current(state, "B1")
+    before = (ci_refs.recorded(state, build), ci_refs.of_build(state, build, settings.load()))
+    log.append(path, "owned.branch",
+               {"stage": "B1", "act": "pushed", "name": "moxi/work-a1b2c3",
+                "commit": repo.rev("work"), "entry": "proj-a=ada-example/gadget:private@ada"},
+               by="coder")
+    state = states.fold(log.read_round(path))
+    build = builds.current(state, "B1")
+    assert (ci_refs.recorded(state, build),
+            ci_refs.of_build(state, build, settings.load())) == before
+    assert ci_refs.keep("proj-a", settings.load()).pushed == {
+        "ci/work": f"{ROUND} B1"}
+
+
 # -- removal at the build's end ----------------------------------------------------------
 
 def test_a_dropped_build_s_ci_ref_is_removed_and_its_branch_stays(pushed, repo, bare,

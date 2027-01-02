@@ -46,8 +46,11 @@ each with why. Under each row it prints the values the row takes, or `for exampl
 they are only suggestions, as a model's are; its shipped default; `yours:`, the value your
 `[defaults]` sets, when it sets one (the file is read, never written); `values here:`, the
 command that lists the values this computer has, such as `moxi projects list` for
-`project`, saying so when that module is not installed; and `can do harm:`, the values
-that grant the most. Each group ends with how many of its rows a preset can set here; a
+`project`, saying so when that module is not installed; and `can do harm, asks less:`,
+in words, the values that let something run, reach or through that you would otherwise
+be asked about or refused, the widest grants (`danger`) among them. A row that says
+nothing there asks nothing less with any value; a row nobody judged says `any value`.
+Each group ends with how many of its rows a preset can set here; a
 row the launcher sets itself, a retired one and one not offered here stay in the list
 with why, and are not counted. `moxi launcher catalog presets` lists the keys each kind of
 preset takes beside the rows, read from the definitions the preset check reads, each with
@@ -1151,6 +1154,19 @@ sandbox = "workspace-write"
 Every key is a catalog row of the preset's harness or one of the launcher's rows. A seat's
 standing text is `instructions` or `instructions_file`, never both, and a preset names at
 most one place (`cwd`, `project`, `scratch`, `inbox`, or a seat's `home`).
+
+**Listed.** A seat or project preset may set `listed = true` or `listed = false`, which
+says whether Home, the launch box and All agents list it. Without it, a preset is listed
+unless a run queue lane (a `[rotation.NAME]` table) names it as its `preset`, in rotation
+or not: you never start an agent under such a setup yourself, so the lists leave it out,
+and the names the queue starts through it with it. `listed` is no launch setting: no launch
+takes it, the Options panel doesn't show it, `[defaults]` refuses it as an unknown key, and
+any value but `true` or `false` is an error of `presets check` that the lists read as
+unset. `moxi launcher presets set project NAME listed=true` writes it, and the side sheet's
+`Listed` line sets it to `Yes` or `No`, or leaves it out with `Not set`. Nothing of this is
+stored: each read applies the file as it stands, so a lane taken away lists its setup again
+at the next read. `moxi launcher presets list` and a new preset's Start from show every
+preset, listed or not.
 
 **The identity block.** A launched session gets a few lines that say who and where it is,
 then its seat's instructions, then the lines that are new at each launch:
@@ -4174,6 +4190,21 @@ waiting), 2 of 4 waiting runs outside it, 1 of 2 watchers`, leaving out a part w
 0), and each running command job's row and `queue show`'s `count:` line say where the job
 stands. Its events are `left-count`, `stayed-counted` and `rejoined-count`.
 
+The `queue` block names each lane's setup on its row (`setup project.codex-queue`), with
+`Edit`, which opens that preset's side sheet on Home (`box/edit-preset/NAME` or
+`box/edit-seat/NAME`); a lane that names none says `no setup`. A line under its Rotation
+heading says that Home doesn't list a setup a lane uses, and that Listed set to Yes in it
+lists it. `moxi launcher presets set rotation NAME` prints a line for each preset the save
+took off the lists, with the command that keeps it there:
+
+    $ moxi launcher presets set rotation codex preset=project.codex-queue
+    rotation.codex: made
+    project.codex-queue is no longer listed on Home, in the launch box or in All agents: a lane uses it. To keep it there: moxi launcher presets set project codex-queue listed=true
+
+It prints one for each preset that is listed again, and so does `presets remove rotation
+NAME`; a change that moves no list, such as `max_running`, prints neither. With `--json`
+both are lists, `unlisted` and `listed_again`.
+
 The `queue` block shows the same counts beside its Running heading (`6 of 8 in the count ·
 3 of 8 waiting runs · 2 of 4 watchers`), leaving out the waiting runs or the watchers when
 that cap is 0 and no job counts in it, while the first part always shows. Each running row
@@ -5503,8 +5534,7 @@ and, with projects, `listed`, every projects row as `{key, kind, root}`; with no
 `inbox`, the kept inbox folders as `{slug, path, modified}`; and `unread`, null, or why
 either list could not be read, that list then empty. Each `root` and `path` is marked a
 path, as a place's `cwd` is. A launch names only the place the button shows. The line
-above the box holds `From last launch` and the preset lists, and is not drawn while none
-of them is. With any preset
+above the box holds the preset lists, and is not drawn while none of them is. With any preset
 set up, two triggers on that line apply one: `Project preset` at its left lists
 the project presets, by project and then by name, case folded, those that name no project
 last; `Seat preset` at the line's right end lists the seats by name. A trigger shows while
@@ -5737,6 +5767,36 @@ the theme's warning colour wherever it shows, and picked by hand it is set only 
 name, with an editor for its template that saves `name.template` or `name.templates`
 through the shell's own settings, where a locked key is refused.
 
+While an agent is on in the box (a seat or a project preset applied, or a comms name set),
+Options starts with its card, a region named `Agent <name>`: the name, whether it runs
+(`running in slot 3 · Open`, `running` in a session this launcher did not start, with `Open`
+where one is known, or `not running`), and a row each for its model and effort, its
+permissions and its tools in the chips' own words, and its skills: the names kept, or `All
+skills` for an empty row, which keeps every skill. A row the harness has no setting for is
+not drawn: Pi has no Permissions, only Claude Code and Codex take a list of skills, and
+Tools needs a harness a tool limit runs on. A press on a row opens its group in Options. A
+project preset that gives names in a row shows them in order, running, taken and next
+(with comms, while no name is set); a preset shows what it sets off your usual, a value
+that can do harm first, and the helpers a launch with it starts, each with `Edit`, and
+`Copy` on a shipped one. `Edit` opens the preset's sheet and `Use no preset` takes the
+preset off, keeps the place and lets go of a comms name the pick filled; an agent with no
+preset of its own has the card without them. A preset that needs a fix says so on its card
+in the presets file's own words, the problem and then the hint; while the form is refused
+for it, its rows are not drawn, as the form then holds the harness's shipped values. What
+is wrong in the presets file as a whole stands on top of Options in the same words, with
+or without a card.
+
+A pick of an agent in the menu of the box's place button opens Options by itself from
+1100 px wide when the shell leaves enough room beside Home's column. The caret stays in the
+box and the Options word names the agent for a screen reader (`Options, planner`). Closed
+after a pick, Options stays closed until another agent is picked. A pick in the lists on
+the line above, an address or `Start` in All agents opens nothing: the card is there when
+you open Options. Options can be opened whenever it has something to say: with a preset
+applied or a problem in the presets file, the word stands even when the launch form can't
+be read or the catalog can't draw it, and Options then holds the fault, the card, `Edit`
+and `Use no preset`, with no rows. It stays off on a past session and while `Cloud` is
+picked.
+
 The box's first line is its title: `Title`, then the name the session gets if you press now,
 as its template renders it for the place, the seat, the model and the comms name, or the
 name a preset or your defaults set. A template with a date or a time is rendered again each
@@ -5768,8 +5828,13 @@ the box's row is too narrow for everything on one line, the Tools chip leaves fi
 session, and both are off while `Cloud` is picked.
 
 Rows the form leaves at their shipped defaults are filled from the last launch of the
-seat, else the project, else the folder picked; `From last launch` on the line above the box
-names them, each with `Clear`. The comms identity filled is the one the newest launch
+seat, else the project, else the folder picked. Options lists them in a `From last launch`
+block, under the card or on top with no agent: each with its label, its value and `Clear`,
+then where they came from; `Clear` on the last one takes the block away and leaves Options
+open. The Options word counts them (`Options · 3 from last launch`, `Options · 1 · 3 from
+last launch` beside a changed row), and is in the warning colour, said for a screen reader
+too, when one of them can do harm. Each is also under its row in Options, with where it came
+from and `Clear`. The comms identity filled is the one the newest launch
 there of the harness the form is drawn for bound (a project's include those made through
 its seats), even one comms now reports retired, whatever harness the last launch
 ran, so it fills even where `[defaults]` or a preset sets another harness and no other
@@ -5777,9 +5842,9 @@ value does; it is always at the global scope: a project scope is never carried. 
 there is no such name, and for any harness but Codex, a seat named for one of its
 project's agents that sets no identity is filled with its own name, else a project of
 kind `agent` with its own key, any other with its `lead`, or with `<key>-lead` when
-comms lists that name; `Default` on the line names it. A filled identity comms refuses a
+comms lists that name; the block is then headed `Default`, and the word says `by default`. A filled identity comms refuses a
 launch under (held by a live session, reserved or retired) shows comms' refusal beside
-it, in the item's list and under its row, as the launch would meet it. One whose name a
+it, in the block and under its row, as the launch would meet it. One whose name a
 live session holds in a project scope shows a note there naming that binding, so you
 pick its scope only if you mean it. A harness you
 pick in the chip lets go of the values filled and fills the comms identity for that
@@ -6193,13 +6258,24 @@ You can save while a count is running or after a count fails. If the form can't 
 list of start texts, it uses your defaults and offers **Try again**.
 
 The row reads `GET /api/agents` when it is placed, when the
-page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
-log of 14,000 launches a read takes about 20 ms. The phone's Home has no Agents row.
+page is shown again and on the `launches` topic, at most once in 5 seconds, and keeps its
+tiles while a read is out, so the page never waits for it. On a real launch log of about
+23,000 launches and 350 names a read takes some hundreds of milliseconds. The phone's Home
+has no Agents row.
 
 `GET /api/agents?limit=N` joins four sources by name, writing nothing: seat presets, the
 names project presets start (their `identity`, else the first name of their sequence and
 their project's associated agents), names in the launch log (a name whose launches all
-failed is left out) and projects of kind `agent`. It works without projects or comms,
+failed is left out) and projects of kind `agent`. A preset that isn't listed (see
+"Listed" under "Presets") gives no row and no line of its own, though a name it shares
+with a listed seat stays as the seat's row. Every launch's row records whether the run
+queue made it (`queued` in its values; a relaunch, a resume and a fork keep what the row
+they come from says, and a row from before the mark is read as the queue's when it holds a
+wall-clock bound). A launch the queue made gives its name only through a preset that says
+`listed = true`; any other launch gives its name through a listed preset, through none,
+through one the file no longer has, or, through a preset that isn't listed, when you made
+it. A running queue agent still has its line in its tool's box, which reads the running
+launches. It works without projects or comms,
 with what it has. It answers `state` (`up`, or `error` with `detail`), `agents`, `total`
 (every row), `more` (the names only the log knows, none running, past the newest `limit`,
 200 unless given; a limit below 0 counts as 0), `projects` (whether projects is installed) and `unread` (why a source,
@@ -6213,7 +6289,8 @@ box opens on the name, or null), `seats` (every seat preset under the name, by p
 `again`: the request id of the newest launch under the name, in any spelling the row
 joined, that you may run again, or null. It is seldom `last_request`: a failed launch, a
 relaunch, a resume, a fork, a scratch launch, another user's and one that recorded no
-sources can't run again. The log is read in one query, however many names it holds.
+sources can't run again, and neither can a launch the queue made. The log is read in one
+query, however many names it holds, and the rule above is a condition in that query.
 
 `GET /api/agents-dir` says where New agent would make an agent its own folder, making
 nothing: `own_folder` (whether projects is installed and offers interface 4; false, with

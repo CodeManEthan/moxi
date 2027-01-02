@@ -53,6 +53,7 @@
     moxi rounds mark ROUND|PROJECT Q<n>|P<n> --put --record PTR [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
+    moxi rounds mark ROUND --broken use|data|landings --proof PTR [--as NAME]
     moxi rounds mark ROUND C<n> --tags LIST [--as NAME]
     moxi rounds mark PROJECT S<n> --tags LIST [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
@@ -550,11 +551,13 @@ def _declare_open(verbs) -> None:
                              "none for no item. Required when the round's project has a "
                              "checklist")
     parser.add_argument("--broken", metavar="use|data|landings",
-                        help="for a flow with no design step (--flow fix) where the project keeps "
-                             "small fixes on its list (small_fixes = \"grouped\"): what "
-                             "the fix is for is broken now, in use, losing messages or "
-                             "data, or stopping other builds from landing; recorded, "
-                             "shown and told to the project's lead. It never speaks for "
+                        help="for a round whose flow, once open, has a level above it "
+                             "in the tiers or no design step: what the fix is for is "
+                             "broken now, in use, losing messages or data, or stopping "
+                             "other builds from landing; recorded and shown, and, where "
+                             "the flow has no design step, told to the project's lead, "
+                             "since there it goes past the small fixes' list "
+                             "(small_fixes = \"grouped\"). It never speaks for "
                              "something that may break later: that goes on the list, "
                              "moxi rounds fix add. Given with --proof")
     parser.add_argument("--proof", metavar="PTR",
@@ -599,9 +602,172 @@ def _open(args, out) -> int:
     return codes.OK
 
 
+# -- idea and go -------------------------------------------------------------------------
+
+def _person_words(parser: argparse.ArgumentParser, what: str) -> None:
+    """Give a verb the person's words and their pointer."""
+    parser.add_argument("--said", metavar="TEXT",
+                        help=f"the person's words, as said, {what}; marked typed unless "
+                             "they were read from a message")
+    parser.add_argument("--record", metavar="PTR",
+                        help="a pointer to where the person said it, one token: "
+                             "comms:<digits>, whose message's words are read, "
+                             "<session>@<UTC time>, an https:// URL, file:<path in the "
+                             "round's folder>#<anchor>, or page:<page>/<act id>@<UTC "
+                             "time>; left out, the moment in the session above the "
+                             "command, else one act through rounds' own door")
+
+
+def _words_of(args, again: str):
+    from . import ideas
+
+    return ideas.words(said=args.said, record=args.record, again=again)
+
+
+def _declare_idea(verbs) -> None:
+    said = ("Write an idea down at its first mention, with the person's words: a round "
+            "that is open and not started, which goes on no list of open or ended "
+            "rounds; or add a note to an idea there already.")
+    parser = verbs.add_parser("idea", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND",
+                        help="the idea's name, <project>/<slug>, which its round keeps")
+    parser.add_argument("--description", metavar="TEXT",
+                        help="at its first mention, what it is in one line")
+    _person_words(parser, "required with no --record that carries them")
+    parser.add_argument("--asked", metavar="TEXT",
+                        help="for an agent's own idea, what the agent told the person; "
+                             "the person's words are the answer to it")
+    parser.add_argument("--so-far", dest="so_far", metavar="TEXT",
+                        help="how far the talk got")
+    parser.add_argument("--next", dest="next_", metavar="TEXT",
+                        help="the next thing to settle")
+    parser.add_argument("--new", action="store_true",
+                        help="write a new idea past the double look when a standing "
+                             "entry shares most of its words")
+    parser.add_argument("--for", dest="for_round", metavar="ROUND",
+                        help="an open round this idea belongs inside: tells its lead "
+                             "once, and go makes that round the parent")
+    parser.add_argument("--taken-into", dest="taken_into", metavar="ROUND|IDEA",
+                        help="end this idea by taking it into an open round or another "
+                             "idea, which lists it as taken in (requires --record)")
+    parser.add_argument("--later", dest="later_until", metavar="DATE",
+                        help="put this idea off until DATE (2027-01-15, 3d, 12h); it "
+                             "comes back as an idea by itself on that date")
+    _writes(parser)
+
+
+def _idea(args, out) -> int:
+    from moxi import times
+
+    from . import ideas
+
+    if args.taken_into is not None:
+        conflict = [flag for flag, val in (
+            ("--later", args.later_until), ("--for", args.for_round),
+            ("--description", args.description), ("--new", args.new),
+            ("--asked", args.asked), ("--so-far", args.so_far),
+            ("--next", args.next_)) if val]
+        if conflict:
+            raise BadArgument(
+                f"--taken-into cannot be combined with {', '.join(conflict)}",
+                f"moxi rounds idea {args.round} --taken-into {args.taken_into} "
+                "--record PTR")
+        if args.record is None:
+            raise BadArgument(
+                "--taken-into requires --record PTR",
+                f"moxi rounds idea {args.round} --taken-into {args.taken_into} "
+                "--record PTR")
+        extra_words = (None if args.said is None else
+                       ideas.words(said=args.said, record=args.record,
+                                   again=f"moxi rounds idea {args.round}"))
+        taken = ideas.take_in(args.round, into=args.taken_into, record=args.record,
+                              by=_actor(args), words_=extra_words)
+        print(f"idea taken in: {taken.name} -> {taken.into}   "
+              f"record: {taken.event['record']}", file=out)
+        return codes.OK
+
+    unmet = ideas.heard_unmet(args.round)
+    if unmet is not None:
+        raise Refused([unmet])
+    words = _words_of(args, f"moxi rounds idea {args.round}")
+    if args.later_until is not None:
+        conflict = [flag for flag, val in (
+            ("--for", args.for_round), ("--description", args.description),
+            ("--new", args.new), ("--asked", args.asked), ("--so-far", args.so_far),
+            ("--next", args.next_)) if val]
+        if conflict:
+            raise BadArgument(
+                f"--later cannot be combined with {', '.join(conflict)}",
+                f"moxi rounds idea {args.round} --later {args.later_until} --said TEXT")
+        put = ideas.put_off(args.round, until=args.later_until, words_=words,
+                            by=_actor(args))
+        print(f"idea put off: {put.name}   until: {times.moment(put.until)}   "
+              f"record: {put.event['record']}", file=out)
+        return codes.OK
+
+    noted = ideas.note(args.round, words_=words, by=_actor(args),
+                       description=args.description, asked=args.asked,
+                       so_far=args.so_far, next_=args.next_, new=args.new,
+                       for_round=args.for_round)
+    first = "idea written" if noted.opened else "note added"
+    print(f"{first}: {noted.name}   record: {noted.event['record']}"
+          f"{'   typed' if noted.event.get('typed') else ''}", file=out)
+    if args.for_round is not None:
+        told = ("the round's lead was told" if noted.untold is None
+                else f"the round's lead was not told: {noted.untold}")
+        print(told, file=out)
+    if noted.opened:
+        print(f"when the person says go: moxi rounds go {noted.name} --said TEXT",
+              file=out)
+    return codes.OK
+
+
+def _declare_go(verbs) -> None:
+    from .ideas import GO_WORDS
+
+    said = ("Record the person's go and ask for a worker. A second go asks again "
+            "when nobody holds the step. A job the queue holds is held by hand. "
+            "The answer gives its reason when the queue recorded one, and the "
+            "command moxi launcher queue release JOB.")
+    parser = verbs.add_parser("go", help=said,
+                              description=f"{said} Give the go with ROUND {GO_WORDS}.")
+    parser.add_argument("round", metavar="ROUND", help="the idea, <project>/<slug>")
+    _person_words(parser, "required with no --record that carries them")
+    parser.add_argument("--checklist", metavar="LIST|none",
+                        help="for a flow with no design step, the checklist items that "
+                             "apply, as open takes them; required when the round's "
+                             "project has a checklist")
+    parser.add_argument("--broken", metavar="use|data|landings",
+                        help="what is broken now, as open takes it: for a flow with "
+                             "a level above it or no design step; given with --proof")
+    parser.add_argument("--proof", metavar="PTR",
+                        help="with --broken, a pointer to what shows it broken")
+    parser.add_argument("--description", metavar="TEXT",
+                        help="the line of a new round opened by this go")
+    parser.add_argument("--here", action="store_true",
+                        help="claim the design for the session above this command, "
+                             "with no words needed if the go is already recorded")
+    _writes(parser)
+
+
+def _go(args, out) -> int:
+    from . import going
+
+    words = (None if args.here and args.said is None and args.record is None
+             else _words_of(args, f"moxi rounds go {args.round}"))
+    went = going.go(args.round, words_=words, by=_actor(args), here=args.here,
+                    description=args.description, checklist=_marked(args.checklist),
+                    broken=args.broken, proof=args.proof)
+    for line in went.lines:
+        print(line, file=out)
+    _warn_of(went.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _broken_lines(opened) -> list[str]:
     """What an opening with `--broken` or `--asked` prints: what is broken or where
-    the person asked for it, and whether the project's lead was told."""
+    the person asked for it, and whether the project's lead was told; an opening that
+    tells nobody, in a flow with a design step, prints the first alone."""
     from . import small_fixes
 
     state = _opened_state(opened)
@@ -610,6 +776,8 @@ def _broken_lines(opened) -> list[str]:
             else small_fixes.asked_line(small_fixes.asked_of(state)))
     if line is None:
         return []
+    if not opened.tells:
+        return [line]
     told = ("the project's lead was told" if opened.untold is None
             else f"nobody was told: {opened.untold}")
     return [line, told]
@@ -1724,7 +1892,8 @@ def _declare_mark(verbs) -> None:
             "stage wait for more stages, park or release a stage or a project, "
             "mark a minor finding of a build fixed, answer a stage's done-when line, mark "
             "a waiting item done or misfiled, mark a switch's step done, settle a minor decision that is not the "
-            "operator's or make a decision major, move a round up to a heavier flow, decide a "
+            "operator's or make a decision major, move a round up to a heavier flow, "
+            "mark a round as a fix for something broken, decide a "
             "thread of the design's "
             "verification, size a worker's brief, record that a message put a question, "
             "set a ruling's tags, or repair a record: "
@@ -1838,6 +2007,14 @@ def _declare_mark(verbs) -> None:
                            "own flow, to take the steps the config has for it now "
                            "when they have every step it follows; any other move "
                            "is the operator's (rule flow:NAME)")
+    form.add_argument("--broken", metavar="use|data|landings",
+                      help="mark the open round as a fix for something broken now, in "
+                           "use, losing messages or data, or stopping other builds "
+                           "from landing, as --broken at its opening does; with "
+                           "--proof; refused on a flow with no level above it that has "
+                           "a design step, on a small-fix group's round, on one opened "
+                           "with --asked and on one marked already; it tells nobody and "
+                           "opens no way past the small fixes' list")
     form.add_argument("--lead", metavar="NAME",
                       help="the agent who leads the round from now on: letters, "
                            "digits, . _ -, and at most one @scope; anyone may name "
@@ -1934,6 +2111,8 @@ def _declare_mark(verbs) -> None:
                              "changes nothing a command, hook or page reads, "
                              "decides, writes, refuses or accepts; a fix that does "
                              "gets a re-check of its diff")
+    parser.add_argument("--proof", metavar="PTR",
+                        help="with --broken, a pointer to what shows it broken")
     parser.add_argument("--ran", metavar="TEXT",
                         help="with --done-when, what was run, in one line")
     parser.add_argument("--saw", metavar="TEXT",
@@ -1979,6 +2158,8 @@ def _mark(args, out) -> int:
                           f"{args.prog} mark {named} --park --record PTR")
     if args.park or args.release:
         return _mark_park(args, out)
+    if args.broken is not None or args.proof is not None:
+        return _mark_broken(args, out)
     if (args.start_builder is not None or args.start_queued or args.start_clear
             or args.start_kind is not None):
         return _mark_start(args, out)
@@ -2531,6 +2712,25 @@ def _mark_flow(args, out) -> int:
     print(f"{stepped.name}   flow {stepped.flow} ({steps})   was: {stepped.was}",
           file=out)
     _warn_of(stepped.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_broken(args, out) -> int:
+    """`mark ROUND --broken use|data|landings --proof PTR`: mark an open round as a fix
+    for something broken, which anyone may do."""
+    from . import small_fixes
+
+    if args.id is not None:
+        raise BadArgument("--broken marks the round itself and names nothing in it",
+                          f"leave {args.id} out: {args.prog} mark ROUND --broken "
+                          f"{'|'.join(small_fixes.BROKEN_REASONS)} --proof PTR")
+    if args.record is not None:
+        raise BadArgument("--record is not used with --broken: --proof is the pointer "
+                          "to what shows it broken", "leave --record out")
+    marked = small_fixes.mark_broken(args.target, args.broken, args.proof,
+                                     by=_actor(args))
+    print(f"{marked.name}   {small_fixes.broken_line(marked.event)}", file=out)
+    _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
 
 
@@ -4122,6 +4322,10 @@ def _declare_drop(verbs) -> None:
                              "file:<path in the round's folder>#<anchor>, or "
                              "page:<page>/<act id>@<UTC time>, the operator's act on a "
                              "page; a drop without one is refused")
+    parser.add_argument("--said", metavar="TEXT",
+                        help="for an idea, the person's words: the idea is dropped as "
+                             "the operator's drop, with no --by, its pointer --record "
+                             "when given, else found as for moxi rounds idea")
     parser.add_argument("--withdraw-questions", action="store_true",
                         help="withdraw the round's open and parked questions, where "
                              "they would go to the project's list; the operator's "
@@ -4146,6 +4350,22 @@ def _declare_drop(verbs) -> None:
     _writes(parser)
 
 
+def _drop_idea(args, out) -> int:
+    from . import ideas
+
+    if args.round is None or args.stage is not None or args.by is not None \
+            or args.withdraw_questions:
+        raise BadArgument("--said drops an idea, with no stage, --by or "
+                          "--withdraw-questions",
+                          "moxi rounds drop ROUND --said TEXT [--record PTR]")
+    words = _words_of(args, f"moxi rounds drop {args.round}")
+    dropped = ideas.drop(args.round, words_=words, by=_actor(args))
+    print(f"dropped {dropped.name}   by: {dropped.by}   record: {dropped.record}",
+          file=out)
+    _warn_of(dropped.failed, args.prog, args.verb)
+    return codes.OK
+
+
 def _drop(args, out) -> int:
     from . import dropping
 
@@ -4154,6 +4374,8 @@ def _drop(args, out) -> int:
     if args.remove or args.as_json or args.refs:
         raise BadArgument("--remove, --refs and --json are for the sweep of leftover "
                           "folders", "add --leftovers, or leave them out")
+    if args.said is not None:
+        return _drop_idea(args, out)
     if args.round is None or args.by is None:
         raise BadArgument("a drop names the round and whose drop it is",
                           "moxi rounds drop ROUND [B<n>] --by lead|operator --record PTR")
@@ -5013,7 +5235,7 @@ def _declare_show(verbs) -> None:
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
             "ended, its numbers; to a person, with no launch stamp, each open build's "
-            "usual usage too. Nothing is recorded. A project's rounds are listed "
+            "usual usage too. Wakes the look that follows a go. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", help="the round, <project>/<slug>")
@@ -5022,10 +5244,18 @@ def _declare_show(verbs) -> None:
 
 
 def _show(args, out) -> int:
-    from . import showing
+    import json
+
+    from . import showing, standing
 
     found = showing.show(args.round, reads_core=True, reads_queues=True)
-    out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+    lines = standing.of(found.state, found.name, found.round_dir, settings=found.settings)
+    if args.as_json and lines:
+        out.write(json.dumps({**showing.data(found), "go_standing": lines},
+                             indent=2, ensure_ascii=False) + "\n")
+    else:
+        out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
+        out.writelines(f"{line}\n" for line in lines)
     if not args.as_json and found.state is not None:
         from . import build_usage
 
@@ -5040,7 +5270,8 @@ def _declare_list(verbs) -> None:
     said = ("List rounds, or what waits on the operator. With no option: the open "
             "rounds of every project, or of the one named, each with its flow, the "
             "step it is at and how many questions it has open and parked; with "
-            "--closed, the rounds that have ended. With --waiting: what waits on you "
+            "--closed, the rounds that have ended; with --ideas, the ideas, which are "
+            "in neither. With --waiting: what waits on you "
             "first, the open questions with the rulings made since each was asked, the "
             "decisions put to you, the jobs and put-off work that needs an answer; "
             "then agents' work, the questions you "
@@ -5065,6 +5296,11 @@ def _declare_list(verbs) -> None:
                              "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
+    parser.add_argument("--ideas", action="store_true",
+                        help="list the ideas: rounds written down and not started, "
+                             "each with whose it is, the person's newest words, how far "
+                             "it got and what's next; an idea is in neither the open "
+                             "nor the ended listing")
     parser.add_argument("--lead", metavar="NAME",
                         help="keep the rounds listing to the rounds NAME leads, their own "
                              "lead or else their project's, any @scope left off")
@@ -5095,6 +5331,7 @@ def _list(args, out) -> int:
 
     kinds = [flag for flag, given in (("--waiting", args.waiting),
                                       ("--closed", args.closed),
+                                      ("--ideas", args.ideas),
                                       ("--numbers", args.numbers),
                                       ("--questions", args.questions),
                                       ("--tags", args.tags)) if given]
@@ -5132,12 +5369,13 @@ def _list(args, out) -> int:
         found = listing.numbers(args.name)
         as_text = listing.numbers_as_text
     else:
-        found = listing.rounds(args.name, ended=args.closed)
+        found = listing.rounds(args.name, ended=args.closed, ideas=args.ideas)
         if args.lead is not None:
             found = listing.led_by(found, args.lead)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
-    if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
+    if as_text is listing.rounds_as_text and not (args.closed or args.ideas
+                                                   or args.as_json):
         from . import small_fixes
 
         for one in small_fixes.due_unmade(args.name):
@@ -5158,19 +5396,42 @@ def _list_questions(args, out) -> int:
     return codes.OK
 
 
-# -- search ------------------------------------------------------------------------------
+# -- search and find ---------------------------------------------------------------------
+
+def _declare_find(verbs) -> None:
+    said = ("Find ideas, open rounds, ended rounds, put-off items, waiting small fixes "
+            "and open questions together, in all projects or one. Matches any of the "
+            "words, best first, at most eight rows and a count, each with where it "
+            "stands. Reads rounds' index and writes no log.")
+    parser = verbs.add_parser("find", help=said, description=said)
+    parser.add_argument("words", metavar="WORDS", nargs="*",
+                        help="words to find across names, descriptions, notes, "
+                             "questions and rulings; left out, lists the newest ideas")
+    parser.add_argument("--project", metavar="KEY",
+                        help="keep the look to one project, by its key")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the matches as data")
+
+
+def _find(args, out) -> int:
+    from . import finding
+
+    found = finding.find(args.words, project=args.project)
+    out.write(finding.as_json(found) if args.as_json else finding.as_text(found))
+    return codes.OK
+
 
 def _declare_search(verbs) -> None:
-    said = ("Find the rulings of substance of a project, in its register and every "
-            "round of it, open, closed or dropped, by words, by tags, or the ones with "
-            "no tags. Each word starts a word of a ruling's sentence, its tags or the "
-            "sentence of the question it answers, case and accents folded, and a "
-            "ruling matches when every word does; --tags matches a ruling carrying any "
-            "of them, and given both, a ruling matching either is found. Only rulings "
-            "that stand are found: a replaced one as the ruling that stands in its "
-            "place, and one taken back not at all, unless --all. Hits are in log "
-            "order, the register first, then the rounds by when they opened, and "
-            "nothing is ranked. Nothing is recorded.")
+    said = ("rulings only: find the rulings of substance of a project, in its register "
+            "and every round of it, open, closed or dropped, by words, by tags, or the "
+            "ones with no tags. Each word starts a word of a ruling's sentence, its "
+            "tags or the sentence of the question it answers, case and accents folded, "
+            "and a ruling matches when every word does; --tags matches a ruling "
+            "carrying any of them, and given both, a ruling matching either is found. "
+            "Only rulings that stand are found: a replaced one as the ruling that "
+            "stands in its place, and one taken back not at all, unless --all. Hits "
+            "are in log order, the register first, then the rounds by when they "
+            "opened, and nothing is ranked. Nothing is recorded.")
     parser = verbs.add_parser("search", help=said, description=said)
     parser.add_argument("project", metavar="PROJECT", help="the project's key")
     parser.add_argument("words", metavar="WORDS", nargs="*",
@@ -5201,6 +5462,8 @@ def _search(args, out) -> int:
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (
     _declare_open,
+    _declare_idea,
+    _declare_go,
     _declare_fold,
     _declare_verdict,
     _declare_commission,
@@ -5234,6 +5497,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_serve,
     _declare_show,
     _declare_list,
+    _declare_find,
     _declare_search,
 )
 
@@ -5249,11 +5513,14 @@ _VERBS: dict[str, Callable] = {
     "commission": _commission,
     "drive": _drive,
     "drop": _drop,
+    "find": _find,
     "finish": _finish,
     "finished": _finished,
     "fix": _fix,
     "fold": _fold,
+    "go": _go,
     "hand-in": _hand_in,
+    "idea": _idea,
     "installed": _installed,
     "land": _land,
     "later": _later,
@@ -5324,8 +5591,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
     from . import needs, quiet, write
 
     try:
+        if args.verb in {"find", "show"}:
+            from . import go_look
+
+            go_look.look()
         with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
+        if args.verb == "go":
+            from . import go_look
+
+            go_look.look()
         _say_closed(writes, sys.stdout)
         if code == 0 and args.verb in _WAKES_DRIVER:
             from . import driving

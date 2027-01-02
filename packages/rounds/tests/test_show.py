@@ -113,7 +113,7 @@ history: 1 event
   1  {shown(T1, seconds=True)}  planner  round.opened
 """
     found = data(capsys, B)
-    assert list(found) == ["name", "project", "slug", "folder", "notice", "status",
+    assert list(found) == ["name", "project", "slug", "folder", "notice", "status", "idea",
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
                            "steps", "checklist", "broken", "asked", "step", "close", "done_when",
@@ -122,14 +122,14 @@ history: 1 event
                            "versions",
                            "standing", "trace", "threads",
                            "register_unreadable", "builder_queue_unread", "builds",
-                           "waits", "later", "switches",
+                           "waits", "later", "taken_in", "switches",
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:29]} == {
+    assert {key: found[key] for key in list(found)[:30]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
-        "ended": None, "description": "a placeholder round", "lead": None,
+        "idea": None, "ended": None, "description": "a placeholder round", "lead": None,
         "parent": None,
         "inherits": [], "flow": "fix",
         "steps": steps, "checklist": None,

@@ -116,7 +116,7 @@ def test_a_launched_row_pins_and_a_hand_started_row_does_not(pin_shell, ui_conte
     expect(side).to_have_attribute("data-pose", "docked")
     expect(side.locator(".moxi-pinned-row").filter(
         has=page.locator(f'[key="claude/{sid(2)}"]'))).to_be_visible()
-    ui_render(page, module="sessions", route="#pins")
+    ui_render(page, module="sessions", route="#pins", fixed_text=True)
 
 
 def _row_boxes(launched_row):

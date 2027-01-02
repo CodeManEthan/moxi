@@ -1071,6 +1071,7 @@ def day_of(lists: Iterable[Sequence[Mapping]], since: str, *,
 #: always words, never the event's name.
 ACT_WORDS: dict[str, str] = {
     "round.opened": "round opened", "flow.changed": "flow changed",
+    "round.broken": "marked a fix for something broken",
     "design.frozen": "design frozen", "verdict.recorded": "verdict recorded",
     "question.asked": "question asked", "question.changed": "question changed",
     "question.answered": "question marked answered",
@@ -1126,6 +1127,10 @@ ACT_WORDS: dict[str, str] = {
     "build.dropped": "dropped", "round.dropped": "round dropped",
     "thread.decided": "thread decided", "repair": "record repaired",
     "round.closed": "round closed", "lead.changed": "lead changed",
+    "idea.noted": "idea noted", "idea.later": "idea put off",
+    "idea.taken_in": "idea taken in",
+    "round.started": "go recorded", "go.tried": "worker asked for",
+    "go.told": "go told",
     "queue.join": "joined the queue", "queue.urgent": "marked urgent",
     "queue.left": "left the queue",
     "queue.batch": "batched", "queue.landed": "landed by the queue",
@@ -1201,21 +1206,29 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
 def strip_entries(part_: Part) -> list[tuple[tuple[str, int], dict, str | None]]:
     """Each build of the round `part_` with its act as the strip shows it, but for its
     workers: `(when, the entry, the build's id)`, `when` being what the strip sorts
-    by."""
+    by. The entry also holds, under `landed`, a landed build's repo and commission time,
+    which `strip_of` leaves out."""
     made = []
+    commissioned = {one.get("n"): one.get("at") for one in part_.state.history
+                    if one.get("type") == "build.commissioned"}
     for act in acts(part_):
         build, event = act["build"], act["event"]
         stage_steps = [step for step in part_.every if step.stage == build.stage]
+        # What the page asks usage of a landed build (`page_usage.landed_of`); the strip
+        # itself never gives it.
+        landed = ({"repo": build.repo, "commissioned_at": commissioned.get(build.n)}
+                  if build.ended == builds.FINISHED else None)
         made.append(((event.get("at") or "", event.get("n", 0)), {
             "round": part_.name, "project": part_.found.project,
             "stage": build.stage, "build": build.n,
-            "closed": part_.state.status != states.OPEN,
+            "closed": states.ended(part_.state.status),
             "act_at": event.get("at"), "act": act_words(event),
             "on": build_on(part_, build),
             "builder": step_workers.build_worker(part_.state, build).builder,
             "branch": build.branch,
             "steps": [step.step for step in stage_steps],
-            "cells": [cell(part_, step, Items()) for step in stage_steps]},
+            "cells": [cell(part_, step, Items()) for step in stage_steps],
+            "landed": landed},
             workers.build_id(part_.state, build)))
     return made
 
@@ -1265,6 +1278,7 @@ def tenth_act(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> str | None:
 #: `event_step`, since their fields say.
 EVENT_STEPS: dict[str, str | None] = {
     "round.opened": steps.DESIGN, "flow.changed": None, "design.frozen": steps.DESIGN,
+    "round.broken": None,
     "thread.decided": steps.VERIFIES, "question.asked": steps.QUESTIONS,
     "question.changed": steps.QUESTIONS, "ruling.shown": steps.QUESTIONS,
     "question.answered": steps.QUESTIONS, "question.replied": steps.QUESTIONS,
@@ -1308,8 +1322,12 @@ EVENT_STEPS: dict[str, str | None] = {
     "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
     "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
+    "idea.noted": None, "idea.later": None, "idea.taken_in": None,
+    "round.started": None,
+    "go.tried": None, "go.told": None,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
+    "owned.branch": steps.CHECK,
     "finished.asked": None,
     "finished.began": None,
     "finished.line": None,

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from moxi import proc as moxi_proc
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_turns import client as turns_client
 from moxi_turns import codex as codex_module
 from moxi_turns import codex_appserver
@@ -740,8 +740,9 @@ def test_the_stub_codex_is_read_as_a_process(monkeypatch, tmp_path, turns_env, s
 
 
 def test_a_codex_that_hangs_is_ended_at_the_time_limit(monkeypatch, tmp_path, turns_env):
-    """Nothing it started is left running once the read gives up, and it is kept: the
-    second question starts nothing."""
+    """Nothing it started is left running once the read has given up (on Windows the
+    job's processes end a moment after it returns), and it is kept: the second question
+    starts nothing."""
     records, env = _fake_program(monkeypatch, tmp_path, FAKE_CODEX_VERSION="hang",
                                  FAKE_CODEX_CHILD="1")
     monkeypatch.setattr(codex_host, "VERSION_READ_S", 2.0)
@@ -751,8 +752,9 @@ def test_a_codex_that_hangs_is_ended_at_the_time_limit(monkeypatch, tmp_path, tu
         took = time.monotonic() - began
         hung = events(records, "version")
         assert len(hung) == 1 and hung[0]["child"]
-        assert _running(records) == []
         assert took < 2.0 + PROC_WAIT_S
+        wait_for(lambda: not _running(records), timeout=PROC_WAIT_S,
+                 what=lambda: f"the recorded processes to end: {_running(records)} run")
         assert codex_host.codex_host_refusal(env) is None
         assert len(events(records, "version")) == 1
     finally:

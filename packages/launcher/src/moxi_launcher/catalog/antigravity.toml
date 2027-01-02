@@ -13,6 +13,7 @@ doc = "The model."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "--model"
 modes = { interactive = "--model", acp = { flag = "" } }
 
@@ -24,6 +25,7 @@ doc = "The reasoning effort."
 fork = "copy"
 group = "model"
 label = "Effort / reasoning"
+asks_less = []
 flag = "--effort"
 modes = { interactive = "--effort", acp = { flag = "" } }
 
@@ -37,6 +39,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Mode"
+asks_less = ["accept-edits", "auto"]
 flag = "--mode"
 modes = { interactive = "--mode", acp = { flag = "" } }
 
@@ -49,6 +52,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Terminal sandbox"
+asks_less = ["false"]
 flag = "--sandbox"
 modes = ["interactive"]
 
@@ -61,6 +65,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Skip permissions"
+asks_less = ["true"]
 flag = "--dangerously-skip-permissions"
 modes = ["interactive"]
 
@@ -74,6 +79,7 @@ fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Extra folders"
+asks_less = ["*"]
 flag = "--add-dir"
 modes = { interactive = "--add-dir", acp = "--add-dir" }
 
@@ -86,6 +92,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Settings file or JSON"
+asks_less = ["<entries>"]
 flag = "--settings"
 modes = ["interactive"]
 

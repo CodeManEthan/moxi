@@ -23,7 +23,8 @@ the home folder, `XDG_*` or the Windows folders point, so `LAYOUT` refuses to gi
 file here reaches a root through `LAYOUT`, so nothing of rounds' own lands in the real
 home under a test. Outside a test nothing changes. `PROJECTS_LAYOUT` is the projects
 module's layout, whose data root holds the projects registry; rounds holds that root to
-the same rule before it takes a project's folders from the registry.
+the same rule before it takes a project's folders from the registry. The launcher's
+config and queue lock use that guard with the launcher's own roots.
 """
 
 from __future__ import annotations
@@ -128,6 +129,9 @@ LAYOUT = _GuardedLayout(MODULE)
 #: The projects module's layout: its data root holds the projects registry.
 PROJECTS_LAYOUT = Layout("projects")
 
+#: Guard the launcher roots rounds uses while reading or handing over queued work.
+_LAUNCHER_LAYOUT = _GuardedLayout("launcher")
+
 #: The index's file name in the data directory.
 INDEX_FILE = "index.db"
 #: The folder of lock files in the state directory.
@@ -154,6 +158,16 @@ def cache_dir(env=None) -> Path:
 def config_dir(env=None) -> Path:
     """CONFIG/rounds, which holds `config.toml`."""
     return LAYOUT.config_dir(env)
+
+
+def launcher_config_dir(env=None) -> Path:
+    """CONFIG/launcher, checked before reading the queue's switch."""
+    return _LAUNCHER_LAYOUT.config_dir(env)
+
+
+def launcher_queue_lock(env=None) -> Path:
+    """The lock the launcher's queue tick holds while taking work."""
+    return _LAUNCHER_LAYOUT.state_dir(env) / "queue.lock"
 
 
 def runtime_dir(env=None) -> Path:

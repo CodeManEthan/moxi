@@ -48,12 +48,48 @@ TYPES = _types(
     # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
     # data or landings) with `proof`, a pointer, what an opening past the small fixes'
     # list says is broken now, or `asked`, the pointer to where the person asked to
-    # have it now; each written only then.
+    # have it now; each written only then. An idea's opening holds `idea`, true, and
+    # whose idea it is (`whose`, `person` or `agent`); its flow and steps are the
+    # project's as they stood then, a stand-in until its go.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
                "marked", "ruling_search",
-               "small_fixes", "fix_group", "broken", "proof", "asked"),
+               "small_fixes", "fix_group", "broken", "proof", "asked", "idea", "whose",
+               "for_round"),
               required=("description", "flow", "steps")),
+    # One visit to an idea: the person's words (`said`) and the pointer to where they
+    # were said (`record`), `typed` when the words were not read from a message, what
+    # the agent asked when the idea is its own (`asked`), how far the talk got
+    # (`so_far`) and the next thing to settle (`next`). The newest stands; the older
+    # ones stay in the log.
+    EventType("idea.noted", ("said", "record", "typed", "asked", "so_far", "next"),
+              required=("said", "record")),
+    # An idea put off: the date it comes back (`until`), with the person's words.
+    EventType("idea.later", ("until", "said", "record", "typed"),
+              required=("until", "said", "record")),
+    # An idea taken into this round or idea: the source `idea`, the pointer `record`,
+    # the taken-in idea's `description`, and any `said` words (`typed` as on a note).
+    EventType("idea.taken_in", ("idea", "record", "description", "said", "typed"),
+              required=("idea", "record")),
+    # The go of an idea: the person's words and their pointer, `typed` as on a note,
+    # the id of the ruling that records it (`ruling`), the flow and its steps as the
+    # project has them at that moment, `parent` when the idea was opened `--for` an
+    # open round, and what the gates left out at the idea took:
+    # the checklist marks (`marked`), and as an opening records them, `small_fixes`,
+    # `broken` with `proof`, or `asked`. `session` and `identity` name the caller,
+    # and `chat` names the connector chat when the go came through it.
+    EventType("round.started",
+              ("said", "record", "typed", "ruling", "flow", "steps", "parent", "marked",
+               "small_fixes", "broken", "proof", "asked", "session", "identity", "chat"),
+              required=("said", "record", "flow", "steps")),
+    # One asking for a worker after a go: the step, the try's number, how it was asked
+    # (`queue`, `here` or `none`), the queue's job, and what the person said when a
+    # second go asked.
+    EventType("go.tried", ("step", "number", "how", "job", "said"),
+              required=("step", "number", "how")),
+    # What the look after a go told: `what` (`started`, `late` or `stuck`), to whom
+    # (`to`), and the message.
+    EventType("go.told", ("what", "to", "message"), required=("what",)),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
     # keep, not the operator's ruling, so it carries no pointer.
@@ -78,6 +114,9 @@ TYPES = _types(
     # holds the same three. `marked`, the checklist marks a round was opened with, says
     # the move is the step-up those marks made at the opening; `by` still says who.
     EventType("flow.changed", ("was", "flow", "steps", "by", "marked")),
+    # The round was marked, after its opening, as a fix for something broken now:
+    # `broken` (use, data or landings) and `proof`, a pointer to what shows it.
+    EventType("round.broken", ("broken", "proof"), required=("broken", "proof")),
     # A design version was frozen: its number and digest, whether only records changed
     # and the pointer that says so, the trace result, what the design's block declared
     # (`declared`), what of that was new to the record and is added by this event
@@ -106,12 +145,14 @@ TYPES = _types(
     # adds, and a finding of one may carry `missed`, the existing feature the design's
     # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
     # recorded it, set only when recorded inside a launch. A render report's `set` is the
-    # mark of the set its judge read, written only when the report names one.
+    # mark of the set its judge read, written only when the report names one. A build
+    # report's `looks` are its `[[look]]` entries, each `{page, saw}`, written only when
+    # it lists one.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "exists", "launch", "set")),
+               "done_when", "exists", "launch", "set", "looks")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -285,7 +326,9 @@ TYPES = _types(
     # commission ran in, `{harness, session, act, sole}` as a claim records them,
     # written only when turns found one. `render` is the repo's render settings as they
     # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
-    # command_set}`, `command_set` saying whether the project gave a render command.
+    # command_set, config_keys}`, `command_set` saying whether the project gave a render
+    # command and `config_keys` naming, sorted, the keys the project's own render table
+    # set; a build commissioned before `config_keys` was recorded has none.
     # `self_start` is true when the self-start commissioned it, written only then.
     # `project_hold` is the pointer of the project's hold the stage was under, which the
     # commission takes it out of, written only when it was under one. A commission with
@@ -695,8 +738,17 @@ TYPES = _types(
     # branch and its tip (`tips`, each `{"stage", "repo", "branch", "tip"}`, the tip
     # None for a branch that is not there), and, for a round, where the questions
     # went.
+    # A record of the branch a build owns on its project's repo on GitHub (`ci_owned`):
+    # the `stage`, the commission line (`build`), the `act` (named, began, pushed,
+    # not pushed, removed, absent, left alone or left owed), the branch `name`, the
+    # `commit`, the `entry` of the yes it was made under, the commit it was at before
+    # (`was`) and what git, a hook or the yes said (`said`). No reader of the ci table's
+    # records reads one.
+    EventType("owned.branch", ("stage", "build", "act", "name", "commit", "entry", "was", "said"),
+              required=("stage", "act", "name", "entry")),
     EventType("build.dropped", ("stage", "by", "record", "tips", "questions")),
-    EventType("round.dropped", ("by", "record", "tips", "questions", "numbers")),
+    EventType("round.dropped",
+              ("by", "record", "tips", "questions", "numbers", "taken_into")),
     # A thread of design verification was closed or its risk accepted.
     EventType("thread.decided", ("thread", "decision", "record")),
     # A record was derived again: what (`base`, the base of the open build of

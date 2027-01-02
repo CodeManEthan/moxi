@@ -312,6 +312,25 @@ def test_guard_text_only_drops_a_single_windows_startup_warning(platform, text, 
     assert guard_text(text, platform=platform) == (text if want is None else want)
 
 
+@pytest.mark.parametrize("platform, text, after, want", [
+    ("win32", GIT_BASH_TMP_WARNING, "", "nothing"),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\n", "", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING} ", "", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\nno", "", "no"),
+    ("win32", f"said\n\n{GIT_BASH_TMP_WARNING}", "said\n\n", "said\n\nnothing"),
+    ("win32", f"said\n\n{GIT_BASH_TMP_WARNING}\r\nno", "said\n\n", "said\n\nno"),
+    ("win32", f"said\n\nno\n{GIT_BASH_TMP_WARNING}", "said\n\n", None),
+    ("win32", f"said\n\n{GIT_BASH_TMP_WARNING}\nno\n{GIT_BASH_TMP_WARNING}", "said\n\n", None),
+    ("win32", f"{GIT_BASH_TMP_WARNING}\nno", "said\n\n", None),
+    ("win32", f"said\n{GIT_BASH_TMP_WARNING}", "said\n\n", None),
+    ("linux", GIT_BASH_TMP_WARNING, "", None),
+    ("linux", f"said\n\n{GIT_BASH_TMP_WARNING}\nno", "said\n\n", None),
+])
+def test_guard_text_after_a_text_or_alone_drops_only_that_warning(platform, text, after, want):
+    got = guard_text(text, platform=platform, after=after, alone="nothing")
+    assert got == (text if want is None else want)
+
+
 @pytest.mark.parametrize("harness", ["muse", "grok"])
 @pytest.mark.parametrize("case", ["traceback", "missing-program", "bash-warning"])
 def test_a_crashed_guard_reports_one_line(runner, harness, case):

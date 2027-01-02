@@ -231,6 +231,7 @@ export function answersSent(questions: readonly Question[], answers: Readonly<Re
 }
 
 type QuestionPress = { action: "send"; answers: string[] } | { action: "show" } | { action: "stale" };
+type QuestionSnapshot = { version: number; answers: string[] | null };
 
 /** Holds a form's latest preview. The view calls `rendered` after putting its fields in
  * the DOM. A press before then can read and show fields, but cannot send their answers. */
@@ -323,14 +324,18 @@ export class QuestionPreview {
     this.#shown = this.#settled;
   }
 
-  async press(route: string | null): Promise<QuestionPress> {
+  /** The answers on the page now, or null if the current fields haven't been drawn. */
+  snapshot(): QuestionSnapshot {
+    return { version: this.#version, answers: this.#shown ? answersSent(this.#questions, this.#answers) : null };
+  }
+
+  async press(route: string | null, atPress = this.snapshot()): Promise<QuestionPress> {
     this.change(route);
     const version = this.#version;
-    const shown = this.#shown;
     if (route !== null && !this.#settled) await this.#start(route, version);
     if (version !== this.#version) return { action: "stale" };
-    if (!shown && this.fields.length > 0) return { action: "show" };
-    return { action: "send", answers: answersSent(this.#questions, this.#answers) };
+    if (atPress.version === version && atPress.answers !== null) return { action: "send", answers: atPress.answers };
+    return this.fields.length > 0 ? { action: "show" } : { action: "send", answers: [] };
   }
 }
 

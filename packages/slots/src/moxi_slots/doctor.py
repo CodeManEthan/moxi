@@ -18,9 +18,9 @@ declared stores. These rows add what only slots knows, and write no doctor recor
                   environment) and warns that it did
     trampoline    fail when `moxi-slots-exec` is not installed
     mismatches    ok, with the count and the path
-    registry      fail when the registry or the server can't be read; warn once per
-                  drift row (a registered slot with no session, a session with no row,
-                  a slot with two run windows)
+    registry      fail when the registry, the server or the settings needed to read the
+                  server can't be read; warn once per drift row (a registered slot with
+                  no session, a session with no row, a slot with two run windows)
     holds         warn on holds in the registry that have run out
     hooks         warn when the `pane-died` hook failed to write a run's end, or did not
                   start, in the last `HOOK_FAILURES_DAYS` days (`hooks.log`): those runs
@@ -422,6 +422,10 @@ def registry_rows() -> list[Row]:
     except NotSetUp as exc:
         return [Row(MODULE, "registry", "off", f"{len(reg.rows)} slot(s) in {path}; server "
                                                f"not checked: {exc}")]
+    except ConfigError as exc:
+        return [Row(MODULE, "registry", "fail", f"slots' config cannot be read: {exc}",
+                    exc.fix, problem=("Slots cannot compare its record with the server "
+                                      "because its settings cannot be read"))]
     except (TryAgain, TmuxError) as exc:
         return [Row(MODULE, "registry", "fail", f"the server could not be read: {exc}",
                     problem=("Slots could not read its server, so it cannot compare the "

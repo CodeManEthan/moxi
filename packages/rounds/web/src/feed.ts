@@ -418,6 +418,9 @@ export interface Board {
   /** The range saved for each open build at its commission, by its group
    * (`<round>:<stage>`); left out by an older server and one with no usage. */
   build_usage?: Record<string, UsageWords>;
+  /** How each landed build among the `recent` ones held against the range saved for it,
+   * by `<round>:<stage>:<build>`; left out by an older server and one with no usage. */
+  landed_usage?: Record<string, UsageWords>;
 }
 
 /** One event of a record. */
@@ -643,6 +646,7 @@ export function parseBoard(data: unknown): Board | null {
     ...(parts ? { usual_parts: parts } : {}),
     ...(object(data.usual_usage) ? { usual_usage: usageWords(data.usual_usage) } : {}),
     ...(object(data.build_usage) ? { build_usage: usageWords(data.build_usage) } : {}),
+    ...(object(data.landed_usage) ? { landed_usage: usageWords(data.landed_usage) } : {}),
   };
 }
 

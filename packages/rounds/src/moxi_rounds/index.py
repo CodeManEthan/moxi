@@ -53,12 +53,13 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import store, times
+from moxi import words as word_cut
 
 from . import (builds, decisions, folders, levels, log, on_hold, paths, questions, since,
                state, versions)
@@ -117,11 +118,22 @@ STEPS = ("""
     CREATE INDEX landings_by_target ON landings (repo, target);
 """, """
     ALTER TABLE rounds ADD COLUMN lead TEXT;
+""", """
+    ALTER TABLE rounds ADD COLUMN description TEXT;
+    CREATE TABLE words (
+        project TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL,
+        word TEXT NOT NULL,
+        PRIMARY KEY (project, slug, kind, id, word)
+    );
+    CREATE INDEX words_by_word ON words (word, project);
 """)
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 53
+DERIVED = 55
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -144,7 +156,7 @@ VERSION = "version"
 PENDING = "pending"
 VERDICT = "verdict"
 THREAD = "thread"
-#: And the step the round is at.
+#: And the step the round is at, with `go` true when its go is on record.
 STEP = "step"
 #: And each build that is open, under its stage: its commission, readings and finish
 #: tips, which with the round's landings make the build again (`builds.from_item`).
@@ -172,8 +184,9 @@ HOLD = "hold"
 #: `kind:` and its name (`levels.items`), which the list says with no log read.
 LEVEL = "level"
 #: And what a round opened past the small fixes' list says is broken now, with its
-#: proof, under the id `opening`, or the pointer to where the person asked to have it
-#: now, under `asked` (`small_fixes.broken_items`).
+#: proof, under the id `opening`, or what a later mark says is broken, under `marked`,
+#: or the pointer to where the person asked to have it now, under `asked`
+#: (`small_fixes.broken_items`).
 BROKEN = "broken"
 #: And each build of the round, open or not, with its span: its repo, its stage, when
 #: its builder started and when it was handed over, under the line of its commission
@@ -195,13 +208,26 @@ UNCHECKED = "unchecked"
 #: sentence (`finished.item`), and in a project's own log its first use of the list,
 #: under `began`, with the rounds ready then (`finished.began_item`).
 FINISHED = "finished"
+#: And an idea's entry, under `entry`, while the round is an idea: whose it is, its
+#: newest note and how many there are (`ideas.item`).
+IDEA = "idea"
+#: And in a project's own log each small fix not taken off (`small_fixes.items`).
+FIX = "fix"
+#: The kind a round or idea carries in the `words` table.
+ROUND = "round"
 
 
 def _step(folded: state.State):
     # What says a step's state reads the modules of the verbs, which append through
     # this one: it is loaded when a log is first read, not with this module.
     from . import steps
-    return steps.at(folded)
+    # An idea is at no step until its go.
+    if folded.status == state.IDEA:
+        return
+    for key, body in steps.at(folded):
+        if folded.started:
+            body["go"] = True
+        yield key, body
 
 
 def _stages(folded: state.State):
@@ -255,6 +281,20 @@ def _times(folded: state.State):
     return build_times.items(folded)
 
 
+def _idea(folded: state.State):
+    # The ideas' module writes through the write path, which updates the index: it too
+    # is loaded when a log is first read.
+    from . import ideas
+    return ideas.item(folded)
+
+
+def _fixes(folded: state.State):
+    # The small fixes' module writes through the write path, which updates the index:
+    # it too is loaded when a log is first read.
+    from . import small_fixes
+    return small_fixes.items(folded)
+
+
 def _finished(folded: state.State):
     # The finished lines' module writes through the write path, which updates the
     # index: it too is loaded when a log is first read.
@@ -287,7 +327,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
     BROKEN: _broken, SPAN: usual_time.items, TIMES: _times, LATER: _later,
-    UNCHECKED: _unchecked, FINISHED: _finished}
+    UNCHECKED: _unchecked, FINISHED: _finished, IDEA: _idea, FIX: _fixes}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -327,6 +367,8 @@ class Summary:
     ended: Mapping | None = None
     #: Each merge a finish recorded in the round's log, in the log's order.
     landings: tuple[builds.Landing, ...] = ()
+    #: What the round is for, in one line; None for a project's log.
+    description: str | None = None
 
     @property
     def name(self) -> str:
@@ -516,9 +558,10 @@ def holder_rows(kind: str, *, env=None) -> dict[str, bool] | None:
 
 
 def wait_rounds(*, env=None) -> list[tuple[str, str]] | None:
-    """The open rounds, as `(project, slug)` in key order, whose log has a waiting item
-    with an `until` code can read (`waits.items`), or a row that is stale: one query.
-    None when there is no usable index. Writes nothing."""
+    """The open rounds and ideas, as `(project, slug)` in key order, whose log has a
+    waiting item with an `until` code can read (`waits.items`), a put-off idea with a
+    return date (`ideas.item`), or a row that is stale: one query. None when there is
+    no usable index. Writes nothing."""
     with _reading(env) as conn:
         if conn is None:
             return None
@@ -526,15 +569,337 @@ def wait_rounds(*, env=None) -> list[tuple[str, str]] | None:
             found = conn.execute(
                 "SELECT logs.project, logs.slug FROM logs LEFT JOIN rounds ON "
                 "rounds.project = logs.project AND rounds.slug = logs.slug "
-                "WHERE logs.slug != ? AND (rounds.status IS NULL OR rounds.status = ?) "
+                "WHERE logs.slug != ? AND (rounds.status IS NULL OR "
+                "rounds.status IN (?, ?)) "
                 "AND (logs.derived != ? OR EXISTS (SELECT 1 FROM items WHERE "
-                "items.project = logs.project AND items.slug = logs.slug AND "
-                "items.kind = ? AND json_extract(items.body, '$.until') IS NOT NULL)) "
+                "items.project = logs.project AND items.slug = logs.slug AND ("
+                "(items.kind = ? AND json_extract(items.body, '$.until') IS NOT NULL) "
+                "OR (items.kind = ? AND json_extract(items.body, '$.later_until') IS NOT NULL)))) "
                 "ORDER BY logs.project, logs.slug",
-                (_PROJECT, state.OPEN, DERIVED, WAIT)).fetchall()
+                (_PROJECT, state.OPEN, state.IDEA, DERIVED, WAIT, IDEA)).fetchall()
         except sqlite3.Error:
             return None
     return [(str(project), str(slug)) for project, slug in found]
+
+
+@dataclass(frozen=True)
+class MatchedWords:
+    """One match from the `words` table: its `project`, `slug` (None for a project's
+    own log), `kind`, `id`, the distinct query words that matched, and how many of them
+    were exact word matches."""
+
+    project: str
+    slug: str | None
+    kind: str
+    id: str
+    matched: tuple[str, ...]
+    exact: int
+
+
+@dataclass(frozen=True)
+class WordSearch:
+    """What `search_words` read from the index for a set of projects: the matched rows,
+    each round's `Summary` that a match or a grouped fix's group needs (by
+    `(project, slug)`), each project log's `Summary` that a match needs (by project),
+    and a line for each log that could not be read."""
+
+    matches: tuple[MatchedWords, ...]
+    rounds: Mapping[tuple[str, str], Summary]
+    projects: Mapping[str, Summary]
+    unreadable: tuple[str, ...] = ()
+
+
+def _upper_prefix(word: str) -> str:
+    """The smallest string greater than every string starting with `word`."""
+    return word[:-1] + chr(ord(word[-1]) + 1)
+
+
+def _sync_homes(homes: list[folders.Home], *, refresh: bool,
+                env=None) -> tuple[dict[tuple[str, str], tuple[_Row, tuple[tuple[str, str, str], ...]]],
+                                   set[tuple[str, str]], list[str]]:
+    """Bring the index up to the logs of `homes`, touching only logs whose row is
+    missing, stale, unreadable or of another length. Returns in-memory derived rows for
+    any log not written to the index (`refresh` false or DB unavailable), the set of
+    known `(project, slug)` pairs on disk, and unreadable reasons."""
+    by_project = {home.project: home for home in homes}
+    on_disk: dict[tuple[str, str], Path] = {}
+    for home in homes:
+        proj_path = _log_path(home.rounds_dir, _PROJECT)
+        if proj_path.exists():
+            on_disk[(home.project, _PROJECT)] = proj_path
+        for slug in folders.slugs(home.rounds_dir):
+            round_path = _log_path(home.rounds_dir, slug)
+            if round_path.exists():
+                on_disk[(home.project, slug)] = round_path
+
+    stored_meta: dict[tuple[str, str], tuple[str, int, int, int]] = {}
+    with _reading(env) as conn:
+        if conn is not None and by_project:
+            placeholders = ",".join("?" for _ in by_project)
+            try:
+                for project, slug, path, length, readable, derived in conn.execute(
+                        "SELECT project, slug, path, length, readable, derived "
+                        f"FROM logs WHERE project IN ({placeholders})",
+                        tuple(by_project)):
+                    stored_meta[(str(project), str(slug))] = (
+                        str(path), int(length), int(readable), int(derived))
+            except sqlite3.Error:
+                stored_meta = {}
+
+    stale: list[tuple[str, str]] = []
+    for key, path in on_disk.items():
+        meta = stored_meta.get(key)
+        if meta is None:
+            stale.append(key)
+            continue
+        stored_path, length, readable, derived = meta
+        try:
+            size = path.stat().st_size
+        except OSError:
+            stale.append(key)
+            continue
+        if derived != DERIVED or not readable or stored_path != str(path) or size != length:
+            stale.append(key)
+
+    vanished = [key for key in stored_meta if key not in on_disk]
+    unreadable: list[str] = []
+    in_memory: dict[tuple[str, str], tuple[_Row, tuple[tuple[str, str, str], ...]]] = {}
+
+    if refresh and (stale or vanished):
+        try:
+            with _writing(env) as conn:
+                for project, slug in vanished:
+                    _drop(conn, project, slug)
+                for project, slug in stale:
+                    summary = _refresh(conn, project, slug, by_project[project].rounds_dir,
+                                       wrote=False)
+                    if summary is not None and summary.unreadable is not None:
+                        unreadable.append(summary.unreadable.reason)
+            return in_memory, set(on_disk), unreadable
+        except (sqlite3.Error, OSError, store.StoreError):
+            pass
+
+    for project, slug in stale:
+        path = on_disk[(project, slug)]
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        row, words_rows, error = _derive_with_words(project, slug, path, data)
+        if error is not None:
+            unreadable.append(error.reason)
+            continue
+        in_memory[(project, slug)] = (row, words_rows)
+    return in_memory, set(on_disk), unreadable
+
+
+def search_words(homes: Iterable[folders.Home], query_words: Sequence[str], *,
+                 refresh: bool = True, env=None) -> WordSearch:
+    """Find every entry in `homes` whose indexed words start with any word in
+    `query_words`, reading rounds' index and never folding fresh logs. When
+    `query_words` is empty, returns every idea in `homes` instead."""
+    homes_list = list(homes)
+    by_project = {home.project: home for home in homes_list}
+    if not by_project:
+        return WordSearch((), {}, {})
+    in_memory, on_disk, unreadable = _sync_homes(homes_list, refresh=refresh, env=env)
+    wanted = tuple(dict.fromkeys(query_words))
+
+    matched_map: dict[tuple[str, str, str, str], tuple[set[str], set[str]]] = {}
+
+    def record_hit(project: str, slug: str, kind: str, item_id: str,
+                   qword: str, *, is_exact: bool) -> None:
+        bucket = matched_map.setdefault((project, slug, kind, item_id), (set(), set()))
+        bucket[0].add(qword)
+        if is_exact:
+            bucket[1].add(qword)
+
+    with _reading(env) as conn:
+        if not wanted:
+            return _ideas_from_index(conn, by_project, in_memory, on_disk, unreadable)
+        if conn is not None:
+            placeholders = ",".join("?" for _ in by_project)
+            projects_params = tuple(by_project)
+            for qword in wanted:
+                upper = _upper_prefix(qword)
+                try:
+                    found_rows = conn.execute(
+                        "SELECT project, slug, kind, id, word FROM words "
+                        f"WHERE word >= ? AND word < ? AND project IN ({placeholders})",
+                        (qword, upper, *projects_params)).fetchall()
+                except sqlite3.Error:
+                    found_rows = ()
+                for project, slug, kind, item_id, stored_word in found_rows:
+                    key = (str(project), str(slug))
+                    if key not in on_disk or key in in_memory:
+                        continue
+                    record_hit(str(project), str(slug), str(kind), str(item_id),
+                               qword, is_exact=(str(stored_word) == qword))
+
+        for (project, slug), (_row, words_rows) in in_memory.items():
+            for kind, item_id, stored_word in words_rows:
+                for qword in wanted:
+                    if stored_word.startswith(qword):
+                        record_hit(project, slug, kind, item_id, qword,
+                                   is_exact=(stored_word == qword))
+
+        matches = tuple(
+            MatchedWords(
+                project=project,
+                slug=None if slug == _PROJECT else slug,
+                kind=kind,
+                id=item_id,
+                matched=tuple(word for word in wanted if word in hit_words),
+                exact=len(exact_words))
+            for (project, slug, kind, item_id), (hit_words, exact_words)
+            in matched_map.items())
+
+        need_rounds = {(one.project, one.slug) for one in matches if one.slug is not None}
+        need_projects = {one.project for one in matches if one.slug is None}
+        project_summaries = _load_summaries(
+            conn, [(project, _PROJECT) for project in need_projects],
+            by_project, in_memory)
+        # Grouped small fixes need their group round's summary to tell waiting from fixed.
+        for one in matches:
+            if one.kind == FIX and one.slug is None:
+                proj_summary = project_summaries.get((one.project, _PROJECT))
+                if proj_summary is None:
+                    continue
+                fix_item = next((item for item in proj_summary.of(FIX)
+                                 if item.id == one.id), None)
+                if fix_item is not None and fix_item.body.get("round"):
+                    group_proj, _, group_slug = str(fix_item.body["round"]).partition("/")
+                    if group_proj in by_project and group_slug:
+                        need_rounds.add((group_proj, group_slug))
+        # Parked questions waiting on another round need that round's status.
+        for one in matches:
+            if one.kind == QUESTION:
+                summary_key = (one.project, _PROJECT if one.slug is None else one.slug)
+                if one.slug is not None:
+                    need_rounds.add((one.project, one.slug))
+        round_summaries = _load_summaries(conn, list(need_rounds), by_project, in_memory)
+        extra_rounds: set[tuple[str, str]] = set()
+        for one in matches:
+            if one.kind == QUESTION:
+                holder = (project_summaries.get((one.project, _PROJECT)) if one.slug is None
+                          else round_summaries.get((one.project, one.slug)))
+                if holder is None:
+                    continue
+                q_item = next((item for item in holder.of(QUESTION)
+                               if item.id == one.id), None)
+                until = None if q_item is None else q_item.body.get("until")
+                if isinstance(until, str) and until.startswith(questions.UNTIL_ROUND):
+                    other = until[len(questions.UNTIL_ROUND):]
+                    other_proj, _, other_slug = other.partition("/")
+                    if other_proj in by_project and other_slug:
+                        extra_rounds.add((other_proj, other_slug))
+        if extra_rounds - set(round_summaries):
+            round_summaries.update(_load_summaries(
+                conn, list(extra_rounds - set(round_summaries)), by_project, in_memory))
+
+    return WordSearch(
+        matches=matches,
+        rounds=round_summaries,
+        projects={project: summary for (project, _), summary in project_summaries.items()},
+        unreadable=tuple(unreadable))
+
+
+def _ideas_from_index(conn, by_project: Mapping[str, folders.Home], in_memory,
+                      on_disk: set[tuple[str, str]],
+                      unreadable: list[str]) -> WordSearch:
+    """Return every idea across `by_project` as `WordSearch`, for `find` with no words."""
+    idea_keys: set[tuple[str, str]] = set()
+    if conn is not None:
+        placeholders = ",".join("?" for _ in by_project)
+        try:
+            for project, slug in conn.execute(
+                    f"SELECT project, slug FROM rounds WHERE status = ? "
+                    f"AND project IN ({placeholders})",
+                    (state.IDEA, *by_project)):
+                key = (str(project), str(slug))
+                if key in on_disk and key not in in_memory:
+                    idea_keys.add(key)
+        except sqlite3.Error:
+            pass
+    for (project, slug), (row, _words) in in_memory.items():
+        if slug != _PROJECT and row.status == state.IDEA:
+            idea_keys.add((project, slug))
+    round_summaries = _load_summaries(conn, sorted(idea_keys), by_project, in_memory)
+    matches = tuple(
+        MatchedWords(project=project, slug=slug, kind=ROUND, id="", matched=(), exact=0)
+        for project, slug in sorted(idea_keys)
+        if (project, slug) in round_summaries)
+    return WordSearch(matches=matches, rounds=round_summaries, projects={},
+                      unreadable=tuple(unreadable))
+
+
+def _load_summaries(conn, keys: list[tuple[str, str]],
+                    by_project: Mapping[str, folders.Home],
+                    in_memory) -> dict[tuple[str, str], Summary]:
+    """Load `Summary` objects for `keys` in bulk from `conn` and `in_memory`."""
+    found: dict[tuple[str, str], Summary] = {}
+    need_sql: list[tuple[str, str]] = []
+    for key in keys:
+        project, slug = key
+        if key in in_memory:
+            row, _words = in_memory[key]
+            found[key] = _summary(row, None, by_project[project].rounds_dir, None)
+        elif conn is not None:
+            need_sql.append(key)
+    if not need_sql or conn is None:
+        return found
+    # Batch SQL queries in chunks to stay well below SQLite's parameter limit.
+    chunk_size = 200
+    for start in range(0, len(need_sql), chunk_size):
+        chunk = need_sql[start:start + chunk_size]
+        clause = " OR ".join("(project = ? AND slug = ?)" for _ in chunk)
+        params = tuple(part for pair in chunk for part in pair)
+        meta: dict[tuple[str, str], tuple] = {}
+        try:
+            for row in conn.execute(
+                    "SELECT logs.project, logs.slug, logs.path, logs.length, logs.sha256, "
+                    "logs.readable, logs.changed_since, rounds.status, rounds.flow, "
+                    "rounds.ended, rounds.lead, rounds.description "
+                    "FROM logs LEFT JOIN rounds USING (project, slug) "
+                    f"WHERE {clause.replace('project', 'logs.project').replace('slug', 'logs.slug')}",
+                    params):
+                meta[(str(row[0]), str(row[1]))] = row
+        except sqlite3.Error:
+            continue
+        items_by_key: dict[tuple[str, str], list[Item]] = {}
+        landings_by_key: dict[tuple[str, str], list[builds.Landing]] = {}
+        try:
+            for project, slug, kind, item_id, body in conn.execute(
+                    "SELECT project, slug, kind, id, body FROM items "
+                    f"WHERE {clause} ORDER BY position", params):
+                items_by_key.setdefault((str(project), str(slug)), []).append(
+                    Item(str(kind), str(item_id), json.loads(body)))
+            for row in conn.execute(
+                    "SELECT project, slug, stage, build, n, repo, target, landing, "
+                    "target_before, tip FROM landings "
+                    f"WHERE {clause} ORDER BY position", params):
+                landings_by_key.setdefault((str(row[0]), str(row[1])), []).append(
+                    builds.Landing(*row[2:]))
+        except (sqlite3.Error, ValueError):
+            continue
+        for key, row in meta.items():
+            project, slug = key
+            (_p, _s, path, length, digest, readable, changed_since, status, flow,
+             ended_raw, lead, description) = row
+            if not readable:
+                continue
+            try:
+                ended = None if ended_raw is None else json.loads(ended_raw)
+            except ValueError:
+                continue
+            built = _Row(project, slug, str(path), int(length), str(digest),
+                         readable=True, status=status, flow=flow,
+                         items=tuple(items_by_key.get(key, ())), ended=ended,
+                         landings=tuple(landings_by_key.get(key, ())), lead=lead,
+                         description=description)
+            found[key] = _summary(built, None, by_project[project].rounds_dir,
+                                  changed_since)
+    return found
 
 
 def usable(*, env=None) -> bool:
@@ -630,6 +995,7 @@ class _Row:
     ended: Mapping | None = None
     landings: tuple[builds.Landing, ...] = ()
     lead: str | None = None
+    description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -646,24 +1012,102 @@ def _log_path(rounds_dir: Path, slug: str) -> Path:
     return log.project_log(rounds_dir) if slug == _PROJECT else log.round_log(rounds_dir / slug)
 
 
-def _derive(project: str, slug: str, path: Path,
-            data: bytes) -> tuple[_Row, Unreadable | None]:
-    """The row the bytes `data` of the log `path` give, and the error when they can't be
-    read as a log."""
+def _words_of(project: str, slug: str, folded: state.State,
+              items: tuple[Item, ...]) -> tuple[tuple[str, str, str], ...]:
+    """The searchable words derived from one log: `(kind, id, word)` tuples, each cut
+    and folded by `moxi.words.cut`."""
+    found: list[tuple[str, str, str]] = []
+
+    def add(kind: str, item_id: str, parts: Iterable[object]) -> None:
+        text = " ".join(str(one) for one in parts if isinstance(one, str) and one)
+        for token in word_cut.cut(text):
+            found.append((kind, item_id, token))
+
+    if slug != _PROJECT:
+        parts: list[object] = [project, slug, folded.description, folded.parent,
+                               folded.for_round]
+        for note in folded.notes:
+            parts.extend(note.get(key) for key in ("said", "asked", "so_far", "next"))
+        if folded.started is not None:
+            parts.append(folded.started.get("said"))
+        for event in folded.history:
+            kind = event.get("type")
+            if kind in ("idea.later", "go.tried"):
+                parts.append(event.get("said"))
+            elif kind == "finished.line":
+                parts.append(event.get("line"))
+            elif kind == "idea.taken_in":
+                parts.extend((event.get("idea"), event.get("description"),
+                              event.get("said")))
+        for question in folded.questions:
+            parts.append(question.id)
+            parts.append(question.text)
+            parts.extend(question.tags)
+            parts.extend(line for _k, line in question.options)
+        for one in folded.rulings:
+            if one.revoked_by is not None:
+                continue
+            parts.extend((one.id, one.text, one.said, *one.tags))
+        add(ROUND, "", parts)
+        if not state.ended(folded.status):
+            for item in items:
+                if item.kind != QUESTION:
+                    continue
+                opts = item.body.get("options") or {}
+                q_parts = [item.id, item.body.get("text"),
+                           *(item.body.get("tags") or ()),
+                           *(opts.values() if isinstance(opts, Mapping) else ())]
+                add(QUESTION, item.id, q_parts)
+    else:
+        for item in items:
+            if item.kind == LATER:
+                l_parts = [item.id, item.body.get("text"), item.body.get("round"),
+                           item.body.get("owner"), item.body.get("stage"),
+                           item.body.get("reason"), *(item.body.get("until") or ())]
+                add(LATER, item.id, l_parts)
+            elif item.kind == FIX:
+                f_parts = [item.id, item.body.get("text"),
+                           *(item.body.get("packages") or ()),
+                           *(item.body.get("files") or ())]
+                add(FIX, item.id, f_parts)
+            elif item.kind == QUESTION:
+                opts = item.body.get("options") or {}
+                q_parts = [item.id, item.body.get("text"),
+                           *(item.body.get("tags") or ()),
+                           *(opts.values() if isinstance(opts, Mapping) else ())]
+                add(QUESTION, item.id, q_parts)
+    return tuple(found)
+
+
+def _derive_with_words(project: str, slug: str, path: Path,
+                       data: bytes) -> tuple[_Row, tuple[tuple[str, str, str], ...],
+                                             Unreadable | None]:
+    """The row and searchable words the bytes `data` of the log `path` give, and the
+    error when they can't be read as a log."""
     digest = hashlib.sha256(data).hexdigest()
     try:
         # A round's log is read as a round's: one that opens no round is unreadable.
         parse = log.parse if slug == _PROJECT else log.parse_round
         folded = state.fold(parse(path, data))
     except Unreadable as exc:
-        return _Row(project, slug, str(path), len(data), digest, readable=False), exc
+        return _Row(project, slug, str(path), len(data), digest, readable=False), (), exc
     items = tuple(Item(kind, item_id, _plain(body))
                   for kind, listed in ITEMS.items() for item_id, body in listed(folded))
-    return _Row(project, slug, str(path), len(data), digest, readable=True,
-                status=folded.status, flow=folded.flow, items=items,
-                ended=_ended(folded),
-                landings=builds.landings(folded) if slug != _PROJECT else (),
-                lead=folded.lead), None
+    row = _Row(project, slug, str(path), len(data), digest, readable=True,
+               status=folded.status, flow=folded.flow, items=items,
+               ended=_ended(folded),
+               landings=builds.landings(folded) if slug != _PROJECT else (),
+               lead=folded.lead,
+               description=folded.description if slug != _PROJECT else None)
+    return row, _words_of(project, slug, folded, items), None
+
+
+def _derive(project: str, slug: str, path: Path,
+            data: bytes) -> tuple[_Row, Unreadable | None]:
+    """The row the bytes `data` of the log `path` give, and the error when they can't be
+    read as a log."""
+    row, _words, error = _derive_with_words(project, slug, path, data)
+    return row, error
 
 
 def _ended(folded: state.State) -> dict | None:
@@ -671,8 +1115,11 @@ def _ended(folded: state.State) -> dict | None:
     end = folded.ended
     if end is None:
         return None
-    return {"how": end.how, "by": end.by, "record": end.record, "at": end.at,
+    data = {"how": end.how, "by": end.by, "record": end.record, "at": end.at,
             "numbers": end.numbers}
+    if end.taken_into is not None:
+        data["taken_into"] = end.taken_into
+    return data
 
 
 def _plain(body: Mapping) -> dict:
@@ -715,7 +1162,7 @@ def _summary(row: _Row, error: Unreadable | None, rounds_dir: Path,
                    log_dir=rounds_dir if project_own else rounds_dir / row.slug,
                    status=row.status, flow=row.flow, items=row.items,
                    changed_since=changed_since, unreadable=error, ended=row.ended,
-                   landings=row.landings, lead=row.lead)
+                   landings=row.landings, lead=row.lead, description=row.description)
 
 
 class _Lazy:
@@ -830,7 +1277,7 @@ def _stored(conn, project: str, slug: str) -> _Stored | None:
         found = conn.execute(
             "SELECT logs.path, logs.length, logs.sha256, logs.readable, logs.derived, "
             "logs.seen_at, logs.changed_since, rounds.status, rounds.flow, "
-            "rounds.ended, rounds.lead "
+            "rounds.ended, rounds.lead, rounds.description "
             "FROM logs LEFT JOIN rounds USING (project, slug) "
             "WHERE logs.project = ? AND logs.slug = ?", (project, slug)).fetchone()
         if found is None:
@@ -845,13 +1292,14 @@ def _stored(conn, project: str, slug: str) -> _Stored | None:
     except (sqlite3.Error, ValueError):
         return None
     (path, length, digest, readable, derived, seen_at, changed_since, status, flow,
-     ended, lead) = found
+     ended, lead, description) = found
     try:
         ended = None if ended is None else json.loads(ended)
     except ValueError:
         return None
     return _Stored(_Row(project, slug, path, length, digest, bool(readable), status, flow,
-                        items, ended, landed, lead), derived, seen_at, changed_since)
+                        items, ended, landed, lead, description), derived, seen_at,
+                   changed_since)
 
 
 def _rows(conn, project: str) -> dict[str, tuple]:
@@ -860,7 +1308,8 @@ def _rows(conn, project: str) -> dict[str, tuple]:
     try:
         return {found[0]: found[1:] for found in conn.execute(
             "SELECT logs.slug, logs.path, logs.length, logs.readable, logs.derived, "
-            "logs.changed_since, rounds.status, rounds.flow, rounds.ended, rounds.lead "
+            "logs.changed_since, rounds.status, rounds.flow, rounds.ended, rounds.lead, "
+            "rounds.description "
             "FROM logs LEFT JOIN rounds USING (project, slug) WHERE logs.project = ?",
             (project,))}
     except sqlite3.Error:
@@ -873,7 +1322,8 @@ def _glanced(row: tuple | None, project: str, slug: str, rounds_dir: Path) -> Su
     read, or one no longer of the row's length."""
     if row is None:
         return None
-    path, length, readable, derived, changed_since, status, flow, ended, lead = row
+    (path, length, readable, derived, changed_since, status, flow, ended, lead,
+     description) = row
     log_path = _log_path(rounds_dir, slug)
     if derived != DERIVED or not readable or path != str(log_path):
         return None
@@ -884,7 +1334,8 @@ def _glanced(row: tuple | None, project: str, slug: str, rounds_dir: Path) -> Su
     except (OSError, ValueError):
         return None
     return Summary(project=project, slug=slug, log_dir=rounds_dir / slug, status=status,
-                   flow=flow, changed_since=changed_since, ended=ended, lead=lead)
+                   flow=flow, changed_since=changed_since, ended=ended, lead=lead,
+                   description=description)
 
 
 def _refresh(conn, project: str, slug: str, rounds_dir: Path, *, wrote: bool) -> Summary | None:
@@ -902,23 +1353,26 @@ def _refresh(conn, project: str, slug: str, rounds_dir: Path, *, wrote: bool) ->
         return None
     changed_since = None if wrote else _changed_since(_stored(conn, project, slug), path,
                                                       data)
-    row, error = _derive(project, slug, path, data)
+    row, words_rows, error = _derive_with_words(project, slug, path, data)
     _drop(conn, project, slug)
-    _put(conn, row, rounds_dir, seen_at=log.stamp(), changed_since=changed_since)
+    _put(conn, row, rounds_dir, seen_at=log.stamp(), changed_since=changed_since,
+         words_rows=words_rows)
     return _summary(row, error, rounds_dir, changed_since)
 
 
-def _put(conn, row: _Row, rounds_dir: Path, *, seen_at: str, changed_since: str | None) -> None:
+def _put(conn, row: _Row, rounds_dir: Path, *, seen_at: str, changed_since: str | None,
+         words_rows: tuple[tuple[str, str, str], ...] = ()) -> None:
     conn.execute("INSERT INTO logs (project, slug, path, length, sha256, readable, "
                  "derived, seen_at, changed_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (row.project, row.slug, row.path, row.length, row.sha256,
                   int(row.readable), DERIVED, seen_at, changed_since))
     if row.slug != _PROJECT:
         conn.execute("INSERT INTO rounds (project, slug, folder, status, flow, ended, "
-                     "lead) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     "lead, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                      (row.project, row.slug, str(rounds_dir / row.slug), row.status, row.flow,
                       None if row.ended is None
-                      else json.dumps(row.ended, sort_keys=True), row.lead))
+                      else json.dumps(row.ended, sort_keys=True), row.lead,
+                      row.description))
     conn.executemany(
         "INSERT INTO items (project, slug, kind, id, position, body) "
         "VALUES (?, ?, ?, ?, ?, ?)",
@@ -931,16 +1385,23 @@ def _put(conn, row: _Row, rounds_dir: Path, *, seen_at: str, changed_since: str 
         [(row.project, row.slug, position, one.stage, one.build, one.n, one.repo,
           one.target, one.landing, one.target_before, one.tip)
          for position, one in enumerate(row.landings)])
+    if words_rows:
+        conn.executemany(
+            "INSERT OR IGNORE INTO words (project, slug, kind, id, word) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(row.project, row.slug, kind, item_id, word)
+             for kind, item_id, word in words_rows])
 
 
 def _drop(conn, project: str, slug: str) -> None:
-    for table in ("logs", "rounds", "items", "landings"):
+    for table in ("logs", "rounds", "items", "landings", "words"):
         conn.execute(f"DELETE FROM {table} WHERE project = ? AND slug = ?", (project, slug))
 
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN", "TIMES", "LATER", "UNCHECKED", "FINISHED",
-           "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
-           "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "wait_rounds", "usable",
-           "disagreements"]
+           "SPAN", "TIMES", "LATER", "UNCHECKED", "FINISHED", "IDEA", "FIX", "ROUND",
+           "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement",
+           "MatchedWords", "WordSearch", "on_append", "refresh", "rebuild", "read",
+           "rounds", "glance", "landings", "holding", "wait_rounds", "search_words",
+           "usable", "disagreements"]

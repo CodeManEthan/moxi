@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- In a `.moxi-box` the kit rounds a table's last child at the bottom, so an open or
+  tinted last row keeps the box's rounded bottom corners.
+- `ui_render(..., fixed_text=True)` shoots a render test's page with fixed text,
+  pytest's temp root as the run's temp folder, so two shot runs of one commit give the
+  same pictures; it is off unless asked for, and Moxi's own render tests ask for it.
+  `ui_render(..., clock_at=...)` fixes the shot's page clock at a time the test seeded
+  its data from. The temp folder reads as one path of exactly 100 characters.
+- `moxi ui shots --fixed-text`, and the test kit's `shoot_page(fixed_text=FixedText(...))`,
+  write each well-formed time of day (`00:00 AM`, `00:00`), length (`00m`, `00h 00m`,
+  `0000.0 ms`) and the run's temp folder in one fixed form just before each take, through
+  open shadow roots, so two runs of one commit draw the same text. Both are off unless
+  asked for; `NaN:NaN`, a raw ISO stamp and a time with `Z` still show.
+- `ui_shells` stops the shells and page servers a test starts after its browser contexts
+  close. Shells started during wider fixture setup stop at module teardown.
+- For module authors: every test shell puts a `gh` signed in nowhere among its stand-ins,
+  so no page server under it runs the machine's own `gh` or reaches GitHub; a test's own
+  `gh` first on the PATH still wins. `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms
+  are left out of a test shell's environment, also when a test's `env` names them.
 - The phone gateway no longer takes a devices file it can't read for an empty one. On
   Windows a read meets the file while a pairing, sign-in or revoke replaces it, and the
   2 s look then signed every phone out; the read is now tried again, the sessions are

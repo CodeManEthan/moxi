@@ -22,7 +22,7 @@ import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, catalog, compose, first, module, seed, slots, startup,
-                           store, targets)
+                           store, targets, waiter)
 from moxi_launcher.api import LaunchRequest
 
 TESTS = Path(__file__).resolve().parent
@@ -921,6 +921,16 @@ def test_queued_trusted_starts(work, harness, rig):
     assert api.launch(queued(work)).state == "started"
     [check] = events(kind=seed.CHECK_EVENT)
     assert check.detail["verdict"] == "trusted" and len(rig.calls("start")) == 1
+
+
+def test_a_queued_slot_launch_records_the_queues_mark_and_one_by_hand_does_not(
+        work, harness, rig):
+    claude_trusts(work)
+    screens_on(1, trust=False)
+    assert api.launch(queued(work)).state == "started"
+    assert row().values[waiter.QUEUED] is True
+    assert api.launch(request(work, rid="r2", sid=None)).state == "started"
+    assert row("r2").values[waiter.QUEUED] is False
 
 
 def test_queued_unknown_starts(work, harness, rig):

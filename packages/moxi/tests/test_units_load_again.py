@@ -215,8 +215,8 @@ def test_a_restart_whose_bootstrap_fails_keeps_the_mark_and_says_it_is_not_loade
     _put_back(mac)
     mac.fake.change(fail={"bootstrap": "Bootstrap failed: 5: Input/output error"})
     acted = mac.backend.act("restart", _unit(path), mac.fence)
-    assert not acted.ok
-    assert any(f"{LABEL} is not loaded" in line for line in acted.lines)
+    assert not acted.ok, acted.lines
+    assert any(f"{LABEL} is not loaded" in line for line in acted.lines), acted.lines
     assert LABEL not in mac.fake.read()["loaded"]
     diff = units.differs("demo", "relay")
     assert diff.load_again and diff.load_try is not None and not diff.load_try.ok
