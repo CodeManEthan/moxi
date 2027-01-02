@@ -85,6 +85,9 @@ GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     ("macos-latest", "group-3"): 1350,
     # The launcher's suite needs about 2,000 s, judging by a run cut at 92%.
     ("windows-latest", "group-2"): 2700,
+    # On GitHub's Windows runners the turns suite took 856 s and was then cut at the
+    # default 900 s; at this bound the group still ends inside its job's 75 minutes.
+    ("windows-latest", "group-4"): 1350,
 }
 
 #: The package that runs in its own jobs, one per system, each in the legs named here

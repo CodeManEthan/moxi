@@ -1802,13 +1802,14 @@ def test_a_bound_in_the_table_reaches_its_leg_s_row(monkeypatch):
     assert "MOXI_TEST_SUITE_BOUND_S: ${{ matrix.bound || '' }}" in jobs("ci.yml")["other"]
 
 
-def test_the_table_bounds_group_1_everywhere_and_groups_2_and_3_on_their_systems():
+def test_the_table_bounds_group_1_everywhere_and_groups_2_and_3_on_macos_and_2_and_4_on_windows():
     bounds = {(row["os"], row["group"]): row.get("bound")
               for row in PICK.rows(PICK.workspace(REPO))["other"]}
     held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
     held["macos-latest", "group-2"] = 1350
     held["macos-latest", "group-3"] = 1350
     held["windows-latest", "group-2"] = 2700
+    held["windows-latest", "group-4"] = 1350
     assert bounds == {(system, group): held.get((system, group))
                       for system in PICK.SYSTEMS for group in PICK.group_legs(system)}
 
