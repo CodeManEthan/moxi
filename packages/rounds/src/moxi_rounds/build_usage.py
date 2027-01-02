@@ -66,6 +66,14 @@ the connector, a brief, a commission block, a start text or a queue message. Rea
 lines also closes the round's landed builds of the last `PASS_DAYS` days that usage has
 no result of, as a close that failed is made again.
 
+**The words of a landed build** (`landed_words`), for the Rounds page alone: how its
+result stood against the guess saved at its commission, as usage's `held` says it
+(inside, above or below its usual range; "not known" with "at least" for an incomplete
+one under the range's high end), with its figure and the saved range in points of each
+account's week its runs ran on, "if it had all run there"; its figure and `NO_GUESS`
+or `NO_RANGE_YET` where it was not judged; `NOT_COUNTED` where rounds sent a cloud
+check for it; none with no result on record.
+
 The calls are made after the round's write, outside its lock, and never raise but the
 test fence's refusal: a usage that is missing, older or failing leaves the round's own
 write as it is, and at a commission no guess is saved.
@@ -73,6 +81,7 @@ write as it is, and at a commission no guess is saved.
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections.abc import Iterable, Mapping
@@ -560,6 +569,115 @@ def rests_on(whole, landed: int) -> str:
     return f"{said}. {NOT_COUNTED.capitalize()}: rounds sends them where no run record is kept."
 
 
+#: How a landed build's result stood against its guess, as usage's `held` says it.
+_JUDGED = ("inside", "above", "below")
+_HELD_NOT_KNOWN, _HELD_NO_GUESS, _HELD_NO_RANGE = "not known", "no guess", "no range"
+#: The words of a landed build whose guess was saved with no range.
+NO_RANGE_YET = "no usual range was known yet"
+#: A lower bound under a tenth of a point.
+_UNDER_COUNTED = "under 0.1 counted"
+
+
+def _used(value: float, *, is_lower_bound: bool) -> str:
+    """A landed build's figure in points: `about 0.3`, `under 0.1`; a lower bound reads
+    `at least 0.3`, rounded down, and `under 0.1 counted` below a tenth."""
+    if is_lower_bound:
+        low = math.floor(round(value * 10, 6)) / 10
+        return _UNDER_COUNTED if low < 0.1 else f"at least {low:.1f}"
+    return _point(value) if value < 0.1 else f"about {value:.1f}"
+
+
+def landed_words(record, rates, *, usage) -> tuple[str, str] | None:
+    """The words of a landed build's usage and their longer form, from usage's record of
+    its opening (`record`) and the accounts' weekly `rates`: how it held against its
+    saved guess, as usage's `held` says it, with its figure and the saved range in points
+    of the week of each account its counted runs ran on, at today's typical rate, as if
+    it had all run there, one part per account and never added; `NOT_STEADY` in place of
+    an account's figures where its rate is not steady, and `NOT_COUNTED` where rounds
+    sent a cloud check for it. None with no result on record, or none to show."""
+    if record is None or getattr(record, "result", None) is None:
+        return None
+    state = usage.held(record).state
+    if state not in (*_JUDGED, _HELD_NOT_KNOWN, _HELD_NO_GUESS, _HELD_NO_RANGE):
+        return None
+    result = record.result
+    lower = not result.is_complete or result.total is None
+    figures, reasons = [], []
+    for one in usage.week_figures(record, rates):
+        if one.used is None:
+            if one.reason:
+                reasons.append(f"{one.account_name}: {one.reason}")
+            continue
+        said = (f"{_used(one.used, is_lower_bound=lower)} of the 100 points of "
+                f"{one.account_name}'s week, if it had all run there")
+        if one.low is not None and one.high is not None:
+            said += f" (usual: {_points(one.low, one.high)})"
+        figures.append(said)
+    head = {_HELD_NOT_KNOWN: "not known", _HELD_NO_GUESS: "",
+            _HELD_NO_RANGE: ""}.get(state, f"{state} its usual range")
+    if head:
+        said = [f"{head}: {'; '.join(figures)}" if figures else head, *reasons]
+    else:
+        said = [*figures, *reasons, NO_GUESS if state == _HELD_NO_GUESS else NO_RANGE_YET]
+    cloud = getattr(result, "cloud_checks", 0) or 0
+    if cloud > 0:
+        said.append(NOT_COUNTED)
+    return "; ".join(said), _landed_title(
+        record, state, cloud=cloud, lower=lower, shown=bool(figures),
+        is_under_a_tenth=any(_UNDER_COUNTED in one for one in figures))
+
+
+def _landed_title(record, state: str, *, cloud: int, lower: bool, shown: bool,
+                  is_under_a_tenth: bool) -> str:
+    """The longer form of a landed build's words (`landed_words`)."""
+    result, guess = record.result, record.guess
+    said = []
+    saved = (None if guess is None else f"the usual range saved at its commission, from "
+             f"{guess.whole.builds} of the last {guess.landed} landed builds")
+    if state in _JUDGED and saved is not None and not lower:
+        said.append(f"Judged by its size against {saved}.")
+    elif state in _JUDGED and saved is not None:
+        said.append(f"What was counted is already over the high end of {saved}.")
+    elif state == _HELD_NOT_KNOWN and saved is not None:
+        said.append(f"Not judged against {saved}.")
+    elif state == _HELD_NO_GUESS:
+        said.append("No usual range was saved at its commission, so it is not judged.")
+    elif state == _HELD_NO_RANGE and guess is not None:
+        said.append(f"The usual range saved at its commission needed {guess.whole.needed} "
+                    f"landed builds with every run counted and had {guess.whole.builds}, "
+                    "so it is not judged.")
+    if lower:
+        missing = ((getattr(result, "uncounted_runs", 0) or 0)
+                   + (getattr(record.opening, "missing_runs", 0) or 0))
+        runs = result.counted_runs + missing
+        counted = (f"{missing} of its {runs} {'run' if runs == 1 else 'runs'} "
+                   f"{'was' if missing == 1 else 'were'} not counted" if missing
+                   else "some of its runs were not counted")
+        if result.total is None:
+            said.append(f"A lower bound: {counted}, and no total is on record for the "
+                        "rest, so the build's total is not known.")
+        elif not shown:
+            said.append(f"A lower bound: {counted}, so the build's total is at least its "
+                        "counted part, of which no figure is shown.")
+        elif is_under_a_tenth:
+            said.append(f"A lower bound: {counted}, so the build's total is not known: it "
+                        "is at least its counted part, and where a figure says under 0.1 "
+                        "counted, that part is under a tenth of a point.")
+        else:
+            said.append(f"A lower bound: {counted}, so the build's total is at least its "
+                        "counted part, which is what each figure shows.")
+    if shown:
+        said.append("Each figure is in points of that account's week at today's typical "
+                    "rate, the range saved for it too, as if the whole build had run "
+                    "there; a build that ran on several accounts used part of each, and "
+                    "the parts are never added.")
+    if cloud > 0:
+        said.append(f"{NOT_COUNTED.capitalize()}: rounds sent "
+                    f"{cloud} {'check' if cloud == 1 else 'checks'} to the cloud, where "
+                    "no run record is kept.")
+    return " ".join(said)
+
+
 def show_lines(name: str, history, *, usage=None, launcher=None,
                env: Mapping[str, str] | None = None, now: float | None = None) -> list[str]:
     """The usual usage lines of the round `name`'s open builds, its log being `history`,
@@ -728,6 +846,7 @@ __all__ = [
     "NOT_KNOWN",
     "NOT_STEADY",
     "NO_GUESS",
+    "NO_RANGE_YET",
     "NO_RATE",
     "OTHER",
     "OUTSIDE",
@@ -749,6 +868,7 @@ __all__ = [
     "is_person",
     "jobs_of",
     "keep_days",
+    "landed_words",
     "launcher_api",
     "pass_mark",
     "range_words",

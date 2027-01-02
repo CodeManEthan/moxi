@@ -52,6 +52,23 @@
 - Cancel unfinished candidate runs after a landing even when the queue is empty or paused,
   if the project has enabled landed-run cancellation.
 
+- A landed build's usage words stay on its open round's page once newer acts push it off
+  the strip; its step's popover or sheet, a round's card (where a closed round opens) and
+  the phone's recent builds give them as text, their longer form behind the section's
+  button, by keyboard and by touch. An incomplete build's longer form says its total is at
+  least its counted part. A repo whose openings can't be read keeps its range's words.
+- A landed build on its round's page says how it held against the range of usage saved
+  at its commission, in place of that range: `B2 landed: inside its usual range: about
+  0.3 of the 100 points of acct-a's week, if it had all run there (usual: 0.1 to 0.5)`,
+  or `above` or `below`, one part per account and never added, with no figures where an
+  account's rate is not steady; a build whose runs weren't all counted reads `above its
+  usual range` or `not known: at least ...`, its title saying it is a lower bound and how
+  many runs weren't counted; a build with no saved guess gives its figure and `no guess
+  was saved`; and `cloud checks not counted` ends the words where rounds sent one. The
+  same words show on the strip card's hover. Only for the landed builds among the builds
+  last acted on, with usage installed, in the page's route alone (`landed_usage`), never
+  in usage's own size; usage's openings of a repo are read once for its open and landed
+  builds together.
 - Ideas: `moxi rounds idea` writes an idea down at its first mention, as a round that is
   open and not started, with the person's words, which are required; `list --ideas`
   lists the ideas, which are in neither the open nor the ended listing; `show` prints an

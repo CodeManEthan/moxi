@@ -20,7 +20,8 @@ gets the guess (`usual_time.guessed`) from the count of files at its target's he
 this gather's reading of that build gives the head: one git read per commit while it is
 the head (`gitreads.Git.file_count`). A build that couldn't be read, or a count
 git fails, gives no guess, and the gather goes on. It takes the usual usage of the repos
-of the board's stages and of its open builds from the board's asker of usage
+of the board's stages, of its open builds and of the landed ones the page shows (among
+the builds last acted on, and each open round's stages) from the board's asker of usage
 (`page_usage.Asker`) at once, which asks usage in a thread of its own and never makes
 the gather wait; a newer answer gathers the board again. Nothing is written: not a log,
 not the index.
@@ -1071,18 +1072,21 @@ class Board:
             parked_projects={one.project for one in listed.rounds if one.is_project_parked},
             now=ci_times.when(now))
         rounds = [one.value for one in rows.values()]
+        entries = [entry for one in [*rows.values(), *closed.values()] for entry in one.acts]
+        recent = board.strip_of(entries, known)
         value.update(
             columns=columns, waiting=waiting, counted=_counted(waited), work=work,
             doing=doing,
-            recent=board.strip_of([entry for one in [*rows.values(), *closed.values()]
-                                   for entry in one.acts], known),
+            recent=recent,
             acts=board.day_of([one.day for one in [*rows.values(), *closed.values()]], since),
             rounds=board.ordered(rounds), closed=_closed(ended, given),
             unreadable=unreadable, notices=_notices(queues),
             usual=_usual(given, by_round), usual_parts=_usual_parts(given),
             **self.usage_asker.take(page_usage.wanted_of(rounds, (
                 (name, stage, one.build.repo) for name, by_stage in by_round.items()
-                for stage, one in by_stage.items()), columns)))
+                for stage, one in by_stage.items()), columns,
+                page_usage.landed_of(recent, entries,
+                                     shown=(one.get("name") for one in rounds)))))
         self.rows = rows
         self.closed = closed
         self.cited.keep_only({key for one in rows.values() for kind, key, _value
@@ -1414,7 +1418,7 @@ def _empty(now: str) -> dict:
             "doing": [],
             "usual": {},
             "usual_parts": build_times.usual(()),
-            "usual_usage": {}, "build_usage": {},
+            "usual_usage": {}, "build_usage": {}, "landed_usage": {},
             "acts": [], "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
 
