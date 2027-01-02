@@ -17,7 +17,7 @@ going on, what is owed is what the board's own cells say (`owed_now`), the same 
 the build's `doing` entry is named by, so the two never disagree; the index keeps only
 what the log gives.
 
-**The round's spans** (`spans`): the design's, from the round's opening to its first
+**The round's spans** (`spans`): the design's, from the go or opening to its first
 passed design check or its first commission, whichever came first, `to_at` null while
 neither is on record; and each ask's, a question from when it was asked to when it was
 closed (ruled, withdrawn or moved), again from each time it opened anew and split
@@ -228,12 +228,13 @@ def spans(round_state: states.State) -> list[dict]:
     opened = next((one.get("at") for one in history if one.get("type") == "round.opened"),
                   None)
     made = []
-    if opened is not None:
+    started = (round_state.started or {}).get("at") or opened
+    if started is not None:
         ended = next((one.get("at") for one in history
                       if one.get("type") == "build.commissioned"
                       or (one.get("type") == "verdict.recorded" and one.get("kind") == "design"
                           and one.get("verdict") == report_block.PUBLISHABLE)), None)
-        made.append(_span(DESIGN, None, opened, ended, []))
+        made.append(_span(DESIGN, None, started, ended, []))
     asks = []
     for question in round_state.questions:
         if question.id is None:

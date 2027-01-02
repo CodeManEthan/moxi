@@ -7,7 +7,7 @@ import { setHarnessNames } from "../src/harness-names.ts";
 import { GONE, rowView } from "../src/list.ts";
 import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
-  boxResumeRoute, COPY, COPY_ID, OPEN_IN_CLAUDE, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
+  boxResumeRoute, COPY, COPY_ID, keptLine, keptOf, OPEN_IN_CLAUDE, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
   RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
 
@@ -61,6 +61,7 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
       notice: null,
     },
     session: { label: "Session", lead: "claude · model-1", rest: "today 07:40 to 08:55" },
+    kept: null,
     cache: null,
     resume: { label: "Resume", command: `claude --resume ${ID}`, where: "run it in /work/proj-a", copy: COPY },
     transcript: { text: OPEN_PAGE, route: `claude/${ID}` },
@@ -338,4 +339,46 @@ test("an opened cowork or uploaded row shows no Resume command or box link", () 
                         { today: TODAY, times: UTC, resumable: true });
   assert.equal(up.resume, null);
   assert.equal(up.box, null);
+});
+
+// -- an older session's row ---------------------------------------------------------------------
+
+test("a row of the older sessions says where it is kept under its session line, and offers no Resume", () => {
+  const older = { held_in: "archive" };
+  const kept = answer({ ...older, archive_root: "/home/me/old/claude-projects", home: "/home/me" });
+  const view = openedView(row(older), read(kept), { today: TODAY, times: UTC, resumable: true });
+  assert.equal(view.kept, "Kept in ~/old/claude-projects. It can't be resumed from there.");
+  assert.equal(view.box, null);
+  assert.equal(view.resume, null);
+  assert.equal(view.cloud, null);
+  assert.deepEqual(view.session, { label: "Session", lead: "claude · model-1", rest: "today 07:40 to 08:55" });
+  assert.deepEqual(view.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
+  // Before its answer comes, nothing says where it is kept, and there is no Resume either.
+  const waiting = openedView(row(older), { ...read(null), loading: true }, { today: TODAY, times: UTC, resumable: true });
+  assert.equal(waiting.kept, null);
+  assert.equal(waiting.box, null);
+});
+
+test("an answer read from a folder kept for older sessions has no Resume even on a row the list called live", () => {
+  const view = openedView(row(), read(answer({ archive_root: "E:\\codex-old" })), { today: TODAY, times: UTC, resumable: true });
+  assert.equal(view.kept, "Kept in E:\\codex-old. It can't be resumed from there.");
+  assert.equal(view.box, null);
+  assert.equal(view.resume, null);
+});
+
+test("the kept line words the folder as the list does, and is absent for a live answer and an older server's", () => {
+  assert.equal(keptLine("/mnt/old/claude-projects", "/home/me"), "Kept in /mnt/old/claude-projects. It can't be resumed from there.");
+  assert.equal(keptLine("/home/me/old", "/home/me"), "Kept in ~/old. It can't be resumed from there.");
+  assert.equal(keptOf({ archive_root: "" }, null), null);
+  assert.equal(keptOf({}, null), null);
+  assert.equal(keptOf(null, null), null);
+  assert.equal(draw(answer()).kept, null);
+  assert.doesNotMatch(keptLine("/mnt/x", null).replace("/mnt/x", ""), /archiv/i);
+});
+
+test("a subagent of an older session whose times were not read is drawn without times", () => {
+  const view = subagentView(sub({ started: null, last_at: null }), TODAY, TODAY, UTC);
+  assert.deepEqual(view, { name: "Read the deploy logs", facts: "Explore", last: "The check ran too early." });
+  const bare = subagentView(sub({ description: null, started: null, last_at: null, last: null }), TODAY, TODAY, UTC);
+  assert.deepEqual(bare, { name: "Explore", facts: null, last: null });
 });

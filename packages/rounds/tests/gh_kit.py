@@ -27,7 +27,12 @@ with open(os.path.join(here, "gh-calls.jsonl"), "a", encoding="utf-8") as fh:
 with open(os.path.join(here, "gh-world.json"), encoding="utf-8") as fh:
     world = json.load(fh)
 if not args or args[0] != "api":
-    sys.stderr.write("the stand-in answers gh api alone\\n")
+    if args[:5] == ["auth", "token", "--hostname", world["host"], "--user"]:
+        token = world["tokens"].get(args[5])
+        if token is not None:
+            sys.stdout.write(token + "\\n")
+            sys.exit(0)
+    sys.stderr.write("the stand-in has no sign-in for that login\\n")
     sys.exit(2)
 paginate, host, words, position = False, "", [], 1
 while position < len(args):
@@ -44,6 +49,10 @@ path = words[-1] if words else ""
 if host != world.get("host", "github.com"):
     sys.stderr.write("gh: Not Found (HTTP 404)\\n")
     sys.exit(1)
+token_login = world["token_logins"].get(os.environ.get("GH_TOKEN"))
+if path == "user" and token_login is not None:
+    sys.stdout.write(json.dumps({"login": token_login}))
+    sys.exit(0)
 one = world["paths"].get(path)
 if one is None:
     one = {"status": 404, "message": "Not Found"}
@@ -67,6 +76,8 @@ class Gh:
         self.bin_dir = Path(bin_dir)
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         self.paths: dict[str, dict] = {}
+        self.tokens: dict[str, str] = {}
+        self.token_logins: dict[str, str] = {}
         self.host = "github.com"
         console_script(self.bin_dir, "gh", _SOURCE)
         self._save()
@@ -78,7 +89,14 @@ class Gh:
 
     def _save(self) -> None:
         (self.bin_dir / "gh-world.json").write_text(
-            json.dumps({"host": self.host, "paths": self.paths}), encoding="utf-8")
+            json.dumps({"host": self.host, "paths": self.paths, "tokens": self.tokens,
+                        "token_logins": self.token_logins}), encoding="utf-8")
+
+    def token(self, login: str, token: str, *, actual_login: str | None = None) -> Gh:
+        self.tokens[login] = token
+        self.token_logins[token] = actual_login or login
+        self._save()
+        return self
 
     def answer(self, path: str, *pages) -> Gh:
         self.paths[path] = {"status": 200, "pages": list(pages)}

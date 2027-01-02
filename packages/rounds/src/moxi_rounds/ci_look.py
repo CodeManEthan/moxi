@@ -363,7 +363,7 @@ def _excused(flow: wf.Workflow, target: str, *,
                                                                              wf.BY_PATHS)
     excused, meant = [], []
     for job in wf.skippable(flow):
-        (meant if also_pull and wf.speaks_of_pull_request(job) else excused).append(job)
+        (meant if also_pull and wf.speaks_of_pull_request(job, flow=flow) else excused).append(job)
     return tuple(excused), tuple(meant)
 
 

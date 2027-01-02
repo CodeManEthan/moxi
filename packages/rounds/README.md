@@ -73,7 +73,7 @@ lower-case letters, digits and `-`.
 
 | Command | Does |
 |---|---|
-| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--asked PTR \| --broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and, for a flow with no design step past a project's small fixes' list (see Small fixes), `--asked` where the person asked to have it now or `--broken` with `--proof` that the fix is for something broken now |
+| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--asked PTR \| --broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and, for a flow with no design step past a project's small fixes' list (see Small fixes), `--asked` where the person asked to have it now, or, on every flow with a level above it or no design step, `--broken` with `--proof` that the fix is for something broken now |
 | `moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH... --text TEXT [--see PTR] [--after ROUND:B<n>]` | put a small fix on the project's list: its name, the package it is in (or two), each file it is expected to change and what is wrong (see Small fixes) |
 | `moxi rounds fix list PROJECT [--json]` | the project's small fixes: the waiting ones by package, oldest first, each with its age, files and what holds it, then those in a group, then how many are fixed and taken off |
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
@@ -115,6 +115,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND\|PROJECT revoke:C<n>\|S<n> --record PTR` | take a ruling back and put nothing in its place |
 | `moxi rounds rule ROUND skip:STEP[:B<n>] --record PTR` | say that a step is not done, for the round or for one stage |
 | `moxi rounds rule ROUND skip-precheck:B<n> --record PTR` | let one stage's check run without the pre-check's gate (see The pre-check, under Config); the check's record names the ruling's pointer. Taken back, the gate applies again |
+| `moxi rounds rule ROUND skip-ci-wait:B<n> --record PTR` | the person's own way past the wait for a project's CI, for one stage: it covers that wait and nothing else, and a skip of the check step doesn't cover it. No gate waits for a project's CI yet, so today it is only recorded |
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
 | `moxi rounds rule ROUND ... --build-kind KIND --record PTR` | record the kind of build the round's work is, on a plain ruling or an answer to a question; a kind whose level asks puts the operator its question, and hurry words in the ruling's words (`--said`, the ask included, or `--text`) put a question whether the work goes first (see Urgency levels and kinds). A plain ruling needs it while the round has a stage not yet commissioned and no kind; an answer never does |
@@ -133,6 +134,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark PROJECT --park\|--release --record PTR\|--reason TEXT` | park every stage of a project, later rounds and stages included, or release the project |
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-kind KIND [--unblocks REF] [--reason TEXT] [--record PTR]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, the body of a queued builder's brief, sized now, and its kind, its guards run now; `--start-clear` takes all of it back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
+| `moxi rounds mark ROUND --broken use\|data\|landings --proof PTR` | mark the open round as a fix for something broken now, in a flow that takes the mark; it tells nobody (see Small fixes) |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
 | `moxi rounds mark ROUND C<n> --tags LIST`, `mark PROJECT S<n> --tags LIST` | set a ruling's tags from now on, `""` for none; anyone may, with no pointer, on a round that ended and on a ruling replaced or taken back too (see Tags) |
 | `moxi rounds mark ROUND B<n> --after B<m>[,...]` | make a stage wait for more stages |
@@ -174,7 +176,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds idea ROUND [--description TEXT] (--said TEXT \| --record PTR) [--asked TEXT] [--so-far TEXT] [--next TEXT] [--new] [--for ROUND]` | write an idea down at its first mention, with the person's words, or add a note to an idea there already; refuses a new entry that shares most of its words with a standing entry of the same project unless `--new`; `--for ROUND` names an open round it belongs inside, tells its lead once, and makes that round its parent at `go` (see Ideas) |
 | `moxi rounds idea ROUND --later DATE (--said TEXT \| --record PTR)` | put an idea off until DATE (`2027-01-15`, `3d`, `12h`); it stands as `later` until then and comes back as an idea by itself on its date; a note does not bring it back, only its date, a new `--later` or a go does (see Ideas) |
 | `moxi rounds idea ROUND --taken-into TARGET --record PTR [--said TEXT]` | take an idea into an open round or another idea: the target lists it as taken in (not built), and the source idea ends as dropped while staying readable (see Ideas) |
-| `moxi rounds go ROUND (--said TEXT \| --record PTR) [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | record the person's go for an idea: a ruling with their words, and the round under way in the project's flow; nobody is put on it, and a second go writes nothing (see Ideas) |
+| `moxi rounds go ROUND (--said TEXT [--record PTR] \| --record PTR) [--here] [--description TEXT] [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | record the person's go for an idea: a ruling with their words, and the round under way in the project's flow, and ask for a design worker; a second go writes nothing (see Ideas) |
 | `moxi rounds list [PROJECT] --ideas [--json]` | the ideas, each with whose it is, its line, any put-off date or `--for` round, the person's newest words, how far it got, what's next, and any double pair; an idea is in neither the open nor the `--closed` listing |
 | `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
@@ -269,9 +271,36 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   a commission read.
 - **The go** records a ruling of the round with the person's words, and
   `round.started` with the project's flow and its steps as they are at that moment. It
-  puts nobody on the round: its answer says so, and what comes next, from the flow's
-  first step. A second go gives the same answer and writes nothing. The history prints
-  the go as "go recorded".
+  writes the designer's brief and marks the design for the launcher queue when a
+  draft lane can take it. With `--here`, the session running the command claims the
+  design. With `--here`, a waiting job for the design is taken out of the launcher
+  queue while the queue's tick is kept off. A launcher command typed by hand at the
+  same moment is not kept off, so look at `moxi launcher queue show JOB` if both
+  happened. With `--description`, the go opens a new round. A second go asks for a
+  worker again when the step has no holder. The history prints "go recorded".
+- **A design starts with a claim.** The claim must name a session and follow the go.
+  The launcher confirms a queued run or a session it knows. For a session it cannot
+  confirm, `show` and `list` give the last sign of work. The claim counts for three
+  times `go.look_minutes` after that sign, 30 minutes by default.
+- **The look follows a go.** The launcher queue's minute tick, the rounds notice
+  timer, a session's start, and `go` and `show` can wake it, at most once a minute.
+  When no round follows a go, a session's start makes no folder and writes no file
+  for the look.
+  It asks for a first design job when a draft lane becomes available. `show` and
+  `list` show whether a job waits, is held by hand in the queue, or runs while the
+  design still has no claim. A held job's line gives the reason the queue recorded,
+  when it recorded one, and `moxi launcher queue release JOB`. With the queue off,
+  they give the command to take the step here.
+- **When the designer is lost.** If the job or its session ends before the design
+  arrives, the look asks again with a fresh brief. `go.tries` includes the first
+  request and defaults to two. Once those tries are used, a new go can ask again.
+  For a quiet claim the launcher cannot vouch for, the look reports the last sign.
+- **When a go needs attention.** Late and stuck notices show under stuck in
+  `list --waiting` and at startup, and ring the linked chat where the go was given.
+  A live design claim clears the list entry. Agent mail requires a comms version
+  that reports how it would deliver to each name before it sends. The look checks
+  the session that gave the go, the round lead, the project lead and the queue
+  owner in that order. If mail is held, the notice also stays on the list.
 - **Where an idea shows.** `list --ideas` lists it; it is in neither the open nor the
   ended listing, and the page leaves it out of both. `show` prints its entry (the
   person's newest words, how far it got, what's next) in place of a step, and `next`
@@ -732,7 +761,7 @@ have now, where `PTR` points to where they asked and has a shape `--record` take
 agent's own find goes on the list, however small. `moxi rounds open ... --flow fix
 --broken use|data|landings --proof PTR` is for a fix to something that is broken in use,
 that loses messages or data, or that stops other builds from landing now. With a flow
-that has a design step either is refused, and the refusal gives the options that open
+that has a design step `--asked` is refused, and the refusal gives the options that open
 the round. What was given is recorded, shown by `show` (`asked for now, record PTR`, or
 `broken: use, proof PTR`) and `list` (`asked`, the pointer or null, and `broken`,
 `{"broken", "proof"}` or null, in `show --json`'s head and the list's JSON row), and
@@ -740,6 +769,31 @@ told to the project's lead at once. A message comms couldn't take
 yet, as from inside a session, is tried again by the notice timer's pass, or with
 `notices.timer` off by each lander pass. `--broken` never speaks for something that may
 break later; that goes on the list.
+
+**Marking a fix for something broken.** `--broken` is not only a way past the list: it
+marks a round as fixing something that got past everything the project's flow does. So
+`moxi rounds open ... --broken use|data|landings --proof PTR` is taken in any project, on
+every flow that has a level above it, and on every flow with no design step. The flow
+judged is the one the round follows once it is open, after any step up its checklist
+marks made. The next level after a flow is the first flow after it in `tiers` that a
+move from it is a step up to; the last flow of `tiers`, a flow `tiers` does not list,
+and one no later flow is a step up from have none. With the shipped flows `track`, `fix`
+and `small` take the mark and `full` does not, and neither does `fix` with marks that
+step it up to `full`. A flow that takes no mark says so, and the refusal names a flow to
+give; every other refusal names the round's own flow, and leaves `--checklist none` out
+for a flow with a design step. An opening with a design step went past no list, so
+nobody is told of it: it prints the `broken:` line alone.
+
+`moxi rounds mark ROUND --broken use|data|landings --proof PTR` makes the mark after the
+opening, while the round is open, as the event `round.broken` (`broken`, `proof`). It is
+refused without `--proof`, on a flow that takes no mark (read from the flow the round
+follows now), on a small-fix group's round, on a round opened with `--asked`, on a round
+marked already, at its opening or later, and on a round that has ended. It sends no
+message to anyone, and `show` and `list` read it as they read the one from the opening.
+It opens no way past the list either: that is decided at the opening and the
+commission, which go on reading the opening alone. A rounds from before the event reads
+a log that holds it as before, with the event in the round's history, shown by its
+type's name in words, and no `broken:` line.
 
 Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
 having it `"grouped"` with `small_fixes_least` 1 or `small_fixes_days` 0, which gives
@@ -3889,8 +3943,10 @@ queue file and is retried on later passes until no run is going.
 The lander lets the target's full run finish before rerunning failed jobs or reading
 their logs.
 Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
-candidate runs after landing while another batch runs or a build waits. The setting
+candidate runs after landing, including when the queue is empty or paused. The setting
 defaults to false and requires a workflow marked `reads_candidates = true` when on.
+The lander gives up after three attempts to cancel a landed candidate's runs and
+reports the failure once.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next
 number; a second absent pauses the queue, as do five failed reads in a row. A read whose
@@ -8310,9 +8366,38 @@ The words' title says what the range rests on (`from 40
 of the last 93 landed builds`), how many were left out and why, and that cloud checks are
 not counted. The page's route alone carries them, as `usual_usage` by repo and
 `build_usage` by `<round>:<stage>`, in words and never in usage's own size; the feed and
-the name read leave them out. The page server asks usage beside its gather, in a thread of
+the name read leave them out.
+
+Once a build has landed, its line on its round's page and the list under the round's path
+say, in place of the range saved for it, how it held against that range, as usage judges
+it by size alone: `B2 landed: inside its usual range: about 0.3 of the 100 points of
+acct-a's week, if it had all run there (usual: 0.1 to 0.5)`, or `above` or `below`. The
+build's figure and the range are both turned into points at today's typical rate, one part
+per account its runs ran on and never added; an account whose rate is not steady gives
+`acct-c: rate not steady yet` in place of its figures, and the words keep `inside`, `above`
+or `below`. A build with runs that weren't counted is not judged: it reads `above its usual
+range` when what was counted is already over the high end, else `not known: at least 0.3
+of ...`, and the title says it is a lower bound and how many runs weren't counted. A build
+with no guess saved gives its figure and `no guess was saved`; one whose guess had too few
+builds behind it, `no usual range was known yet`. Where rounds sent a cloud check for it,
+`; cloud checks not counted` ends the words. A build usage holds no result for has none.
+The words are asked for the landed builds among the builds last acted on and for the
+newest build of each stage of an open round, where it landed, however long ago; a closed
+round's landed builds off the strip are not asked for. A popover or sheet of a landed
+build's step gives its words as text in a `Usage of B2` section, its longer form behind
+the section's `How to read this figure` button, which opens by keyboard and by touch: the
+strip card opens it, and so does a build's record on its round's path. A round's card,
+where a closed round is opened, gives such a section for each of its landed builds the
+board has words for; the phone's recent builds draw the words under each landed one, and a
+strip card's hover gives them too. The route carries them as `landed_usage` by
+`<round>:<stage>:<line>`, `line` being the strip's `build`, and leaves them out of the feed
+and the name read as it does the rest. A repo whose openings can't be read keeps its
+range's words.
+
+The page server asks usage beside its gather, in a thread of
 its own and under no lock of rounds: one ask is one read of the accounts' weekly rates and
-two of each repo on the board (its ranges and its openings), however many builds; its
+one of each repo's ranges on the board, and one of the openings of each repo with an open
+or landed build, read once for both, however many builds; its
 answer is kept and asked again once a minute, and a newer one that differs gathers the
 board again. A usage that is missing, older, busy, slow or failing leaves the page as it
 is without the words, and never makes a gather wait.

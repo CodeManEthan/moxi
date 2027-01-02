@@ -76,10 +76,11 @@ TYPES = _types(
     # project has them at that moment, `parent` when the idea was opened `--for` an
     # open round, and what the gates left out at the idea took:
     # the checklist marks (`marked`), and as an opening records them, `small_fixes`,
-    # `broken` with `proof`, or `asked`.
+    # `broken` with `proof`, or `asked`. `session` and `identity` name the caller,
+    # and `chat` names the connector chat when the go came through it.
     EventType("round.started",
               ("said", "record", "typed", "ruling", "flow", "steps", "parent", "marked",
-               "small_fixes", "broken", "proof", "asked"),
+               "small_fixes", "broken", "proof", "asked", "session", "identity", "chat"),
               required=("said", "record", "flow", "steps")),
     # One asking for a worker after a go: the step, the try's number, how it was asked
     # (`queue`, `here` or `none`), the queue's job, and what the person said when a
@@ -113,6 +114,9 @@ TYPES = _types(
     # holds the same three. `marked`, the checklist marks a round was opened with, says
     # the move is the step-up those marks made at the opening; `by` still says who.
     EventType("flow.changed", ("was", "flow", "steps", "by", "marked")),
+    # The round was marked, after its opening, as a fix for something broken now:
+    # `broken` (use, data or landings) and `proof`, a pointer to what shows it.
+    EventType("round.broken", ("broken", "proof"), required=("broken", "proof")),
     # A design version was frozen: its number and digest, whether only records changed
     # and the pointer that says so, the trace result, what the design's block declared
     # (`declared`), what of that was new to the record and is added by this event
@@ -734,6 +738,14 @@ TYPES = _types(
     # branch and its tip (`tips`, each `{"stage", "repo", "branch", "tip"}`, the tip
     # None for a branch that is not there), and, for a round, where the questions
     # went.
+    # A record of the branch a build owns on its project's repo on GitHub (`ci_owned`):
+    # the `stage`, the commission line (`build`), the `act` (named, began, pushed,
+    # not pushed, removed, absent, left alone or left owed), the branch `name`, the
+    # `commit`, the `entry` of the yes it was made under, the commit it was at before
+    # (`was`) and what git, a hook or the yes said (`said`). No reader of the ci table's
+    # records reads one.
+    EventType("owned.branch", ("stage", "build", "act", "name", "commit", "entry", "was", "said"),
+              required=("stage", "act", "name", "entry")),
     EventType("build.dropped", ("stage", "by", "record", "tips", "questions")),
     EventType("round.dropped",
               ("by", "record", "tips", "questions", "numbers", "taken_into")),

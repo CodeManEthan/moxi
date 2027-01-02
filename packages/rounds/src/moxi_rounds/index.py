@@ -156,7 +156,7 @@ VERSION = "version"
 PENDING = "pending"
 VERDICT = "verdict"
 THREAD = "thread"
-#: And the step the round is at.
+#: And the step the round is at, with `go` true when its go is on record.
 STEP = "step"
 #: And each build that is open, under its stage: its commission, readings and finish
 #: tips, which with the round's landings make the build again (`builds.from_item`).
@@ -184,8 +184,9 @@ HOLD = "hold"
 #: `kind:` and its name (`levels.items`), which the list says with no log read.
 LEVEL = "level"
 #: And what a round opened past the small fixes' list says is broken now, with its
-#: proof, under the id `opening`, or the pointer to where the person asked to have it
-#: now, under `asked` (`small_fixes.broken_items`).
+#: proof, under the id `opening`, or what a later mark says is broken, under `marked`,
+#: or the pointer to where the person asked to have it now, under `asked`
+#: (`small_fixes.broken_items`).
 BROKEN = "broken"
 #: And each build of the round, open or not, with its span: its repo, its stage, when
 #: its builder started and when it was handed over, under the line of its commission
@@ -221,7 +222,12 @@ def _step(folded: state.State):
     # this one: it is loaded when a log is first read, not with this module.
     from . import steps
     # An idea is at no step until its go.
-    return () if folded.status == state.IDEA else steps.at(folded)
+    if folded.status == state.IDEA:
+        return
+    for key, body in steps.at(folded):
+        if folded.started:
+            body["go"] = True
+        yield key, body
 
 
 def _stages(folded: state.State):

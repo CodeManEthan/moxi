@@ -13,6 +13,7 @@ OPENED = {"description": "a placeholder round", "flow": "fix",
 def test_the_types_are_the_ones_a_log_holds():
     assert sorted(events.TYPES) == sorted([
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
+        "round.broken",
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
@@ -55,6 +56,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "queue.requeued", "queue.held", "queue.released",
         "idea.later", "idea.noted", "idea.taken_in", "round.started", "go.told", "go.tried",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
+        "owned.branch",
         "repair",
         "round.closed", "decision.settled", "decision.raised",
         "switch.answered",
@@ -202,3 +204,25 @@ def test_a_commission_may_name_its_kind_level_and_rank_and_passes_without_them()
     events.check("build.commissioned", {"stage": "B1"})
     with pytest.raises(ValueError, match="build.commissioned holds no field named colour"):
         events.check("build.commissioned", {"stage": "B1", "kind": "work", "colour": "red"})
+
+
+def test_a_record_of_an_owned_branch_needs_its_stage_act_name_and_entry():
+    fields = {"stage": "B1", "act": "named", "name": "moxi/work-a1b2c3",
+              "entry": "gadget=ada-example/gadget:private@ada-example"}
+    events.check("owned.branch", fields)
+    events.check("owned.branch", {**fields, "build": 4, "commit": "1" * 40,
+                                   "was": None, "said": "x"})
+    for key in fields:
+        with pytest.raises(ValueError, match=f"needs {key}"):
+            events.check("owned.branch", {k: v for k, v in fields.items() if k != key})
+    with pytest.raises(ValueError, match="no field named remote"):
+        events.check("owned.branch", {**fields, "remote": "origin"})
+
+
+def test_a_later_mark_of_a_fix_for_something_broken_needs_the_reason_and_the_proof():
+    events.check("round.broken", {"broken": "use", "proof": "comms:77"})
+    for fields in ({"broken": "use"}, {"proof": "comms:77"}):
+        with pytest.raises(ValueError):
+            events.check("round.broken", fields)
+    with pytest.raises(ValueError):
+        events.check("round.broken", {"broken": "use", "proof": "comms:77", "by": "x"})

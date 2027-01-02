@@ -2270,35 +2270,29 @@ def test_without_node_the_compare_is_left_out_with_a_line(repo, monkeypatch, tmp
 WEB_TOUCHED = "; the change touched web inputs or built files, so the check fails"
 
 
-@pytest.mark.parametrize("tools, modules, why", [
-    (("npm",), True, "no node on PATH"),
-    (("node", "npm"), False, "no node_modules at the root (run `npm ci`)")])
 def test_a_scoped_check_that_changed_a_web_input_and_cant_compare_fails(
-        repo, monkeypatch, tmp_path, capsys, tools, modules, why):
+        repo, monkeypatch, tmp_path, capsys):
     commit_file(repo, "packages/sessions/web/src/page.ts")
     _with_page(repo, monkeypatch)
-    if modules:
-        (repo / "node_modules").mkdir()
     runs = Runs()
-    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, *tools)})
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "npm")})
     assert result.code == 1 and runs.suites() == []
     assert "| web fail | sync not run |" in result.line()
     assert not any(Path(cmd[0]).stem == "npm" for cmd, _, _ in runs.calls)
     assert ("moxi-dev check: the built web files were not compared with their sources: "
-            + why + WEB_TOUCHED + "\n") in capsys.readouterr().err
+            "no node on PATH" + WEB_TOUCHED + "\n") in capsys.readouterr().err
 
 
-def test_a_scoped_check_that_changed_only_a_built_web_file_and_cant_compare_fails(
-        repo, monkeypatch, tmp_path, capsys):
-    commit_file(repo, "packages/sessions/src/moxi_sessions/web/page.js")
+def test_a_failed_npm_install_stops_the_check_before_the_compare(repo, monkeypatch, tmp_path,
+                                                                capsys):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
     _with_page(repo, monkeypatch)
-    runs = Runs()
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "npm" and cmd[1:] == ["ci"]: 1})
     result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
     assert result.code == 1 and runs.suites() == []
     assert "| web fail | sync not run |" in result.line()
-    assert ("moxi-dev check: the built web files were not compared with their sources: "
-            "no node_modules at the root (run `npm ci`)" + WEB_TOUCHED + "\n"
-            ) in capsys.readouterr().err
+    assert _npm_calls(runs, tmp_path) == [["ci"]]
+    assert "npm ci failed" in capsys.readouterr().err
 
 
 def test_a_package_check_leaves_the_compare_out_whatever_the_branch_changed(
@@ -2363,6 +2357,20 @@ def test_a_scoped_check_that_changed_a_web_input_compares_then_runs_every_node_t
     assert result.code == 0 and "| web pass |" in result.line()
     assert _npm_calls(runs, tmp_path) == [["run", "check"], NODE_TESTS]
     assert "were not compared" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("rel", "node_tests"), [
+    ("packages/sessions/web/src/page.ts", [NODE_TESTS]),
+    ("packages/sessions/src/moxi_sessions/web/page.js", []),
+])
+def test_a_changed_web_tree_installs_missing_dependencies_before_comparing(
+        repo, monkeypatch, tmp_path, rel, node_tests):
+    commit_file(repo, rel)
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["ci"], ["run", "check"], *node_tests]
 
 
 @pytest.mark.parametrize("rel", ["tools/web/build.mjs", "package-lock.json"])

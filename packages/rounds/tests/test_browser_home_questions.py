@@ -433,7 +433,7 @@ def test_a_route_that_answers_404_reports_null_and_the_row_leaves_home(home):
 @pytest.mark.render
 def test_home_with_the_questions_row_cuts_off_no_text_at_any_width(home, ui_render):
     expect(_line(home).locator(".fact .heavy")).to_have_text(re.compile(r"^\d+ questions$"))
-    ui_render(home, module="ui")
+    ui_render(home, module="ui", fixed_text=True)
 
 
 # --- on a phone ----------------------------------------------------------------------------

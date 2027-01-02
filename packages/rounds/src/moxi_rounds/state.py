@@ -1372,6 +1372,7 @@ def with_rereads(state: State) -> Iterable[dict]:
 _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "round.opened": _round_opened,
     "flow.changed": _flow_changed,
+    "round.broken": _kept,
     "lead.changed": _lead_changed,
     "design.frozen": _design_frozen,
     "verdict.recorded": _verdict_recorded,
@@ -1420,6 +1421,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "check.split-requested": _kept,
     "check.unfinished": _kept,
     "ci.read": _kept,
+    "owned.branch": _kept,
     "precheck.ran": _kept,
     "render.ran": _kept,
     "precheck.started": _kept,

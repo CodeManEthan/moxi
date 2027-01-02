@@ -1,0 +1,47 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+● Prepared a change for review
+Command
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Reason: This command records the prepared changes and runs the repository's configured git hooks. Review the command and the staged changes before deciding whether to allow the staged command to run.
+Requesting permission for:
+   git commit -m 'docs: clarify how to review the draft change before you log it'
+
+   Explain where to track the proposed changes and how to check their intent
+   before recording the changes. The examples use a local source tree.
+   ⋯ (11 lines hidden)
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'git commit'
+  3. Yes, and always allow for commands that start with 'git commit' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ navigate · tab amend · ctrl+g edit/expand command
+esc to cancel                                                                                                                                              auto · Gemini Neon · high · ⚑ 1 needs you · alt+[ agents

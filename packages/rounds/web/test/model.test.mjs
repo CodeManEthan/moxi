@@ -11,7 +11,8 @@ import {
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  plannedWords, savedUsage, timeWord, usageOf, usualWords, waitingCounts, walkFoot, walkStep,
+  landedUsage, landedWords, plannedWords, roundLanded, savedUsage, stageLanded, usageSection, timeWord, usageOf, usualWords, waitingCounts,
+  walkFoot, walkStep,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -1080,4 +1081,59 @@ test("a switch's address opens its round's card and stays open while the switch 
   for (const bad of ["switch/kestrel/-/N1", "switch/kestrel/a", "switch/kestrel/a/N1/x"]) {
     assert.equal(parseAddress(bad), null, bad);
   }
+});
+
+const LANDED = { text: "inside its usual range: about 0.3 of the 100 points of Acct A's week, if it had all run there "
+                   + "(usual: 0.1 to 0.5)", title: "Judged by its size against the usual range saved at its commission." };
+const recentBuild = (stage, build, step, more = {}) => ({
+  round: "kestrel/a", project: "kestrel", stage, build, closed: false, act_at: null, act: "landed",
+  on: step === null ? null : { step, state: step === "landed" ? "done" : "owed" }, builder: null, branch: null,
+  workers: [], steps: [], cells: [], ...more });
+
+test("a landed build's usage words are found by its round, stage and line, and only once it has landed", () => {
+  const board = { landed_usage: { "kestrel/a:B2:7": LANDED } };
+  assert.equal(landedUsage(board, recentBuild("B2", 7, "landed")), LANDED);
+  assert.equal(landedUsage(board, recentBuild("B2", 8, "landed")), null);
+  assert.equal(landedUsage(board, recentBuild("B2", 7, "check")), null);
+  assert.equal(landedUsage(board, recentBuild("B2", 7, null)), null);
+  assert.equal(landedUsage({}, recentBuild("B2", 7, "landed")), null);
+});
+
+test("a stage reads the words of its newest recent build, none while that build is open", () => {
+  const landedOnly = { recent: [recentBuild("B2", 3, "landed"), recentBuild("B2", 7, "landed")],
+                       landed_usage: { "kestrel/a:B2:3": { text: "above its usual range", title: "" },
+                                       "kestrel/a:B2:7": LANDED } };
+  assert.equal(stageLanded(landedOnly, "kestrel/a", "B2"), LANDED);
+  assert.equal(stageLanded(landedOnly, "kestrel/a", "B3"), null);
+  assert.equal(stageLanded(landedOnly, "kestrel/b", "B2"), null);
+  assert.equal(stageLanded(landedOnly, "kestrel/a", null), null);
+  // Commissioned again: the open build's saved range stands, never both.
+  const again = { ...landedOnly, recent: [...landedOnly.recent, recentBuild("B2", 12, "build")] };
+  assert.equal(stageLanded(again, "kestrel/a", "B2"), null);
+  assert.equal(stageLanded({ recent: landedOnly.recent }, "kestrel/a", "B2"), null);
+});
+
+test("a landed build off the strip keeps its words on its open round's line", () => {
+  const board = { recent: [], landed_usage: { "kestrel/a:B2:3": { text: "above its usual range", title: "" },
+                                              "kestrel/a:B2:7": LANDED,
+                                              "kestrel/a:B3:9": { text: "below its usual range", title: "" } } };
+  assert.equal(stageLanded(board, "kestrel/a", "B2"), LANDED);
+  assert.deepEqual(roundLanded(board, "kestrel/a").map((one) => [one.stage, one.build]),
+                   [["B3", 9], ["B2", 7], ["B2", 3]]);
+  assert.deepEqual(roundLanded(board, "kestrel/b"), []);
+  assert.deepEqual(roundLanded({ recent: [] }, "kestrel/a"), []);
+});
+
+test("a landed build's usage section gives its words as text and its longer form behind the section's button", () => {
+  const found = usageSection("B2", LANDED);
+  assert.equal(found.head, "Usage of B2");
+  assert.deepEqual(found.rows, [[{ text: `B2 landed: ${LANDED.text}` }]]);
+  assert.deepEqual(found.folds, [{ label: "How to read this figure", rows: [[{ text: LANDED.title, tone: "dim" }]] }]);
+  assert.deepEqual(usageSection("B2", { text: "no guess was saved", title: "" }).folds, []);
+});
+
+test("a landed build's line names it and gives the server's words and their longer form as they are", () => {
+  assert.deepEqual(landedWords("B2", LANDED), { text: `B2 landed: ${LANDED.text}`, title: LANDED.title });
+  assert.deepEqual(landedWords(null, { text: "no guess was saved", title: "" }),
+                   { text: "The build landed: no guess was saved", title: "" });
 });

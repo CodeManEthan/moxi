@@ -76,7 +76,7 @@ from moxi import store, times
 from moxi.terminal import pasted_line
 
 from . import (builds, checking, decisions, export, flows, folders, index, later, leads, levels,
-               log, notices, open_builds, parked, questions, small_fixes, steps,
+               log, notices, open_builds, parked, questions, small_fixes, standing, steps,
                switches, waits)
 from . import numbers as counted
 from . import settings as own
@@ -235,6 +235,7 @@ class Round:
     description: str | None = None
     #: Names of other ideas in the same project that the double look calls the same.
     doubles: tuple[str, ...] = ()
+    go_standing: tuple[str, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -252,6 +253,7 @@ class Round:
                 "step": None if self.step is None else dict(self.step),
                 "counts": dict(self.counts),
                 "standing": self.standing,
+                **({"go_standing": list(self.go_standing)} if self.go_standing else {}),
                 "stalls": [dict(one) for one in self.stalls],
                 "held_jobs": [dict(one) for one in self.held_jobs],
                 "ready_stages": [dict(one) for one in self.ready_stages],
@@ -313,7 +315,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
     decides has its step as `{"step": None, "stage", "state": None, "read": False}`,
     `stage` the one whose build is open; a step the settings decide is read with them.
     With `read_step` false no round's step is worked out, and no log is read for one:
-    every round's `step` is None.
+    every round's `step` is None and its go standing is omitted.
 
     With `ideas`, the ideas, each with its entry and no step or counts; an idea is in
     neither of the other two listings. Not with `ended`.
@@ -390,6 +392,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git)
                     if read_step else None,
+                    go_standing=_go_standing(summary, one.settings, now)
+                    if read_step and not ended else (),
                     standing=next((item.body.get("standing")
                                    for item in summary.of(index.VERSION)), None),
                     counts=tuple((key, count(summary, one))
@@ -415,6 +419,25 @@ def _idea_doubles(project: Project) -> dict[str, tuple[str, ...]]:
         return {}
     return finding.idea_doubles(project.home.project, entries, settings=project.settings,
                                 refresh=False)
+
+
+def _go_standing(summary: index.Summary, settings, now: str) -> tuple[str, ...]:
+    state = _go_state(summary)
+    if state is None:
+        return ()
+    return tuple(standing.of(state, summary.name, summary.log_dir, settings=settings, now=now))
+
+
+def _go_state(summary: index.Summary):
+    if summary.status != states.OPEN or not any(
+            item.body.get("go") and item.body.get("step") == steps.DESIGN
+            for item in summary.of(index.STEP)):
+        return None
+    try:
+        state = states.fold(log.read_round(log.round_log(summary.log_dir)))
+    except RoundsError:
+        return None
+    return state if standing.follows(state) else None
 
 
 def _idea(summary: index.Summary, project: Project, *, now: str | None = None,
@@ -598,6 +621,7 @@ def rounds_as_text(listing: Rounds) -> str:
             how = (f"{one.status} by {one.ended.get('by')} at {times.moment(one.ended.get('at'))}, "
                    f"record {one.ended.get('record')}")
         design = "" if one.standing is None else f"   design: {one.standing}"
+        design += "".join(f"   {line}" for line in one.go_standing)
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
         held = ""
@@ -1012,12 +1036,28 @@ class Waiting:
     found: tuple[tuple[str, tuple], ...]
     unreadable: tuple[str, ...] = ()
     unplaced: tuple[str, ...] = ()
+    stuck: tuple[dict, ...] = ()
 
     def data(self) -> dict:
         kinds = {kind.key: kind for kind in WAITING}
         return {"computed": self.computed, "project": self.project,
                 **{key: kinds[key].data(rows) for key, rows in self.found},
-                "unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}
+                "stuck": list(self.stuck), "unreadable": list(self.unreadable),
+                "no_folder": list(self.unplaced)}
+
+
+def _stuck(readable: Sequence[Project], now: str) -> tuple[dict, ...]:
+    found = []
+    for project in readable:
+        for summary in project.rounds:
+            state = _go_state(summary)
+            if state is None:
+                continue
+            row = standing.stuck(state, summary.name, summary.log_dir,
+                                 settings=project.settings, now=now)
+            if row is not None:
+                found.append(row)
+    return tuple(found)
 
 
 def waiting(project: str | None = None, *, settings=None,
@@ -1064,7 +1104,7 @@ def waiting(project: str | None = None, *, settings=None,
         rows = tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
                      for kind in WAITING)
     return Waiting(
-        computed=now, project=given.project, found=rows,
+        computed=now, project=given.project, found=rows, stuck=_stuck(readable, now),
         # One line for a log, whichever reading could not read it.
         unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced)
 
@@ -1082,6 +1122,9 @@ def waiting_as_text(listing: Waiting) -> str:
             rows = [row for row in found[key] if keep is None or keep(row)]
             lines += ["", f"{title}:"]
             lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
+        if heading == YOURS and listing.stuck:
+            lines += ["", "stuck after a go:"]
+            lines.extend(f"  {row['round']}: {row['text']}" for row in listing.stuck)
     trouble = _trouble(listing.unreadable, listing.unplaced)
     return "\n".join([*lines, *([""] if trouble else []), *trouble]) + "\n"
 

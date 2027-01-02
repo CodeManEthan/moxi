@@ -461,8 +461,8 @@ without landing ends too, oldest first, with the lower batch's id and reason. Th
 pass completes that cascade after a killed lander.
 
 With `ci.cancel_landed_runs` on, a landing records cancellation of its unfinished
-candidate runs as owed. The lander tries it while another batch runs or a build waits.
-In a quiet queue the cancel stays owed.
+candidate runs as owed. The lander tries it even while the queue is empty or paused.
+It gives up after three attempts and reports an unfinished cancellation once.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
@@ -668,6 +668,8 @@ STAYING_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "ha
                    "confirmation", "blocker")
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
+#: How many attempts the lander makes to cancel a landed candidate's remaining runs.
+LANDED_CANCEL_ATTEMPTS_MAX = 3
 #: The wait, in seconds, before a candidate's CI is read again after a read that failed
 #: with a server error; it doubles at each further one in a row, up to the second.
 SERVER_WAIT_S, SERVER_WAIT_MAX_S = 60.0, 240.0
@@ -3034,47 +3036,66 @@ class _Pass:
                 self.cancel_ended_batch(batch)
 
     def cancel_ended_batch(self, batch: queue_file.Batch) -> None:
-        """Cancel unfinished candidate runs, only with work in the queue after a landing."""
+        """Cancel unfinished candidate runs, including after an opted-in landing."""
         if (self.ci is None or batch.candidate is None
                 or _newest(batch.runs, PUSHED) is None):
             return
-        queue = queue_file.read(self.repo, self.env)
-        if batch.why == LANDED_WHY and (
-                not self.cancel_landed_runs or not (queue.running() or queue.waiting())):
+        landed = batch.why == LANDED_WHY
+        if landed and not self.cancel_landed_runs:
             return
+        queue = queue_file.read(self.repo, self.env)
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
                        and one.get("batch") == batch.id
                        and one.get("purpose") is None), None)
-        if latest is not None and latest.get("state") == "done":
+        if latest is not None and latest.get("state") in ("done", "refused"):
             return
+        record = {"event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
+                  "candidate": batch.candidate}
         if latest is None:
+            queue_file.append(self.repo, record, self.env)
+        prior = latest or {}
+        attempts = prior.get("attempts", 0)
+
+        def failed(reason: str) -> None:
+            if not landed:
+                self.say(f"lander of {self.repo}: batch {batch.id}: {reason}")
+                return
+            tried = min(attempts + 1, LANDED_CANCEL_ATTEMPTS_MAX)
+            exhausted = tried == LANDED_CANCEL_ATTEMPTS_MAX
+            asked = {key: prior[key] for key in ("runs", "asked_s", "bound_s", "code")
+                     if key in prior}
             queue_file.append(self.repo, {
-                "event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
-                "candidate": batch.candidate}, self.env)
+                **record, **asked, "state": "refused" if exhausted else "owed",
+                "attempts": tried, "said": reason}, self.env)
+            if exhausted:
+                self.say(f"lander of {self.repo}: batch {batch.id}: cancellation of unfinished "
+                         f"candidate runs stopped after {tried} attempts: {reason}")
+
         try:
             read = self.read_batch(batch)
         except ci.KeyringLocked:
             self.wait_for_keyring()
             return
         except ci.ReadFailed as exc:
-            self.say(f"lander of {self.repo}: batch {batch.id}: its ended candidate's "
-                     f"runs could not be read for cancellation: {exc}")
+            failed(f"its ended candidate's runs could not be read for cancellation: {exc}")
             return
         if not read.going:
             queue_file.append(self.repo, {
-                "event": queue_file.CANCEL, "state": "done", "batch": batch.id,
-                "candidate": batch.candidate,
-                "runs": list((latest or {}).get("runs") or ())}, self.env)
+                **record, "state": "done",
+                "runs": list(prior.get("runs") or ())}, self.env)
             return
         now = self.clock()
         bound_s = self.remote_bound() or queue_ci.PUSH_TIMEOUT_S
         asked = set()
-        if latest is not None and latest.get("code") == 0:
-            if now < float(latest.get("asked_s") or 0) + float(latest.get("bound_s") or bound_s):
-                asked.update(latest.get("runs") or ())
+        if prior.get("code") == 0:
+            if now < float(prior.get("asked_s") or 0) + float(prior.get("bound_s") or bound_s):
+                asked.update(prior.get("runs") or ())
         due = [run for run in read.going if run not in asked]
         if not due:
+            return
+        if landed and attempts >= LANDED_CANCEL_ATTEMPTS_MAX:
+            failed(f"run {', '.join(due)} still going")
             return
         try:
             cancelled = self.ci.cancel(self.place, due, timeout_s=self.remote_bound())
@@ -3082,12 +3103,12 @@ class _Pass:
             self.wait_for_keyring()
             return
         if cancelled.code != 0:
-            self.say(f"lander of {self.repo}: batch {batch.id}: cancellation of run "
-                     f"{', '.join(due)} failed: {cancelled.said}")
+            failed(f"cancellation of run {', '.join(due)} failed: {cancelled.said}")
             return
+        if landed:
+            record["attempts"] = attempts + 1
         queue_file.append(self.repo, {
-            "event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
-            "candidate": batch.candidate, "runs": sorted(asked | set(due)),
+            **record, "runs": sorted(asked | set(due)),
             "asked_s": now, "bound_s": bound_s, "code": cancelled.code, "said": cancelled.said},
             self.env)
         self.say(f"lander of {self.repo}: batch {batch.id}: cancelling unfinished run "

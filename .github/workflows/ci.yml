@@ -221,8 +221,7 @@ jobs:
     # outgrown even two hours, its tests taking 107 minutes in 52549648635 and cut at
     # 96 % on a slow runner in 52593687155 (both 2026-12-29). The job's limit stays two
     # hours, so `third` and `rest`, each about 55 minutes of tests there, have room on a
-    # slow runner. queue.yml's twin keeps the hour: its candidate runs end before they
-    # come near it.
+    # slow runner. The landing workflow gives the same legs the same time.
     needs: pick
     if: ${{ !github.event.deleted && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:

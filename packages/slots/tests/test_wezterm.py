@@ -1134,19 +1134,26 @@ def test_doctor_wezterm_row_hands_on_the_settings_own_fix(fence, monkeypatch):
     assert (row.fix_words, row.fix_command) == (None, None)
 
 
-def test_doctor_shell_row_hands_on_the_settings_own_fix(fence, monkeypatch):
+def test_doctor_keeps_checking_when_the_windows_shell_setting_cannot_be_read(fence, monkeypatch):
     _doctor_world(fence, monkeypatch)
 
     def unreadable():
         raise ConfigError("C:/c/slots.toml", None, "it is not TOML", "correct the file")
 
     monkeypatch.setattr(settings, "windows_shell", unreadable)
-    # The rows after it read the setting too, so the shell row is taken as it comes.
-    row = next(row for row in wezterm.doctor_rows_wezterm() if row.name == "shell")
+    rows = _doctor()
+    row = rows["shell"]
     assert row.state == "fail" and "it is not TOML" in row.detail
     assert (row.problem, row.fix) == ("Slots' settings cannot be read, so no slot's home tab "
                                       "can start", "correct the file")
     assert (row.fix_words, row.fix_command) == (None, None)
+    row = rows["registry"]
+    assert row.state == "fail" and "it is not TOML" in row.detail
+    assert row.problem == ("Slots cannot compare its record with the server because its "
+                           "settings cannot be read")
+    assert row.fix == "correct the file"
+    assert rows["holds"].state == "ok"
+    assert rows["run ends"].state == "ok"
 
 
 def test_doctor_mux_server_row_reads_the_recorded_path(fence, monkeypatch):

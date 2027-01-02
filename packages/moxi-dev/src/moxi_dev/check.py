@@ -180,16 +180,14 @@ package name stops it there, before any step runs. Then, in order:
 4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
    working tree), whatever the pick: built files that lag their sources fail here, with
    no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
-   Then, when `node` and `npm` are on PATH and the root's `node_modules` exists,
-   `npm run check` compares the built files byte for byte with what the pinned
-   toolchain makes from their sources, so a built file edited by hand fails too. Without
-   them a printed line says the compare was left out and why. Where the check picks by
-   the changed paths and one of them is a web input (`stamp.is_input`: a package's `web/`
-   files, `tools/web/`, the root's npm lock) or a built file (`stamp.is_output`: a file
-   under a package's `src/moxi_<name>/web/`), the line also says the change touched web
-   inputs or built files and the step fails (`web fail`), since the check could not
-   check that change; otherwise, under `--full` and under `--package`, it reads
-   `web skipped` and passes. Once the compare passes, a check whose changed paths hold a
+   With Node and npm on PATH, `npm run check` compares the built files byte for byte
+   with what the pinned toolchain makes from their sources. Where the check picks by
+   changed paths and finds a web input (`stamp.is_input`) or a built file
+   (`stamp.is_output`), it runs `npm ci` first if the root has no `node_modules`.
+   Missing tools or an install failure give `web fail` for those changes. When npm
+   or Node is missing or the dependencies are absent and no web change was picked,
+   the check says why it left out the compare and reports `web skipped`.
+   Once the compare passes, a check whose changed paths hold a
    web input, and a `--full` check, run every web workspace's Node tests with
    `npm test --workspaces --if-present` (`NODE_TESTS`), the merge queue's web job's line,
    so a change to one page runs the tests of every page that reads it; a failure reads
@@ -2259,23 +2257,21 @@ def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
 
 def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
          changed: Sequence[str] | None = None, full: bool = False) -> bool:
-    """`npm run check` when the stamps step found a page and Node can run it here, then,
-    once it passes, every web workspace's Node tests (`NODE_TESTS`) when the `changed`
-    paths hold a web input (`stamp.is_input`) or the check is `full`; a failure of either
-    reads `fail`. Where Node can't run, a check whose `changed` paths hold a web input or
-    a built file (`stamp.is_output`) fails; one with neither, or with no changed paths
-    (`--full`, `--package`), reads `skipped`."""
+    """Compare built files after a passed stamps step. For changes to web inputs or
+    outputs, install missing Node dependencies before comparing. Run the web
+    workspaces' tests after the compare if a web input changed or the check is full."""
     if result.stamps != "pass":
         result.web = "none"
         return True
     path = env.get("PATH")
     found = {tool: shutil.which(tool, path=path) for tool in ("node", "npm")}
     missing = [tool for tool, where in found.items() if where is None]
-    if missing or not (root / "node_modules").is_dir():
+    has_modules = (root / "node_modules").is_dir()
+    web_inputs = any(stamp.is_input(rel) for rel in changed or ())
+    touched = web_inputs or any(stamp.is_output(rel) for rel in changed or ())
+    if missing or (not has_modules and not touched):
         why = (f"no {' or '.join(missing)} on PATH" if missing
                else "no node_modules at the root (run `npm ci`)")
-        touched = changed is not None and any(stamp.is_input(rel) or stamp.is_output(rel)
-                                              for rel in changed)
         said = ("; the change touched web inputs or built files, so the check fails"
                 if touched else "")
         print(f"moxi-dev check: the built web files were not compared with their "
@@ -2283,9 +2279,16 @@ def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
         result.web = "fail" if touched else "skipped"
         return not touched
     # The path `which` found: on Windows npm is `npm.cmd`, which a bare `npm` can't start.
-    ok = run([found["npm"], "run", "check"], root, env) == 0
-    if ok and (full or (changed is not None and any(stamp.is_input(rel) for rel in changed))):
-        ok = run([found["npm"], *NODE_TESTS], root, env) == 0
+    npm = found["npm"]
+    if not has_modules:
+        print("moxi-dev check: installing web dependencies with npm ci", flush=True)
+        if run([npm, "ci"], root, env) != 0:
+            print("moxi-dev check: npm ci failed", file=sys.stderr, flush=True)
+            result.web = "fail"
+            return False
+    ok = run([npm, "run", "check"], root, env) == 0
+    if ok and (full or web_inputs):
+        ok = run([npm, *NODE_TESTS], root, env) == 0
     result.web = "pass" if ok else "fail"
     return ok
 

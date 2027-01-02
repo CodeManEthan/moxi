@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { countsOf, DEFAULT_LEVELS, threadOf } from "../src/activity.ts";
 import {
-  LAST_4_KB, paneTail, parseLiveTails, parseShells, ranWords, runningKeys, shellEndWords, shellKey, shellMiniWords, shellsPath,
+  LAST_4_KB, paneTail, parseLiveTails, parseShells, ranWords, runningKeys, shellEndWords, shellKey, shellMiniWords, shellsPath, SHELLS_UNREAD, shellsUnread,
   shellStartWords, shellStateWords, shellWhat, shownTail, tailsLive,
 } from "../src/shells.ts";
 import { itemOf } from "../src/views.ts";
@@ -149,4 +149,15 @@ test("a shell's id given again in one session is two shells", () => {
                                       shell({ noted_at: 200, started_at: 200, ended_at: 220 })]));
   const keys = items.filter((item) => item.type === "shell").map((item) => item.key);
   assert.equal(new Set(keys).size, 4);
+});
+
+test("an older session's shells are read with the key, and a read that left some out says so", () => {
+  assert.equal(shellsPath("claude", "s1", true), "api/shells?harness=claude&session=s1&archived=1");
+  assert.equal(shellsPath("claude", "s1"), "api/shells?harness=claude&session=s1");
+  assert.equal(shellsUnread(200, { entries: [], complete: true }), false);
+  assert.equal(shellsUnread(200, { entries: [], complete: false }), true);
+  assert.equal(shellsUnread(422, null), true);
+  assert.equal(shellsUnread(200, null), true);
+  assert.equal(SHELLS_UNREAD, "Moxi couldn't read all of this session's background shells.");
+  assert.doesNotMatch(SHELLS_UNREAD, /archiv/i);
 });

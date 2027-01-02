@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from moxi_rounds import ci_look
 from moxi_rounds import ci_workflows as wf
 
 FLOW = ".github/workflows/test.yml"
@@ -317,6 +318,9 @@ def test_filters_alike_compares_on_whole():
 @pytest.mark.parametrize(("condition", "speaks"), [
     ("github.event_name == 'pull_request'", True),
     ("github.event.pull_request.draft == false", True),
+    ("github['event']['number'] != 0", True),
+    ("github.event['number'] != 0", True),
+    ("github['event'].number != 0", True),
     ("github.head_ref != ''", True),
     ("startsWith(github.base_ref, 'rel')", True),
     ("github.event_name == 'workflow_dispatch'", True),
@@ -326,6 +330,109 @@ def test_filters_alike_compares_on_whole():
 def test_a_job_meant_for_the_pull_request_is_told_by_its_if(condition, speaks):
     text = f"on: [push, pull_request]\njobs:\n  one:\n    if: {condition}\n    runs-on: x\n"
     assert wf.speaks_of_pull_request(flow(text).job("one")) is speaks
+
+
+@pytest.mark.parametrize(("condition", "meant_for_pull_request"), [
+    ("needs.gate.outputs.is_pr == 'true'", True),
+    ("needs['gate']['outputs']['is_pr'] == 'true'", True),
+    ("env.IS_PR == 'true'", True),
+    ("env['IS_PR'] == 'true'", True),
+    ("needs.gate.outputs.ready == 'true'", False),
+    ("needs.gate.result == 'success'", False),
+    ("env.READY == 'true'", False),
+    ("vars.READY == 'true'", False),
+    ("contains('env.IS_PR', vars.READY)", False),
+])
+def test_the_look_follows_only_the_condition_s_references(condition, meant_for_pull_request):
+    text = """\
+on: [push, pull_request]
+env:
+  IS_PR: ${{ github.event_name == 'pull_request' }}
+  READY: 'true'
+jobs:
+  gate:
+    runs-on: x
+    outputs:
+      is_pr: ${{ github.event_name == 'pull_request' }}
+      ready: 'true'
+    steps:
+      - run: echo ${{ github.event_name }}
+  preview:
+    needs: gate
+    if: "CONDITION"
+    runs-on: x
+    steps:
+      - run: echo ${{ github.event_name }}
+"""
+    parsed = flow(text.replace("CONDITION", condition))
+    excused, meant = ci_look._excused(parsed, "main", pull_only=False)
+    assert [job.key for job in excused] == ([] if meant_for_pull_request else ["preview"])
+    assert [job.key for job in meant] == (["preview"] if meant_for_pull_request else [])
+
+
+@pytest.mark.parametrize(("condition", "meant_for_pull_request"), [
+    ("env.EV == 'push'", False),
+    ("env['EV'] == 'push'", False),
+    ("'push' == env.EV", False),
+    ("env.EV_BRACKET == 'push'", False),
+    ("env.EV == 'push' && github.ref == 'refs/heads/main'", False),
+    ("${{ env.EV == 'push' }}", False),
+    ("needs.gate.outputs.ev == 'push'", False),
+    ("needs['gate']['outputs']['ev'] == 'push'", False),
+    ("'push' == needs.gate.outputs.ev", False),
+    ("needs.gate.outputs.ev_bracket == 'push'", False),
+    ("needs.gate.outputs.ev == 'push' && github.ref == 'refs/heads/main'", False),
+    ("env.EV == 'pull_request'", True),
+    ("env['EV'] == 'pull_request'", True),
+    ("needs.gate.outputs.ev == 'pull_request'", True),
+    ("needs['gate']['outputs']['ev'] == 'pull_request'", True),
+    ("env.EV != 'push'", True),
+    ("needs.gate.outputs.ev != 'push'", True),
+    ("env.EV != 'pull_request'", True),
+    ("needs.gate.outputs.ev != 'pull_request'", True),
+    ("env.EV == 'push' || github.ref == 'refs/heads/main'", True),
+    ("!(env.EV == 'push')", True),
+    ("env.EV == 'workflow_dispatch'", True),
+    ("needs.gate.outputs.ev == 'push' || github.ref == 'refs/heads/main'", True),
+    ("env.EV == 'push' && env.IS_PR == 'true'", True),
+    ("env.PREFIXED == 'push'", True),
+    ("env.IS_PR == 'true'", True),
+    ("env.IS_PUSH == 'true'", False),
+    ("needs.gate.outputs.is_pr == 'true'", True),
+    ("needs.gate.outputs.is_push == 'true'", False),
+])
+def test_an_event_name_passthrough_reads_with_the_job_s_comparison(
+        condition, meant_for_pull_request):
+    text = """\
+on: [push, pull_request]
+env:
+  EV: ${{ github.event_name }}
+  EV_BRACKET: ${{ github['event_name'] }}
+  IS_PR: ${{ github.event_name == 'pull_request' }}
+  IS_PUSH: ${{ github.event_name == 'push' }}
+  PREFIXED: prefix-${{ github.event_name }}
+jobs:
+  gate:
+    runs-on: x
+    outputs:
+      ev: ${{ github.event_name }}
+      ev_bracket: ${{ github['event_name'] }}
+      is_pr: ${{ github.event_name == 'pull_request' }}
+      is_push: ${{ github.event_name == 'push' }}
+    steps:
+      - run: echo ${{ github.event_name }}
+  preview:
+    needs: gate
+    if: "CONDITION"
+    runs-on: x
+    steps:
+      - run: echo ok
+"""
+    parsed = flow(text.replace("CONDITION", condition))
+    assert wf.speaks_of_pull_request(parsed.job("preview"), flow=parsed) is meant_for_pull_request
+    excused, meant = ci_look._excused(parsed, "main", pull_only=False)
+    assert [job.key for job in excused] == ([] if meant_for_pull_request else ["preview"])
+    assert [job.key for job in meant] == (["preview"] if meant_for_pull_request else [])
 
 
 # -- a filter that can't be read is not known, with the changed files given or not --------

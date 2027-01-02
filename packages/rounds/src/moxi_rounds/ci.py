@@ -237,7 +237,7 @@ class Declared:
     system with the job names and patterns of the full run that test it (empty when it
     names none), `systems_reference`, the branch of the target's reference run for
     them (None when it names none), its queued-job `move` (None when absent), and
-    whether to `cancel_landed_runs` while another batch runs or a build waits."""
+    whether to `cancel_landed_runs` after a batch lands."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -608,9 +608,11 @@ class Reading:
     jobs_argvs: tuple[tuple[str, ...], ...] = ()
 
 
-def _output(argv: Sequence[str], *, cwd, timeout_s: float) -> bytes:
+def _output(argv: Sequence[str], *, cwd, timeout_s: float,
+            env: Mapping[str, str] | None = None) -> bytes:
     """What `argv` printed on its standard output. Raises `ReadFailed` when it fails."""
-    env = gitreads.git_env()
+    if env is None:
+        env = gitreads.git_env()
     require_auth(argv, env=env, cwd=cwd)
     try:
         done = proc.run(list(argv), timeout_s=timeout_s, env=env,

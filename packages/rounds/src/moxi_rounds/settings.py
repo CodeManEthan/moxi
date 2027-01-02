@@ -121,6 +121,18 @@ def load(*, path=None):
     return check(config.load(MODULE, schema(), path=path))
 
 
+def launcher_queue_enabled() -> bool | None:
+    """The launcher's queue switch, or None when its schema is missing."""
+    from moxi import config, modules
+
+    found = modules.announced("launcher")
+    schema = config.schema_for(found) if found.ok else None
+    if schema is None:
+        return None
+    paths.launcher_config_dir()
+    return config.load("launcher", schema)["queue.enabled"]
+
+
 def check_text(text: str) -> None:
     """The module's whole loader over config text `text`. Raises
     `moxi.config.ConfigError` when it refuses."""
@@ -192,6 +204,8 @@ def check(settings):
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
     for key, least in DRIVE_COUNTS.items():
         _check_small_fixes_count(settings.file, key, settings[key], least)
+    for key in ("go.look_minutes", "go.tries"):
+        _check_small_fixes_count(settings.file, key, settings[key], 1)
     for key, least in HELD_COUNTS.items():
         _check_small_fixes_count(settings.file, key, settings[key], least)
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])

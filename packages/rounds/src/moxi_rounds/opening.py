@@ -39,9 +39,13 @@ whose flow has no design step, after any step up its checklist marks make, is op
 only by a group (`small_fixes.make`), with `asked` for what the person asked to have now,
 or with `broken` and `proof` for a fix to something broken in use, losing messages or
 data, or stopping other builds from landing. The opening records the fields and
-tells the project's lead. A flow with a design step refuses `asked` and `broken`
-(`small_fixes.opening_unmet`). Every opening records the projects that keep small fixes
-on a list then, since a commission in the round goes by the project the build is in.
+tells the project's lead. A flow with a design step refuses `asked`; `broken` is taken
+on every flow that takes the mark once the round is open, after any step up its
+checklist marks make (`small_fixes.takes_mark`): one with a level above it, and one
+with no design step. A round that follows a flow with a design step went past no list,
+so nobody is told of its `broken` (`small_fixes.opening_unmet`). Every opening records
+the projects that keep small fixes on a list then, since a commission in the round goes
+by the project the build is in.
 
 A round may be opened as an idea (`idea`, with whose it is): the round's folder and log
 from its first mention, its status `state.IDEA` until its go. Its opening asks for less:
@@ -85,7 +89,9 @@ class Opened:
     None. `failed` pairs
     each after-append callback that raised with what it raised. `inherits` are the
     standing rulings of the project it starts from, by id. `untold` says why nobody
-    was told of an opening with `broken` or `asked`, and is None otherwise."""
+    was told of an opening with `broken` or `asked`, and is None otherwise. `tells`
+    is False for an opening with `broken` whose round follows a flow with a design step
+    once open: it went past no list, so nobody is told of it."""
 
     name: str
     round_dir: Path
@@ -97,6 +103,7 @@ class Opened:
     failed: tuple[tuple[Callable, Exception], ...] = ()
     stepped: dict | None = None
     untold: str | None = None
+    tells: bool = True
 
 
 def open_round(name: str, *, description: str, by: str, flow: str | None = None,
@@ -133,8 +140,9 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
     - `group`: the names of the small fixes a group's round is opened for; only
       `small_fixes.make` gives it.
     - `broken` and `proof`: what is broken now, one of `small_fixes.BROKEN_REASONS`,
-      and the pointer that shows it, given together; the project's lead is told
-      through `comms` (comms' teller, `telling.LOAD` to load it, None for none).
+      and the pointer that shows it, given together; where the round follows a flow
+      with no design step once open, the project's lead is told through `comms`
+      (comms' teller, `telling.LOAD` to load it, None for none).
     - `asked`: the pointer to where the person asked to have it now, of a shape
       `record` takes; not with `broken`, and told to the lead the same way.
     - `idea`: open the round as an idea, whose it is (`person` or `agent`); the
@@ -222,6 +230,7 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
         return None
 
     marked = None if checklist is None else tuple(dict.fromkeys(checklist))
+
     def make_round_dir(view):
         try:
             round_dir.mkdir(parents=True, exist_ok=True)
@@ -291,12 +300,14 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                            act=make_round_dir,
                            event=opened, opens=True, wait_s=wait_s, at=at)
     untold = None
-    if broken is not None:
+    after_steps = written.events[-1]["steps"] if marked else steps
+    tells = broken is None or not flows.has(after_steps, DESIGN)
+    if broken is not None and tells:
         untold = small_fixes.tell_broken(name, broken, proof, lead=home.lead, comms=comms)
     elif asked is not None:
         untold = small_fixes.tell_asked(name, asked, lead=home.lead, comms=comms)
     return Opened(name=name, round_dir=round_dir, flow=flow, steps=tuple(steps),
-                  untold=untold,
+                  untold=untold, tells=tells,
                   event=written.events[0], failed=written.failed, inherits=inherited,
                   stepped=written.events[1] if len(written.events) > 1 else None,
                   left=dropping.left_behind(written.view.project_state, home,
@@ -309,14 +320,15 @@ def starting_unmet(*, name: str, project: str, flow: str, steps, marked, broken,
     """What refuses the start of work on the round `name` of `project` in the flow
     `flow` with `steps`: the checklist marks (`marked`, None for none said) that its
     flow and its project ask for, a step up they make that is none, and the small
-    fixes' rule (`small_fixes.opening_unmet`). `again` is the command that starts it,
-    with no flags of these, which each fix names: an opening's, or with `go` an idea's
-    go, whose fixes name only the flags a go takes, since it takes the project's flow."""
+    fixes' rule on the flow after any checklist step up (`small_fixes.opening_unmet`).
+    `again` is the command that starts it, before adding the flags for the fix. With
+    `go` those are the flags of an idea's go, which takes the project's flow."""
     unmet: list[Unmet] = []
+    after = (flow, steps)
     again_marked = f"{again} --checklist LIST|none"
+    broken_flags = f" --broken {broken} --proof PTR" if broken is not None else ""
     if go:
-        missing_marks = again_marked + (f" --broken {broken} --proof PTR"
-                                        if broken is not None else "")
+        missing_marks = again_marked + broken_flags
     else:
         missing_marks = (again_marked if broken is None and asked is None else
                          f"{again} " + small_fixes.broken_options(
@@ -324,10 +336,10 @@ def starting_unmet(*, name: str, project: str, flow: str, steps, marked, broken,
                              asked=asked is not None))
     if flows.has(steps, DESIGN):
         if marked is not None:
+            fix = (f"leave out --checklist: {again}{broken_flags}" if go else
+                   "mark them in the design's data block, checklist = [...]")
             unmet.append(Unmet(f"the flow {flow} has a {DESIGN} step, and its design's "
-                               "data block marks the checklist items that apply",
-                               "mark them in the design's data block, checklist = "
-                               "[...]"))
+                               "data block marks the checklist items that apply", fix))
     elif marked is None:
         if marks.items(settings, project):
             unmet.append(Unmet(
@@ -339,6 +351,8 @@ def starting_unmet(*, name: str, project: str, flow: str, steps, marked, broken,
         if marked:
             move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
                                        settings)
+            if move.steps is not None:
+                after = (move.flow, move.steps)
             if not move.up:
                 why = (f"the config has no flow {stepping.FULL}" if move.steps is None
                        else move.why or f"{flow} is {stepping.FULL} already")
@@ -352,16 +366,10 @@ def starting_unmet(*, name: str, project: str, flow: str, steps, marked, broken,
                     f"--checklist marks {', '.join(marked)}, which steps a round whose "
                     f"flow has no {DESIGN} step up to {stepping.FULL}, and {why} is no "
                     "step up", fix))
-    design_after = bool(marked) and not flows.has(steps, DESIGN) and flows.has(
-        stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
-                            settings).steps or [], DESIGN)
-    opened_again = f"moxi rounds open {name} --description TEXT"
-    for one in small_fixes.opening_unmet(
-            name=name, project=project, flow=flow, steps=steps,
-            design_after=design_after, settings=settings, group=group, broken=broken,
-            proof=proof, asked=asked, go=again if go else None):
-        unmet.append(Unmet(one.reason, one.fix.replace(opened_again, again),
-                           kind=one.kind, subject=one.subject))
+    unmet.extend(small_fixes.opening_unmet(
+        name=name, project=project, flow=flow, steps=steps, after=after,
+        settings=settings, group=group, broken=broken, proof=proof, asked=asked,
+        go=again if go else None))
     return unmet
 
 

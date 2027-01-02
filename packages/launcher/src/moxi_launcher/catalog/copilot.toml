@@ -12,6 +12,7 @@ doc = "The model."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "--model"
 modes = ["acp"]
 
@@ -23,6 +24,7 @@ doc = "The reasoning effort; which levels are taken depends on the model."
 fork = "copy"
 group = "model"
 label = "Effort / reasoning"
+asks_less = []
 flag = "--reasoning-effort"
 modes = ["acp"]
 
@@ -36,6 +38,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Session mode"
+asks_less = ["allow-all", "autopilot"]
 flag = "--mode"
 hidden = true
 modes = ["acp"]
