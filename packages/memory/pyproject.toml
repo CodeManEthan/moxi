@@ -62,8 +62,8 @@ projects = ["moxi-projects>=0.1.6,<0.2"]
 # still refused), and a snapshot freezes no repo.
 repo = ["moxi-repo>=0.1.4,<0.2"]
 # secrets' personal-data set by name, beside the sets memory stores with. secrets is
-# already a dependency and `connector` brings the set's python-stdnum, so this adds
-# nothing today. search_memory uses secrets' `chat_redact`.
+# already a dependency, so this adds the set's python-stdnum alone, and nothing where
+# `connector` is installed, which brings it too. search_memory uses secrets' `chat_redact`.
 secrets = ["moxi-secrets[personal-data]>=0.1.3,<0.2"]
 
 [project.urls]

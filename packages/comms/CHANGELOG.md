@@ -12,9 +12,10 @@
   `error`, or at once from an end turns marks synthetic, nothing is handed in, mail sent
   to steer included, until a turn ends `answer` or the hold's deadline passes (the
   stated reset, else 60 s doubling to 30 minutes); then one digest goes in, and a further
-  mail error while the episode is still open holds again at the next step. The
-  session's directors, else the queue owner, are told once per hold. The hold is one
-  module, `adapters/limit_hold.py`, for both.
+  mail error while the episode is still open holds again at the next step. When mail
+  waits, the session's directors, else the queue owner, are told once per episode,
+  however often it holds again; a turn that ends `answer` ends the episode. The hold is
+  one module, `adapters/limit_hold.py`, for both.
 
 ## 0.3.5 (2026-12-30)
 

@@ -4,6 +4,8 @@
 
 ## 0.1.3 (2027-01-01)
 
+- 0.1.2 was never published on PyPI. An upgrade from 0.1.1 brings the changes listed
+  under it below as well.
 - `moxi memory search` answers its filters from the index's own indexes and ranks inside
   them, so a search with a common word on a large index prints in seconds; the hits and
   their order are as before. A session whose project label changed is found whole under

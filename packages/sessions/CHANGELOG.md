@@ -4,6 +4,8 @@
 
 ## 0.2.15 (2027-01-01)
 
+- 0.2.13 and 0.2.14 were never published on PyPI. An upgrade from 0.2.12 brings the
+  changes listed under them below as well.
 - A session's page whose turns are refused, as an older session's while its folder isn't
   answering, draws no `Subagents` box with the server's raw refusal; the status line says
   why. The older sessions' heading keeps its count chip after its words at every width.

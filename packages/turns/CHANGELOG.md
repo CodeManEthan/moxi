@@ -5,9 +5,9 @@
 ## 0.2.15 (2027-01-01)
 
 - The Claude Code runner waits up to 12 s for the endpoint's first line on Linux and
-  macOS too (where it waited 2 s), as it does on Windows, so a slow machine no longer
-  starts a session without it. An endpoint that ends before that line still ends the
-  wait at once.
+  macOS too (where it waited 2 s), as it does on Windows, so a session on a slow machine
+  starts without that line only when it takes longer than 12 s. An endpoint that ends
+  before that line still ends the wait at once.
 - On OpenCode 2, mail that goes in right behind a prompt you typed gets its own turn
   when a step of your prompt ran first, also when the host reads the session's
   messages before the event stream has told it of that step. Before, it could be tied

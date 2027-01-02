@@ -4,6 +4,8 @@
 
 ## 0.1.10 (2027-01-01)
 
+- 0.1.9 was never published on PyPI. An upgrade from 0.1.8 brings the changes listed
+  under it below as well.
 - A session whose last request came while a slow tick of the Watcher ran keeps its clock:
   each session is read at the time of its own read, and that time is its record's
   `read_at`, so a stamp made during the tick no longer reads as one from the future and

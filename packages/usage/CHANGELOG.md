@@ -4,6 +4,8 @@
 
 ## 0.2.4 (2027-01-01)
 
+- 0.2.3 was never published on PyPI. An upgrade from 0.2.2 brings the changes listed
+  under it below as well.
 - An early reset of a plan window is recorded and told once per reset time it passed over
   (within 60 s), where duplicate readings from two sources or a late stale reading could
   record and send it up to four times.
@@ -65,7 +67,10 @@
   previous reading at its original time.
 - With or without turns installed, usage can read the 5-hour and 7-day limits of an idle
   Claude account without a prompt or model request. Direct answers carry Claude Code's
-  fetch time and stay separate from session history.
+  fetch time and stay separate from session history. For this usage starts Claude Code
+  itself, with that account's sign-in; each start rewrites the account's `.claude.json`
+  and may renew its sign-in. To stop these reads, turn off "Read idle Claude accounts" in
+  Settings or set `limits.pull_claude = false`.
 - `moxi doctor usage` names the live recipients of notices set to steer when comms
   says those notices will wait for the turn to end.
 
