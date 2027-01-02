@@ -250,7 +250,7 @@ def test_edit_opens_the_presets_sheet_and_use_no_preset_takes_it_off(page):
     assert "seat" not in sent and "project_preset" not in sent, sent
 
 
-@pytest.mark.parametrize(("kind", "name"), [("seat", "unnamed"), ("project", "crew")])
+@pytest.mark.parametrize(("kind", "name"), [("seat", "unnamed"), ("project", "proj-a-lead")])
 @pytest.mark.parametrize("typed", [False, True])
 def test_use_no_preset_drops_only_the_identity_supplied_by_the_pick(page, kind, name, typed):
     piece = kit.open_home(page)
@@ -334,6 +334,7 @@ def test_a_pick_auto_opens_options_only_where_the_box_lies_clear_of_it(page, doc
         expect(card(piece)).to_be_visible()
         return
     expect(panel(piece)).to_be_visible()
+    expect(piece.locator(".box")).to_be_visible()
     side = panel(piece).bounding_box()
     box = piece.locator(".box").bounding_box()
     assert box["x"] + box["width"] <= side["x"] + 1, (box, side)
