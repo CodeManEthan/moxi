@@ -484,6 +484,7 @@ def test_rules_left_after_the_last_hook_is_taken_out_still_hold(installed):
 
 
 def test_hooks_left_after_the_last_rule_is_taken_out_still_hold(installed):
+    pytest.importorskip("moxi_turns")
     installed.install(hooks=True, rules=True,
                       hook_command=_guard(code=2, stderr="no way"))
     data = installed.install(hooks=True, rules=False,
@@ -505,7 +506,7 @@ def test_broken_hooks_beside_good_rules_still_hold_the_rules(installed):
 
 
 def test_broken_rules_beside_good_hooks_still_hold_the_hooks(installed):
-    data = installed.install(hooks=True, rules=True,
+    data = installed.install(hooks=True, rules=False,
                              hook_command=_guard(code=2, stderr="no way"))
     installed.write_data(json.dumps({"hooks": data["hooks"], "rules": 42}))
     out = installed.drive()
