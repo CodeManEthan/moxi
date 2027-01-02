@@ -382,8 +382,10 @@ test("each press mints a job of its own, 32 hexadecimal characters", () => {
 
 test("a press comes to removed, or held for a reason the check is read again for", () => {
   const kept = { job: "j", project: "atlas-api", created: "2026-01-02T03:04:05Z", key: "atlas-api", reason: null,
-                 fix: null, sentences: [], exit_code: null };
-  assert.deepEqual(pressedOf({ ...kept, state: "removed" }), { outcome: "removed" });
+                 fix: null, sentences: [], exit_code: null, warnings: [] };
+  assert.deepEqual(pressedOf({ ...kept, state: "removed" }), { outcome: "removed", warnings: [] });
+  assert.deepEqual(pressedOf({ ...kept, state: "removed", warnings: ["a list stayed"] }),
+                   { outcome: "removed", warnings: ["a list stayed"] });
   assert.deepEqual(pressedOf({ ...kept, state: "refused", reason: "project 'atlas-api' is still held", fix: "free it",
                                sentences: ["fixture: held"], exit_code: 3 }),
                    { outcome: "held", reason: "project 'atlas-api' is still held" });

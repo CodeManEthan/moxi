@@ -22,4 +22,4 @@ def test_each_named_page_on_an_empty_shell(ui_shell, ui_contexts, ui_render, pyt
     page = ui_contexts(ui_shell).pages[0]
     for name in names:
         module, _, route = name.partition(":")
-        ui_render(page, module=module, route=route)
+        ui_render(page, module=module, route=route, fixed_text=True)

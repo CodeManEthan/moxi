@@ -113,5 +113,5 @@ def test_down_since_its_exit_code_and_next_run_each_show_only_when_known(desk, u
     one = item(panel, "audit")
     press(one.get_by_role("button", name="Open audit", exact=True))
     expect(one.locator('[data-part="opened"]')).to_contain_text("It runs again tomorrow 00:15.")
-    ui_render(desk, module="services", route="row/crashed")
-    ui_render(desk, module="services", route="row/audit")
+    ui_render(desk, module="services", route="row/crashed", fixed_text=True)
+    ui_render(desk, module="services", route="row/audit", fixed_text=True)

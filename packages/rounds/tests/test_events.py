@@ -13,6 +13,7 @@ OPENED = {"description": "a placeholder round", "flow": "fix",
 def test_the_types_are_the_ones_a_log_holds():
     assert sorted(events.TYPES) == sorted([
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
+        "round.broken",
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
@@ -35,8 +36,11 @@ def test_the_types_are_the_ones_a_log_holds():
         "build.level",
         "drive.did", "drive.ended",
         "step.claimed", "step.worker",
+        "build.placed",
+        "build.sending", "build.sent", "build.taken_in",
         "act.agent", "check.ran", "check.requested",
-        "check.sending", "check.sent", "check.unfinished", "ci.read",
+        "check.sending", "check.sent", "check.split-requested", "check.unfinished",
+        "ci.read",
         "precheck.ran",
         "precheck.started",
         "systems.read",
@@ -50,7 +54,9 @@ def test_the_types_are_the_ones_a_log_holds():
         "install.checked",
         "queue.join", "queue.urgent", "queue.left", "queue.batch", "queue.landed", "queue.ejected",
         "queue.requeued", "queue.held", "queue.released",
+        "idea.later", "idea.noted", "round.started", "go.told", "go.tried",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
+        "owned.branch",
         "repair",
         "round.closed", "decision.settled", "decision.raised",
         "switch.answered",
@@ -80,8 +86,8 @@ def test_an_opening_with_its_required_fields_passes():
 
 
 def test_an_unknown_type_is_refused():
-    with pytest.raises(ValueError, match="'round.started' is not an event type"):
-        events.check("round.started", {})
+    with pytest.raises(ValueError, match="'round.begun' is not an event type"):
+        events.check("round.begun", {})
 
 
 def test_a_field_the_type_does_not_list_is_refused():
@@ -198,3 +204,25 @@ def test_a_commission_may_name_its_kind_level_and_rank_and_passes_without_them()
     events.check("build.commissioned", {"stage": "B1"})
     with pytest.raises(ValueError, match="build.commissioned holds no field named colour"):
         events.check("build.commissioned", {"stage": "B1", "kind": "work", "colour": "red"})
+
+
+def test_a_record_of_an_owned_branch_needs_its_stage_act_name_and_entry():
+    fields = {"stage": "B1", "act": "named", "name": "moxi/work-a1b2c3",
+              "entry": "gadget=ada-example/gadget:private@ada-example"}
+    events.check("owned.branch", fields)
+    events.check("owned.branch", {**fields, "build": 4, "commit": "1" * 40,
+                                   "was": None, "said": "x"})
+    for key in fields:
+        with pytest.raises(ValueError, match=f"needs {key}"):
+            events.check("owned.branch", {k: v for k, v in fields.items() if k != key})
+    with pytest.raises(ValueError, match="no field named remote"):
+        events.check("owned.branch", {**fields, "remote": "origin"})
+
+
+def test_a_later_mark_of_a_fix_for_something_broken_needs_the_reason_and_the_proof():
+    events.check("round.broken", {"broken": "use", "proof": "comms:77"})
+    for fields in ({"broken": "use"}, {"proof": "comms:77"}):
+        with pytest.raises(ValueError):
+            events.check("round.broken", fields)
+    with pytest.raises(ValueError):
+        events.check("round.broken", {"broken": "use", "proof": "comms:77", "by": "x"})

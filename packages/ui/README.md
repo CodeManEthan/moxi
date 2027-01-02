@@ -189,6 +189,17 @@ move outside them; while it is open the list keys are quiet, and Tab goes from t
 name to the band's first name and from its last to Settings. The window form has no
 band.
 
+On the phone the band ends with its foot: `This phone is <name>`, the name the phone was
+paired under, read once from `/gw/phone` as the page loads, and `Sign out`. With no name
+from it the foot is `Sign out` alone. Settings is not on the phone, so Tab goes from the
+band's last name to `Sign out`, and from it closes the band.
+
+`Sign out` posts `/api/signout`. On a 200, or a 403 for a session already ended, the page
+goes to the gateway's sign-in page; on any other answer the band stays open with a dim
+line under it: `Not signed out: no answer from the computer.`, `Not signed out: Moxi on
+<computer> has no address for phones right now.` for a 503, or `Not signed out: the
+computer answered <status>.`
+
 ## A module's page in the band
 
 A module's component named `page`, with `place: "page"`, is a name in the band of pages
@@ -197,6 +208,22 @@ under the top line. Its `group` is `daily` (the pages of a day's work) or `setup
 as `setup` and 500. `band_unless`, a list of module names, takes the page out of the band
 while any of those modules is installed: another page then shows what it shows, and its
 address still opens it. turns' `Live sessions` names sessions this way.
+
+`phone_needs`, a list of module names, says the page is one a paired phone reads, once its
+module has reviewed what the page's routes mark: the list names the modules beside its own
+that its phone screen is made of, their reads and their acts, and an empty list names none.
+A page without it, or with a value that is not a list of module names, stays off the
+phone. The Modules page's value works out two facts on each module's row from it:
+`has_phone_page`, when the page is placed and the gateway reaches a read that is no stream
+of its module and of every module the list names, and `has_phone_acts`, when it has that
+and one of those modules has an act the gateway reaches. ui's own page says `[]`: Home and
+the Modules page read only what the gateway carries.
+
+On the phone the band holds only the pages whose row says `has_phone_page`, Home and
+Modules by ui's own row, in the desk's groups and order; a group left empty takes no
+place. A page of an installed module that isn't the phone's is not placed there: the top
+line names it, and the panel says `<title> opens at the desk, on the computer's Moxi
+page.` with a link to Home.
 
 ## A module on Home
 
@@ -235,7 +262,8 @@ While a module announces a kind of pin, the left side is there with a Pinned sec
 its top: the pins in their order, `Pin` to find more, Alt+Up and Alt+Down or a drag to put
 them in another order, and `Remove`. Each pin's row is drawn by its kind's block, and the
 closed side's strip shows an item for each pin with its state and its count. The section
-hears the pins on the push stream, and the phone reads them and changes none.
+hears the pins on the push stream. The phone mounts no side panel, so it shows no pins
+and changes none.
 
 ## The row of a list
 
@@ -792,7 +820,8 @@ setAddress("ui", "settings/ui/more");  // the page's own address, in place
   the page (a link in the shell, `navigate()`, Back and Forward) calls `ask(go)` and does
   nothing else; `go()` releases the hold and makes the move. The shell's own redraw on a
   modules or session event waits for the release, and a load of another document gets the
-  browser's prompt. One page holds at a time: a second `holdLeave` replaces the first.
+  browser's prompt, except on the phone when the session ends and the page goes to sign in.
+  One page holds at a time: a second `holdLeave` replaces the first.
 - `setAddress(module, route)` writes the page's own address in place of the current
   history entry, so Back leaves the page, and the shell neither draws the page again nor
   asks it. It throws a `TypeError` when `module`'s panel isn't the one shown, or the route
@@ -912,8 +941,23 @@ pages, with the same `theme-color` metas.
 | `devices` | lists the paired devices |
 | `revoke <id>` | deletes a device; its sessions end within 2 s, and its passkey's next sign-in is answered `removed` |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
-| `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
-| `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
+| `enable` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and adds the `ui/gateway` tunnel entry when there is none. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
+| `disable` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
+
+`enable` and `disable` take the person test of `moxi.terminal.person()` once. At the
+operator's own terminal, beside a tunnel that offers interface 2, they add or remove the
+entry in their own process, through tunnel's `add` and `remove`: tunnel's lines show, then
+one question (`Go ahead?` for the add, `Remove the tunnel entry too?` for the removal), and
+a failure is said as `moxi tunnel` says it, with its exit code. When what tunnel would do
+changes after the answer, the command asks nothing more: it changes nothing of it, says to
+run the command again, and exits 75. A no to the removal keeps the entry. A no to the add
+leaves the gateway as it was before the command: tunnel asks only once the shell holds the
+gateway's port, so `enable` turns the switch and the shell off again when it turned them on
+itself. Any other run, and the operator's beside an older tunnel, goes through `moxi tunnel
+add ui/gateway` or `moxi tunnel remove ui/gateway` as a child command, with no question of
+`disable`'s own, terminal or none, and the command exits with the child's code: what tunnel
+does for a run that isn't the operator's is tunnel's. When the child refuses (exit 3), the
+command then names the one for the operator to run at their own terminal.
 
 Each verb works on files: none calls the shell, so none needs a browser session.
 
@@ -928,13 +972,36 @@ sign-in page so before any tap: `POST /api/signin/begin` answers `"ended": "remo
 a request whose cookie names one of them. A session that ended another way, by its age,
 a sign-out, a changed address or a new pairing under the same name, gets `"ended": null`.
 
+A device file that is there and can't be read, for a moment while another write replaces
+it or for good because its content is broken, is never taken for an empty one. The
+shell keeps every phone's session through it for up to 10 seconds from the first look
+that failed, and looks again every 2 s; past that every session ends, and the shell's log
+says why once. Until the file can be read, a pairing and a sign-in answer 503 with
+`{"reason": "unread"}` and spend nothing, and the phone's page says
+`Moxi on <computer> can't read its list of phones right now.` over `Try again in a
+moment.`; the desk's list of phones and `devices` and `revoke` here say the file can't be
+read, and `moxi doctor` warns. A revoke in Settings still ends the device's sessions at
+once.
+
 A signed-in phone reads the name it was paired under from `GET /gw/phone`, which answers
-`{"name"}` for the device of the session that asks, and a 403 once that device is revoked.
+`{"name"}` for the device of the session that asks, a 403 once that device is revoked,
+and a 503 while the device file can't be read.
 
 When a request's session is not live (never signed in, signed out, ended, or sent without
 its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403
 on the gateway comes without it: the gateway takes the header out of every answer a
 module or the shell itself sends there.
+
+On the phone the client counts the session ended only on a 403 with that mark, a push
+stream refused with it, or no key in the browser; `api`, `upload` and the push stream share
+the one rule, and each still ignores a refusal of a key another sign-in replaced since.
+A 403 without the mark is one refused read, and the page stays. An ended session takes the
+page to `/signin` with `location.replace`, past a page's `holdLeave`, since nothing held
+can be sent, and leaves no old rows in view. At the desk an empty 403 shows the signed-out
+notice, as before.
+
+On the phone the shell mounts no side panel, at any width, so a tablet gets none either;
+Home counts what needs you for itself there, as it does with no shell.
 
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
@@ -1046,18 +1113,29 @@ a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or 
 role as an overlay. An ellipsis or line clamp that hides a quarter of its text or less
 passes (`ellipsis_share`).
 
+When you name a module, the width and clipped-text checks and `ui_render` fail if the
+shell shows the desk line in place of its page. Pass `allow_desk_line=True` to check or
+shoot that line on purpose.
+
 A render test is a module's look at one of its pages over long, real-looking data, marked
 `render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In
 every test run it runs the clipped-text check on that page. With `--ui-shots DIR` it shoots
 the page instead, for an agent to look at: at 390, 1280, 1440 and 1920 px
 (`--ui-shot-widths`), at device pixel ratio 1, 844 px high below 768 px wide, 900 below
-1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot;
+1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot
+(at the second of the call, or at `clock_at=` seconds since the epoch, the time a test
+whose page draws where its seeded times fall seeds them from);
 with the shell's band of pages shown, hidden and shown again; top down in at most three
 viewport-high tiles; and again in the dark colour scheme at 1280 px
 (`--ui-shot-dark-widths`, empty for none), band shown and hidden. The kit waits for the
 page to settle before each take and keeps a shot once two consecutive takes have
 identical PNG bytes. The kit disables partial raster in Chromium so two takes of a still
-page produce the same picture. If four takes produce no matching pair, the test fails
+page produce the same picture. With `fixed_text=True`, just before each take it writes
+the page's text in fixed form, as `--fixed-text` does for `moxi ui shots` (below), with
+pytest's temp root as the run's temp folder, so two runs of one commit give the same
+pictures. It is off unless asked for: without it a page is shot as it draws, for a page
+whose time or length is its content. Moxi's own render tests pass it. If four takes
+produce no matching pair, the test fails
 with the page, width, band and colour scheme and publishes no pictures of that page.
 Shots with equal bytes are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`.
 The stem comes from the page's name. The kit replaces runs of characters outside
@@ -1153,6 +1231,7 @@ a `.cmd` or `.bat` file runs through `cmd.exe`.
 | `--serve-wait-s N` | `120` | served mode: how long the server has to answer |
 | `--name NAME` | `site` | the module part of every page name |
 | `--browser` | `chromium` | `chromium`, `firefox` or `webkit` |
+| `--fixed-text` | off | write each time of day and length in one fixed form before each shot (below) |
 
 **Pages.** A page is a URL path, named `<name>:<path>` with the path percent-encoded as
 in a URL (`site:about.html`, `site:a%20b.html`), or `<name>` for `/`. In static mode the
@@ -1178,6 +1257,26 @@ and carries `error`; one that can't be pictured at all is listed under `missing`
 runner exits 0 whenever it wrote the index, 1 when it could take no set (no browser, a
 server that never answered, git that couldn't be read), and 2 for a command line it
 refuses.
+
+**Fixed text.** A page that shows the time of day or how long something took draws other
+text in each run, so two runs of one commit give other pictures. With `--fixed-text`,
+just before each shot, the runner writes each well-formed time of day as `00:00 AM`
+under the 12-hour clock or `00:00` under the 24-hour one, and each length with its unit
+kept and zeros for its digits: `14m` reads `00m`, `3h 05m` `00h 00m`, `64.8 ms`
+`0000.0 ms` and `12 minutes ago` `00 minutes ago`. A length's whole part gets at least as
+many digits as the widest the Moxi packages print (four for `ms`, three for `d`, two for
+`s`, `m` and `h`), and a longer one keeps all of its, so a clip the real text would show
+still shows. Text that is not well formed, such as `NaN:NaN`, a raw ISO stamp or a time
+with `Z` or ` UTC`, is left as it is. The text is written in the document and in each open
+shadow root, once per shot: a page that draws its own text again is shot as it then is.
+Use it when the pictures are compared between two runs and no time or length is the
+page's content; leave it off where one is, such as opening hours or a track's length.
+The test kit's `shoot_page` (`moxi_ui.testing.browser`) does the same when given
+`fixed_text=FixedText(temp_dirs=...)`, and also writes each of `temp_dirs`, the folders
+the run's tests write under, as one path of exactly 100 characters (`FIXED_TEMP`,
+`/tmp/test-run-000...`), longer than the usual temp roots, so a path that clips still
+clips; each is matched as given and resolved, with either slash. The runner has no temp folder of its own, so it writes
+times and lengths only.
 
 ## Dependencies
 

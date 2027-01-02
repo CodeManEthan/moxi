@@ -892,8 +892,9 @@ def test_the_refusals_come_before_any_start_but_the_version_s(fake, monkeypatch,
     assert not caught.value.flags
     if message is None:
         assert str(caught.value).startswith("Grok's version can't be read (")
-        assert str(caught.value).endswith("1.0.92 or newer is needed. Update Grok, or "
-                                          "leave the name out.")
+        assert str(caught.value).endswith("1.0.92 or newer is needed. Update Grok. To use "
+                                          "Grok without agents' messages, run `grok` by "
+                                          "itself.")
     else:
         assert str(caught.value) == message
     assert fake.started() == []
@@ -916,7 +917,8 @@ def test_a_system_grok_was_not_tried_on_is_refused(fake, monkeypatch):
     name = grok.SYSTEM_NAMES.get(sys.platform, sys.platform)
     assert str(caught.value) == (f"A named Grok session in its own terminal hasn't been "
                                  f"tried on {name}, so Moxi doesn't start one there. "
-                                 "Leave the name out.")
+                                 "To use Grok without agents' messages, run `grok` by "
+                                 "itself.")
     assert fake.argv_log() == []
 
 
@@ -930,10 +932,18 @@ def test_the_systems_grok_was_tried_on_are_linux_alone():
 def test_the_exact_words_of_the_refusals():
     assert grok.REFUSE_OLD.format(version="1.0.91") == (
         "Grok 1.0.91 can't take agents' messages in its terminal: 1.0.92 or newer is "
-        "needed. Update Grok, or leave the name out.")
+        "needed. Update Grok. To use Grok without agents' messages, run `grok` by itself.")
+    assert grok.REFUSE_NO_VERSION.format(why="no number") == (
+        "Grok's version can't be read (no number), so Moxi can't tell whether its terminal "
+        "takes agents' messages: 1.0.92 or newer is needed. Update Grok. To use Grok without "
+        "agents' messages, run `grok` by itself.")
     assert grok.REFUSE_SANDBOX == (
         "Grok takes no messages in its terminal with a sandbox profile on. Leave "
-        "sandbox_profile out, or leave the name out.")
+        "sandbox_profile out. To use Grok without agents' messages, run `grok` by itself.")
+    assert grok.REFUSE_SYSTEM.format(system="Windows") == (
+        "A named Grok session in its own terminal hasn't been tried on Windows, so Moxi "
+        "doesn't start one there. To use Grok without agents' messages, run `grok` by "
+        "itself.")
 
 
 def test_the_command_s_exit_codes_for_a_refusal(fake, capsys):

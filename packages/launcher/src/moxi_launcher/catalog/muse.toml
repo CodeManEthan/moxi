@@ -17,6 +17,7 @@ doc = "The model."
 fork = "copy"
 group = "model"
 label = "Model"
+asks_less = []
 flag = "--model"
 modes = ["interactive", "exec", "acp"]
 
@@ -28,6 +29,7 @@ doc = "The reasoning effort; Muse's own default is high."
 fork = "copy"
 group = "model"
 label = "Effort / reasoning"
+asks_less = []
 flag = "--reasoning-effort"
 aliases = ["--effort"]
 modes = ["interactive", "exec"]
@@ -42,6 +44,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Approval mode"
+asks_less = ["never", "<drops-defaults>"]
 flag = "--approval-mode"
 modes = ["interactive", "exec"]
 
@@ -55,6 +58,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Session mode"
+asks_less = ["allow-all"]
 flag = "--mode"
 hidden = true
 modes = ["acp"]
@@ -69,6 +73,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Approval judge"
+asks_less = ["on"]
 flag = "--approval-judge"
 modes = ["interactive", "exec"]
 
@@ -81,6 +86,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Permission profile"
+asks_less = ["*"]
 flag = "--permission-profile"
 modes = ["interactive", "exec"]
 
@@ -93,6 +99,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "No approval prompts"
+asks_less = ["true"]
 flag = "--disable-approval"
 modes = ["interactive", "exec"]
 
@@ -105,6 +112,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "No sandbox"
+asks_less = ["true"]
 flag = "--disable-sandbox"
 modes = ["interactive", "exec"]
 
@@ -118,6 +126,7 @@ fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Sandbox network"
+asks_less = ["enabled", "<drops-defaults>"]
 flag = "--sandbox-network"
 modes = ["interactive", "exec"]
 
@@ -129,6 +138,7 @@ fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Trust the launch folder"
+asks_less = ["true"]
 flag = "--trust-workspace"
 modes = ["interactive", "exec", "acp"]
 
@@ -141,6 +151,7 @@ fork = "copy"
 group = "config"
 sub = "Layers"
 label = "Config overrides key=value"
+asks_less = ["*"]
 flag = "-c"
 aliases = ["--config"]
 modes = ["interactive", "exec"]
@@ -152,6 +163,7 @@ doc = "Withhold Muse's tool for asking a person a question, for this launch."
 fork = "copy"
 group = "tools"
 label = "No questions to a person"
+asks_less = []
 flag = "--disable-request-user-input"
 modes = ["interactive", "exec", "acp"]
 
@@ -162,6 +174,7 @@ doc = "Print Muse's events as JSON lines."
 fork = "copy"
 group = "runs-in"
 label = "JSON events"
+asks_less = []
 flag = "--json"
 modes = ["exec"]
 
@@ -173,6 +186,7 @@ doc = "The most model steps the run takes; 0 leaves Muse's own limit."
 fork = "copy"
 group = "lifecycle"
 label = "Max model steps"
+asks_less = ["<drops-defaults>"]
 flag = "--max-model-steps"
 modes = ["exec"]
 

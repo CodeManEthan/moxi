@@ -1815,9 +1815,11 @@ session as a tab; check two rows and `Compare` opens them side by side. `j` and 
 arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
 
 **Projects** (Folders without the projects module) follows its range select (This window,
-the tab opens on it, Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to).
-First a small chart for each of the range's dearest projects (or folders), all on one
-scale, by day, or by month past 92 days and for All time. The heading names the range
+the tab opens on it, Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to),
+on a line of its own above the charts and the table at every width, since it sets both;
+the two days of From … to stand directly under it. Then a small chart for each of the
+range's dearest projects (or folders), all on one scale, by day, or by month past 92
+days and for All time. The heading names the range
 (`Projects, each day, Last 7 days`), and each chart's figure gives its cost over it and
 this window (`$3,603 in the last 30 days · $423 this window`), this window's days shaded;
 on This window a chart shows the window alone. Then `This window, dearest first`, named

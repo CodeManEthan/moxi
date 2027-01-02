@@ -129,6 +129,31 @@ make, it asks you to make the folder first. A folder that didn't answer in time 
 known to be missing, so the add goes ahead. `moxi projects add` still takes a folder that
 isn't there and says so.
 
+`Also make a GitHub repo for it`, under the lead, is off unless you tick it, and shows only
+while the page server's `gh` is signed in to github.com and there is a Git repo to
+connect: a new folder of a kind that gets one, or a folder you have with one in it.
+Ticked, `Private` is picked and `Public` is one click; the line under them names the repo,
+`your-account/NAME`, the project's name in Moxi. With `Public`, while an installed package
+offers its check for a public repo (publishing's public mark, the one
+`moxi publishing enable` sets), `Check everything for keys and private names before it
+goes public` shows, ticked; untick it for a public repo with no check. A name your account
+has already holds the add. The repo is made after the add, as a second request to the
+page server (`POST /api/github-create`), with `gh repo create ACCOUNT/NAME --private` or
+`--public`, `--source` the folder and `--remote origin`: it connects the folder and pushes
+nothing. Every `gh` it runs is pointed at github.com whatever `GH_HOST` says, asks
+nothing, and, while the desktop's keyring is locked, can't reach it, so a token kept there
+reads as none and no password window comes up. `gh` is looked up on the page server's
+PATH, then on the PATH of your terminal's record. GitHub refusing leaves the project as it
+is; the form says what `gh` said and the command that tries again, and likewise for a
+repo made but not connected, no answer in time, a check that couldn't be switched on, and
+a folder connected already.
+
+Home's window stays open until everything the press started has ended: the hand-over to
+the launch box (`moxi-projects-added`) closes nothing, and the form's
+`moxi-projects-add-ended` closes it when there is nothing to read. Escape, a click outside
+or `Close` close it at once; the form stays in the page meanwhile, so the GitHub repo is
+still made, and what came of it shows under Home's Projects heading.
+
 ## Kinds
 
 A kind says what a project is. projects has two built in, `project` (a code project: a
@@ -183,10 +208,21 @@ package installed later is told about by itself. The list is the setting
 robotics = ["machines"]
 ```
 
-Keys are matched ignoring case, as projects matches them everywhere. projects only keeps
-the list and reads it back: other modules ask for it through the API's
+Keys are matched ignoring case, as projects matches them everywhere. projects keeps the
+list and reads it back: other modules ask for it through the API's
 `packages_left_out(key)` (interface 5), which answers the names for one project and an
-empty list for a project that has none.
+empty list for a project that has none. Moxi's launcher reads it at each launch, resume
+and relaunch in the project, so those agents start without the texts of the packages it
+names; it counts from an agent's next start. An agent started without the launcher, such
+as by the harness's own command typed in the project's folder, is still told about all of
+them.
+
+You pick it with tick boxes: under More settings on Home's Add project form, every one
+ticked at first, and in Edit on the Projects page at any time. A box stands for each
+package that has a text at an agent's start, with the words ui's page shows for it. The
+add form leaves out a package that asks its own question there, and writes `rounds` into
+the new project's list when rounds' question is answered no. An add writes no list from a
+terminal, or from a page that may not change it.
 
 **Only you change it.**
 
@@ -201,7 +237,10 @@ empty list for a project that has none.
   one without the mark. A `moxi-ui` too old to give the mark counts as no mark.
   `GET /api/packages?key=KEY` lists the packages that have a text at an agent's start,
   each with the two lines of its announcement and whether the project's agents are told
-  about it, and says whether this page may change the list. It asks turns which packages
+  about it, says whether this page may change the list, and gives as `left_out` every
+  name the project's list holds, those it doesn't show among them. Edit reads it again at
+  Save and writes that list with only the ticks changed on its page changed in it, so the
+  names it doesn't show, and one another page changed meanwhile, stay. It asks turns which packages
   those are, so without turns the list is empty. The launcher's own text is never in it.
 - No `moxi projects` command changes the list.
 

@@ -4,6 +4,18 @@
 
 import type { ViewRow, ViewSection } from "./feed.ts";
 
+/** The harnesses whose entry starts the runner by itself: it can still stand in their file
+ * while its guard can't run. */
+const RUNNER_ALONE = new Set(["antigravity", "muse"]);
+
+/** A Muse or Antigravity entry can still stand in its file while its guard can't run. */
+export function runnerHookProblem(row: ViewRow): "runner" | "table" | null {
+  if (!RUNNER_ALONE.has(row.harness ?? "") || row.state !== "missing") return null;
+  if (row.reason === "The Loadout hook runner is missing") return "runner";
+  if (row.reason.startsWith("The Loadout hook table ")) return "table";
+  return null;
+}
+
 /** Each kind as a sentence names one item of it, and as a folded section names them all. */
 export const KIND_WORDS: Readonly<Record<string, { one: string; folded: string }>> = {
   skill: { one: "skill", folded: "Skills" },

@@ -1345,7 +1345,9 @@ BASE_NAMES = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "TZ", "TMPDIR"
 #: The recorded names a replay takes from the replaying process when it holds them, and
 #: from the record only when it doesn't: the user's session bus, which can move at each
 #: login. On Linux the system keychain is reached over it, so a session without it can't
-#: read a secret kept there. Elsewhere the name is absent and adds nothing.
+#: read a secret kept there. Elsewhere the name is absent and adds nothing. A launch into
+#: a slot then takes the bus with the desktop's other names from the user manager, over
+#: both, where the manager answers (`desktop_names.NAMES`).
 CALLER_FIRST_NAMES = ("DBUS_SESSION_BUS_ADDRESS",)
 BASE_PREFIXES = ("LC_", "XDG_")
 #: The names a launch on Windows records besides those: the system's own locations and

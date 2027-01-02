@@ -30,6 +30,27 @@ UI_STEP = ("log out and back in" if sys.platform in ("darwin", "win32")
 GIT_PATH_STEP = ("moxi install ui in your own terminal" if sys.platform == "darwin"
                  else "PATH, with git's folder on it,")
 
+GIT_BASH_TMP_WARNING = "bash.exe: warning: could not find /tmp, please create!"
+
+
+def guard_text(text: str, *, platform: str | None = None, after: str = "",
+               alone: str | None = None) -> str:
+    """Drop one Git Bash startup warning before the guard's own text on Windows.
+
+    `after` is what comes before the guard's text in `text`, kept as it is. With `alone`, a
+    guard text that is the warning and nothing else is a guard that wrote nothing, and reads
+    as `alone`."""
+    if (sys.platform if platform is None else platform) != "win32" or not text.startswith(after):
+        return text
+    said = text[len(after):]
+    if alone is not None and said == GIT_BASH_TMP_WARNING:
+        return after + alone
+    first, _, rest = said.partition("\n")
+    if (first.removesuffix("\r") == GIT_BASH_TMP_WARNING and rest
+            and GIT_BASH_TMP_WARNING not in rest.splitlines()):
+        return after + rest
+    return text
+
 
 #: What a stand-in does when it is started: it records its name and arguments beside
 #: itself and fails.

@@ -11,7 +11,7 @@ from conftest import write_config
 from moxi import store
 from moxi.modules import load
 
-from moxi_sessions import archived
+from moxi_sessions import archived, lists
 
 FIRST = archived.ArchiveKey("claude", "/first")
 SECOND = archived.ArchiveKey("claude", "/second")
@@ -67,6 +67,17 @@ def test_first_root_wins_even_offline_and_live_ids_win_over_all_archives():
     snapshot = archived.read_snapshot((FIRST, SECOND, CODEX), live=live)
     assert tuple(row.key for row in snapshot.rows) == (CODEX,)
     assert not snapshot.compressed
+    rows, states, held = lists.archived_rows((FIRST, SECOND, CODEX))
+    assert held == {FIRST: 1, CODEX: 1}
+    assert [(row["harness"], row["name"], row["subagents"]) for row in rows["rows"]] == [
+        ("codex", None, 1), ("claude", "First", None)]
+    assert states == snapshot.archives
+    assert rows["compressed"] == 1
+    assert lists.archived_rows((FIRST, SECOND), find="second")[0]["rows"] == []
+    rows, _, held = lists.archived_rows((FIRST, SECOND, CODEX), live=live)
+    assert held == {CODEX: 1}
+    assert [row["harness"] for row in rows["rows"]] == ["codex"]
+    assert rows["compressed"] == 0
     assert archived.sync_archives((SECOND, FIRST, CODEX))
     assert archived.read_snapshot((SECOND, FIRST)).rows[0].key == SECOND
 
@@ -97,6 +108,68 @@ def test_reads_go_ahead_while_a_batch_is_uncommitted():
             conn.execute("UPDATE files SET name = 'a new name'")
             assert archived.read_snapshot((FIRST,)).rows[0].file.name is None
         assert archived.read_snapshot((FIRST,)).rows[0].file.name == "a new name"
+
+
+def test_older_rows_find_filter_and_page_from_the_store(monkeypatch):
+    archived.sync_archives((FIRST, CODEX))
+    with closing(archived.connect()) as conn:
+        keep(conn, FIRST, *(
+            archived.FileRecord(f"{index}.jsonl", f"session-{index:02}", 100, index,
+                                last_at=100 + index, work_dir="/work/chart",
+                                work_dir_exists=True)
+            for index in range(32)
+        ), archived.FileRecord("program.jsonl", "worker", 100, 100, last_at=500,
+                               by_program=True))
+        keep(conn, CODEX, archived.FileRecord("one.jsonl", "other", 100, 100, last_at=50,
+                                               work_dir="/other/old-dir",
+                                               not_downloaded=True, name="Custom name"))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a stored row must use its saved folder and name")
+
+    def rows(**filters):
+        return lists.archived_rows((FIRST, CODEX), **filters)[0]
+
+    monkeypatch.setattr(lists, "_local_work_dir", forbidden)
+    first = rows(harness="claude", find="CHART")
+    assert (first["count"], first["oldest"], first["program"]) == (32, 100, {"count": 0})
+    assert [row["session"] for row in first["rows"]] == [
+        f"session-{index:02}" for index in range(31, 1, -1)]
+    last = rows(before=first["before"], find="session-")
+    assert [row["session"] for row in last["rows"]] == ["session-01", "session-00"]
+    assert last["before"] is None
+    assert rows(since=100, until=101)["count"] == 1
+    assert rows(work_dir="/work/chart/")["count"] == 32
+    assert rows(work_dir="/other/old-dir")["count"] == 0
+    # Each folder counts the sessions of both kinds the filters leave, the program's too.
+    assert lists.archived_rows((FIRST, CODEX))[2] == {FIRST: 33, CODEX: 1}
+    assert lists.archived_rows((FIRST, CODEX), harness="codex")[2] == {CODEX: 1}
+    assert lists.archived_rows((FIRST, CODEX), find="nothing-matches")[2] == {}
+    assert rows(project="chart", projects={"/work/chart": "chart"})["count"] == 32
+    assert rows(kind="program")["rows"][0]["session"] == "worker"
+    assert rows(find="old-dir")["count"] == 1
+    assert rows(find="CUSTOM")["count"] == 1
+    prompt = rows(find="match", typed={("codex", "other"): (10, "match")})
+    (row,) = prompt["rows"]
+    assert row["typed"] == {"at": 10, "text": "match"}
+    assert row["not_downloaded"] is True and row["held_in"] == "archive"
+
+
+def test_page_cursor_uses_the_same_file_time_as_the_row():
+    archived.sync_archives((FIRST,))
+    first = archived.FileRecord("a.jsonl", "a", 100, 1_700_000_000_000_000_120)
+    second = archived.FileRecord("b.jsonl", "b", 100, 1_700_000_000_000_000_000)
+    with closing(archived.connect()) as conn:
+        keep(conn, FIRST, first, second)
+
+    def page(after=None):
+        return archived.read_page((FIRST,), live=frozenset(), matches=lambda *_: True,
+                                  program=False, after=after, limit=1)
+
+    shown = page()
+    assert shown.rows[0].file == first and shown.has_more
+    cursor = (-round(first.at * 1_000_000_000), FIRST.harness, first.session_id)
+    following = page(after=cursor)
+    assert following.rows[0].file == second and not following.has_more
 
 
 def test_walk_schedule_from_stored_times():

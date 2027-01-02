@@ -11,7 +11,9 @@ starts the build. Both run this module's steps the same way, on every harness:
    serves no session above this process, the act has no session; it is still recorded.
 2. **The agents gate** (`caller`'s `sole`): the session's agents as turns lists them.
    `sole` is true when the list is complete and no entry but a shell is busy, so only
-   the main loop can have run the command; otherwise false.
+   the main loop can have run the command; otherwise false. `busy` is its other half:
+   true only when the list is complete and an entry other than a shell is busy, so a
+   subagent may have run it.
 3. **The act's id** (`new_act`): 16 random hex. The verb writes it in its event and prints
    it on its last line (`act_line`), and nothing else in rounds prints it.
 4. **The settler** (`start_settler`): one detached process per act, which reads the
@@ -49,11 +51,14 @@ SHELL = "shell"
 @dataclass(frozen=True)
 class Caller:
     """Who took an act: the `harness` and `session` turns found above this process, both
-    None where it found none, and `sole`, the agents gate's answer."""
+    None where it found none, and `sole`, the agents gate's answer. `busy` is true only
+    where the agents list is complete and an agent other than a shell is busy, so a
+    subagent may have run the command; false also where the list can't be read."""
 
     harness: str | None
     session: str | None
     sole: bool
+    busy: bool = False
 
     @property
     def has_session(self) -> bool:
@@ -132,7 +137,7 @@ def caller(pid: int | None = None, *, turns=None) -> Caller:
             raise
         except Exception:  # noqa: BLE001 - an unread list is not a complete one
             return Caller(harness, session, sole=False)
-        return Caller(harness, session, sole=is_sole(agents))
+        return Caller(harness, session, sole=is_sole(agents), busy=is_busy(agents))
     finally:
         session_obj.close()
 
@@ -143,6 +148,14 @@ def is_sole(agents) -> bool:
     if not getattr(agents, "complete", False):
         return False
     return not any(one.busy and one.kind != SHELL for one in agents.entries)
+
+
+def is_busy(agents) -> bool:
+    """Whether turns' agents list `agents` is complete and shows an agent other than a
+    shell busy, so a subagent may have run a command."""
+    if not getattr(agents, "complete", False):
+        return False
+    return any(one.busy and one.kind != SHELL for one in agents.entries)
 
 
 def new_act() -> str:
@@ -197,5 +210,5 @@ def start_settler(*, name: str, stage: str | None, build: str | None, act: str,
 
 __all__ = ["SETTLE_S", "TURNS_INTERFACE", "SESSIONS_INTERFACE", "LAUNCHER_INTERFACE",
            "SHELL", "Caller", "NO_SESSION", "sessions_api", "launch_id", "caller",
-           "is_sole", "new_act", "act_line", "ends_with_act", "no_session_line",
+           "is_busy", "is_sole", "new_act", "act_line", "ends_with_act", "no_session_line",
            "start_settler"]

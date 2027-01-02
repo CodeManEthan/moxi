@@ -105,7 +105,14 @@ export interface Header {
   unknown: string[];
 }
 
-/** `/api/window`: one session's last turns, oldest record first. */
+/** The window's state, asked for with `with_state=1`: `shown`, or why the transcript
+ * can't be shown. */
+export type WindowState = "shown" | "missing" | "offline" | "unreadable";
+export const WINDOW_STATES: readonly WindowState[] = ["shown", "missing", "offline", "unreadable"];
+
+/** `/api/window`: one session's last turns, oldest record first. Asked with `with_state`,
+ * an answer whose `state` isn't `shown` carries its `line` and is read with an empty
+ * header and no records. */
 export interface WindowAnswer {
   shape: number;
   harness: string;
@@ -118,13 +125,23 @@ export interface WindowAnswer {
   last_activity: number | null;
   turns: number;
   has_earlier: boolean;
-  /** Sent back as `before` for the turns before these. */
+  /** Sent back as `before` for the turns before these; null for a read around a moment. */
   before: string | null;
   /** How the backward read ended: `start`, `limit` or null. */
   ended: string | null;
+  /** Read around a moment: the place in `records` of the record nearest it. */
+  here?: number;
+  /** Read around a moment: the session has records after these. */
+  has_later?: boolean;
   /** What a stored cloud copy doesn't hold, a line each; absent from an older server. */
   lacks?: string[];
+  /** The folder kept for older sessions that the session was read from; absent for a
+   * session a live folder holds, and from an older server. */
+  archive_root?: string;
   records: Row[];
+  /** With `with_state`: the state, and, for all but `shown`, sessions' line for it. */
+  state?: WindowState;
+  line?: string;
 }
 
 /** One subagent of a listing, with what opens it. */
@@ -188,13 +205,27 @@ const isTextOrNull = (value: unknown): boolean => value === null || isText(value
  * only what the page reads before drawing is checked. */
 export function parseWindow(data: unknown): WindowAnswer | null {
   if (!isRow(data) || data.shape !== SHAPE || !isText(data.harness) || !isText(data.session)) return null;
+  if (data.state !== undefined && !(WINDOW_STATES as readonly unknown[]).includes(data.state)) return null;
+  if (data.state !== undefined && data.state !== "shown") {
+    if (!isText(data.line) || !isTextOrNull(data.agent ?? null)) return null;
+    setHarnessNames(data.harness_names);
+    return { shape: SHAPE, harness: data.harness, session: data.session, agent: (data.agent ?? null) as string | null,
+             path: null, header: { unknown: [] }, last_activity: null, turns: 0, has_earlier: false, before: null,
+             ended: null, records: [], state: data.state as WindowState, line: data.line };
+  }
   if (!isRow(data.header) || !isList(data.records) || typeof data.has_earlier !== "boolean") return null;
   if (!isTextOrNull(data.before ?? null) || !isTextOrNull(data.agent ?? null)) return null;
   if (data.lacks !== undefined && !(isList(data.lacks) && data.lacks.every(isText))) return null;
+  if (data.archive_root !== undefined && !isText(data.archive_root)) return null;
   const rows = data.records;
   if (!rows.every((row) => isRow(row) && isText(row.kind) && isRow(row.at) && isList(row.unknown))) return null;
+  if (data.here !== undefined) {
+    if (!Number.isInteger(data.here) || (data.here as number) < 0 || (data.here as number) >= rows.length) return null;
+    if (typeof data.has_later !== "boolean") return null;
+  }
   setHarnessNames(data.harness_names);
-  return data as unknown as WindowAnswer;
+  // A read around a moment leaves out turns, before and ended.
+  return { ...data, turns: data.turns ?? 0, before: data.before ?? null, ended: data.ended ?? null } as unknown as WindowAnswer;
 }
 
 /** `/api/subagents`' value, or null. */

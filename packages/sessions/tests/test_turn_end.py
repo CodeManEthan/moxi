@@ -100,6 +100,57 @@ def test_a_system_message_then_a_final_answer_is_ended(tmp_path):
     assert found.ended is True
 
 
+def _running_command(task):
+    return {"type": "GENERIC", "source": "MODEL", "status": "RUNNING",
+            "created_at": AT,
+            "content": f"Created At: {AT}\n"
+                       f"Tool is running as a background task with task id: {task}"}
+
+
+def _command_end(task):
+    return {**_system(LATER), "content": (
+        f'[Message] sender={task} content=Task id "{task}" finished.')}
+
+
+def test_a_timer_message_leaves_the_command_running(tmp_path):
+    timer = {**_system(LATER), "content": 'Scheduled timer of 60s (task "task-2") has expired.'}
+    _write(tmp_path, "s1", [_user(), _running_command("task-1"), timer,
+                            _final(content="Waiting for the command.")])
+
+    found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    assert found.ended is False
+    assert found.why == "1 background command still to come back"
+
+
+def test_the_commands_own_end_after_a_timer_allows_a_final_answer(tmp_path):
+    timer = {**_system(AT), "content": 'Scheduled timer of 60s (task "task-2") has expired.'}
+    end = {**_system(LATER), "content": (
+        "The following is a <SYSTEM_MESSAGE> from the system.\n"
+        "<SYSTEM_MESSAGE>\n"
+        '[Message] timestamp=2023-11-14T22:14:20Z sender=task-1 priority=normal '
+        'content=Task id "task-1" finished.\n'
+        "</SYSTEM_MESSAGE>")}
+    _write(tmp_path, "s1", [_user(), _running_command("task-1"), timer,
+                            _final(at=AT), end, _final()])
+
+    found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    assert found.ended is True
+
+
+def test_an_end_for_one_command_cannot_clear_another(tmp_path):
+    end = _command_end("task-2")
+    lines = [_user(), _running_command("task-1"), _running_command("task-2"), end]
+    for notices in ([], [end], [end, _command_end("task-3")]):
+        _write(tmp_path, "s1", [*lines, *notices, _final()])
+        found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+        assert found.ended is False
+        assert found.why == "1 background command still to come back"
+
+    _write(tmp_path, "s1", [*lines, end, _command_end("task-1"), _final()])
+    found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    assert found.ended is True
+
+
 def test_the_last_record_with_tool_calls_or_a_generic_is_not_ended(tmp_path):
     _write(tmp_path / "tool", "s1", [_user(), _final(tool_calls=[{"name": "run"}])])
     assert turn_end("antigravity", opening=OPENING, since=SINCE,

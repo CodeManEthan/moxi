@@ -5,7 +5,11 @@
                       (`counted`), unresolved queue notices, the build events of the
                       last day (`acts`), the builds last acted on and the closed
                       rounds, how long building usually takes in each repo
-                      (`usual`), what each session and lead works on (`work`),
+                      (`usual`), how much a build usually uses in each repo and
+                      the range saved for each open build and how each landed build
+                      held against its own, for people only and in this route alone
+                      (`usual_usage`, `build_usage`, `landed_usage`), what each
+                      session and lead works on (`work`),
                       what each started build and unfinished design is doing (`doing`),
                       with the server's `now` and the board's `mark`; `behind` true
                       for the last whole board while a newer one is made, and before
@@ -352,11 +356,19 @@ USUAL_PARTS = lb.Out("table", items={
                                           "builds": INT})),
 })
 
+#: A usual usage range as the page shows it, for people only: its words, in points of
+#: each account's week or a reason, and their longer form, what it rests on and what it
+#: leaves out (`title`); never usage's internal size.
+USAGE = lb.Out("table", items={"text": TEXT, "title": TEXT})
+
 #: The board, as the route carries it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
 #: repo's usual building time by its key, `usual_parts` a build's and its parts' by
-#: project and for all together, and `counted`, `work` and `doing` are empty, in
-#: state `error`.
+#: project and for all together, `usual_usage` each repo's usual usage as it stands
+#: today by its key, `build_usage` the range saved for each open build by its group
+#: (`<round>:<stage>`), and `landed_usage` how each landed build among the `recent` ones
+#: held against the range saved for it, by `<round>:<stage>:<line>`, `line` its `build`;
+#: `counted`, `work` and `doing` are empty, and the three usages too, in state `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
@@ -368,6 +380,9 @@ BOARD = {
     "usual": lb.Out("table", items=USUAL),
     "usual_parts": lb.Out("table", items={
         "all": USUAL_PARTS, "by_project": lb.Out("table", items=USUAL_PARTS)}),
+    "usual_usage": lb.Out("table", items=USAGE),
+    "build_usage": lb.Out("table", items=USAGE),
+    "landed_usage": lb.Out("table", items=USAGE),
 }
 
 #: How far the first reading is: the open rounds read and how many there are.

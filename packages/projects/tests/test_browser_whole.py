@@ -263,12 +263,12 @@ def test_projects_render_with_facts_and_missing_root_dir(
     panel = open_list(fixture_page)
     expect(panel.locator(f'moxi-ui-row[data-key="{waiting_row.key}"]')).to_have_attribute("data-mark", "yours")
     expect(panel.locator('section[data-part="folders"] moxi-ui-row')).to_have_count(1)
-    ui_render(fixture_page, module="projects")
+    ui_render(fixture_page, module="projects", fixed_text=True)
 
     fixture_page.goto("/m/projects/open/atlas-api")
     expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-part="opened"]')).to_be_visible()
     expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-label="Services"]')).to_be_visible()
-    ui_render(fixture_page, module="projects", route="open/atlas-api")
+    ui_render(fixture_page, module="projects", route="open/atlas-api", fixed_text=True)
 
 
 # --- themes -----------------------------------------------------------------------------------

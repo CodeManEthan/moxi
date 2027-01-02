@@ -6,7 +6,9 @@ runs from that install, with an environment built from nothing: HOME and every X
 in the temp home, and `XDG_RUNTIME_DIR` unset, so the core finds no unit backend and its
 unit removal does nothing. A stand-in `systemctl` on PATH records any call, and the test
 asserts there was none: no case reaches a real unit manager. A fake `tailscale` on PATH
-keeps the serve config. Only Tailscale entries are recorded, through `moxi tunnel add`:
+keeps the serve config. Only Tailscale entries are recorded, through tunnel's add act called
+in the install's own Python with an ask that says yes: a run of the installed `moxi` from
+here is never the person's, so its `--yes` is read as nothing. Entries are Tailscale's alone:
 with no unit backend a Cloudflare act is a failed unit act, so the Cloudflare cases run
 in process in `test_uninstall.py`.
 
@@ -174,6 +176,12 @@ class Box:
                               timeout=180, env=self.env, cwd=self.home,
                               stdin=subprocess.DEVNULL)
 
+    def add(self, target: str) -> subprocess.CompletedProcess:
+        """tunnel's add of `target`, in the install's Python, with an ask that says yes."""
+        return self.run(str(self.py), "-c", "import sys; from moxi_tunnel import acts; "
+                        "got = acts.add(sys.argv[1], ask=lambda lines: True); "
+                        "print(*got.notes, sep='\\n'); sys.exit(got.code)", target)
+
     def record(self) -> dict | None:
         path = self.home / ".local" / "state" / "moxi" / "tunnel" / "applied.json"
         return json.loads(path.read_text()) if path.exists() else None
@@ -213,9 +221,13 @@ def test_the_real_uninstall_runs_the_teardown_then_the_listeners_then_purge(box)
     gateway = f"https://{HOST}:8461/"
 
     # 1. A plain uninstall: the teardown, in its child, removes both addresses.
+    refused = box.moxi("tunnel", "add", "alpha/gateway", "--yes")
+    assert refused.returncode == 3, refused.stdout
+    assert "run at your own terminal: moxi tunnel add alpha/gateway" in refused.stdout
+    assert box.live() == [] and not (box.record() or {}).get("entries")
     for target in ("alpha/gateway", "alpha/connector"):
-        added = box.moxi("tunnel", "add", target, "--yes")
-        assert added.returncode == 0, added.stdout
+        added = box.add(target)
+        assert added.returncode == 0, added.stdout + added.stderr
     assert box.live() == ["443", "8461"]
     done = box.moxi("uninstall", "tunnel")
     assert done.returncode == 0, done.stdout
@@ -229,8 +241,8 @@ def test_the_real_uninstall_runs_the_teardown_then_the_listeners_then_purge(box)
 
     # 2. --skip-teardown: the address stays live, and tunnel's own listener names it.
     box.reinstall_tunnel()
-    added = box.moxi("tunnel", "add", "alpha/gateway", "--yes")
-    assert added.returncode == 0, added.stdout
+    added = box.add("alpha/gateway")
+    assert added.returncode == 0, added.stdout + added.stderr
     token = box.status()["alpha/gateway"]["change"]
     done = box.moxi("uninstall", "tunnel", "--skip-teardown")
     assert done.returncode == 0, done.stdout

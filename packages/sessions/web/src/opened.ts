@@ -15,7 +15,10 @@
 // own message of that kind replaces it. `Resume` comes from launcher's
 // answer, not this one: it is absent without launcher and where launcher can't resume the
 // session, and nothing stands in its place. The harness command line stays; on a row that
-// links `Resume` its label reads `Resume command`, so the two read apart.
+// links `Resume` its label reads `Resume command`, so the two read apart. A row of the
+// older sessions reads its session with the older sessions' key; its answer says which
+// folder it was read from, and the line under `Session` says it is kept there and can't
+// be resumed from there: it has neither `Resume` nor a command.
 //
 // Every string here goes into the page as text.
 
@@ -46,6 +49,19 @@ export const COPY_ID = "Copy id";
 export const OPEN_PAGE = "Open";
 /** The link a stored cloud copy's opened row shows where another row shows `Resume`. */
 export const OPEN_IN_CLAUDE = "Open in Claude";
+/** The line under an older session's facts: where it is kept, and that no harness picks
+ * it up from there. */
+export function keptLine(root: string, home: string | null): string {
+  return `Kept in ${folderWords(root, home)}. It can't be resumed from there.`;
+}
+
+/** The kept line for an answer read from a folder kept for older sessions; null for any
+ * other. */
+export function keptOf(answer: { archive_root?: string } | null | undefined, home: string | null): string | null {
+  const root = answer?.archive_root;
+  return typeof root === "string" && root !== "" ? keptLine(root, home) : null;
+}
+
 /** What an opened row says before its answer. */
 export const OPENED_WAITING = "Reading the session…";
 
@@ -87,6 +103,9 @@ export interface OpenedView {
     /** Dim: `today 07:40 to 08:55`. */
     rest: string | null;
   } | null;
+  /** Dim, under the `Session` line, for a session read from a folder kept for older
+   * sessions: `Kept in ~/old. It can't be resumed from there.` */
+  kept: string | null;
   /** The row's cache, as its fact at the right of line one says it, with a link to cache's
    * page where cache's page can be shown. */
   cache: {
@@ -239,6 +258,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     reply: null,
     subagents: null,
     session: null,
+    kept: null,
     cache: row.cache === null ? null
       : { label: CACHE_LABEL, value: row.cache.value, tail: row.cache.tail, link: cacheLink ? CACHE_LINK : null },
     resume: null,
@@ -274,7 +294,9 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
   }
   const model = label(answer.model) ?? row.model;
   view.session = { label: SESSION, ...sessionLine({ ...answer, model }, today, times) };
-  if (heldIn === "live" && answer.resume !== null && answer.resume.command !== "") {
+  view.kept = keptOf(answer, answer.home);
+  if (view.kept !== null) view.box = null;
+  if (heldIn === "live" && view.kept === null && answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {
       label: view.box !== null ? RESUME_COMMAND : RESUME,

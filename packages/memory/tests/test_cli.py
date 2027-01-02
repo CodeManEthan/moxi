@@ -87,6 +87,32 @@ def test_no_match_exits_0_and_says_how_many_rows(capsys):
     assert memory(capsys, "search", "three") == (0, "no match in 2 rows\n", "")
 
 
+def test_the_plain_text_counts_the_rows_only_on_a_miss(capsys, monkeypatch):
+    from moxi_memory import search
+
+    t = claude()
+    t.user("one")
+    t.assistant("two")
+    t.write()
+    run()
+    asked = []
+    real = search.search
+
+    def spied(*args, counted=True, **kw):
+        asked.append(counted)
+        return real(*args, counted=counted, **kw)
+
+    monkeypatch.setattr(search, "search", spied)
+    code, out, _ = memory(capsys, "search", "one")
+    assert code == 0 and "rows" not in out and asked == [False]
+    asked.clear()
+    assert memory(capsys, "search", "three") == (0, "no match in 2 rows\n", "")
+    assert asked == [False, True]
+    asked.clear()
+    assert json.loads(memory(capsys, "search", "one", "--json")[1])["rows"] == 2
+    assert asked == [True]
+
+
 def test_a_missing_index_before_setup_names_setup(capsys):
     code, out, err = memory(capsys, "search", "anything")
     assert code == 1 and out == ""
@@ -509,6 +535,114 @@ def test_reindex_while_a_rebuild_runs_is_queued_behind_it(capsys, monkeypatch):
     assert "started" not in out.replace("rebuild that started", "")
 
 
+GONE = "0190b000-0000-7000-8000-000000000003"
+VERSION_WORDS = "drops no session, and no row of a source it can't read to its end"
+DROP_WORDS = ("drops each session whose transcript is gone from every folder of its "
+              "harness, and only when every folder of that harness answers it")
+
+
+def three_sessions_stored_under_an_older_redact():
+    """Three sessions read into an index that counts as stored under redact version 1, and
+    the third's transcript gone since; nothing asked for yet."""
+    made = []
+    for n in (1, 2, 3):
+        t = claude(n)
+        t.user(f"prompt {n}")
+        t.write()
+        made.append(t)
+    run()
+    with index.writer() as w:
+        conn = w.connect()
+        try:
+            conn.execute("DELETE FROM meta WHERE key = ?", (index.REDACT_VERSION_KEY,))
+        finally:
+            conn.close()
+    os.remove(made[2].path)
+    assert state.peek() == (None, None) and state.peek_removal() is None
+
+
+def session_ids():
+    conn = state.connect()
+    try:
+        return {row[0] for row in conn.execute("SELECT session_id FROM sessions")}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("argv", [["reindex"], ["reindex", "--relabel"]], ids=" ".join)
+def test_two_reindex_typed_back_to_back_each_say_what_its_rebuild_drops(capsys, monkeypatch,
+                                                                         argv):
+    """Neither child has run when the second is typed. The first rebuild is the version
+    rebuild; the second runs after it as an ordinary one and drops the gone session."""
+    three_sessions_stored_under_an_older_redact()
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    code1, out1, _ = memory(capsys, *argv)
+    code2, out2, _ = memory(capsys, *argv)
+    assert code1 == 0 and code2 == 0
+    assert VERSION_WORDS in out1 and "already" not in out1
+    assert VERSION_WORDS not in out2 and "it keeps those rows" not in out2
+    assert "A rebuild is asked for already." in out2
+    assert DROP_WORDS in out2
+    mode = "relabel" if "--relabel" in argv else "rebuild"
+    first = run(mode)
+    assert first.dropped == 0 and len(session_ids()) == 3
+    second = run(mode)
+    assert second.dropped == 1 and GONE not in session_ids() and len(session_ids()) == 2
+
+
+def test_reindex_typed_while_the_first_runs_says_it_comes_after_it(capsys, monkeypatch):
+    three_sessions_stored_under_an_older_redact()
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    memory(capsys, "reindex")
+    sc = state.connect()
+    try:
+        assert state.take_request(sc).kind == "rebuild"     # the first child took it
+    finally:
+        sc.close()
+    with files.lock(index.rebuild_lock_path()):
+        code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and VERSION_WORDS not in out
+    assert "A rebuild is going already, and this one runs after it." in out
+    assert DROP_WORDS in out and "queued behind the rebuild that started" in out
+
+
+def test_reindex_typed_once_the_first_is_through_says_what_a_rebuild_drops(capsys,
+                                                                          monkeypatch):
+    three_sessions_stored_under_an_older_redact()
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    _, out1, _ = memory(capsys, "reindex")
+    assert VERSION_WORDS in out1
+    assert run("rebuild").dropped == 0
+    code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and VERSION_WORDS not in out and "already" not in out
+    assert "redact version" not in out
+    assert f"A rebuild {DROP_WORDS}" in out
+
+
+def test_a_rebuild_that_died_leaves_no_trace_that_a_later_reindex_waits_on(capsys,
+                                                                          monkeypatch):
+    """Its entry, its pid long gone, and its unfinished note stay; its lock went with it."""
+    three_sessions_stored_under_an_older_redact()
+    sc = state.connect()
+    try:
+        state.write_entry(sc, 5.0, pid=2 ** 22 + 7)
+        state.write_unfinished(sc, 5.0)
+    finally:
+        sc.close()
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    for _ in range(2):
+        code, out, _ = memory(capsys, "reindex")
+        assert code == 0 and VERSION_WORDS in out and "already" not in out
+        assert "queued behind" not in out
+        assert run("rebuild").dropped == 0      # what it said held: the version rebuild
+        with index.writer() as w:
+            conn = w.connect()
+            try:
+                conn.execute("DELETE FROM meta WHERE key = ?", (index.REDACT_VERSION_KEY,))
+            finally:
+                conn.close()
+
+
 @pytest.mark.parametrize("argv, args", [
     (["reindex"], ["--rebuild"]), (["reindex", "--relabel"], ["--relabel"]),
     (["ingest", "--all"], ["--all"]), (["ingest"], ["--walk", "--asked"])])
@@ -592,7 +726,7 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
     code, out, _ = memory(capsys, "status", "--json")
     assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0,
                                           "grok": 0, "muse": 0, "antigravity": 0,
-                                          "copilot": 0}
+                                          "chat": 0, "copilot": 0}
     code, out, _ = memory(capsys, "status")
     assert "root not listable" not in out
     # with no store here, `--json` alone names Grok, Muse, Antigravity and Copilot

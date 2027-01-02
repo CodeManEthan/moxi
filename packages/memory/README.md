@@ -2,8 +2,8 @@
 
 Moxi's memory module lets an agent search its past sessions. It keeps a keyword index of
 the transcripts Claude Code, Codex, OpenCode, Pi, Grok Build, Muse Code, Antigravity and
-GitHub Copilot CLI write, read where each harness keeps them, and tells every session at its start that the
-search is there.
+GitHub Copilot CLI write, and of chats in sessions' upload store. It tells each session
+at startup that search is available.
 
 1. **It indexes what was written in each session.** The messages a person or an agent
    wrote and every tool call, with the end of each tool result in a second tier you search
@@ -96,7 +96,11 @@ fewer than N hits had every word; the rest have any word
 When no row holds every word, the list is just the rows with any word, and there is no
 line. A search for one word is a single search.
 
-- `--project P`: only sessions whose project label is P (below).
+- `--project P`: only sessions whose project label is P (below). A session's label is
+  the one memory's session table holds for it, so a session whose label changed (a
+  `reindex --relabel`, or a cloud copy whose folder changed) is found whole under its new
+  label, also for the rows read before; a row's own label counts only for a session the
+  table doesn't know or holds without a label.
 - `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`); a time
   as Moxi shows one, in either clock (`2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4
   19:12`, `today 4:27 PM`), so a time search or `status` printed pastes back; a day
@@ -105,8 +109,8 @@ line. A search for one word is a single search.
   (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
   A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
-- `--harness H`: only `claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or
-  `copilot` sessions.
+- `--harness H`: search `antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`,
+  `muse`, `opencode` or `pi`. Use `chat` for uploaded chats.
 - `--results`: search the ends of tool results too.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
@@ -322,8 +326,11 @@ source it can't read to its end, keeps those rows redacted again and trimmed at 
 stored cuts, that a row of a source it reads to its end which the source no longer gives
 still leaves (unless its session has a source it can't read), and that a later
 `reindex` drops what a rebuild drops. While old sessions are to be taken out (Old sessions,
-below), it says that those go and which rows of a source it can't read stay. The version
-rebuild is described under Redaction.
+below), it says that those go and which rows of a source it can't read stay. Whether a
+rebuild is a version rebuild is decided when it runs, so a `reindex` typed while another
+rebuild is going, or is asked for and hasn't begun, makes none of those promises: it says
+that the other comes first, and that if this one runs after it, it drops what a rebuild
+drops. The version rebuild is described under Redaction.
 
 ### Old sessions
 
@@ -1094,10 +1101,9 @@ walk moves it too and keeps the paths that failed, which the next walk reads aga
 their session, so one bad file doesn't make every walk list the folder from an old time;
 it stays not answered while any fail. One that was offline keeps its last walk, so the
 next walk it answers lists it from there, and an archive folder first seen offline is
-listed whole once it answers. The first read finishes when the live roots have been
-read. An empty or missing live root has nothing to read and is listed whole when it
-returns. A live root that can't be listed holds the first read open. Archive folders
-can finish later.
+listed whole once it answers. The first read covers the live roots and chat's upload
+root. An empty or missing root counts as ready and is listed whole when files appear.
+A root that can't be listed holds the first read open. Archive folders can finish later.
 
 Each run tests each archive folder twice at most, at its start and before its decision,
 each test one wait (`archives.answer_wait_s` in sessions, 5 s) however many folders don't
@@ -1211,6 +1217,13 @@ moxi config set memory harnesses --add muse
 moxi config set memory harnesses --add antigravity
 moxi config set memory harnesses --add copilot
 ```
+
+### Uploaded chats
+
+Memory indexes the `chat` harness when sessions offers interface 23. Search with
+`moxi memory search WORDS --harness chat`. If your config sets its own `harnesses`
+list, add chat with `moxi config set memory harnesses --add chat`. A hit gives the
+app-qualified id, such as `claude:conversation-id`, that `read_session` opens.
 
 ### Project labels
 
@@ -1560,7 +1573,7 @@ effect at the next read.
 
 | key | default | what |
 |---|---|---|
-| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot"]` | the harnesses whose transcripts are indexed |
+| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "chat", "copilot"]` | the harnesses whose transcripts are indexed |
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
@@ -1688,7 +1701,7 @@ failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interfaces 2, 3, 4 and 5; another module loads it with
+`moxi_memory.api` offers interfaces 2, 3, 4, 5 and 6; another module loads it with
 `moxi.modules.load("memory", interface=2)`. Interface 3 is interface 2 and `export`; a
 module that calls `export` loads memory with `interface=3`, so a memory without it reads
 as absent. Interface 4 is interface 3 and `weigh`, `note` and `Weighing`; a module that
@@ -1696,10 +1709,13 @@ weighs a prompt loads memory with `interface=4`. Interface 5 is interface 4 and 
 a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
 `SnapshotRefused` and `SNAPSHOT_ENV`, with the seat's OS sandbox: `sandbox_rules`,
 `probe_sandbox`, `record_sandbox_launch`, `SandboxRules`, `SandboxProbe` and
-`SNAPSHOT_SANDBOXED_ENV`.
+`SNAPSHOT_SANDBOXED_ENV`. Interface 6 is interface 5 and `search`'s `counted`,
+`timeout_s` and `should_stop`, with `Result.partial` and `SearchStopped`; a module that
+counts on them loads memory with `interface=6`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
-  subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
+  subagents=False, scratch=False, forks=False, limit=10, counted=True, timeout_s=None,
+  should_stop=None) -> Result`. `since` is epoch
   seconds or a
   `datetime` (no zone is the zone of Moxi's time setting). A `Result` holds `hits` (each a `Hit`: `harness`,
   `session_id`, always the main session's, `agent_id` on a subagent's hit, `time`,
@@ -1710,7 +1726,20 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   `unread` (the archive folders no walk they answered has listed whole) and
   `generation`. With no index it raises `IndexMissing`, with one that can't be read
   `IndexUnreadable`, and with a state store that can't be read `StateUnreadable`, a kind
-  of `IndexUnreadable`; it never answers any of them with an empty result.
+  of `IndexUnreadable`; it never answers any of them with an empty result. A hit's
+  `project` is the session table's label for its session, or the row's own where the
+  table gives none, as `project=` filters. With `counted=False` it doesn't count the
+  rows, and `rows` is None.
+  `timeout_s` bounds the whole search, the opening included. When it runs out the search
+  returns what it has with `partial` true: the hits of each pass it finished (every word,
+  then any word, each over messages and then tool results), `widened` only where such a
+  pass added a hit, `rows` None, `generation` None when the index wasn't open yet,
+  `filling` None and `unread` empty when they weren't read yet; `tokens`, `rebuilding`
+  and `old_sessions` are always there. A search that runs out of time is never an
+  unreadable index. `should_stop` is a function asked before each statement and while
+  one runs; once it says yes the search raises `SearchStopped`, which is no kind of
+  `IndexUnreadable`, also when the time ran out too. Without `timeout_s` a search is never
+  partial.
 - `status() -> Status`: what `moxi memory status` prints, as fields. It doesn't raise for
   a missing index: `Status.index` is `ok`, `missing` or `unreadable`.
 - `cut(query)`: the tokens a query is searched for.
@@ -1830,7 +1859,7 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
 `project` (a project label), `since` (what `--since` reads: an age such as `7d` or
 `12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
-`harness` (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or `copilot`),
+`harness` (`antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`, `muse`, `opencode` or `pi`),
 `results`, `subagents`, `scratch` and `forks` (each off by default, as the flags of
 `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`

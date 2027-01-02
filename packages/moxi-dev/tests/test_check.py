@@ -2270,35 +2270,29 @@ def test_without_node_the_compare_is_left_out_with_a_line(repo, monkeypatch, tmp
 WEB_TOUCHED = "; the change touched web inputs or built files, so the check fails"
 
 
-@pytest.mark.parametrize("tools, modules, why", [
-    (("npm",), True, "no node on PATH"),
-    (("node", "npm"), False, "no node_modules at the root (run `npm ci`)")])
 def test_a_scoped_check_that_changed_a_web_input_and_cant_compare_fails(
-        repo, monkeypatch, tmp_path, capsys, tools, modules, why):
+        repo, monkeypatch, tmp_path, capsys):
     commit_file(repo, "packages/sessions/web/src/page.ts")
     _with_page(repo, monkeypatch)
-    if modules:
-        (repo / "node_modules").mkdir()
     runs = Runs()
-    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, *tools)})
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "npm")})
     assert result.code == 1 and runs.suites() == []
     assert "| web fail | sync not run |" in result.line()
     assert not any(Path(cmd[0]).stem == "npm" for cmd, _, _ in runs.calls)
     assert ("moxi-dev check: the built web files were not compared with their sources: "
-            + why + WEB_TOUCHED + "\n") in capsys.readouterr().err
+            "no node on PATH" + WEB_TOUCHED + "\n") in capsys.readouterr().err
 
 
-def test_a_scoped_check_that_changed_only_a_built_web_file_and_cant_compare_fails(
-        repo, monkeypatch, tmp_path, capsys):
-    commit_file(repo, "packages/sessions/src/moxi_sessions/web/page.js")
+def test_a_failed_npm_install_stops_the_check_before_the_compare(repo, monkeypatch, tmp_path,
+                                                                capsys):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
     _with_page(repo, monkeypatch)
-    runs = Runs()
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "npm" and cmd[1:] == ["ci"]: 1})
     result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
     assert result.code == 1 and runs.suites() == []
     assert "| web fail | sync not run |" in result.line()
-    assert ("moxi-dev check: the built web files were not compared with their sources: "
-            "no node_modules at the root (run `npm ci`)" + WEB_TOUCHED + "\n"
-            ) in capsys.readouterr().err
+    assert _npm_calls(runs, tmp_path) == [["ci"]]
+    assert "npm ci failed" in capsys.readouterr().err
 
 
 def test_a_package_check_leaves_the_compare_out_whatever_the_branch_changed(
@@ -2363,6 +2357,20 @@ def test_a_scoped_check_that_changed_a_web_input_compares_then_runs_every_node_t
     assert result.code == 0 and "| web pass |" in result.line()
     assert _npm_calls(runs, tmp_path) == [["run", "check"], NODE_TESTS]
     assert "were not compared" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("rel", "node_tests"), [
+    ("packages/sessions/web/src/page.ts", [NODE_TESTS]),
+    ("packages/sessions/src/moxi_sessions/web/page.js", []),
+])
+def test_a_changed_web_tree_installs_missing_dependencies_before_comparing(
+        repo, monkeypatch, tmp_path, rel, node_tests):
+    commit_file(repo, rel)
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["ci"], ["run", "check"], *node_tests]
 
 
 @pytest.mark.parametrize("rel", ["tools/web/build.mjs", "package-lock.json"])
@@ -4269,15 +4277,20 @@ def test_a_session_that_says_nothing_of_its_collection_leaves_the_receipt_incomp
     assert all(one["exit"] == 0 and one["digest"] is None for one in found["sessions"])
 
 
-@pytest.mark.parametrize("collected, part, passes", [
-    (1, (2, 2), True),      # the one test is the first part's
-    (0, (1, 2), False),     # nothing collected proves no half
-    (0, (2, 2), False),
-    (3, (2, 2), False),     # the stride gives part 2 a test: none selected is no proof
+HELD = ["tests/test_comms.py::test_timed"]
+
+
+@pytest.mark.parametrize("collected, part, held, passes", [
+    (1, (2, 2), [], True),      # the one test is the first part's
+    (0, (1, 2), [], False),     # nothing collected, nothing held, proves no half
+    (0, (2, 2), [], False),
+    (3, (2, 2), [], False),     # the stride gives part 2 a test: none selected is no proof
+    (0, (1, 2), HELD, True),    # the hold took every test: each part holds none
+    (0, (2, 2), HELD, True),
 ])
 def test_exit_5_passes_only_with_a_receipt_that_proves_an_empty_half(
-        repo, tmp_path, collected, part, passes):
-    """The empty half."""
+        repo, tmp_path, collected, part, held, passes):
+    """The empty half, and the session whose tests the timed hold took all."""
     commit_file(repo, "packages/comms/src/moxi_comms/x.py")
 
     class Empty(Parted):
@@ -4288,6 +4301,7 @@ def test_exit_5_passes_only_with_a_receipt_that_proves_an_empty_half(
                 body = json.loads(where.read_text())
                 body["part"].update(selected=0, ran=0)
                 body["tests"] = {}
+                body["held"] = held
                 where.write_text(json.dumps(body))
                 return check.NO_TESTS
             return code
@@ -4329,6 +4343,31 @@ def test_exit_5_without_a_part_stays_a_failure(repo):
 def test_an_empty_half_is_proven_only_by_its_own_part_s_agreed_collection(found, part,
                                                                          proves):
     assert check.empty_half(found, part) is proves
+    # A hold proves nothing where the collection held a test.
+    assert check.empty_half(found, part, HELD) is proves
+
+
+@pytest.mark.parametrize("found, part, held, proves", [
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), HELD, True),
+    ({"collected": 0, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     (2, 2), HELD, True),
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), [], False),
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": "d", "agree": False},
+     (1, 2), HELD, False),
+    ({"collected": 0, "selected": 0, "part": "2/2", "digest": "d", "agree": True},
+     (1, 2), HELD, False),
+    ({"collected": 0, "selected": 0, "part": "1/2", "digest": None, "agree": True},
+     (1, 2), HELD, False),
+    ({"collected": 0, "selected": 1, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), HELD, False),
+    ({"collected": False, "selected": 0, "part": "1/2", "digest": "d", "agree": True},
+     (1, 2), HELD, False),
+])
+def test_an_empty_collection_proves_an_empty_half_only_when_the_hold_took_every_test(
+        found, part, held, proves):
+    assert check.empty_half(found, part, held) is proves
 
 
 def test_a_part_reads_no_line_pass_and_keeps_no_durations_record(listed, tmp_path, capsys):

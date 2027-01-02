@@ -2,7 +2,9 @@
 directory, it refuses to remove any project. While `asks` is there, an add asks about
 the folder, and one that makes the folder about a README too, and an add or change of
 lead asks about the lead's launch settings. Each
-answer is kept as a line of `answers.jsonl` beside it."""
+answer is kept as a line of `answers.jsonl` beside it. Its check for a public repo,
+`mark_public`, keeps each repo it marks as a line of `marked.jsonl` there, and raises while
+a file named `mark-fails` is there."""
 
 import json
 from pathlib import Path
@@ -61,3 +63,12 @@ def answer(project, key, value):
     with open(_state() / "answers.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps([project.key, key, value]) + "\n")
     return f"kept {key} = {value}"
+
+
+def mark_public(project, github):
+    if (_state() / "mark-fails").exists():
+        raise OSError("the fixture's check could not be switched on")
+    _state().mkdir(parents=True, exist_ok=True)
+    with open(_state() / "marked.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps([project.key, github]) + "\n")
+    return [f"the fixture's check is on for {github}"]

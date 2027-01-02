@@ -11,7 +11,7 @@ import type { TimeAt, Times, TimeSpan } from "/m/ui/client.js";
 
 import type {
   Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, OnHold, PhrasePart, Prepared, Recent, RecordValue, Round,
-  Since, StartedIn, Unreadable, Usual, Worker,
+  Since, StartedIn, Unreadable, UsageWords, Usual, Worker,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -343,37 +343,147 @@ export function rangeWord(lowS: number, highS: number, lengths: Lengths): string
   return lowS === highS ? lengths.duration(lowS) : `${lengths.duration(lowS)} to ${lengths.duration(highS)}`;
 }
 
-/** What an open build's line says of its time, and its title: while with its builder,
- * when the builder started and how long building usually takes in its repo (`usually
- * built in`), the guess for a small project with too few builds (`a guess: built in`), or
- * `usual time not known yet`; once handed over, only when it started; with no start on
- * record, when it was commissioned. Null for a line with no open build. A build past its
- * range reads as before it passed. */
+/** What an open build's line says of its time and usage, and its title: while with its
+ * builder, when the builder started and how long building usually takes in its repo
+ * (`usually built in`), the guess for a small project with too few builds (`a guess: built
+ * in`), or `usual time not known yet`; once handed over, only when it started; with no
+ * start on record, when it was commissioned and how long building usually takes. After
+ * them, the range of usage `saved` for the build at its commission, as the server words it
+ * (`no guess was saved`, `usual usage not known yet`, `<account>: rate not steady yet`
+ * among them), where the board gives one. Null for a line with no open build. A build past
+ * its range reads as before it passed. */
 export function usualWords(line: Line, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
-                           lengths: Lengths): UsualWords | null {
+                           lengths: Lengths, saved: UsageWords | null = null): UsualWords | null {
   const building = line.building;
   if (!building) return null;
   const stage = line.stage ?? "The build";
   if (building.started_at === null) {
     const ago = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
-    return { text: `${stage} commissioned${ago ? ` ${ago} ago` : ""}, no start recorded`, title: "" };
+    const time = timeWords(line.repo ?? "", usual, lengths);
+    return joined({ text: `${stage} commissioned${ago ? ` ${ago} ago` : ""}, no start recorded, ${time.text}`,
+                    title: time.title }, saved);
   }
   const ago = ageWord(building.started_at, lengths);
   const started = `${stage} started${ago ? ` ${ago} ago` : ""}`;
-  if (building.handed_over_at !== null) return { text: started, title: "" };
-  const repo = line.repo ?? "";
+  if (building.handed_over_at !== null) return joined({ text: started, title: "" }, saved);
+  const time = timeWords(line.repo ?? "", usual, lengths);
+  return joined({ text: `${started}, ${time.text}`, title: time.title }, saved);
+}
+
+/** The usage words the board saved for the open build of `round`'s `stage`, by its group
+ * (`<round>:<stage>`); null where it gives none. */
+export function savedUsage(board: Pick<Board, "build_usage">, round: string, stage: string | null): UsageWords | null {
+  return stage === null ? null : board.build_usage?.[`${round}:${stage}`] ?? null;
+}
+
+/** The usage words of a landed build of the strip (`entry`): how it held against the
+ * range saved for it, by its key (`<round>:<stage>:<build>`); null where the board gives
+ * none or the build has not landed. */
+export function landedUsage(board: Pick<Board, "landed_usage">, entry: Recent): UsageWords | null {
+  if (entry.on?.step !== "landed") return null;
+  return board.landed_usage?.[`${entry.round}:${entry.stage}:${entry.build}`] ?? null;
+}
+
+/** The landed builds of `round` the board gives words for, each its stage, its line and
+ * its words, newest first. */
+export function roundLanded(board: Pick<Board, "landed_usage">, round: string):
+    { stage: string; build: number; words: UsageWords }[] {
+  const prefix = `${round}:`;
+  return Object.entries(board.landed_usage ?? {}).flatMap(([key, words]) => {
+    if (!key.startsWith(prefix)) return [];
+    const rest = key.slice(prefix.length);
+    const cut = rest.lastIndexOf(":");
+    const build = Number(rest.slice(cut + 1));
+    return cut > 0 && Number.isInteger(build) ? [{ stage: rest.slice(0, cut), build, words }] : [];
+  }).sort((a, b) => b.build - a.build);
+}
+
+/** The usage words of the newest landed build of `round`'s `stage` the board gives
+ * words for, the board's recent builds and its open rounds' stages alike; null where
+ * it gives none, or where a newer build of that stage among the recent ones did not
+ * land. */
+export function stageLanded(board: Pick<Board, "recent" | "landed_usage">, round: string,
+                            stage: string | null): UsageWords | null {
+  if (stage === null) return null;
+  const newest = roundLanded(board, round).find((one) => one.stage === stage) ?? null;
+  if (newest === null) return null;
+  const later = board.recent.some((one) => one.round === round && one.stage === stage && one.build > newest.build);
+  return later ? null : newest.words;
+}
+
+/** The popover's section of a landed build's usage: its words as text and their longer
+ * form folded behind the section's button, which opens by keyboard and by touch. */
+export function usageSection(stage: string | null, words: UsageWords): Section {
+  const text = landedWords(stage, words).text;
+  return section(`${USAGE_HEAD} of ${stage ?? "the build"}`, [[{ text }]],
+                 words.title ? [{ label: USAGE_MORE, rows: [[{ text: words.title, tone: "dim" }]] }] : []);
+}
+
+/** The head of a landed build's usage section (`Usage of B2`, each its own, so its fold
+ * opens alone), and its fold's button. */
+export const USAGE_HEAD = "Usage";
+export const USAGE_MORE = "How to read this figure";
+
+/** What the line of a landed build says of its usage (`B2 landed: inside its usual
+ * range: …`), from the board's words for it, and their longer form. */
+export function landedWords(stage: string | null, landed: UsageWords): UsualWords {
+  return { text: `${stage ?? "The build"} landed: ${landed.text}`, title: landed.title };
+}
+
+/** How long building usually takes in `repo`, and its title: `usually built in`, the
+ * guess for a small project with too few builds (`a guess: built in`), or `usual time not
+ * known yet`. */
+function timeWords(repo: string, usual: Readonly<Record<string, Usual>>, lengths: Lengths): UsualWords {
   const entry = usualOf(usual, repo);
   if (entry === null || entry.low_s === null || entry.high_s === null) {
-    return { text: `${started}, usual time not known yet`, title: entry ? tooFew(repo, entry) : "" };
+    return { text: "usual time not known yet", title: entry ? tooFew(repo, entry) : "" };
   }
   const range = rangeWord(entry.low_s, entry.high_s, lengths);
   if (entry.guess) {
-    return { text: `${started}, a guess: built in ${range}`,
+    return { text: `a guess: built in ${range}`,
              title: `${tooFew(repo, entry)} Until then this is a guess for a project of its size, not from its own builds.` };
   }
-  return { text: `${started}, usually built in ${range}`,
+  return { text: `usually built in ${range}`,
            title: `Building usually takes ${range} in ${repo}, from the builder's start to the hand-over for review, `
              + `by its last ${entry.builds} builds. Fixes, checks and landing come after.` };
+}
+
+/** Usage words the board gives under `key`, a repo's found in any letter case; null where
+ * there are none. */
+export function usageOf(usage: Readonly<Record<string, UsageWords>> | undefined,
+                        key: string | null | undefined): UsageWords | null {
+  if (!usage || !key) return null;
+  if (usage[key]) return usage[key];
+  const lower = key.toLowerCase();
+  const found = Object.entries(usage).find(([name]) => name.toLowerCase() === lower);
+  return found ? found[1] : null;
+}
+
+/** Words joined as the line reads them: the time first, then the usage, each title after
+ * the other. */
+function joined(time: UsualWords, usage: UsageWords | null): UsualWords {
+  if (usage === null) return time;
+  return { text: `${time.text} · ${usage.text}`, title: [time.title, usage.title].filter(Boolean).join(" ") };
+}
+
+/** The commission states of a stage that is not yet commissioned and will be built here:
+ * every one but done, skipped and standing for a child round. */
+const NOT_COMMISSIONED = (state: string): boolean => !["done", "none", "child"].includes(state);
+
+/** What the line of a stage not yet commissioned says, and its title: how long building
+ * usually takes in its repo and how much a build there usually uses, as both stand today
+ * (`B4 not commissioned yet, usually built in 20m to 2h 45m · usually 0.1 to 0.5 of the
+ * 100 points of Backup's week, if it all ran there; cloud checks not counted`), the usage
+ * left out where the board gives none. Null for a line with a build, no stage, no repo, or
+ * a commission that is done, skipped or stands for a child round. */
+export function plannedWords(line: Line, usual: Readonly<Record<string, Usual>>,
+                             usage: Readonly<Record<string, UsageWords>> | undefined,
+                             columns: readonly Column[], lengths: Lengths): UsualWords | null {
+  if (line.building || !line.stage || !line.repo) return null;
+  const commission = cellAt(line, columns, "commission");
+  if (commission === null || !NOT_COMMISSIONED(commission.state)) return null;
+  const words = joined(timeWords(line.repo, usual, lengths), usageOf(usage, line.repo));
+  return { text: `${line.stage} not commissioned yet, ${words.text}`, title: words.title };
 }
 
 function tooFew(repo: string, entry: Usual): string {

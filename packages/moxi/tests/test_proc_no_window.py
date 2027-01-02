@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import textwrap
 
 import pytest
 
-from moxi import proc
+from moxi import paths, proc
 
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows consoles")
 PY = getattr(sys, "_base_executable", None) or sys.executable
@@ -50,3 +51,52 @@ def test_a_run_gives_the_same_result_with_and_without_a_window(no_window):
                     no_window=no_window)
     assert (done.returncode, done.stdout.split(), done.stderr.split()) == (
         3, ["fed"], ["err"])
+
+
+@WINDOWS
+@pytest.mark.parametrize("use_log", [False, True])
+def test_a_detached_console_script_and_its_unit_open_no_window(tmp_path, use_log):
+    # Read the console as soon as the real script launcher starts its Python, before
+    # the gate applies its own flags to the unit it starts.
+    (tmp_path / "sitecustomize.py").write_text(textwrap.dedent("""
+        import ctypes
+        import os
+        from pathlib import Path
+
+        marker = os.environ.pop("TEST_GATE_CONSOLE", None)
+        if marker:
+            kernel = ctypes.windll.kernel32
+            Path(marker).write_text(
+                f"{bool(kernel.GetConsoleCP())} {bool(kernel.GetConsoleWindow())}")
+    """))
+    child = tmp_path / "unit.py"
+    child.write_text("import ctypes\nprint(bool(ctypes.windll.kernel32.GetConsoleWindow()))\n")
+    parent = textwrap.dedent("""
+        import os
+        import sys
+        import time
+        from moxi import proc
+
+        env = {**os.environ, "TEST_GATE_CONSOLE": sys.argv[1]}
+        pid = proc.spawn(sys.argv[3:], detached=True, output=sys.argv[2], env=env)
+        deadline = time.monotonic() + 30
+        while (code := proc.status(pid)) is None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("the detached gate did not exit")
+            time.sleep(0.02)
+        sys.exit(code)
+    """)
+    marker = tmp_path / "gate-console.txt"
+    output = tmp_path / "gate.log"
+    unit_log = tmp_path / "unit.log" if use_log else output
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), *sys.path])}
+    log_args = ["--log", str(unit_log)] if use_log else []
+    completed = subprocess.run(
+        [PY, "-c", parent, str(marker), str(output), str(paths.script("moxi.exe")), "run",
+         "--record", "moxi/probe", *log_args, "--", PY, str(child)],
+        env=env, capture_output=True, creationflags=subprocess.DETACHED_PROCESS,
+        timeout=40, check=False)
+
+    assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+    assert unit_log.read_text().strip() == "False"
+    assert marker.read_text() == "True False"

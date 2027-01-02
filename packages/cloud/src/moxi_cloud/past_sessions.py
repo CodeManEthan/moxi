@@ -2,11 +2,12 @@
 and pull the ones asked for whole, in a cloud session.
 
 The project's `repos` row names the repo (`sessions_repo`), the project's folders on the
-computer where the sessions ran (`sessions_folders`) and the limit in days
-(`sessions_days`). The repo's layout is the README's: session files under project
-folders, and at the top `sessions.jsonl`, one JSON object per main session. A session
-is listed when its `folder` is one of the project's folders or inside one, and its last
-line (`changed`) is younger than the limit, newest first.
+computer where the sessions ran (`sessions_folders`) and the limit, the most sessions
+listed (`sessions_most`). The repo's layout is the README's: session files under project
+folders, and at the top `sessions.jsonl`, one JSON object per main session. The
+project's sessions are those whose `folder` is one of the project's folders or inside
+one; the newest of them by their last line (`changed`), up to the limit, are listed,
+newest first.
 
 **The command's own clone.** All git work happens in one clone of the repo in cloud's
 state folder, made by this module and by nothing else; a clone of the repo anyone else
@@ -161,13 +162,15 @@ class Pulled:
 
 @dataclass
 class Found:
-    """What a call found: the project, its row's settings, the listed sessions."""
+    """What a call found: the project, its row's settings, the listed sessions, and the
+    line that says the row holds a key another took the place of, if it does."""
 
     project: str
     repo: str
     project_dirs: tuple[str, ...]
-    days: int
+    most: int
     clone: Path
+    replaced: str | None = None
     sessions: list[Listed] = field(default_factory=list)
     pulled: list[Pulled] = field(default_factory=list)
 
@@ -265,14 +268,13 @@ def _safe_path(rel) -> bool:
     return all(part not in ("", ".", "..") for part in rel.split("/"))
 
 
-def project_sessions(rows: Iterable[Listed], project_dirs: Iterable[str], days: int, *,
-                     now: float) -> list[Listed]:
-    """The rows of the project's folders whose last line is younger than `days`, newest
+def project_sessions(rows: Iterable[Listed], project_dirs: Iterable[str],
+                     most: int) -> list[Listed]:
+    """The newest `most` rows of the project's folders by their last line, newest
     first."""
     project_dirs = tuple(project_dirs)
-    since = now - days * 86400
-    out = [r for r in rows if r.changed_s > since and inside(r.folder, project_dirs)]
-    return sorted(out, key=lambda r: (-r.changed_s, r.session))
+    out = [r for r in rows if inside(r.folder, project_dirs)]
+    return sorted(out, key=lambda r: (-r.changed_s, r.session))[:most]
 
 
 # -- git -------------------------------------------------------------------------------
@@ -644,7 +646,7 @@ def _locked(found: Found, work: Callable[[], object]):
         raise Refused(f"{found.repo}'s sessions can't be fetched ({exc})") from None
 
 
-def _read_listed(found: Found, *, now: float) -> list[Listed]:
+def _read_listed(found: Found) -> list[Listed]:
     """Read the clone's list file into `found.sessions`; every usable row of it."""
     try:
         text = (found.clone / LIST_FILE).read_text(encoding="utf-8")
@@ -654,22 +656,21 @@ def _read_listed(found: Found, *, now: float) -> list[Listed]:
     except (OSError, UnicodeDecodeError) as exc:
         raise Refused(f"{found.repo}'s {LIST_FILE} can't be read: {exc}") from None
     rows = read_list(text)
-    found.sessions = project_sessions(rows, found.project_dirs, found.days, now=now)
+    found.sessions = project_sessions(rows, found.project_dirs, found.most)
     return rows
 
 
-def list_sessions(env: Mapping[str, str] | None = None, *, cwd: str | None = None,
-                  now: float | None = None) -> Found:
+def list_sessions(env: Mapping[str, str] | None = None, *,
+                  cwd: str | None = None) -> Found:
     """Bring the clone to the newest state and list the project's sessions within the
     limit; `Refused` when the command can't."""
     env = os.environ if env is None else env
     found = _start(env, cwd)
-    now = time.time() if now is None else now
 
     def work():
         pulled = read_pulled(found.clone)
         refresh(found.clone, found.repo, pulled)
-        everything = _read_listed(found, now=now)
+        everything = _read_listed(found)
         merged = _merge(pulled, everything)
         if merged != pulled:
             place(found.clone, _head(found.clone), merged)
@@ -695,11 +696,11 @@ class Pull:
 
 
 def resolve(asked: Sequence[str], rows: Sequence[Listed], listed: Sequence[Listed],
-            *, project_dirs: Sequence[str], days: int) -> list[Listed]:
+            *, project_dirs: Sequence[str], most: int) -> list[Listed]:
     """The listed rows `asked` names, each an id or a start of one that fits only one
     row of the list file, in the order asked and each once; `Refused` with every reason
-    when one fits none, fits two, belongs to another project or is older than the
-    limit."""
+    when one fits none, fits two, belongs to another project or is not among the
+    project's newest `most`."""
     from moxi import times
 
     allowed = {r.session for r in listed}
@@ -719,9 +720,9 @@ def resolve(asked: Sequence[str], rows: Sequence[Listed], listed: Sequence[Liste
                 why.append(f"{row.session} is another project's: it was started outside "
                            "this project's sessions_folders")
             else:
-                why.append(f"{row.session} is older than the limit of {days} days (its last "
-                           f"line is from {times.moment(row.changed)}); sessions_days in "
-                           "the project's repos row sets the limit")
+                why.append(f"{row.session} is not among the project's newest {most} "
+                           f"sessions (its last line is from {times.moment(row.changed)}); "
+                           "sessions_most in the project's repos row sets the limit")
         elif fits[0].session not in {r.session for r in out}:
             out.append(next(r for r in listed if r.session == fits[0].session))
     if why:
@@ -810,24 +811,23 @@ def add_archives(paths: Sequence[str]) -> tuple[list[str], str]:
 
 def pull(asked: Sequence[str] = (), *, every: bool = False,
          env: Mapping[str, str] | None = None, cwd: str | None = None,
-         now: float | None = None, say: Callable[[str], object] | None = None) -> Pull:
+         say: Callable[[str], object] | None = None) -> Pull:
     """Bring the clone to the newest state, then pull the sessions `asked` names (with
     `every`, each listed one) whole in parts, each part's line said as it is done, and
     add their folders to sessions' archives. `Refused` when the command can't, an id
     refused naming why; nothing is pulled then."""
     env = os.environ if env is None else env
     found = _start(env, cwd)
-    now = time.time() if now is None else now
     done = Pull(found)
 
     def work():
         pulled = read_pulled(found.clone)
         commit = refresh(found.clone, found.repo, pulled)
-        rows = _read_listed(found, now=now)
+        rows = _read_listed(found)
         pulled = _merge(pulled, rows)
         done.asked = (list(found.sessions) if every
                       else resolve(asked, rows, found.sessions,
-                                   project_dirs=found.project_dirs, days=found.days))
+                                   project_dirs=found.project_dirs, most=found.most))
         have = {p.session for p in pulled}
         wanted = [r for r in done.asked if r.session not in have]
         parts = parts_of(wanted, PART_BYTES)
@@ -863,14 +863,13 @@ def pull_lines(done: Pull) -> list[str]:
     if done.archives_why:
         out.append(f"archives: skipped ({done.archives_why})")
     if not done.asked:
-        out.append(f"no session of {done.found.project} from the last {done.found.days} "
-                   "days to pull")
+        out.append(f"no session of {done.found.project} to pull")
     return out
 
 
 def pull_json(done: Pull) -> dict:
     return {"project": done.found.project, "repo": done.found.repo,
-            "days": done.found.days, "parts": done.parts,
+            "most": done.found.most, "parts": done.parts,
             "pulled": [{"session": r.session, "path": r.path,
                         "read": f"moxi sessions read {r.session}",
                         "left_out": list(r.left_out)} for r in done.asked],
@@ -888,8 +887,8 @@ def _start(env: Mapping[str, str], cwd: str | None) -> Found:
         raise Refused(f"runs only inside a Claude Code cloud session ({session.REMOTE_ENV} "
                       "is not true here)")
     project, row = _row(env, cwd or os.getcwd())
-    return Found(project, row.sessions_repo, row.sessions_folders, repos.days(row),
-                 clone_dir(row.sessions_repo, env))
+    return Found(project, row.sessions_repo, row.sessions_folders, repos.most(row),
+                 clone_dir(row.sessions_repo, env), repos.replaced_line(row))
 
 
 def size_text(size_bytes: int) -> str:
@@ -913,15 +912,15 @@ def list_lines(found: Found) -> list[str]:
                    f"{size_text(row.size_bytes):>7}  {row.session}  "
                    f"{row.name or '-'}{mark}")
     count = len(found.sessions)
-    out.append(f"{count} {'session' if count == 1 else 'sessions'} of {found.project} "
-               f"from the last {found.days} days; pull one with moxi cloud past-sessions "
-               "ID, or every one with --all")
+    out.append(f"{count} {'session' if count == 1 else 'sessions'} of {found.project}, "
+               f"its newest of at most {found.most}; pull one with moxi cloud "
+               "past-sessions ID, or every one with --all")
     return out
 
 
 def as_json(found: Found) -> dict:
     pulled = {p.session for p in found.pulled}
-    return {"project": found.project, "repo": found.repo, "days": found.days,
+    return {"project": found.project, "repo": found.repo, "most": found.most,
             "sessions": [{**row.as_json(), "pulled": row.session in pulled}
                          for row in found.sessions]}
 

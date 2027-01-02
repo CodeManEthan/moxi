@@ -34,6 +34,10 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   build a re-check, the group of the step whose report owes it, the build's
   verification or a report step of the user's own, names the re-check's `pass` and
   `why`, and its `ranges`, the target's change and the build's diff, which it reads.
+- `look`: in the `verify-build` group of a build that owes a page look at its tip
+  (`steps.Seen.look`, `page_look.said`), what the reviewer opens in a browser and
+  writes as `[[look]]` rows in the report, said before the report is written; `owes`
+  then leaves that sentence out.
 - the `fix` group's `then` is the command that writes the fixer's brief from the
   newest build verdict's report, `moxi rounds brief ROUND B<n> --role fix --report R
   --goes fix`, R a path that works from any folder (`fix_step.brief_line`); for a
@@ -104,9 +108,7 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   until the design has a row for it is said here as well as in that stage's wait, and
   a plan of `MANY_BUILDS` or more stages that are builds is pointed at child rounds,
   which refuses nothing, and an open build's slices that have no sized brief are named
-  with the mark that sizes one, to run before the brief is handed out. An open build
-  that changes web files in a project that set no `render.command` at its commission is
-  named too: no agent looks at its pages.
+  with the mark that sizes one, to run before the brief is handed out.
 
 A step with no row in `steps.ROWS` is printed as not built in this version, with the
 holds on its stage. **A later step's lines** are a row of `LINES`: the step's name ->
@@ -115,9 +117,10 @@ and any key of its own; the head of the group and its waits are filled in for it
 command step of the user's own has its lines from `_command`. The render step's
 lines (`_render`) hold the judge's `criteria` (`RENDER_CRITERIA`), its report, what it
 reads of the newest set (the pictures `render_step.looked_at` gives, each beside its
-base picture, or the whole set where it has no compare), and the project's
+base picture, or the whole set where it has no compare, then its mark,
+`render_step.set_mark`, which the report names as `set`), and the project's
 `render.brief` lines as `brief`; its `then` says what comes next while the step is owed
-(`render_step.move`): the judge's verdict on a set that waits for it, with the commit
+(`render_step.move`): the judge's verdict on a set that waits for it, naming its mark, with the commit
 it was shot at as the report's head where the tip moved on since, after the line that
 names its failed base half and the command that tries it again where it has one; a fix
 first when the last render verdict read the tip or the set that serves it; or the verb,
@@ -142,9 +145,10 @@ from datetime import datetime, timezone
 from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
+               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds, ideas,
                later, leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
-               queue_view, render_step, rendering, report_block, showing, sizing, skips,
+               page_look, queue_view, render_step, rendering, report_block, showing,
+               sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
@@ -169,7 +173,6 @@ HOLDS_STAGE = "holds-stage"
 PROJECT_LOG_UNREADABLE = "project-log-unreadable"
 MANY_STAGES = "many-stages"
 UNSIZED = "unsized-slice"
-RENDER_UNJUDGED = "render-unjudged"
 
 #: How many stages that are builds a round plans before `next` points at child rounds.
 MANY_BUILDS = 5
@@ -526,6 +529,18 @@ RENDER_CRITERIA = (
 
 
 def _set_read(run: Mapping, found: showing.Shown, build) -> list[str]:
+    """What the judge reads of the set a `render.ran` took (`_set_pictures`), then the
+    set's mark where its run recorded one, which the report's block names as `set`."""
+    lines = _set_pictures(run, found, build)
+    mark = run.get(render_step.MARK)
+    if not mark:
+        return lines
+    shots_dir = places.expand_home(str(run.get("folder")))
+    return [*lines, f'the set in {shots_dir} has the mark {mark}: the report names it '
+                    f'with set = "{mark}"']
+
+
+def _set_pictures(run: Mapping, found: showing.Shown, build) -> list[str]:
     """What the judge reads of the set a `render.ran` took: with a compare, only the
     pictures that differ from the base, are new or are gone, each beside its base
     picture, and every picture of the page of each open render finding
@@ -630,8 +645,10 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
         shots_dir = places.expand_home(str(move.run.get("folder")))
         shot = str(move.run.get("tip"))
         head = "," if shot == tip else f" with head {shot}, the commit it was shot at,"
+        mark = move.run.get(render_step.MARK)
+        marked = f' naming set = "{mark}"' if mark else ""
         group["then"] = [f"the judge reads the set in {shots_dir} and writes "
-                         f"render-{stage}.md{head} then: moxi rounds verdict {name} "
+                         f"render-{stage}.md{marked}{head} then: moxi rounds verdict {name} "
                          f"{found.round_dir}/render-{stage}.md"]
         failed = render_step.failed_base(move.run)
         if failed is not None:
@@ -775,6 +792,20 @@ def _drift_pass(group: dict, step: steps.Step, seen) -> None:
                       *group["reads"]]
 
 
+def _page_look(group: dict, step: steps.Step, seen) -> None:
+    """Give a build's verification the page look its reviewer owes at the tip
+    (`look`), said before the report is written, and take that sentence out of
+    `owes`."""
+    now = (seen or {}).get(step.stage)
+    look = None if now is None else now.look
+    if look is None or not look.owed:
+        return
+    said = page_look.said(look)
+    group["look"] = said
+    if said in group.get("owes", ()):
+        group["owes"] = [one for one in group["owes"] if one != said]
+
+
 def _hand_in(group: dict, found: showing.Shown, step: steps.Step, seen) -> None:
     """Give a build's verification the newest hand-in of its build (`hand_in`), with
     `at_tip`, whether it was counted at the branch's tip as read now, and the design's
@@ -829,6 +860,7 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
             _drift_pass(group, step, seen)
         if step.step == steps.VERIFY_BUILD:
             _hand_in(group, found, step, seen)
+            _page_look(group, step, seen)
         if lines is _render:
             _render_then(group, found, step, seen)
     group["model"] = model_of(models, group["tier"])
@@ -1162,33 +1194,7 @@ def _warnings(found: showing.Shown, seen=None) -> list[dict]:
                          f"{', '.join(left)} {'has' if len(left) == 1 else 'have'} no "
                          "sized brief: size each brief before a worker gets it",
                 sizing.mark_line(name, build.stage)))
-    warnings += _unjudged(found, seen)
     return warnings
-
-
-def _unjudged(found: showing.Shown, seen) -> list[dict]:
-    """A warning for each open build that changes web files, as its recorded
-    `render.paths` match them, in a project that set no `render.command` at its
-    commission: no agent looks at its pages. A round whose flow has no `render` step
-    gets none: nobody is asked to look."""
-    said = []
-    if not flows.has(found.state.steps, render_step.RENDER):
-        return said
-    for stage, read in (seen or {}).items():
-        owed = getattr(read, "render", None)
-        build = builds.current(found.state, stage)
-        if owed is None or not owed.touches or build is None or build.ended is not None:
-            continue
-        recorded = render_step.recorded(found.state, build)
-        if (recorded is None or not recorded.get("enabled")
-                or recorded.get("command_set")):
-            continue
-        said.append(_warning(
-            RENDER_UNJUDGED, f"{stage} changes web files and {build.repo} sets no "
-                             "render.command, so no agent looks at its pages",
-            f"set projects.{build.repo}.render.command (the rounds README's \"The render "
-            "index\"); builds commissioned after it are judged"))
-    return said
 
 
 # -- the reading -------------------------------------------------------------------------
@@ -1223,6 +1229,11 @@ def read(name: str, *, settings=None, run_trial: bool = True,
         return {**said, "unreadable": {"file": str(error.file), "line": error.line,
                                        "problem": error.problem, "reason": error.reason,
                                        "fix": error.fix}}
+    if found.state.status == states.IDEA:
+        return {**said, "status": found.state.status, "flow": found.state.flow,
+                "groups": [], "close": None, "warnings": [], "stalls": [],
+                "later": [], "later_waiting": [],
+                "idea": idea_line(found.name, found.state)}
     if seen is None:
         seen = checking.seen_of(found.state, found.name, settings=settings,
                                 run_trial=run_trial)
@@ -1313,6 +1324,8 @@ def next_line(name: str, stage: str | None = None, *, settings=None,
         raise found.unreadable
     state = found.state
     said = {"line": "", "step": None, "state": None, "needs": NEEDS_LEAD, "driver": False}
+    if state.status == states.IDEA:
+        return {**said, "line": f"next: {idea_line(found.name, state)}"}
     if state.status != states.OPEN:
         return {**said, "line": "next: the round is closed"}
     if stage is not None:
@@ -1498,6 +1511,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
                          "passed")
         if group.get("hand_in") is not None:
             lines += _hand_in_lines(group["hand_in"])
+        if group.get("look") is not None:
+            lines.append(f"look:  {group['look']}")
         lines += [f"then:  {line}" for line in group["then"]]
         lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:
@@ -1591,6 +1606,19 @@ def _close_lines(close: Mapping) -> list[str]:
     return lines
 
 
+def idea_line(name: str, state: states.State) -> str:
+    """What comes next for an idea: nobody works on it, the next thing to settle, and
+    the go."""
+    settle = ideas.newest(state).get("next")
+    if settle:
+        settle = settle.strip()
+        settle = f" Next to settle: {settle}{'' if settle[-1] in '.?!' else '.'}"
+    else:
+        settle = ""
+    return (f"an idea, nobody works on it.{settle} When the person says build it: "
+            f"moxi rounds go {name}")
+
+
 def as_text(said: dict) -> str:
     """What `read` gave, as lines, ending in a line break."""
     if "unreadable" in said:
@@ -1598,6 +1626,8 @@ def as_text(said: dict) -> str:
                  said["unreadable"]["reason"]]
         if said["unreadable"]["fix"]:
             lines.append(f"  fix: {said['unreadable']['fix']}")
+    elif said.get("idea") is not None:
+        lines = [f"round {said['round']}   {said['idea']}"]
     elif not said["groups"]:
         if said["status"] == states.OPEN:
             rest = "step none: every step of the flow is done or skipped"
@@ -1637,9 +1667,9 @@ def as_json(said: dict) -> str:
     return json.dumps(said, indent=2, ensure_ascii=False) + "\n"
 
 
-__all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
+__all__ = ["ANSWER", "idea_line", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
            "groups", "groups_of", "lead_steps", "next_line", "read", "stage_lines",
            "switch_command",
            "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
-           "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA", "RENDER_UNJUDGED"]
+           "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA"]

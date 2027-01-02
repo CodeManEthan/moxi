@@ -269,6 +269,14 @@ export interface Usual {
   guess: boolean;
 }
 
+/** A usual usage range, for people only, as the server words it: in points of each
+ * account's week or why there is no figure (`text`), and what it rests on and leaves out
+ * (`title`). */
+export interface UsageWords {
+  text: string;
+  title: string;
+}
+
 export interface Folds {
   more: number;
   landed: number;
@@ -404,6 +412,15 @@ export interface Board {
   /** How long a build and each of its parts usually take; left out until the server
    * has a whole board, and by an older one. */
   usual_parts?: UsualPartsBoard | null;
+  /** How much a build usually uses in each repo, as it stands today, by its key; left
+   * out by an older server and one with no usage. */
+  usual_usage?: Record<string, UsageWords>;
+  /** The range saved for each open build at its commission, by its group
+   * (`<round>:<stage>`); left out by an older server and one with no usage. */
+  build_usage?: Record<string, UsageWords>;
+  /** How each landed build among the `recent` ones held against the range saved for it,
+   * by `<round>:<stage>:<build>`; left out by an older server and one with no usage. */
+  landed_usage?: Record<string, UsageWords>;
 }
 
 /** One event of a record. */
@@ -627,7 +644,17 @@ export function parseBoard(data: unknown): Board | null {
         .map((one) => ({ ...one, held_by: Array.isArray(one.held_by) ? one.held_by : [] }))
       : null,
     ...(parts ? { usual_parts: parts } : {}),
+    ...(object(data.usual_usage) ? { usual_usage: usageWords(data.usual_usage) } : {}),
+    ...(object(data.build_usage) ? { build_usage: usageWords(data.build_usage) } : {}),
+    ...(object(data.landed_usage) ? { landed_usage: usageWords(data.landed_usage) } : {}),
   };
+}
+
+/** The board's usage words by their key, each kept only where both its words are text. */
+function usageWords(data: Record<string, unknown>): Record<string, UsageWords> {
+  return Object.fromEntries(Object.entries(data).filter(([, one]) => object(one)
+    && typeof one.text === "string" && one.text !== "" && typeof one.title === "string")
+    .map(([key, one]) => [key, { text: (one as any).text, title: (one as any).title }]));
 }
 
 /** The board's usual parts, each entry kept only where it reads; null when it has none

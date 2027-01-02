@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import harnesses
+from moxi import harnesses, paths
 
 from moxi_loadout import borrowed, convert, entries, harness, settings, takes
 
@@ -51,8 +51,10 @@ def test_opencode_skill_switches_match_launcher():
 
 
 def test_a_run_goes_through_the_cores_table_then_loadouts_own_rows():
-    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok", "muse"]
-    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok", "muse"]
+    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok", "muse",
+                                                "antigravity"]
+    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok", "muse",
+                                                       "antigravity"]
 
 
 def test_every_harness_has_a_place_in_a_project_for_what_it_takes():
@@ -69,6 +71,10 @@ def test_a_harnesss_files_are_in_its_home(name, tmp_path, monkeypatch):
     if env:
         monkeypatch.setenv(env, str(tmp_path / "elsewhere"))
         expected = tmp_path / "elsewhere"
+    elif harnesses.built_in()[name].config_dir.startswith("~/"):
+        # No variable moves it: its folder is under the home, whatever XDG_CONFIG_HOME says.
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere"))
+        expected = paths.home() / harnesses.built_in()[name].config_dir.removeprefix("~/")
     else:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere"))
         expected = tmp_path / "elsewhere" / name
@@ -135,10 +141,15 @@ NAMED_OUTSIDE = {
     ("borrowed.py", "codex"): "Codex's own skill switches in config.toml",
     ("borrowed.py", "grok"): "Grok's own config.toml switches and folder trust",
     ("borrowed.py", "muse"): "Muse's own settings.json switches",
+    ("entries.py", "antigravity"): "Antigravity's own hook file and runner table",
     ("entries.py", "claude"): "the Claude group that shares its command with Grok",
     ("entries.py", "grok"): "the Grok hook file and its shared Claude group",
+    ("entries.py", "muse"): "Muse's own hook file and runner table",
     ("grok_calls.py", "codex"): "Grok's codex tool set",
+    ("hook_files.py", "antigravity"): "the harness argument of the Antigravity hook runner",
+    ("hook_files.py", "claude"): "the Claude command Grok reads",
     ("hook_files.py", "grok"): "the harness argument of the Grok hook runner",
+    ("hook_files.py", "muse"): "the harness argument of the Muse hook runner",
     ("install.py", "opencode"): "the row that says OpenCode's rules are out of order",
     ("view.py", "codex"): "the note of Codex's own switch for agents, in its config.toml",
 }

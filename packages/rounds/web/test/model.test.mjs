@@ -11,7 +11,8 @@ import {
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  timeWord, usualWords, waitingCounts, walkFoot, walkStep,
+  landedUsage, landedWords, plannedWords, roundLanded, savedUsage, stageLanded, usageSection, timeWord, usageOf, usualWords, waitingCounts,
+  walkFoot, walkStep,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -197,7 +198,12 @@ test("folds: +N for four or fewer, landed and not started for more, each unfoldi
   assert.equal(linesShown(busy, new Set(["kestrel/busy|landed"])).length, 2);
 });
 
-test("a closed round's words: when it closed, and how when it wasn't a close", () => {
+// A day of the clock's year is worded without its year: the tests that word one set the clock
+// to the year their data speaks of.
+const DATE_NOW = Date.parse("2026-11-21T12:00:00Z");
+
+test("a closed round's words: when it closed, and how when it wasn't a close", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: DATE_NOW });
   assert.equal(closedWords({ name: "a/b", project: "a", flow: "full", ended_at: "2026-11-20T10:00:00Z", how: "closed" }, UTC),
                "closed Nov 20");
   assert.equal(closedWords({ name: "a/b", project: "a", flow: "full", ended_at: "2026-11-20T10:00:00Z", how: "dropped" }, UTC),
@@ -944,7 +950,7 @@ test("an open build's words follow what its records hold, in every row", () => {
   assert.equal(words(building(300)), "B2 started 5h ago, usually built in 10m to 2h 30m");
   assert.equal(words(building(60, null, "wren")), "B2 started 1h ago, a guess: built in 5m to 45m");
   assert.equal(words(building(180, 30)), "B2 started 3h ago");
-  assert.equal(words(building(null)), "B2 commissioned 3h ago, no start recorded");
+  assert.equal(words(building(null)), "B2 commissioned 3h ago, no start recorded, usually built in 10m to 2h 30m");
   assert.equal(words({ ...building(20), building: null }), null);
   const { building: _left, ...older } = building(20);
   assert.equal(words(older), null);
@@ -967,6 +973,84 @@ test("the words' title says what the range is, too few builds, and what a guess 
   assert.equal(title({ moxi: GUESS }), "moxi shows a usual time after 20 builds; it has 7. Until then this is a guess "
     + "for a project of its size, not from its own builds.");
   assert.equal(usualWords(building(180, 30), { moxi: RANGE }, COLUMNS, LENGTHS).title, "");
+});
+
+/** Usage words as the server gives them for a repo. */
+const USAGE = { moxi: { text: "usually 0.1 to 0.5 of the 100 points of Backup's week, if it all ran there; cloud checks not counted",
+                        title: "Usual usage from 40 of the last 93 landed builds." } };
+/** A line of B4 in `repo` whose commission is in `state`, with no build. */
+const planned = (state = "owed", repo = "Moxi") => {
+  const cells = stageCells([state, "todo", "todo", "todo", "todo"]);
+  return line("stage", "B4", cells, { repo, fold: "not-started", building: null });
+};
+
+test("a stage not yet commissioned reads its repo's usual time and usage as they stand today", () => {
+  const words = plannedWords(planned(), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS);
+  assert.equal(words.text, "B4 not commissioned yet, usually built in 10m to 2h 30m · usually 0.1 to 0.5 of the 100 points "
+    + "of Backup's week, if it all ran there; cloud checks not counted");
+  assert.equal(words.title, "Building usually takes 10m to 2h 30m in Moxi, from the builder's start to the hand-over for "
+    + "review, by its last 40 builds. Fixes, checks and landing come after. Usual usage from 40 of the last 93 landed builds.");
+  // Ready, waiting or held: every state but done, skipped and a child round's.
+  for (const state of ["todo", "waiting", "failed", "yours"]) {
+    assert.ok(plannedWords(planned(state), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS));
+  }
+});
+
+test("a stage's words keep the time where the board gives no usage, and say what is not known", () => {
+  assert.equal(plannedWords(planned(), { moxi: RANGE }, undefined, COLUMNS, LENGTHS).text,
+               "B4 not commissioned yet, usually built in 10m to 2h 30m");
+  assert.equal(plannedWords(planned("owed", "osprey"), { osprey: FEW }, {
+    osprey: { text: "usual usage not known yet", title: "" } }, COLUMNS, LENGTHS).text,
+               "B4 not commissioned yet, usual time not known yet · usual usage not known yet");
+  assert.equal(plannedWords(planned("owed", "wren"), { wren: GUESS }, {}, COLUMNS, LENGTHS).text,
+               "B4 not commissioned yet, a guess: built in 5m to 45m");
+});
+
+test("a commissioned, skipped or child stage, and a line with a build or no repo, have no planned words", () => {
+  for (const state of ["done", "none", "child"]) {
+    assert.equal(plannedWords(planned(state), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  }
+  assert.equal(plannedWords(building(20), { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  assert.equal(plannedWords({ ...planned(), repo: null }, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  assert.equal(plannedWords({ ...planned(), stage: null }, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+  const noCommission = planned();
+  noCommission.cells[3] = null;
+  assert.equal(plannedWords(noCommission, { moxi: RANGE }, USAGE, COLUMNS, LENGTHS), null);
+});
+
+/** A range saved for an open build, as the server words it. */
+const SAVED = { text: "usually 0.2 to 0.8 of the 100 points of Spare's week, if it all ran there; cloud checks not counted",
+                title: "Usual usage from 30 of the last 31 landed builds." };
+
+test("a commissioned build, started or not, reads the range saved for it after its time", () => {
+  const words = (one, saved = SAVED) => usualWords(one, { moxi: RANGE }, COLUMNS, LENGTHS, saved);
+  assert.equal(words(building(null)).text, "B2 commissioned 3h ago, no start recorded, usually built in 10m to 2h 30m · "
+    + SAVED.text);
+  assert.equal(words(building(20)).text, `B2 started 20m ago, usually built in 10m to 2h 30m · ${SAVED.text}`);
+  assert.equal(words(building(180, 30)).text, `B2 started 3h ago · ${SAVED.text}`);
+  assert.equal(words(building(180, 30)).title, SAVED.title);
+  assert.ok(words(building(20)).title.endsWith(`Fixes, checks and landing come after. ${SAVED.title}`));
+  // The server's words for a build with no guess, too few builds or no steady rate, as they are.
+  for (const text of ["no guess was saved", "usual usage not known yet", "Spare: rate not steady yet; cloud checks not counted"]) {
+    assert.equal(words(building(20), { text, title: "" }).text, `B2 started 20m ago, usually built in 10m to 2h 30m · ${text}`);
+  }
+  assert.equal(words(building(20), null).text, "B2 started 20m ago, usually built in 10m to 2h 30m");
+  assert.equal(words({ ...building(20), building: null }), null);
+});
+
+test("the range saved for a build is found by its round and stage", () => {
+  const board = { build_usage: { "kestrel/a:B2": SAVED } };
+  assert.equal(savedUsage(board, "kestrel/a", "B2"), SAVED);
+  assert.equal(savedUsage(board, "kestrel/a", "B3"), null);
+  assert.equal(savedUsage(board, "kestrel/a", null), null);
+  assert.equal(savedUsage({}, "kestrel/a", "B2"), null);
+});
+
+test("usage words are found by their key, a repo's in any letter case", () => {
+  assert.equal(usageOf(USAGE, "MOXI"), USAGE.moxi);
+  assert.equal(usageOf(USAGE, "heron"), null);
+  assert.equal(usageOf(undefined, "moxi"), null);
+  assert.equal(usageOf(USAGE, null), null);
 });
 
 test("a build claimed for its builder with no session gives no link and neither mark", () => {
@@ -997,4 +1081,59 @@ test("a switch's address opens its round's card and stays open while the switch 
   for (const bad of ["switch/kestrel/-/N1", "switch/kestrel/a", "switch/kestrel/a/N1/x"]) {
     assert.equal(parseAddress(bad), null, bad);
   }
+});
+
+const LANDED = { text: "inside its usual range: about 0.3 of the 100 points of Acct A's week, if it had all run there "
+                   + "(usual: 0.1 to 0.5)", title: "Judged by its size against the usual range saved at its commission." };
+const recentBuild = (stage, build, step, more = {}) => ({
+  round: "kestrel/a", project: "kestrel", stage, build, closed: false, act_at: null, act: "landed",
+  on: step === null ? null : { step, state: step === "landed" ? "done" : "owed" }, builder: null, branch: null,
+  workers: [], steps: [], cells: [], ...more });
+
+test("a landed build's usage words are found by its round, stage and line, and only once it has landed", () => {
+  const board = { landed_usage: { "kestrel/a:B2:7": LANDED } };
+  assert.equal(landedUsage(board, recentBuild("B2", 7, "landed")), LANDED);
+  assert.equal(landedUsage(board, recentBuild("B2", 8, "landed")), null);
+  assert.equal(landedUsage(board, recentBuild("B2", 7, "check")), null);
+  assert.equal(landedUsage(board, recentBuild("B2", 7, null)), null);
+  assert.equal(landedUsage({}, recentBuild("B2", 7, "landed")), null);
+});
+
+test("a stage reads the words of its newest recent build, none while that build is open", () => {
+  const landedOnly = { recent: [recentBuild("B2", 3, "landed"), recentBuild("B2", 7, "landed")],
+                       landed_usage: { "kestrel/a:B2:3": { text: "above its usual range", title: "" },
+                                       "kestrel/a:B2:7": LANDED } };
+  assert.equal(stageLanded(landedOnly, "kestrel/a", "B2"), LANDED);
+  assert.equal(stageLanded(landedOnly, "kestrel/a", "B3"), null);
+  assert.equal(stageLanded(landedOnly, "kestrel/b", "B2"), null);
+  assert.equal(stageLanded(landedOnly, "kestrel/a", null), null);
+  // Commissioned again: the open build's saved range stands, never both.
+  const again = { ...landedOnly, recent: [...landedOnly.recent, recentBuild("B2", 12, "build")] };
+  assert.equal(stageLanded(again, "kestrel/a", "B2"), null);
+  assert.equal(stageLanded({ recent: landedOnly.recent }, "kestrel/a", "B2"), null);
+});
+
+test("a landed build off the strip keeps its words on its open round's line", () => {
+  const board = { recent: [], landed_usage: { "kestrel/a:B2:3": { text: "above its usual range", title: "" },
+                                              "kestrel/a:B2:7": LANDED,
+                                              "kestrel/a:B3:9": { text: "below its usual range", title: "" } } };
+  assert.equal(stageLanded(board, "kestrel/a", "B2"), LANDED);
+  assert.deepEqual(roundLanded(board, "kestrel/a").map((one) => [one.stage, one.build]),
+                   [["B3", 9], ["B2", 7], ["B2", 3]]);
+  assert.deepEqual(roundLanded(board, "kestrel/b"), []);
+  assert.deepEqual(roundLanded({ recent: [] }, "kestrel/a"), []);
+});
+
+test("a landed build's usage section gives its words as text and its longer form behind the section's button", () => {
+  const found = usageSection("B2", LANDED);
+  assert.equal(found.head, "Usage of B2");
+  assert.deepEqual(found.rows, [[{ text: `B2 landed: ${LANDED.text}` }]]);
+  assert.deepEqual(found.folds, [{ label: "How to read this figure", rows: [[{ text: LANDED.title, tone: "dim" }]] }]);
+  assert.deepEqual(usageSection("B2", { text: "no guess was saved", title: "" }).folds, []);
+});
+
+test("a landed build's line names it and gives the server's words and their longer form as they are", () => {
+  assert.deepEqual(landedWords("B2", LANDED), { text: `B2 landed: ${LANDED.text}`, title: LANDED.title });
+  assert.deepEqual(landedWords(null, { text: "no guess was saved", title: "" }),
+                   { text: "The build landed: no guess was saved", title: "" });
 });

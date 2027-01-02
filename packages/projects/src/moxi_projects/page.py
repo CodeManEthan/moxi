@@ -7,6 +7,11 @@
     GET  /api/github         the GitHub repo (`owner/name`) one project's root names, by
                              `key`, or null; the opened project asks it apart from the
                              list, so no read waits on git
+    GET  /api/github-account the account `gh` is signed in to on github.com, or null,
+                             and whether an installed package offers the public check
+    GET  /api/github-name    whether that account has a repo named `name`
+    POST /api/github-create  make the GitHub repo of project `key` and connect its
+                             folder, with `gh repo create` (`moxi_projects.github_new`)
     GET  /api/folder         what is at `path` as typed (`~` taken as this server's
                              home): whether it is a directory, a git repository and
                              empty, the project it is in and how, and the key its last
@@ -138,6 +143,25 @@ ONE = {"project": PROJECT}
 #: the root's own git repository, or null when it names none or git didn't answer within
 #: the read's bound (`moxi_projects.pagestat.github`).
 GITHUB = {"github": _MAYBE}
+#: The account `gh` is signed in to on github.com, or null for no `gh`, not signed in or
+#: no answer within `moxi_projects.github_new.READ_S`; `public_check`, whether an
+#: installed package offers `mark_public`, the check for a public repo.
+GITHUB_ACCOUNT = {"account": _MAYBE, "public_check": lb.Out("bool")}
+#: Whether the account has a repo named `name`: `yes`, `no` or `unknown`.
+GITHUB_NAME = {"name": _TEXT, "state": _TEXT}
+#: A GitHub repo's making (`moxi_projects.github_new.create`): `state` one of `made`,
+#: `refused`, `not_connected`, `timeout`, `connected_already`, `no_repo` and
+#: `no_account`; `repo` the `ACCOUNT/NAME` asked for (the one the folder is connected to,
+#: for `connected_already`), or null; `url` its address on GitHub, or null; `line` what
+#: `gh` said it failed on, else empty; `command` the line that does by hand what was left
+#: (tries again, or connects the folder), or null; `marked`: true when the public check
+#: was switched on, false when it was asked for and isn't on, null when it wasn't asked
+#: for or can't be known; `enable` the `moxi publishing enable` line, where `marked` is
+#: false or the check was asked for on a repo that may be there, else null; `lines` what
+#: the check said, shown as they are.
+GITHUB_CREATED = {"state": _TEXT, "repo": _MAYBE, "url": _MAYBE, "line": _SAYS,
+                  "command": _MAYBE_SAYS, "marked": _MAYBE_BOOL, "enable": _MAYBE_SAYS,
+                  "lines": lb.Out("list", items=_SAYS)}
 KINDS = {"found": lb.Out("list", items=KIND), "broken": lb.Out("list", items=BROKEN)}
 #: What the Add panel says under its folder field, for the `path` typed. `path` is that
 #: path with a leading `~` taken as this server's home, made normal; null, with every
@@ -191,8 +215,10 @@ PACKAGE = lb.Out("table", items={"name": _TEXT, "short_summary": _TEXT, "summary
 #: one ticked when no `key` was sent; empty without turns. `changeable`: whether this
 #: request carries the mark of a page opened from the operator's own terminal, so that
 #: its `POST /api/packages-set` would be taken; `note` the words for why not, else null.
+#: `left_out`: every name the list of project `key` holds, in the order kept, shown or
+#: not, so that a page that writes the list can send back the names it doesn't show.
 PACKAGES = {"packages": lb.Out("list", items=PACKAGE), "changeable": lb.Out("bool"),
-            "note": _MAYBE_SAYS}
+            "note": _MAYBE_SAYS, "left_out": _NAMES}
 #: The list as written: the project's key as stored, and the names its agents aren't
 #: told about now.
 LEFT_OUT = {"key": _TEXT, "left_out": _NAMES}
@@ -275,6 +301,11 @@ LEFT_OUT_MAX = 64
 LEFT_OUT_BODY = {"key": _KEY,
                  "left_out": lb.Field("list", max=LEFT_OUT_MAX,
                                       items=lb.Field("string", max=NAME_MAX))}
+#: A GitHub repo for project `key`: `visibility`, and with `public`, `public_check`,
+#: whether to switch on the check for a public repo (off when not sent).
+GITHUB_CREATE_BODY = {"key": _KEY,
+                      "visibility": lb.Field("enum", values=("private", "public")),
+                      "public_check": _FLAG}
 #: A remove: the project's key, and `job`, which the page mints for each press of its
 #: remove button (32 hexadecimal characters; the handler refuses any other).
 REMOVE_BODY = {"key": _KEY, "job": lb.Field("string", max=JOB_MAX)}
@@ -301,6 +332,12 @@ PAGE = lb.Page(
                  returns=ONE),
         lb.Route("/api/github", "read", _target("github"), query={"key": _KEY},
                  returns=GITHUB),
+        lb.Route("/api/github-account", "read", _target("github_account"),
+                 returns=GITHUB_ACCOUNT),
+        lb.Route("/api/github-create", "act", _target("github_create"),
+                 body=GITHUB_CREATE_BODY, returns=GITHUB_CREATED),
+        lb.Route("/api/github-name", "read", _target("github_name"),
+                 query={"name": _KEY}, returns=GITHUB_NAME),
         lb.Route("/api/folder", "read", _target("at_path"),
                  query={"path": lb.Field("string", max=PATH_MAX)}, returns=AT_PATH),
         lb.Route("/api/browse", "read", _target("browse"),
@@ -341,7 +378,8 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BROWSE", "BUDGET",
-           "GITHUB", "KIND", "KINDS", "LEFT_OUT", "LEFT_OUT_BODY", "LEFT_OUT_MAX", "LISTED",
+           "GITHUB", "GITHUB_ACCOUNT", "GITHUB_CREATED", "GITHUB_CREATE_BODY", "GITHUB_NAME",
+           "KIND", "KINDS", "LEFT_OUT", "LEFT_OUT_BODY", "LEFT_OUT_MAX", "LISTED",
            "NEW_DIR", "ONE", "PACKAGE", "PACKAGES", "PAGE", "PROJECT", "PROJECTS",
            "PROJECTS_DIR_BODY", "QUESTION",
            "QUESTIONS", "REMOVE_BODY", "REMOVE_CHECK",

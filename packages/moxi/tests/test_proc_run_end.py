@@ -587,30 +587,51 @@ def test_proc_public_names_are_these():
 # -- Windows -----------------------------------------------------------------------------
 
 class StandInJob:
-    """A terminated job whose count of running processes reads `counts` in turn, the last
-    one for ever after; `fails` makes each read raise, `interrupts` each read raise
-    `KeyboardInterrupt`."""
+    """A Windows job that holds the processes `pids`, ended by the core's own decisions
+    (`moxi._win._end_listed`) through stand-in calls: those in `stays` are never gone,
+    `fails` makes each read of the list raise, `interrupts` makes each wait raise
+    `KeyboardInterrupt`. Every handle it hands out is written down, and every close."""
 
-    def __init__(self, *counts: int, fails: bool = False, interrupts: bool = False):
-        self.counts = list(counts)
+    def __init__(self, *pids: int, stays=(), fails: bool = False,
+                 interrupts: bool = False):
+        self.held = list(pids)
+        self.stays = set(stays)
         self.fails = fails
         self.interrupts = interrupts
         self.terminated = 0
         self.looks = 0
+        self.waited: list[int] = []
+        self.opened: list[int] = []
+        self.closed: list[int] = []
 
-    def terminate(self) -> None:
-        self.terminated += 1
+    def end(self, timeout_s: float, exit_code: int = 1):
+        from moxi import _win
 
-    def close(self) -> None:
-        pass
+        return _win._end_listed(self, timeout_s, exit_code)
 
-    def running(self) -> int:
+    def pids(self) -> list[int]:
         self.looks += 1
-        if self.interrupts:
-            raise KeyboardInterrupt
         if self.fails:
             raise OSError("no reading")
-        return self.counts.pop(0) if len(self.counts) > 1 else self.counts[0]
+        return [] if self.terminated else list(self.held)
+
+    def open(self, pid: int) -> int:
+        self.opened.append(pid)
+        return pid
+
+    def terminate(self, exit_code: int = 1) -> None:
+        self.terminated += 1
+
+    def wait(self, handle: int, timeout_ms: int) -> bool:
+        assert self.terminated
+        self.waited.append(handle)
+        if self.interrupts:
+            raise KeyboardInterrupt
+        return handle not in self.stays
+
+    def close(self, handle: int | None = None) -> None:
+        if handle is not None:
+            self.closed.append(handle)
 
 
 class Exited:
@@ -624,48 +645,62 @@ def on_windows(monkeypatch):
     monkeypatch.setattr(proc, "_WINDOWS", True)
 
 
-def test_on_windows_the_end_waits_for_the_terminated_job_to_empty(on_windows):
-    job = StandInJob(2, 1, 0)
+def test_on_windows_the_end_waits_for_each_process_the_terminated_job_held(on_windows):
+    job = StandInJob(5, 6)
 
     assert proc._end_run(Exited(), job, None, first_signal="SIGTERM",
                          grace_s=PROC_WAIT_S) == (None, None)
 
     assert job.terminated == 1
-    assert job.looks == 3
+    assert job.waited == [5, 6]
+    assert job.closed == [5, 6]
 
 
-def test_on_windows_an_empty_job_costs_one_look(on_windows):
-    job = StandInJob(0)
+def test_on_windows_an_empty_job_is_waited_on_not_at_all(on_windows):
+    job = StandInJob()
 
     proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
 
-    assert job.looks == 1
+    assert job.terminated == 1
+    assert job.waited == []
 
 
-def test_on_windows_a_job_still_full_at_the_grace_is_logged_with_its_count(on_windows,
-                                                                            caplog):
-    job = StandInJob(3)
-    began = time.monotonic()
+def test_on_windows_processes_not_gone_at_the_grace_are_logged_with_their_count(on_windows,
+                                                                               caplog):
+    job = StandInJob(5, 6, 7, 8, stays={5, 6, 8})
 
     with caplog.at_level("WARNING", logger="moxi.proc"):
         assert proc._end_run(Exited(), job, None, first_signal="SIGTERM",
                              grace_s=0.3) == (None, None)
 
-    assert time.monotonic() - began >= 0.3
     [record] = caplog.records
     assert "3 running process" in record.getMessage()
+    assert job.closed == [5, 6, 7, 8]
 
 
-def test_on_windows_a_count_that_cannot_be_read_is_logged_and_not_waited_on(on_windows,
-                                                                            caplog):
-    job = StandInJob(fails=True)
+def test_on_windows_a_list_that_cannot_be_read_is_logged_and_not_waited_on(on_windows,
+                                                                          caplog):
+    job = StandInJob(5, fails=True)
 
     with caplog.at_level("WARNING", logger="moxi.proc"):
         proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
 
     assert job.looks == 1
+    assert job.terminated == 1
     [record] = caplog.records
     assert "no reading" in record.getMessage()
+
+
+def test_on_windows_a_process_that_may_not_be_opened_is_logged(on_windows, caplog):
+    job = StandInJob(5, 6)
+    job.open = lambda pid: None if pid == 6 else pid
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
+
+    [record] = caplog.records
+    assert "1 process(es) this account may not open" in record.getMessage()
+    assert job.waited == [5]
 
 
 class StandInConsole:
@@ -709,20 +744,20 @@ def terminal_run_on_windows(monkeypatch, job, *, end_leftovers: bool,
                              end_leftovers=end_leftovers, screen=_pty.Screen())
 
 
-def test_on_windows_a_terminal_end_waits_for_the_terminated_job_to_empty(monkeypatch):
-    job = StandInJob(2, 1, 0)
+def test_on_windows_a_terminal_end_waits_for_each_process_the_job_held(monkeypatch):
+    job = StandInJob(5, 6)
 
     assert terminal_run_on_windows(monkeypatch, job, end_leftovers=True) == (
         proc.ENDED_EXIT, 0)
 
-    assert job.counts == [0]
-    assert job.looks == 3
-    assert job.terminated >= 1
+    assert job.waited == [5, 6]
+    assert job.closed == [5, 6]
+    assert job.terminated == 1
 
 
-def test_on_windows_a_terminal_end_waits_once_for_a_job_that_stays_full(monkeypatch,
-                                                                        caplog):
-    job = StandInJob(3)
+def test_on_windows_a_terminal_end_waits_once_for_a_process_that_stays(monkeypatch,
+                                                                       caplog):
+    job = StandInJob(5, 6, 7, stays={5, 6, 7})
 
     with caplog.at_level("WARNING", logger="moxi.proc"):
         assert terminal_run_on_windows(monkeypatch, job, end_leftovers=True,
@@ -730,26 +765,30 @@ def test_on_windows_a_terminal_end_waits_once_for_a_job_that_stays_full(monkeypa
 
     [record] = caplog.records
     assert "3 running process" in record.getMessage()
+    assert job.waited == [5, 6, 7]
 
 
 def test_on_windows_an_interrupt_in_a_terminal_end_wait_is_raised_without_another(
         monkeypatch):
-    job = StandInJob(interrupts=True)
+    job = StandInJob(5, interrupts=True)
     console = StandInConsole()
 
     with pytest.raises(KeyboardInterrupt):
         terminal_run_on_windows(monkeypatch, job, end_leftovers=True, console=console)
 
-    assert job.looks == 1
+    assert job.waited == [5]
+    assert job.closed == [5]
     assert console.closed
 
 
-def test_on_windows_a_terminal_end_without_end_leftovers_reads_no_count(monkeypatch):
-    job = StandInJob(2)
+def test_on_windows_a_terminal_end_without_end_leftovers_waits_on_nothing(monkeypatch):
+    job = StandInJob(5)
 
     terminal_run_on_windows(monkeypatch, job, end_leftovers=False)
 
     assert job.looks == 0
+    assert job.waited == []
+    assert job.terminated >= 1
 
 
 @WINDOWS
@@ -834,21 +873,172 @@ def test_on_windows_leader_grace_s_still_ends_the_whole_job_at_once(tmp_path):
 
 
 @WINDOWS
-def test_on_windows_a_run_that_leaves_nothing_looks_at_its_job_once(monkeypatch):
+def test_on_windows_a_run_that_leaves_nothing_waits_on_nothing(monkeypatch):
+    """The job may still list a process of the run that has ended: it is stood in here,
+    the run's own process, in every list read before the job is terminated. `Job.end`
+    takes a handle on it, and the handle says it has ended before any wait, so nothing
+    holds the run up; the list read after the terminate is empty, and every process the
+    end held is gone."""
     from moxi import _win
 
-    looks = []
-    real_running = _win.Job.running
+    started, lists, ended_before, ends = [], [], [], []
+    terminated = []
+    real_pids, real_wait = _win.Job.pids, _win.wait_process
+    real_terminate, real_end = _win.Job.terminate, _win.Job.end
 
-    def counted(job):
-        looks.append(real_running(job))
-        return looks[-1]
+    def listed(job):
+        now = real_pids(job)
+        if not terminated and started[0] not in now:
+            now = [started[0], *now]  # ended, and still listed
+        lists.append(now)
+        return now
 
-    monkeypatch.setattr(_win.Job, "running", counted)
+    def waited(handle, timeout_ms):
+        ended_before.append(real_wait(handle, 0))
+        return real_wait(handle, timeout_ms)
 
-    proc.run([PY, "-c", "pass"], timeout_s=60, end_leftovers=True)
+    def terminate(job, exit_code=1):
+        terminated.append(exit_code)
+        return real_terminate(job, exit_code)
 
-    assert looks == [0]
+    def end(job, timeout_s, exit_code=1):
+        ends.append(real_end(job, timeout_s, exit_code))
+        return ends[-1]
+
+    monkeypatch.setattr(_win.Job, "pids", listed)
+    monkeypatch.setattr(_win.Job, "terminate", terminate)
+    monkeypatch.setattr(_win.Job, "end", end)
+    monkeypatch.setattr(_win, "wait_process", waited)
+
+    proc.run([PY, "-c", "pass"], timeout_s=60, end_leftovers=True,
+             on_start=lambda ident: started.append(ident.pid))
+
+    assert started[0] in lists[0], lists
+    assert terminated and lists[-1] == [], lists
+    assert all(ended_before), f"waited on a process that still ran: {lists}"
+    assert len(ends) == 1 and ends[0].gone, ends
+
+
+class Held:
+    """Wait handles on processes, taken while they run and closed on every path."""
+
+    def __init__(self):
+        self.handles: dict[int, int] = {}
+
+    def take(self, pid: int) -> None:
+        from moxi import _win
+
+        handle = _win.wait_handle(pid)
+        assert handle is not None, f"{pid} may not be opened"
+        self.handles[pid] = handle
+
+    def still_running(self) -> list[int]:
+        """The pids whose process has not ended, read at once."""
+        from moxi import _win
+
+        return [pid for pid, handle in self.handles.items()
+                if not _win.wait_process(handle, 0)]
+
+    def close(self) -> None:
+        from moxi import _win
+
+        for pid, handle in self.handles.items():
+            if not _win.wait_process(handle, 0):
+                kill(pid)
+            _win.close_handle(handle)
+        self.handles.clear()
+
+
+@WINDOWS
+def test_on_windows_end_leftovers_returns_only_once_the_leftover_is_gone(tmp_path):
+    marker = tmp_path / "left.pid"
+    held = Held()
+    try:
+        proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
+                  script(tmp_path, "sleeper.py", SLEEPER), str(marker), "group"],
+                 timeout_s=60, on_start=lambda _ident: held.take(read_pid(marker)),
+                 end_leftovers=True)
+        # Looked at at once: a terminated process lives on for some milliseconds.
+        assert held.still_running() == []
+        assert len(held.handles) == 1
+    finally:
+        held.close()
+
+
+# Writes its pid to argv[1], then holds argv[2] MiB and sleeps.
+HOLDS_MEMORY = """
+    import os, sys, time
+    held = bytearray(int(sys.argv[2]) << 20)
+    for at in range(0, len(held), 4096):
+        held[at] = 1
+    with open(sys.argv[1] + ".tmp", "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+    time.sleep(120)
+"""
+
+
+@WINDOWS
+def test_on_windows_a_leftover_not_gone_within_the_grace_is_logged(tmp_path, caplog):
+    """With no grace, a leftover holding much memory is either gone when `run` returns
+    or named in its warning: the bound ends the wait, and it is not hidden."""
+    marker = tmp_path / "left.pid"
+    leaves = """
+        import os, subprocess, sys, time
+        holder, marker = sys.argv[1:3]
+        # Off the run's pipes: on them it would hold `run` to its deadline.
+        subprocess.Popen([sys.executable, holder, marker, "600"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while not os.path.exists(marker):
+            time.sleep(0.02)
+    """
+    held = Held()
+    try:
+        with caplog.at_level("WARNING", logger="moxi.proc"):
+            proc.run([PY, script(tmp_path, "leaves.py", leaves),
+                      script(tmp_path, "holder.py", HOLDS_MEMORY), str(marker)],
+                     timeout_s=60, on_start=lambda _ident: held.take(read_pid(marker)),
+                     end_leftovers=True, grace_s=0)
+            running_at_return = held.still_running()
+        said = [record.getMessage() for record in caplog.records]
+        if running_at_return:
+            # Two where the interpreter is a venv's: its launcher and the python it starts.
+            assert any("running process" in line for line in said), said
+        assert len(held.handles) == 1
+    finally:
+        held.close()
+
+
+@WINDOWS
+def test_on_windows_a_process_started_as_the_run_ends_is_gone_when_it_returns(tmp_path):
+    """The first process starts children without pause until the run's deadline; each
+    one the job held is gone when `run` returns, the last ones started included."""
+    pids_file = tmp_path / "started.txt"
+    starts = f"""
+        import subprocess, sys
+        with open({str(pids_file)!r}, "a") as fh:
+            while True:
+                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+                fh.write(f"{{child.pid}}\\n")
+                fh.flush()
+    """
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.run([PY, script(tmp_path, "starts.py", starts)], timeout_s=3,
+                 end_leftovers=True)
+    returned = time.time()
+    started = [int(line) for line in pids_file.read_text().split()]
+    still = []
+    for pid in started:
+        ident = proc.identity(pid)
+        # A pid given again since the run returned names another process.
+        if ident is not None and ident.started <= returned and proc.alive(ident):
+            still.append(pid)
+    try:
+        assert started
+        assert still == []
+    finally:
+        for pid in still:
+            kill(pid)
 
 
 @WINDOWS

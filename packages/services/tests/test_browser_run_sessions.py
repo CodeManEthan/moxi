@@ -505,8 +505,8 @@ def test_the_session_line_and_on_schedule_cut_off_no_text(desk, ui_contexts, ui_
         expect(row(panel, WEEK).locator('[data-line="launch"]')).to_contain_text("$0.60 this week")
         expect(row(panel, NAMED).locator('[data-line="launch"]')).to_have_text("last started Named only")
         expect(row(panel, QUIET).locator('[data-line="launch"]')).to_have_count(0)
-        ui_render(page, module="services")
-        ui_render(page, module="services", route="row/week")
-        ui_render(page, module="services", route="row/sweep")
+        ui_render(page, module="services", fixed_text=True)
+        ui_render(page, module="services", route="row/week", fixed_text=True)
+        ui_render(page, module="services", route="row/sweep", fixed_text=True)
     finally:
         ui_browser.new_context = original

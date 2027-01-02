@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from moxi_loadout import grok_calls
+from moxi_loadout import antigravity_calls, grok_calls, muse_calls
 
 
 @dataclass(frozen=True)
@@ -276,6 +276,38 @@ MUSE_TOOLS = (
     Tool(("write_file",), ("Write",), allowed_by="write_file"),
 )
 
+#: Antigravity's tools, as a run of its CLI 1.6.7 gave them to an agent. `allowed_by` holds
+#: the names an agent file's `tools` takes and that reached the agent; any other name there
+#: fails the agent's start (`call_mcp_tool`, `list_resources`, `read_resource`, `swarm`) or
+#: is dropped (`update_steps`, `ask_question`). It adds `manage_task` and `send_message` to
+#: every agent, and the MCP tools where a server is set up. `manage_task` can type into a
+#: shell that is running.
+ANTIGRAVITY_TOOLS = (
+    Tool(("read_file",), ("Read", "Glob", "Grep"), allowed_by="read_file", hook_names=("Read", "read_file")),
+    Tool(("run_command",), ("Bash",), allowed_by="run_command", hook_names=("Bash", "run_command")),
+    Tool(("manage_task",), allowed_by="manage_task", hook_names=("manage_task",)),
+    Tool(("write_file",), ("Write",), allowed_by="write_file", hook_names=("Write", "write_file")),
+    Tool(("edit_file",), ("Edit",), allowed_by="edit_file", hook_names=("Edit", "edit_file")),
+    Tool(("search_web",), ("WebSearch", "WebFetch"), allowed_by="search_web",
+         hook_names=("WebSearch", "search_web")),
+    Tool(("send_message",), ("SendMessage",), allowed_by="send_message",
+         hook_names=("SendMessage", "send_message")),
+    Tool(("schedule",), allowed_by="schedule", hook_names=("schedule",)),
+    Tool(("invoke_subagent",), ("Agent",), allowed_by="invoke_subagent",
+         hook_names=("Agent", "invoke_subagent")),
+    Tool(("define_subagent",), allowed_by="define_subagent", hook_names=("define_subagent",)),
+    Tool(("manage_subagents",), allowed_by="manage_subagents", hook_names=("manage_subagents",)),
+    Tool(("run_workflow",), allowed_by="run_workflow", hook_names=("run_workflow",)),
+    Tool(("generate_image",), allowed_by="generate_image", hook_names=("generate_image",)),
+    Tool(("call_mcp_tool",), (MCP,), hook_names=(MCP, "call_mcp_tool")),
+    Tool(("list_resources", "read_resource"), ("ListMcpResourcesTool", "ReadMcpResourceTool"),
+         hook_names=("ListMcpResourcesTool", "list_resources", "ReadMcpResourceTool", "read_resource")),
+    Tool(("update_steps",), hook_names=("update_steps",)),
+    Tool(("ask_question",), ("AskUserQuestion",), main_only=True,
+         hook_names=("AskUserQuestion", "ask_question")),
+    Tool(("swarm",), main_only=True, hook_names=("swarm",)),
+)
+
 #: Claude tool names that Grok 1.0.116 accepted in raw agent files without lifting
 #: the allowlist, in headless turns on Linux and macOS. Named agents and MCP tools
 #: can also appear in the list. NotebookEdit broadens the allowed edit.
@@ -379,6 +411,9 @@ _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
 }
 
 _MUSE_RUN = "Muse Code 1.5.5 run"
+#: How a place in a row (`Takes.kind_files`, `Takes.presence_dirs`) that is under the
+#: harness's own folder (`moxi.harnesses.own_dir`) starts, where that isn't its home.
+OWN_DIR = "<own>/"
 PROJECT_SHARED_SKILLS = ".agents/skills"
 _MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
     "global": (
@@ -398,12 +433,29 @@ _MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
 }
 
 
+_AGY_RUN = "Antigravity CLI 1.6.4 run"
+_ANTIGRAVITY_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
+    "skill": (
+        Borrows("~/.gemini/skills", _AGY_RUN),
+        Borrows(PROJECT_SHARED_SKILLS, _AGY_RUN),
+        Borrows("~/.agents/skills", _AGY_RUN),
+    ),
+}
+#: The folders under the home where a skill of Antigravity's own wins over one of the same
+#: name in its config folder, in the order it reads them: its program's own folder, then
+#: the one Gemini CLI shares with it.
+ANTIGRAVITY_FIRST_SKILLS = (f"{OWN_DIR}skills", "~/.gemini/skills")
+
+
 @dataclass(frozen=True)
 class Takes:
     """One harness's row.
 
     `settings_name` is the file its hooks and settings go in and `global_name` its
-    global text, both in its home (`moxi_loadout.harness.home`). `agent` is how it takes
+    global text, both in its home (`moxi_loadout.harness.home`). `kind_files` gives, by
+    kind (`hook`, `permissions`, `mcp`), a file of its own for a kind where the harness
+    keeps that kind elsewhere; a place starting with `OWN_DIR` is under the harness's own
+    folder, any other under its home. A kind it doesn't name goes in `settings_name`. `agent` is how it takes
     an agent file, and `agent_suffix` how that file's name ends there. `hook`,
     `permissions` and `mcp` are how it takes those kinds. `global_form` is how it gets
     the global text: `imports`, a line naming each file, or `block`, the assembled text.
@@ -452,6 +504,7 @@ class Takes:
     hook_limits: Mapping[str, int] = field(default_factory=dict)
     hook_trust: bool = False
     borrows: Mapping[str, tuple[Borrows, ...]] = field(default_factory=dict)
+    kind_files: Mapping[str, str] = field(default_factory=dict)
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -534,15 +587,31 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           borrows=_GROK_BORROWS),
     Takes("muse", "settings.json", "AGENTS.md",
           agent=Kind("muse-markdown", own_keys=()),
-          hook=Kind(None, "loadout doesn't place hooks for Muse yet"),
-          permissions=Kind(None, "Muse has no permission rules that hold in every project"),
+          hook=Kind("muse-hooks"),
+          permissions=Kind("muse-rules"),
           mcp=Kind("muse-servers", own_keys=()),
           place_dirs={"agent": "agents", "skill": "skills"},
           scan_strays=True,
           presence_dirs=(".",),
           hide_absent_forms=True,
           tools=MUSE_TOOLS,
+          events=tuple(muse_calls.EVENTS),
+          event_values=muse_calls.EVENT_VALUES,
           borrows=_MUSE_BORROWS),
+    Takes("antigravity", "hooks.json", "AGENTS.md",
+          agent=Kind("antigravity-markdown", own_keys=()),
+          hook=Kind("antigravity-hooks"),
+          permissions=Kind("antigravity-rules", own_keys=("allow", "deny", "ask")),
+          mcp=Kind("antigravity-servers"),
+          place_dirs={"agent": "agents", "skill": "skills"},
+          scan_strays=True,
+          presence_dirs=(".", OWN_DIR),
+          tools=ANTIGRAVITY_TOOLS,
+          events=tuple(antigravity_calls.EVENTS),
+          hide_absent_forms=True,
+          borrows=_ANTIGRAVITY_BORROWS,
+          kind_files={"hook": "hooks.json", "mcp": "mcp_config.json",
+                      "permissions": f"{OWN_DIR}settings.json"}),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.
@@ -573,5 +642,5 @@ def with_own_keys(kind: str) -> list[str]:
     return [row.name for row in ROWS.values() if row.kind(kind).own_keys is not None]
 
 
-__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Borrows", "Kind", "Tool", "Takes",
+__all__ = ["ANTIGRAVITY_FIRST_SKILLS", "OWN_DIR", "CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Borrows", "Kind", "Tool", "Takes",
            "ROWS", "TOML_HARNESS", "names", "with_own_keys"]

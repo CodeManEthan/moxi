@@ -4,15 +4,99 @@ from __future__ import annotations
 
 import random
 import re
+from pathlib import Path
 
 import pytest
 
+from moxi_loadout import antigravity_calls, grok_calls, muse_calls
 from moxi_loadout.hook_reach import Reach, reach
 
 RUNNING = "text typed into a shell that is already running doesn't reach it"
 PATCH = "an edit reaches it as one patch in command, with no file_path"
 AGENT = ("an agent's start reaches it as spawn_agent, with agent_type in place of "
          "subagent_type")
+
+
+def _readme() -> str:
+    return (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+
+def _readme_tables() -> dict[str, list[list[str]]]:
+    """Each table of the README by its headings, as rows of cells without backticks."""
+    tables: dict[str, list[list[str]]] = {}
+    rows = None
+    for line in _readme().splitlines():
+        if not line.startswith("|"):
+            rows = None
+            continue
+        cells = [cell.strip().replace("`", "") for cell in line.strip().strip("|").split("|")]
+        if rows is None:
+            rows = tables.setdefault(" | ".join(cells), [])
+        elif not set(line) <= set("|-: "):
+            rows.append(cells)
+    return tables
+
+
+def _table(tables: dict, heading: str) -> list[list[str]]:
+    [rows] = [rows for headings, rows in tables.items() if headings.startswith(heading)]
+    return rows
+
+
+def test_readme_field_mappings_follow_the_hook_call_tables():
+    readme = _readme()
+    tables = _readme_tables()
+    grok_rows = set()
+    muse_rows = set()
+    for heading, found in (("Grok tool sets", grok_rows), ("Muse tool", muse_rows)):
+        for *columns, fields in _table(tables, heading):
+            tools = columns[-1].split(", ")
+            pairs = [tuple(pair.split(" → ")) for pair in fields.split(", ")]
+            if heading == "Grok tool sets":
+                found.update((toolset, tool, *pair) for toolset in columns[0].split(", ")
+                             for tool in tools for pair in pairs)
+            else:
+                found.update((tool, *pair) for tool in tools for pair in pairs)
+
+    assert grok_rows == {
+        (toolset, tool, before, after)
+        for toolset, calls in grok_calls.SETS.items()
+        for tool, call in calls.items()
+        for before, after in (*call.fields.items(),
+                              *((f"questions[].{src}", f"questions[].{dest}")
+                                for src, dest in call.question_fields.items()))
+    }
+    assert muse_rows == {
+        (tool, before, after)
+        for tool, call in muse_calls.CALLS.items()
+        for before, after in (call.fields | call.lists).items()
+    }
+    for tool, call in muse_calls.CALLS.items():
+        for field in (call.cwd_key, call.parts, *call.claude_only):
+            if field:
+                assert f"`{field}`" in readme, (tool, field)
+
+
+def test_readme_says_what_antigravitys_runner_takes_from_its_tables():
+    readme = _readme()
+    tables = _readme_tables()
+    assert {tuple(row) for row in _table(tables, "Antigravity tool")} == {
+        (own, ", ".join(call.names),
+         ", ".join(f"{before} → {after}" for before, after in sorted(call.fields.items())))
+        for own, call in antigravity_calls.CALLS.items() if call.fields
+    }
+    events = dict(_table(tables, "Event | Coverage through the runner in Antigravity"))
+    assert events == {
+        **{event: f"partly. {why}" for event, why in antigravity_calls.EVENTS.items()},
+        **{event: f"off. {why}" for event, why in antigravity_calls.OFF_EVENTS.items()},
+    }
+    assert f"Antigravity {antigravity_calls.SHOWN}" in readme
+    for own, call in antigravity_calls.CALLS.items():
+        for word in (own, *call.names, call.parts, *call.claude_only, *call.changes):
+            if word:
+                assert f"`{word}`" in readme, (own, word)
+    for fields in antigravity_calls.ANSWER_FIELDS.values():
+        for field in fields:
+            assert f"{field}" in readme, field
 
 
 def files(names: str) -> str:
@@ -383,3 +467,94 @@ def test_grok_event_limits_follow_the_event(event, matcher, partly, off):
 def test_windows_power_shell_on_a_runner_hook_warns_about_the_commands():
     assert "Grok sends PowerShell commands to the hook" in grok(
         "Bash", platform="win32", runner=True).partly
+
+
+def muse(matcher: str | None = None, event: str = "PreToolUse", platform: str = "linux") -> Reach:
+    return reach("muse", {"event": event, "matcher": matcher, "command": "true"},
+                 platform=platform)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("matcher", ["Read", "Write", "Edit", "Read|Write|Edit"])
+def test_muse_file_tools_hold_before_a_call(matcher, platform):
+    assert muse(matcher, platform=platform) == Reach()
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("matcher", ["Bash", "Read|Write|Edit|Bash"])
+def test_muse_shell_does_not_send_typed_text_to_a_bash_hook(matcher, platform):
+    found = muse(matcher, platform=platform)
+    assert not found.off
+    assert "Text typed into a shell that is already running doesn't reach it" in found.partly
+
+
+@pytest.mark.parametrize("matcher, partly", [
+    ("Grep", "Muse's search sends lists of paths and globs"),
+    ("mcp__srv__ping", "mcp_server field"),
+    ("mcp__.*", "mcp_server field"),
+    ("WebFetch", "without Claude's prompt"),
+    ("WebSearch", "without Claude's domain lists"),
+    ("Agent", "objective and task_name"),
+    ("Skill", "Claude's Skill fields have not been shown"),
+    ("Monitor", "Claude's Monitor fields have not been shown"),
+    ("Bash|TodoWrite", "Muse starts no hook for write_todos"),
+    ("", "Text typed into a shell that is already running"),
+])
+def test_muse_tools_that_arrive_otherwise_read_partly(matcher, partly):
+    found = muse(matcher)
+    assert not found.off and partly in found.partly
+
+
+def test_muse_todo_write_alone_is_off():
+    assert muse("TodoWrite").off == "Muse starts no hook for write_todos"
+
+
+def test_muse_shell_on_windows_is_powershell():
+    assert muse("Bash", platform="win32").partly.startswith(
+        "Muse sends PowerShell commands to the hook.")
+    assert muse("Read|Write|Edit", platform="win32") == Reach()
+
+
+@pytest.mark.parametrize("event, matcher, state", [
+    ("Notification", "", "off"),
+    ("PermissionRequest", "Bash", "partly"),
+    ("PostCompact", "auto", "ok"),
+    ("PostToolUse", "Bash", "partly"),
+    ("PostToolUseFailure", "Bash", "partly"),
+    ("PreCompact", "auto", "partly"),
+    ("SessionEnd", "other", "ok"),
+    ("SessionStart", "startup", "ok"),
+    ("SessionStart", "compact", "ok"),
+    ("SessionStart", "resume", "partly"),
+    ("Stop", "", "partly"),
+    ("SubagentStart", "", "partly"),
+    ("SubagentStart", "Explore", "off"),
+    ("SubagentStop", "", "partly"),
+    ("SubagentStop", "general-purpose", "off"),
+    ("UserPromptSubmit", "", "ok"),
+])
+def test_muse_events_read_as_the_runs_showed(event, matcher, state):
+    found = muse(matcher, event)
+    assert ("off" if found.off else "partly" if found.partly else "ok") == state
+
+
+@pytest.mark.parametrize("event, matcher, wording", [
+    ("PermissionRequest", "Read", "The call is refused and the session continues"),
+    ("PostToolUse", "Read", "The original output stands when the hook supplies a replacement"),
+    ("PostToolUseFailure", "Read", "A stop at PostToolUseFailure ends the Muse run"),
+    ("PreCompact", "auto", "A refusal at PreCompact ends the whole Muse run"),
+])
+def test_muse_status_names_the_effect_of_limits_and_replacements(event, matcher, wording):
+    assert wording in muse(matcher, event).partly
+
+
+def test_muse_reasons_are_at_most_two_sentences():
+    for matcher in ("", "Grep|mcp__.*|WebFetch|Agent", "Bash|Grep"):
+        for platform in ("linux", "win32"):
+            reason = muse(matcher, platform=platform).partly
+            assert reason.count(". ") <= 1, reason
+
+
+def test_muse_unreadable_pattern_says_the_runner_refuses():
+    found = muse("(?<=x)Bash")
+    assert found.off or "Write the matcher as a list of names" in found.partly

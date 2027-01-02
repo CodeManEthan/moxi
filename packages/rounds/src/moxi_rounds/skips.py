@@ -32,10 +32,17 @@ item, so no reader of skipped steps sees it: a step of the user's own named `pre
 is skipped by `skip:precheck:<stage>`, a ruling of another form. `precheck_skipped`
 gives the one that stands for a stage.
 
+**A skip of the CI wait**, `skip-ci-wait:<stage>`, is the person's own way past the
+wait for a listed project's CI: one stage lands without it. It covers that wait and
+nothing else, and it is no `skip:` item either: a skip of the check step
+(`skip:check:<stage>`) doesn't cover the wait, and this one skips no step and lets no
+check past its pre-check. `ci_wait_skipped` gives the one that stands for a stage.
+
 `parse` reads an item, `gates` are what the ruling's form runs under the lock and
 `fields` what its event holds beside the item; `parse_action` and `action_gates` are
-the same for a skip of a finish action, and `parse_precheck` and `precheck_gates` for a
-skip of the pre-check.
+the same for a skip of a finish action, `parse_precheck` and `precheck_gates` for a
+skip of the pre-check, and `parse_ci_wait` and `ci_wait_gates` for a skip of the CI
+wait.
 """
 
 from __future__ import annotations
@@ -57,6 +64,9 @@ SKIP_ACTION = corrections.SKIP_ACTION
 
 #: What starts the item of a skip of the pre-check's gate; the stage's id follows.
 SKIP_PRECHECK = corrections.SKIP_PRECHECK
+
+#: What starts the item of a skip of the CI wait; the stage's id follows.
+SKIP_CI_WAIT = corrections.SKIP_CI_WAIT
 
 #: The questions step, which is skipped for one stage though it is a step of the round.
 QUESTIONS = "docket"
@@ -277,8 +287,14 @@ def precheck_gates(stage: str, *, name: str,
     """The gates of the skip of the pre-check for `stage` on the round `name`: the stage
     is one of the round's, and the pre-check is not skipped for it already, unless this
     skip names that one in `supersedes` and replaces it."""
+    return _one_stage_gates(stage, precheck_item(stage), "the pre-check", name=name,
+                            supersedes=supersedes)
+
+
+def _one_stage_gates(stage: str, mine: str, what: str, *, name: str,
+                     supersedes: str | None) -> list[write.Gate]:
+    """The gates of a skip of `what` for one stage, whose item is `mine`."""
     show = f"moxi rounds show {name}"
-    mine = precheck_item(stage)
 
     def names_a_stage_of_the_round(view):
         if not questions.unrecorded((stage,), view.state):
@@ -290,7 +306,7 @@ def precheck_gates(stage: str, *, name: str,
         first = corrections.standing(view.state, mine)
         if first is None or first.id == supersedes:
             return None
-        return Unmet(f"the pre-check of {stage} is skipped already, by {first.id}; a "
+        return Unmet(f"{what} of {stage} is skipped already, by {first.id}; a "
                      "second skip replaces the first and names it",
                      f"moxi rounds rule {name} {mine} --record PTR --supersedes "
                      f"{first.id}")
@@ -302,6 +318,39 @@ def precheck_skipped(state: states.State, stage: str) -> states.Ruling | None:
     """The ruling that stands and lets `stage`'s check run without the pre-check's
     gate; None when none does."""
     return corrections.standing(state, precheck_item(stage))
+
+
+def ci_wait_item(stage: str) -> str:
+    """The item of the skip of the CI wait for `stage`."""
+    return f"{SKIP_CI_WAIT}{stage}"
+
+
+def parse_ci_wait(text: str) -> str | None:
+    """The stage the item `text` lets land without waiting for its project's CI; None
+    for an item that is no skip of the CI wait. Raises `BadArgument` for one that can't
+    be read."""
+    if not text.startswith(SKIP_CI_WAIT):
+        return None
+    stage = text[len(SKIP_CI_WAIT):]
+    if not questions.STAGE.fullmatch(stage):
+        raise BadArgument(f"{text!r} does not say which stage lands without waiting for "
+                          "its CI", f"say {SKIP_CI_WAIT}B<n>")
+    return stage
+
+
+def ci_wait_gates(stage: str, *, name: str,
+                  supersedes: str | None = None) -> list[write.Gate]:
+    """The gates of the skip of the CI wait for `stage` on the round `name`: the stage
+    is one of the round's, and the wait is not skipped for it already, unless this skip
+    names that one in `supersedes` and replaces it."""
+    return _one_stage_gates(stage, ci_wait_item(stage), "the CI wait", name=name,
+                            supersedes=supersedes)
+
+
+def ci_wait_skipped(state: states.State, stage: str) -> states.Ruling | None:
+    """The ruling that stands and lets `stage` land without waiting for its project's
+    CI; None when none does. A skip of the check step is not one."""
+    return corrections.standing(state, ci_wait_item(stage))
 
 
 def live(state: states.State) -> tuple[Skip, ...]:
@@ -332,4 +381,6 @@ def is_skipped(state: states.State, step: str, stage: str | None = None) -> bool
 __all__ = ["SKIP", "SKIP_ACTION", "QUESTIONS", "NEVER", "Skip", "ActionSkip", "item",
            "of_a_stage", "parse", "said", "gates", "fields", "action_item", "parse_action",
            "action_gates", "action_live", "SKIP_PRECHECK", "precheck_item",
-           "parse_precheck", "precheck_gates", "precheck_skipped", "live", "is_skipped"]
+           "parse_precheck", "precheck_gates", "precheck_skipped", "SKIP_CI_WAIT",
+           "ci_wait_item", "parse_ci_wait", "ci_wait_gates", "ci_wait_skipped", "live",
+           "is_skipped"]

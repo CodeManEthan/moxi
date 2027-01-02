@@ -205,7 +205,7 @@ const sameQuery = (a: Query, b: Query): boolean =>
 
 /** The filters as query keys, but those named in `leave`. A filter that is not set is left
  * out: the routes refuse an empty value. */
-function filterKeys(query: Query, leave: readonly ("folder" | "project")[] = []): URLSearchParams {
+export function filterKeys(query: Query, leave: readonly ("folder" | "project")[] = []): URLSearchParams {
   const keys = new URLSearchParams();
   if (query.harness !== null) keys.set("harness", query.harness);
   if (query.since !== null) keys.set("since", String(query.since));
@@ -216,7 +216,7 @@ function filterKeys(query: Query, leave: readonly ("folder" | "project")[] = [])
   return keys;
 }
 
-const pathOf = (route: string, keys: URLSearchParams): string => {
+export const pathOf = (route: string, keys: URLSearchParams): string => {
   const text = keys.toString();
   return text === "" ? route : `${route}?${text}`;
 };
@@ -328,7 +328,7 @@ const kindOf = (group: string): "main" | null =>
   group === "found" || group === "typed" || group === "earlier" ? null : "main";
 
 /** The same session, unchanged since. */
-const sameRow = (a: ListRow | undefined, b: ListRow | undefined): boolean =>
+export const sameRow = (a: ListRow | undefined, b: ListRow | undefined): boolean =>
   a === undefined || b === undefined ? a === b : keyOf(a) === keyOf(b) && a.changed === b.changed;
 
 const closed = (count: number): ProgramState => ({ count, open: false, rows: [], before: null, pages: 0 });
@@ -619,10 +619,10 @@ const count = (n: number, one: string, many: string): string => `${fmtCount(n)} 
  * the row names one, else the folder's last segment. With a typed name: the name, and
  * where it runs as `where`. Without one: `<where it runs> · started <day> <time>`, where
  * it runs alone when the start was not read, and `<harness> session` in its place when
- * the folder was not read. Never an id, and never a title a harness made. A row held in
+ * the folder was not read. Chat rows show their title and app. A row held in
  * `cowork`, `cloud` or `uploaded` carries that mark after its name (in `where`).
  */
-export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in">,
+export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in" | "title" | "app">,
                         today: string, times: Times): { name: string; where: string | null } {
   const folder = typeof row.project === "string" && row.project !== "" ? row.project
     : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
@@ -630,6 +630,9 @@ export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "star
     ? row.held_in : null;
   const withMark = (where: string | null): string | null =>
     mark === null ? where : where !== null ? `${where} · ${mark}` : mark;
+  if (row.harness === "chat") {
+    return { name: row.title?.trim() || "Chat session", where: withMark(row.app || null) };
+  }
   if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: withMark(folder) };
   const what = folder ?? `${harnessWords(row.harness)} session`;
   if (typeof row.started !== "number") return { name: what, where: mark };
@@ -969,7 +972,6 @@ export interface ListView {
   groups: GroupView[];
   empty: EmptyView | null;
   findHint: string;
-  findScope: string | null;
   notices: Notice[];
   /** The line for Codex sessions left out because their files are compressed; null when
    * there is none, or they were not counted. */
@@ -1053,7 +1055,7 @@ export function summaryOf(running: RunningGroupView | null, count: string | null
 
 /** `N more` and `Show`: what a count holds past the rows shown, while there is a place to
  * read more from. */
-function moreLine(total: number, shown: number, before: string | null): LineView | null {
+export function moreLine(total: number, shown: number, before: string | null): LineView | null {
   const more = total - shown;
   return before !== null && more > 0 ? { text: `${fmtCount(more)} more`, act: SHOW } : null;
 }
@@ -1356,15 +1358,13 @@ export function listView(state: ListState, { times, launcher = false, running = 
   }
   const count = countLine(state);
   return { count, summary: summaryOf(group, count), running: group, groups: empty === null ? groups : [], empty, notices,
-           unlisted: unlistedLine(state), findHint: state.findsTyped ? TYPED_FIND_PLACEHOLDER : FIND_PLACEHOLDER,
-           findScope: findsPrompts ? TYPED_FIND_SCOPE : null };
+           unlisted: unlistedLine(state), findHint: state.findsTyped ? TYPED_FIND_PLACEHOLDER : FIND_PLACEHOLDER };
 }
 
 // -- the find field and the filter line -----------------------------------------------------
 
 export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
 export const TYPED_FIND_PLACEHOLDER = "Find by name, id, folder or your prompts";
-export const TYPED_FIND_SCOPE = "Searches the sessions in this list, not archived ones";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
 export const RANGE_FROM = "From";

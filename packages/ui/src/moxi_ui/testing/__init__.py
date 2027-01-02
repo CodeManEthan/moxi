@@ -30,10 +30,11 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `{"GIT_CONFIG_NOSYSTEM": "1"}`; not one that keeps the shell under its home). No
     setting or variable reaches these.
 `ui_shells` (module scope)
-    `ui_shells(**options)` starts one more test shell with those options; each is stopped
-    when the test module ends. A shell a test or a function-scoped fixture starts reads
-    the test's `MOXI_ANCHOR_HOME`; one a fixture of wider scope starts has its anchor
-    under its own home. It also takes `home`, the directory the shell keeps its
+    `ui_shells(**options)` starts one more test shell with those options. A shell a test
+    or a function-scoped fixture starts reads the test's `MOXI_ANCHOR_HOME` and stops
+    after the test's browser contexts close. A shell started during setup of a wider
+    fixture has its anchor under its own home and stops at module teardown.
+    The factory also takes `home`, the directory the shell keeps its
     files in (a new one under pytest's temp root unless given): a test whose own sockets go
     under the shell's runtime root gives a short one, since pytest's root can make a
     socket's path too long. A test that gives `home` removes it after stopping the shell.
@@ -89,32 +90,40 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     colour (waiting up to `token_ms`, 20 s by default, for a part drawn from data), and
     requests only under `/m/<module>/`.
 `ui_width_check`
-    `check(page, *, module=None, name="page", attrs=None, route="", width=360)`: the
-    document has no horizontal scroll at 360 CSS px, with the module's panel open or its
-    component placed (see `moxi_ui.testing.browser.check_width`).
+    `check(page, *, module=None, name="page", attrs=None, route="", width=360, height=800,
+    allow_desk_line=False)`: the document has no horizontal scroll at 360 CSS px, with
+    the module's panel open or its component placed (see `moxi_ui.testing.browser.check_width`).
 `ui_clip_check`
     `check(page, *, module=None, route="", widths=CLIP_WIDTHS, height=900,
-    toggle_band=True, ellipsis_share=ELLIPSIS_SHARE)`: no text or control is cut off by
-    the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's band of pages hidden,
-    shown, hidden again and shown again; a deliberate overlay covering content is no cut
-    (see `moxi_ui.testing.browser.check_clipped`).
+    toggle_band=True, ellipsis_share=ELLIPSIS_SHARE, allow_desk_line=False)`: no text or
+    control is cut off by the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's
+    band of pages hidden, shown, hidden again and shown again; a deliberate overlay covering
+    content is no cut (see `moxi_ui.testing.browser.check_clipped`).
 `ui_render`
-    `render(page, *, module, route="")`: a render test's look at `module`'s page at
-    `route`, named `<module>` or `<module>:<route>`, in a test marked `render` (a test
-    that takes it unmarked fails). `page` is a page a `ui_contexts` context opened, over
-    the data the test seeded. Without `--ui-shots` it runs the clipped-text check on it
+    `render(page, *, module, route="", allow_desk_line=False, fixed_text=False, clock_at=None)`:
+    a render test's look at `module`'s page at `route`, named `<module>` or
+    `<module>:<route>`, in a test marked `render` (a test that takes it unmarked fails).
+    `page` is a page a `ui_contexts` context opened, over the data the test seeded. Pass
+    `allow_desk_line=True` to render the shell's desk line when it stands in for the
+    module's page. Without `--ui-shots` it runs the clipped-text check on it
     (`check_clipped`) and returns what that read. With `--ui-shots DIR` it shoots the
     page instead, unless `--ui-shot-pages` names others, when the test is skipped. For
     each of `--ui-shot-widths` (390, 1280, 1440 and 1920 unless given) it opens a context
     on the page's shell at device pixel ratio 1, its viewport `shot_height` high (844
-    below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at the
-    second the call began, before the shell document that hosts the shot loads. It opens
+    below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at
+    `clock_at` (seconds since the epoch), else at the second the call began, before the
+    shell document that hosts the shot loads; a test whose page draws where its seeded
+    times fall seeds them from the time it gives as `clock_at`. It opens
     the page through `navigate()` and shoots it with the shell's band shown, hidden and
     shown again, each top down in at most 3 viewport-high tiles. For each of
     `--ui-shot-dark-widths` (1280 unless given;
     empty for none) it does the same in a context with the dark colour scheme, band shown
     and hidden. Each shot needs two consecutive takes with identical PNG bytes, settling
-    the page before each take. Four takes without a match fail the test without
+    the page before each take. With `fixed_text=True` it then writes the page's times
+    of day, its lengths and pytest's temp root in one fixed form
+    (`moxi_ui.testing.browser.FixedText`), so two runs of one commit draw the same text;
+    without it the page is shot as it draws, for a page whose time or length is its
+    content. Moxi's own render tests pass it. Four takes without a match fail the test without
     publishing the page's pictures. A shot equal to one already kept is listed as
     `same_as`. It records what the clipped-text check finds at each shot
     (`read_clipped`) without failing the test. The PNGs, named from `shot_stem`, and
@@ -211,11 +220,15 @@ import traceback
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import pytest
+
+if TYPE_CHECKING:
+    from .shell import TestShell
 
 #: Milliseconds a browser action or wait may take before it fails: every context's default
 #: timeout and that of Playwright's sync `expect`. It bounds a wait for what must happen,
@@ -259,6 +272,10 @@ class LoadAgainWarning(UserWarning):
 _SYNC_API = "playwright.sync_api"
 
 _REPORTS = pytest.StashKey[dict[str, Any]]()
+#: The shells started for a test, kept through its teardown report.
+_TEST_SHELLS = pytest.StashKey[list["TestShell"]]()
+#: The item whose setup, call or teardown is running in this pytest process.
+_active_item: pytest.Item | None = None
 #: The `--ui-traces` directory this run was given, made when the run started.
 _TRACES_DIR = pytest.StashKey[Path]()
 #: The `--ui-shots` directory this run was given, made when the run started.
@@ -387,7 +404,16 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Iterator[Any]:
     report = yield
-    item.stash.setdefault(_REPORTS, {})[report.when] = report
+    reports = item.stash.setdefault(_REPORTS, {})
+    reports[report.when] = report
+    if report.when == "teardown" and _TEST_SHELLS in item.stash:
+        shells = item.stash[_TEST_SHELLS]
+        del item.stash[_TEST_SHELLS]
+        if any(one.failed for one in reports.values()):
+            for number, shell in enumerate(shells, 1):
+                if lines := shell.stderr()[-40:]:
+                    report.sections.append((f"Captured stderr from shell {number} teardown",
+                                            "\n".join(lines)))
     return report
 
 
@@ -526,6 +552,16 @@ def _overran(item: pytest.Item, settings: Any, is_debugging: Callable[[], bool],
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
+    global _active_item
+    previous, _active_item = _active_item, item
+    try:
+        return (yield)
+    finally:
+        _active_item = previous
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
     if "ui_browser" in item.fixturenames:
         _launch_again_if_gone(item)
@@ -539,7 +575,12 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
-    returned = yield from _without_playwright_loop(item)
+    try:
+        returned = yield from _without_playwright_loop(item)
+    finally:
+        # Context finalizers save their traces and close before the shells stop.
+        if shells := item.stash.get(_TEST_SHELLS, None):
+            _stop_shells(shells)
     # The test's fixtures are torn down, its fence among them, so the shots can leave
     # pytest's temp root.
     staged = item.stash.get(_STAGED, [])
@@ -593,26 +634,37 @@ def _in_wider_fixture() -> bool:
     return bool(_SETTING_UP) and _SETTING_UP[-1] != "function"
 
 
+def _stop_shells(shells: list[TestShell]) -> None:
+    """Stop every shell, newest first, even if one stop raises."""
+    with ExitStack() as stops:
+        for shell in shells:
+            stops.callback(shell.stop)
+
+
 @pytest.fixture(scope="module")
 def ui_shells(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[..., Any]]:
-    """`ui_shells(**options)`: one more test shell; each is stopped at the module's end."""
+    """Start a test shell, stopped after its test's contexts or at module teardown
+    when started during setup of a wider fixture."""
     from .shell import TestShell
 
     started: list[TestShell] = []
 
     def start(**options: Any) -> TestShell:
         home = options.pop("home", None)
-        options.setdefault("anchor_at_home", _in_wider_fixture())
+        wider = _in_wider_fixture()
+        options.setdefault("anchor_at_home", wider)
         shell = TestShell(tmp_path_factory.mktemp("ui-shell") if home is None else home,
                           **options)
-        started.append(shell)
+        if wider or _active_item is None:
+            started.append(shell)
+        else:
+            _active_item.stash.setdefault(_TEST_SHELLS, []).append(shell)
         return shell.start()
 
     try:
         yield start
     finally:
-        for shell in reversed(started):
-            shell.stop()
+        _stop_shells(started)
 
 
 @pytest.fixture(scope="module")
@@ -1071,13 +1123,14 @@ def ui_render(request: pytest.FixtureRequest,
 
     config = request.config
 
-    def render(page: Any, *, module: str, route: str = "") -> Any:
+    def render(page: Any, *, module: str, route: str = "", allow_desk_line: bool = False,
+               fixed_text: bool = False, clock_at: float | None = None) -> Any:
         if request.node.get_closest_marker("render") is None:
             raise AssertionError("a test that takes ui_render is marked render "
                                  "(pytest.mark.render), so a shot run finds it")
         shots_dir = config.stash.get(_SHOTS_DIR, None)
         if shots_dir is None:
-            return check_clipped(page, module=module, route=route)
+            return check_clipped(page, module=module, route=route, allow_desk_line=allow_desk_line)
         name = f"{module}:{route}" if route else module
         pages = config.stash[_SHOT_PAGES]
         if pages and name not in pages:
@@ -1085,18 +1138,22 @@ def ui_render(request: pytest.FixtureRequest,
         shell = _SHELL_OF.get(page.context)
         if shell is None:
             raise AssertionError("ui_render takes a page a ui_contexts context opened")
-        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route)
+        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route,
+                      allow_desk_line=allow_desk_line, fixed_text=fixed_text,
+                      clock_at=clock_at)
 
     return render
 
 
 def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
-           shell: Any, shots_dir: Path, name: str, module: str, route: str) -> dict[str, Any]:
+           shell: Any, shots_dir: Path, name: str, module: str, route: str, *,
+           allow_desk_line: bool, fixed_text: bool,
+           clock_at: float | None) -> dict[str, Any]:
     """`ui_render`'s shots of the page `name` on `shell`, staged under pytest's temp root
     for `pytest_runtest_teardown` to move into `shots_dir`; returns its record."""
     from moxi.files import atomic_write
 
-    from .browser import _open_page, settled, shoot_page, shot_height, shot_stem
+    from .browser import FixedText, _open_requested_page, settled, shoot_page, shot_height, shot_stem
 
     stem = shot_stem(name)
     staged = request.node.stash.setdefault(_STAGED, [])
@@ -1104,7 +1161,8 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         raise AssertionError(f"another render test already shot {name} into {shots_dir}")
     stage_dir = tmp_path_factory.mktemp("ui-shots")
     open_context = request.getfixturevalue("ui_contexts")
-    clock_at = int(time.time())
+    clock_at = int(time.time()) if clock_at is None else clock_at
+    fixed = FixedText(temp_dirs=(str(tmp_path_factory.getbasetemp()),)) if fixed_text else None
     kept: dict[str, str] = {}
     shots: list[dict[str, Any]] = []
     clipped: list[dict[str, Any]] = []
@@ -1120,10 +1178,11 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         context.clock.set_fixed_time(clock_at)
         page = context.pages[0]
         _open_settled(page, LANDING_PATH)
-        _open_page(page, module, route)
+        _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         settled(page)
         taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
-                                  kept=kept, again=theme == "light", require_stable=True)
+                                  kept=kept, again=theme == "light", require_stable=True,
+                                  fixed_text=fixed)
         shots += taken
         clipped += found
     record = {"page": name, "stem": stem, "module": module, "route": route,

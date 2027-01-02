@@ -349,7 +349,8 @@ def test_a_row_is_one_line_of_six_cells_whether_or_not_it_has_a_typed_message(se
 #: Each session row whose cells' words take more than one line: a cell's words are one
 #: line while their box is less than one and a half lines high. A cell whose time is
 #: yesterday's may take two, since the day makes it longer: just after midnight that is a
-#: session of the last hour. For each row with more, its key
+#: session of the last hour. So may a cell that holds a day written with its year, as one
+#: of last year is in January's first days. For each row with more, its key
 #: and, for each of its cells, its class, its width, the width its words would take on one
 #: line and how high they stand.
 WRAPPED_ROWS = """(rows) => rows.map((row) => {
@@ -363,7 +364,7 @@ WRAPPED_ROWS = """(rows) => rows.map((row) => {
     cell.style.whiteSpace = 'nowrap';
     const words = Math.ceil(range.getBoundingClientRect().width);
     cell.style.whiteSpace = was;
-    const most = cell.textContent.includes('yesterday') ? 2 : 1;
+    const most = /yesterday|[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(cell.textContent) ? 2 : 1;
     return { wrapped: high >= line * (most + 0.5),
              says: `${cell.className}: ${Math.round(cell.getBoundingClientRect().width)} px, words ${words} px, `
                + `${Math.round(high)} px high` };
@@ -771,4 +772,4 @@ def test_the_list_cuts_off_no_text_at_any_width(seeded, ui_shell, ui_contexts, u
     view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     expect(view.locator("section")).to_have_count(9)
-    ui_render(page, module="sessions")
+    ui_render(page, module="sessions", fixed_text=True)

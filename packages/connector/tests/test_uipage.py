@@ -1,5 +1,5 @@
 """The connector's page declaration: every declared route over a seeded state folder, and
-the page left unannounced."""
+the page announced."""
 
 from __future__ import annotations
 
@@ -26,8 +26,14 @@ def page_modules() -> list[Path]:
     return sorted(SRC.glob("uipage*.py"))
 
 
-def test_the_page_is_not_announced():
-    assert not hasattr(module, "PAGE") and not hasattr(module, "COMPONENTS")
+def test_the_page_is_announced_among_the_setup_pages_after_services():
+    assert module.PAGE == "moxi_connector.uipage:PAGE"
+    page = module.COMPONENTS["page"]
+    assert (page["script"], page["title"], page["place"], page["group"]) == ("page.js", "Connector", "page",
+                                                                             "setup")
+    # Services' page is 30 among the setup pages.
+    assert page["order"] == 40
+    assert "phone_needs" not in page
     assert "ui" in module.OPTIONAL
 
 

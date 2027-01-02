@@ -17,7 +17,7 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   global file's notes (a mistyped part) and warns (Codex's `AGENTS.override.md`, harness
   files that are one file, an OpenCode `instructions` entry naming the global text,
   OpenCode reading Claude's file while loadout's block isn't in its `AGENTS.md`,
-  and Muse's global text limits).
+  and Muse's and Antigravity's global text limits).
 - hooks: each hook's program resolves (`warn` when one doesn't).
 - projects: a section named by key while projects is absent (`warn`); else the link,
   `off`, needing projects, without projects.
@@ -276,7 +276,7 @@ def _global(found, outcome) -> Row:
         if h == "grok" and row.reason and row.target == str(grok_global.claude_file()):
             return f" ({row.reason})"
         parts = ", ".join(p.name for p in globalfile.reads(found.global_file, h))
-        show_reason = h == "grok" or (h == "muse" and row.state == "partly")
+        show_reason = h == "grok" or (row.state == "partly" and (h == "muse" or h == "antigravity"))
         reason = f". {row.reason}" if show_reason and row.reason else ""
         return f" ({parts}){reason}"
 
@@ -350,12 +350,13 @@ def _hooks(found, source, outcome) -> Row:
     from moxi_loadout.manifest import expand_command
 
     missing = [r for r in (outcome.rows if outcome is not None else ())
-               if r.kind == "hook" and r.harness == "grok" and r.state == "missing"
+               if r.kind in ("hook", "permissions") and r.harness in hook_files.RUNNERS
+               and r.state == "missing"
                and r.reason.startswith((hook_files.RUNNER_MISSING, "The Loadout hook table"))]
     if missing:
         runner_missing = any(r.reason == hook_files.RUNNER_MISSING for r in missing)
         return Row(MODULE, "hooks", "warn", _listing(missing),
-                   problem="A Grok hook is missing its runner or table entry",
+                   problem="A Loadout hook is missing its runner or table entry",
                    fix_words=("Restore the hook runner in this Moxi installation, then run "
                               "moxi loadout install" if runner_missing
                               else "Rebuild the hook table from the manifest and ledger"),

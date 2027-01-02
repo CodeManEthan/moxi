@@ -123,26 +123,22 @@ def seed(shell, *, hooks: bool) -> dict[str, Path]:
 
 @pytest.fixture(scope="module")
 def full_installs(ui_shells, tmp_path_factory):
-    """`full_for(times)`: the full install for `times`, a `ui_times` arrangement, made the
-    first time its clock is asked for, its time settings set before its repos are made."""
-    made: dict[str, object] = {}
-
-    def full_for(times):
-        if times.clock not in made:
-            shell = ui_shells(**install(tmp_path_factory, FULL))
-            times.apply(shell)
-            shell.roots = seed(shell, hooks=True)
-            made[times.clock] = shell
-        return made[times.clock]
-
-    return full_for
+    """The full install for each clock, with its time settings set before seeding its repos."""
+    times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
+    made = {}
+    for clock in times.ARRANGEMENTS:
+        shell = ui_shells(**install(tmp_path_factory, FULL))
+        times.TimeArrangement(clock).apply(shell)
+        shell.roots = seed(shell, hooks=True)
+        made[clock] = shell
+    return made
 
 
 @pytest.fixture
 def full(full_installs, ui_times, ui_contexts):
     """The full install for this test's `ui_times` arrangement. It takes `ui_contexts` so the
     browser starts as the test is set up."""
-    return full_installs(ui_times)
+    return full_installs[ui_times.clock]
 
 
 @pytest.fixture(scope="module")

@@ -1,4 +1,4 @@
-// The answers of the four routes the list reads, typed once, and each one's check before
+// The answers of the five routes the list reads, typed once, and each one's check before
 // it is drawn. The shapes are the routes' own, as sessions' page server declares them
 // (`moxi_sessions/page.py`, "The list"). A time is epoch seconds; null stands for a fact
 // that was not read, never for zero or an empty text. No DOM, no Lit and no request here:
@@ -48,6 +48,8 @@ export interface ListRow {
   by_program: boolean | null;
   /** A name typed for the session in its harness, else null. */
   name: string | null;
+  title?: string | null;
+  app?: string | null;
   model: string | null;
   activity: Said | null;
   /** The newest message of the whole session that its record marks as typed, else null. */
@@ -67,6 +69,8 @@ export interface ListRow {
   /** A stored copy's claude.ai/code link; null on every other row. Absent from an older
    * server. */
   link?: string | null;
+  /** `/api/archived`: the file is marked as not on this disk. Absent from every other route. */
+  not_downloaded?: boolean;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
@@ -131,6 +135,42 @@ export interface MoreAnswer {
   typed_late?: boolean;
 }
 
+/** One folder kept for older sessions, as `/api/archived` reports it: each harness that
+ * names the folder has an entry of its own. */
+export interface OlderFolder {
+  root: string;
+  harness: string;
+  /** `reading` (a walk runs), `ready` or `offline`. */
+  state: string;
+  reason: string | null;
+  /** The files the running walk has read so far. */
+  read: number;
+  /** When its last walk finished; null before the first. */
+  at: number | null;
+  /** The parts of it that couldn't be read. */
+  unreadable: number;
+  /** The sessions of both kinds it gives under the request's filters. Absent from an
+   * older server. */
+  count?: number;
+}
+
+/** `/api/archived`: the older sessions of the query, the first 30 of the asked kind
+ * newest first, and each folder's progress. It has no `shape`, `today` or `home`: those
+ * are the list's. */
+export interface ArchivedAnswer {
+  /** The sessions of the asked kind (started in a terminal, unless `kind=program`). */
+  count: number;
+  oldest: number | null;
+  rows: ListRow[];
+  before: string | null;
+  /** The Codex sessions there that are compressed and not listed. */
+  compressed: number;
+  /** The sessions there a program started. */
+  program: { count: number };
+  folders: OlderFolder[];
+  typed_late?: boolean;
+}
+
 /** One subagent of an opened session. */
 export interface SessionSubagent {
   description: string | null;
@@ -159,6 +199,9 @@ export interface SessionAnswer extends Omit<ListRow, "subagents" | "typed"> {
   /** How many messages of the whole session a person wrote; null where the harness marks
    * none, and from an older server. */
   prompts: number | null;
+  /** The folder kept for older sessions that the session was read from; absent for a
+   * session a live folder holds, and from an older server. */
+  archive_root?: string;
 }
 
 /** One project the listed sessions ran in, as `/api/folders` gives it. */
@@ -203,7 +246,7 @@ function isRow(value: unknown): boolean {
     && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
     && orNull(value.typed, isMessage)
     && orNull(value.project, isText) && orNull(value.held_in, isText) && orNull(value.link, isText)
-    && orNull(value.is_cloud, (is) => typeof is === "boolean");
+    && orNull(value.is_cloud, (is) => typeof is === "boolean") && isOptionalBool(value.not_downloaded);
 }
 
 function isGroup(value: unknown): boolean {
@@ -253,6 +296,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
   if (!orNull(data.more, isNumber)) return null;
   if (!orNull(data.resume, (value) => isTable(value) && isText(value.command) && orNull(value.folder, isText))) return null;
   if (!orNull(data.home, isText) || !isDay(data.today) || !orNull(data.prompts, isNumber)) return null;
+  if (data.archive_root !== undefined && !isText(data.archive_root)) return null;
   return {
     ...(data as unknown as SessionAnswer),
     reply: (data.reply ?? null) as Message | null,
@@ -261,6 +305,25 @@ export function parseSession(data: unknown): SessionAnswer | null {
     resume: (data.resume ?? null) as SessionAnswer["resume"],
     home: (data.home ?? null) as string | null,
     prompts: (data.prompts ?? null) as number | null,
+  };
+}
+
+function isOlderFolder(value: unknown): boolean {
+  return isTable(value) && isText(value.root) && isText(value.harness) && isText(value.state)
+    && orNull(value.reason, isText) && isNumber(value.read) && orNull(value.at, isNumber)
+    && isNumber(value.unreadable) && (value.count === undefined || isNumber(value.count));
+}
+
+/** `/api/archived`'s value, or null. */
+export function parseArchived(data: unknown): ArchivedAnswer | null {
+  if (!isTable(data) || !isNumber(data.count) || !orNull(data.oldest, isNumber)) return null;
+  if (!isList(data.rows) || !data.rows.every(isRow) || !orNull(data.before, isText)) return null;
+  if (!isNumber(data.compressed) || !isTable(data.program) || !isNumber(data.program.count)) return null;
+  if (!isList(data.folders) || !data.folders.every(isOlderFolder) || !isOptionalBool(data.typed_late)) return null;
+  return {
+    ...(data as unknown as ArchivedAnswer),
+    oldest: (data.oldest ?? null) as number | null,
+    before: (data.before ?? null) as string | null,
   };
 }
 

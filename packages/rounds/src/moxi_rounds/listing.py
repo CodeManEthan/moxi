@@ -9,7 +9,10 @@ index is then left as it is, and the answer is the same.
 flow, its lead (as data only: its own, else its project's, `leads.of`), the step it is
 at and its counts; or, when the ended ones are asked for, the
 rounds that are open no longer, each with how it ended and when, and for a dropped
-one by whom and on what pointer. An open round also has the stages that have read
+one by whom and on what pointer; or, when the ideas are asked for, the rounds that are
+ideas, each with whose it is and its newest note (`index.IDEA`). An idea is in neither
+the open nor the ended listing: it is not under way and it has not ended. An open
+round also has the stages that have read
 ready with nobody on them for its project's `ready_notice_days`, from the record of
 the notice pass's last pass, less any its index summary knows to be parked or to
 have a build open or finished; each open build that is not plain, with its level in
@@ -213,6 +216,9 @@ class Round:
     #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
     #: past the small fixes' list; None for any other.
     broken: Mapping | None = None
+    #: The pointer to where the person asked to have it now, for a round opened past
+    #: the small fixes' list with `--asked`; None for any other.
+    asked: str | None = None
     #: Each open build of it that is not plain (`levels.is_plain`), in the plan's
     #: order, as `{"stage", "level", "kind", "rank", "old_urgent"}`, with `runs` as its
     #: level's `as_set` says.
@@ -222,11 +228,21 @@ class Round:
     #: Builds still parked by the project after its mark was released, each as
     #: `{"stage", "command"}` with the command that finishes the release.
     parked_release_pending: tuple[Mapping, ...] = ()
+    #: For an idea, its entry as the index keeps it (`ideas.item`): whose it is, its
+    #: newest note's words, how far it got and what's next; None for any other round.
+    idea: Mapping | None = None
+    #: Its line, for an idea; None for any other round.
+    description: str | None = None
 
     def data(self) -> dict:
         if self.unreadable is not None:
             return {"name": self.name, "project": self.project, "folder": self.round_dir,
                     "unreadable": _error(self.unreadable)}
+        if self.idea is not None:
+            return {"name": self.name, "project": self.project,
+                    "folder": self.round_dir, "status": self.status,
+                    "lead": None if self.lead is None else dict(self.lead),
+                    "description": self.description, "idea": dict(self.idea)}
         return {"name": self.name, "project": self.project, "folder": self.round_dir,
                 "status": self.status, "flow": self.flow,
                 "lead": None if self.lead is None else dict(self.lead),
@@ -241,6 +257,7 @@ class Round:
                    if self.parked_release_pending else {}),
                 "parked_running": [dict(one) for one in self.parked_running],
                 "broken": None if self.broken is None else dict(self.broken),
+                "asked": self.asked,
                 "levels": [{key: one[key] for key in
                             ("stage", "level", "kind", "rank", "old_urgent")}
                            for one in self.levels],
@@ -251,7 +268,7 @@ class Round:
 @dataclass(frozen=True)
 class Rounds:
     """The rounds listing: `project` is the one it was kept to, or None; `ended` says
-    it lists the rounds that are open no longer. `unreadable` holds a line for each
+    it lists the rounds that are open no longer, and `ideas` the ideas. `unreadable` holds a line for each
     project whose own log can't be read, and `unplaced` one for each project whose
     rounds folder can't be worked out, whose rounds are therefore not listed."""
 
@@ -261,10 +278,12 @@ class Rounds:
     rounds: tuple[Round, ...]
     unreadable: tuple[str, ...] = ()
     unplaced: tuple[str, ...] = ()
+    ideas: bool = False
 
     def data(self) -> dict:
         return {"computed": self.computed, "project": self.project,
-                "ended": self.ended, "rounds": [one.data() for one in self.rounds],
+                "ended": self.ended, **({"ideas": True} if self.ideas else {}),
+                "rounds": [one.data() for one in self.rounds],
                 "unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}
 
 
@@ -273,7 +292,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
            read: open_builds.OpenBuilds | None = None,
            seen: Mapping[str, Mapping] | None = None,
            on_closed: Callable[[str], bool] | None = None,
-           read_git: bool = True, read_step: bool = True) -> Rounds:
+           read_git: bool = True, read_step: bool = True,
+           ideas: bool = False) -> Rounds:
     """The open rounds of every project, or of `project`, each with its flow and its
     counts; with `ended`, the rounds that are open no longer. `settings` is what
     `settings.load()` gives, read now when left out, and `now` the second the listing
@@ -292,8 +312,15 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
     With `read_step` false no round's step is worked out, and no log is read for one:
     every round's `step` is None.
 
-    Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
+    With `ideas`, the ideas, each with its entry and no step or counts; an idea is in
+    neither of the other two listings. Not with `ended`.
+
+    Raises `BadArgument` for `ideas` with `ended`, `Refused` when `project` names a
+    round, and `UnknownProject` or `NoFolder`
     for a project with no rounds folder."""
+    if ideas and ended:
+        raise BadArgument("an idea has not ended, so the ideas are no listing of the "
+                          "rounds that have", "list the ideas, or the --closed rounds")
     now = log.stamp() if now is None else now
     if given is None:
         given = projects(project, settings=settings, now=now, refresh=refresh)
@@ -324,7 +351,10 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
             if summary.unreadable is not None:
                 listed.append(Round(summary.name, summary.project, str(summary.log_dir),
                                     unreadable=summary.unreadable))
-            elif (summary.status not in (states.OPEN, None)) == ended:
+            elif summary.status == states.IDEA or ideas:
+                if summary.status == states.IDEA and ideas:
+                    listed.append(_idea(summary, one))
+            elif states.ended(summary.status) == ended:
                 on_hold = () if ended else parked.listed(summary, own_log)
                 level_rows = () if ended else _levels(summary)
                 listed.append(Round(
@@ -347,8 +377,11 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     is_project_parked=not ended and parked.is_project_parked(own_log),
                     levels=level_rows,
                     kinds_ruled=() if ended else _kinds_ruled(summary),
-                    broken=next((dict(item.body)
-                                 for item in summary.of(index.BROKEN)), None),
+                    broken=next((dict(item.body) for item in summary.of(index.BROKEN)
+                                 if item.id != small_fixes.OPENED_ASKED), None),
+                    asked=next((item.body.get(small_fixes.OPENED_ASKED)
+                                for item in summary.of(index.BROKEN)
+                                if item.id == small_fixes.OPENED_ASKED), None),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git)
                     if read_step else None,
@@ -357,10 +390,37 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     counts=tuple((key, count(summary, one))
                                  for key, _called, count in COUNTS)))
     return Rounds(computed=now, project=given.project,
-                  ended=ended, rounds=tuple(listed),
+                  ended=ended, ideas=ideas, rounds=tuple(listed),
                   unreadable=tuple(one.unreadable.reason for one in found
                                    if one.unreadable is not None),
                   unplaced=unplaced)
+
+
+def _idea(summary: index.Summary, project: Project) -> Round:
+    """The row of an idea, from its entry in the index."""
+    entry = next((dict(item.body) for item in summary.of(index.IDEA)), {})
+    description = entry.get("description")
+    return Round(summary.name, summary.project, str(summary.log_dir),
+                 status=summary.status, lead=leads.chosen(summary.lead,
+                                                          project.home.lead),
+                 idea=entry, description=description)
+
+
+def idea_line(one: Round) -> str:
+    """An idea's line in the listing: its name, whose it is and its line, then the
+    person's newest words, how far it got and what's next."""
+    entry = one.idea or {}
+    parts = [f"{one.name}   idea, {entry.get('whose') or 'person'}'s"]
+    if one.description:
+        parts.append(one.description)
+    said = entry.get("said")
+    if said:
+        parts.append(f"said{' (typed)' if entry.get('typed') else ''}: \"{said}\"")
+    if entry.get("so_far"):
+        parts.append(f"so far: {entry['so_far']}")
+    if entry.get("next"):
+        parts.append(f"next: {entry['next']}")
+    return "   ".join(parts)
 
 
 def _levels(summary: index.Summary) -> tuple[dict, ...]:
@@ -488,6 +548,9 @@ def rounds_as_text(listing: Rounds) -> str:
         if one.unreadable is not None:
             lines.append(f"{one.name}   unreadable: {one.unreadable.reason}")
             continue
+        if one.idea is not None:
+            lines.append(idea_line(one))
+            continue
         counts = "   ".join(f"{called[key]}: {'not known' if count is None else count}"
                             for key, count in one.counts)
         how = one.status
@@ -519,12 +582,17 @@ def rounds_as_text(listing: Rounds) -> str:
                 f"{row['stage']} ({row['command']})" for row in one.parked_release_pending)
         broken = small_fixes.broken_line(one.broken)
         waits += "" if broken is None else f"   {broken}"
+        asked = small_fixes.asked_line(one.asked)
+        waits += "" if asked is None else f"   {asked}"
         lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{held}"
                      f"{waits}   {counts}")
     if not listing.rounds:
-        kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"
-        lines.append(f"no round{where} {kind}")
+        if listing.ideas:
+            lines.append(f"no idea{where} is written down")
+        else:
+            kind = "has ended" if listing.ended else "is open"
+            lines.append(f"no round{where} {kind}")
     lines += _trouble(listing.unreadable, listing.unplaced)
     return "\n".join(lines) + "\n"
 
@@ -697,8 +765,10 @@ class SwitchRow:
         return switches.rule_line(self.round, self.id)
 
     def data(self) -> dict:
+        """The row as the page reads it, in its fixed shape; the listing's own data
+        adds the lead's pick (`_switches_data`)."""
         body = dict(self.body)
-        for field in ("answered_by", "install", "turned"):
+        for field in ("answered_by", "install", "landed", "pick", "turned"):
             body.pop(field, None)
         body["how"] = self.how
         if self.asks == ASKS_MARK:
@@ -707,12 +777,21 @@ class SwitchRow:
                 "once_done": self.once_done}
 
 
+def _settles(summary, body: Mapping) -> bool:
+    """Whether the open switch whose index body is `body`, of the round `summary`, is
+    listed: its round is open, or it is a switch of an ended round's landed work, which
+    that round still takes an answer and a mark for (`switches.takes_settling`)."""
+    return summary.status == states.OPEN or bool(body.get("landed"))
+
+
 def _switches(project: Project) -> Sequence:
     found = []
     for summary in project.rounds:
-        if summary.unreadable is not None or summary.status != states.OPEN:
+        if summary.unreadable is not None:
             continue
         for item in summary.of(index.SWITCH):
+            if not _settles(summary, item.body):
+                continue
             owed = operator_owes(item.body)
             if owed is not None:
                 found.append(SwitchRow(summary.name, item.id, item.body, _asks(owed),
@@ -726,13 +805,20 @@ def _shown_modules(readable: Sequence[Project]) -> list[str]:
     found = []
     for project in readable:
         for summary in project.rounds:
-            if summary.unreadable is not None or summary.status != states.OPEN:
+            if summary.unreadable is not None:
                 continue
             for item in summary.of(index.SWITCH):
                 one = switches.from_body("", item.body)
-                if one.step is not None and one.key is not None:
+                if (_settles(summary, item.body) and one.step is not None
+                        and one.key is not None):
                     found.append(one.module)
     return found
+
+
+def _switches_data(rows: Sequence) -> list[dict]:
+    """The rows as the listing gives them: each with the lead's pick, None while none is
+    on record."""
+    return [{**row.data(), "pick": row.body.get("pick")} for row in rows]
 
 
 def _switch_lines(rows: Sequence, now: str) -> list[str]:
@@ -747,6 +833,8 @@ def _switch_lines(rows: Sequence, now: str) -> list[str]:
         lines += [f"  {row.round} {row.id}: {said}",
                   *([] if row.asks == ASKS_MARK else
                     [f"    how: {row.how or 'not said'}"]),
+                  *([f"    {switches.pick_said(body)}"] if row.asks == ASKS_ANSWER
+                    else []),
                   f"    {waits_on}   stage: {stage}, {due}   by: {body.get('by')}   "
                   f"at: {times.moment(body.get('at'))}   age: {age(body.get('at'), now)}",
                   f"    {'answer' if row.asks == ASKS_ANSWER else 'once done'}: "
@@ -834,7 +922,7 @@ WAITING: tuple[Kind, ...] = (
     Kind("misfiled", _misfiled, _builds_data, _wait_lines),
     Kind("decisions", _decisions, _entries_data, _decision_lines),
     Kind("builds", _builds_to_look_at, _builds_data, _build_lines),
-    Kind("switches", _switches, _builds_data, _switch_lines))
+    Kind("switches", _switches, _switches_data, _switch_lines))
 
 
 def _job(row) -> bool:
@@ -887,8 +975,6 @@ class Waiting:
     found: tuple[tuple[str, tuple], ...]
     unreadable: tuple[str, ...] = ()
     unplaced: tuple[str, ...] = ()
-    #: How many finished rounds are ready to use, which `moxi rounds finished` lists.
-    finished: int = 0
 
     def data(self) -> dict:
         kinds = {kind.key: kind for kind in WAITING}
@@ -940,12 +1026,10 @@ def waiting(project: str | None = None, *, settings=None,
         switches.read_shows(_shown_modules(readable))
         rows = tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
                      for kind in WAITING)
-    from . import finished
     return Waiting(
         computed=now, project=given.project, found=rows,
         # One line for a log, whichever reading could not read it.
-        unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced,
-        finished=finished.pending(readable))
+        unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced)
 
 
 def waiting_as_text(listing: Waiting) -> str:
@@ -961,9 +1045,6 @@ def waiting_as_text(listing: Waiting) -> str:
             rows = [row for row in found[key] if keep is None or keep(row)]
             lines += ["", f"{title}:"]
             lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
-    if listing.finished:
-        lines += ["", f"finished, ready to use: {listing.finished}; moxi rounds finished "
-                      "lists them"]
     trouble = _trouble(listing.unreadable, listing.unplaced)
     return "\n".join([*lines, *([""] if trouble else []), *trouble]) + "\n"
 
@@ -1245,7 +1326,7 @@ def _error(error: RoundsError) -> dict:
 
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
-           "led_by", "levels_said", "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
+           "led_by", "levels_said", "idea_line", "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
            "operator_owes",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
            "waiting_as_text", "COUNTED", "counted_rows", "Summary", "summary", "summary_as_text",

@@ -18,6 +18,10 @@ own rulings, each with its pointer, the operator's words kept with it, the quest
 decision it answers with the option it chose, and its tags; and its history, every
 event, oldest first.
 
+An idea is shown as its entry in place of a step: whose it is, the person's newest
+words with their pointer, how far it got and what's next, its older notes, and the
+command that gives its go. Its go is in the history as "go recorded".
+
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
 is shown with how it ended, each decision of a finished build it left open, and the
@@ -94,7 +98,7 @@ from pathlib import Path
 
 from moxi import store, times
 
-from . import (answering, builds, checking, checklist, ci, closing, decisions,
+from . import (answering, build_place, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders, hand_in,
                index, later, leads, levels, log, needs, numbers,
                open_builds, parked, places, queue_file, queue_log, queue_read, questions, sizing,
@@ -434,12 +438,17 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
     return of if isinstance(of, str) and of else None
 
 
+#: The words the history prints for an event type in place of its name.
+HISTORY_WORDS = {"round.started": "go recorded"}
+
+
 def _history_lines(events: list) -> list[str]:
     lines = [f"history: {len(events)} event{'' if len(events) == 1 else 's'}"]
     for event in events:
         of = history_of(event, here=True)
+        kind = HISTORY_WORDS.get(str(event.get("type")), event.get("type"))
         lines.append(f"  {event.get('n')}  {times.moment(event.get('at'), show_seconds=True)}  {event.get('actor')}  "
-                     f"{event.get('type')}{f'  {of}' if of else ''}")
+                     f"{kind}{f'  {of}' if of else ''}")
     return lines
 
 
@@ -599,6 +608,7 @@ def _builds(found: Shown) -> list:
                "builder": bw.builder, "queued": bw.queued,
                **({"brief": bw.brief, "brief_sha256": bw.brief_sha256,
                    "harness": bw.harness} if bw.queued else {}),
+               "placed": _placed(found.state, one),
                "ended": one.ended, "state": one.ended, "by": None, "why": None,
                "head": None, "idle": False, "shares": [], "problem": None,
                "drop_by": None, "drop": None, "credit": None,
@@ -1079,9 +1089,14 @@ def check_line(run: dict) -> str:
 def _run_source(run: dict) -> str:
     """Where a run's account is, after its `check_line`: `output FILE` for a run here or
     on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
-    in a cloud session."""
+    in a cloud session, or `result 1a2b3c4d5e6f on BRANCH-p1 (part 1/2 of BRANCH)` for a
+    pair's, by the part whose result it is (`cloud_split.result_place`)."""
     if run.get("by") == checking.BY_CLOUD:
-        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+        from . import cloud_split
+
+        _file, branch, part = cloud_split.result_place(run)
+        of = "" if part is None else f" (part {part} of {run.get('branch')})"
+        return (f"result {str(run.get('result_commit'))[:12]} on {branch}{of} in a "
                 "cloud session")
     if run.get("by") == checking.BY_CI and run.get("output") is None:
         return "read from CI"
@@ -1109,6 +1124,28 @@ def build_line(one: dict) -> str:
     return line
 
 
+def _placed(state: states.State, build: builds.Build) -> dict | None:
+    """The placing that stands for the open `build`, as the show gives it: where, why and
+    when; None for none."""
+    if build.ended is not None:
+        return None
+    standing = build_place.placed_of(state, build.stage)
+    if standing is None:
+        return None
+    return {key: standing.get(key) for key in ("place", "why", "line", "branch",
+                                               "here_marked", "record", "at")}
+
+
+def placed_line(one: Mapping) -> str | None:
+    """Where a build is placed, and why, in words; None for a build not placed."""
+    placed = one.get("placed")
+    if not placed:
+        return None
+    where = ("in a cloud session" if placed.get("place") == build_place.CLOUD
+             else "here, on this computer")
+    return f"placed {where}: {placed.get('why')}"
+
+
 def queued_line(one: Mapping) -> str:
     """A queued build's brief and optional harness list in words."""
     harness = f", harness {one['harness']}" if one.get("harness") else ""
@@ -1131,6 +1168,9 @@ def _build_lines(listed: list) -> list[str]:
         lines.append(f"  {build_line(one)}")
         if one.get("queued"):
             lines.append(f"    {queued_line(one)}")
+        placed = placed_line(one)
+        if placed is not None:
+            lines.append(f"    {placed}")
         lines += [f"    {key}: {one[key]}" for key in ("worktree", "scratch")
                   if one[key] is not None]
         if level_shown(one):
@@ -1361,6 +1401,8 @@ def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
         said.append(f"answer: {one['answered']}, read from the core at the install")
     elif one["answer_with"] is not None:
         said.append(f"answer: none yet: {one['answer_with']}")
+        if one.get("pick") is not None or one.get("needs") == switches.LEAD:
+            said.append(switches.pick_said(one))
     if one["mark"] is not None:
         said.append(_turned_line(one, format_times=format_times))
     if not is_open:
@@ -1493,9 +1535,10 @@ def _head(found: Shown) -> dict:
     state = found.state
     settings = own.load() if found.settings is None else found.settings
     seen = checking.seen_of(state, found.name, settings=settings, heads=found.heads)
-    at = steps.current(state, name=found.name, on_closed=found.on_closed,
-                       register=found.register, seen=seen)
-    return {**head, "status": state.status,
+    at = (None if state.status == states.IDEA else
+          steps.current(state, name=found.name, on_closed=found.on_closed,
+                        register=found.register, seen=seen))
+    return {**head, "status": state.status, "idea": _idea(state),
             "ended": _ended(state, ratify=lambda: closing.ratify_of(settings,
                                                                      found.name)),
             "description": state.description,
@@ -1504,6 +1547,7 @@ def _head(found: Shown) -> dict:
             "flow": state.flow, "steps": state.steps,
             "checklist": _marks(state, found.project, settings),
             "broken": small_fixes.broken_of(state),
+            "asked": small_fixes.asked_of(state),
             "step": None if at is None else at.data(),
             "close": (None if state.status != states.OPEN
                       else {"waits": list(closing.waits(
@@ -1519,6 +1563,42 @@ def _head(found: Shown) -> dict:
             "threads": _threads(state),
             "register_unreadable": (None if found.register_unreadable is None
                                     else found.register_unreadable.reason)}
+
+
+def _idea(state: states.State) -> dict | None:
+    """An idea's entry: whose it is and its notes, oldest first, each with the
+    person's words, their pointer, whether they were typed, what the agent asked, how
+    far it got, what's next, and who wrote it when; None for a round that is no idea."""
+    if state.status != states.IDEA:
+        return None
+    return {"whose": state.idea,
+            "notes": [{"said": one.get("said"), "record": one.get("record"),
+                       "typed": one.get("typed") is True, "asked": one.get("asked"),
+                       "so_far": one.get("so_far"), "next": one.get("next"),
+                       "by": one.get("actor"), "at": one.get("at")}
+                      for one in state.notes]}
+
+
+def idea_lines(name: str, idea: Mapping) -> list[str]:
+    """An idea's entry as lines: its newest note, how many came before, and its go."""
+    notes = list(idea.get("notes") or ())
+    lines = [f"idea: {idea.get('whose') or 'person'}'s, not started"]
+    if notes:
+        newest = notes[-1]
+        if newest.get("asked"):
+            lines.append(f"asked: {newest['asked']}")
+        typed = ", typed" if newest.get("typed") else ""
+        lines.append(f"said: {newest.get('said')}   (record {newest.get('record')}"
+                     f"{typed}, by {newest.get('by')} at "
+                     f"{times.moment(newest.get('at'))})")
+        if newest.get("so_far"):
+            lines.append(f"so far: {newest['so_far']}")
+        if newest.get("next"):
+            lines.append(f"next to settle: {newest['next']}")
+        if len(notes) > 1:
+            lines.append(f"earlier notes: {len(notes) - 1}")
+    lines.append(f"when the person says go: moxi rounds go {name} --said TEXT")
+    return lines
 
 
 def _marks(state: states.State, home: str, settings) -> dict | None:
@@ -1817,10 +1897,16 @@ def as_text(found: Shown) -> str:
             lines.append(found.notice)
         return "\n".join(lines) + "\n"
     steps = ", ".join(str(step.get("step")) for step in shown_as["steps"]) or "no steps"
-    lines = [f"round {found.name}   {shown_as['status']}   flow {shown_as['flow']} "
-             f"({steps})",
-             f"description: {shown_as['description']}",
-             lead_line(shown_as["lead"], found.name), f"folder: {found.round_dir}"]
+    if shown_as["idea"] is not None:
+        lines = [f"round {found.name}   {shown_as['status']}",
+                 f"description: {shown_as['description']}",
+                 lead_line(shown_as["lead"], found.name), f"folder: {found.round_dir}",
+                 *idea_lines(found.name, shown_as["idea"])]
+    else:
+        lines = [f"round {found.name}   {shown_as['status']}   flow {shown_as['flow']} "
+                 f"({steps})",
+                 f"description: {shown_as['description']}",
+                 lead_line(shown_as["lead"], found.name), f"folder: {found.round_dir}"]
     lines += step_lines(shown_as["step"])
     if shown_as["close"] is not None:
         lines.append(closing.said(shown_as["close"]["waits"]))
@@ -1844,6 +1930,8 @@ def as_text(found: Shown) -> str:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
     if shown_as["broken"] is not None:
         lines.append(small_fixes.broken_line(shown_as["broken"]))
+    if shown_as["asked"] is not None:
+        lines.append(small_fixes.asked_line(shown_as["asked"]))
     if shown_as["ended"] is not None:
         lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"
@@ -1868,8 +1956,8 @@ def as_text(found: Shown) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
+__all__ = ["ci_line", "HISTORY_WORDS", "idea_lines", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "placed_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "check_request", "check_request_line",

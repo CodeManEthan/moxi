@@ -287,6 +287,7 @@ AGY_QUOTA = Screen(
 AGY_CARD = Screen(
     name="AGY_CARD",
     phrases=("↑/↓ Navigate", "esc to cancel"),
+    other_phrases=(("↑/↓ navigate", "esc to cancel"),),
     option="(any)", move=True, then=GONE, marker=">", ruled=True,
     answerable=False, card=True)
 
@@ -477,7 +478,7 @@ def _card_index(row: str, marker: str) -> int | None:
     return int(found.group(1)) if found else None
 
 
-def _card_shape(screen: Screen, region_rows: tuple[str, ...]) \
+def _card_shape(screen: Screen, region_rows: tuple[str, ...], phrases: tuple[str, ...]) \
         -> tuple[str, list[int], int | None, int | None]:
     """Why `region_rows` is not an agy card, its option rows, mark and first option.
 
@@ -486,11 +487,11 @@ def _card_shape(screen: Screen, region_rows: tuple[str, ...]) \
     and the non-blank row immediately before option one is the question.
     """
     first_phrase = next((i for i, row in enumerate(region_rows)
-                         if screen.phrases[0] in row), None)
+                         if phrases[0] in row), None)
     if first_phrase is None:
-        return f"no row holds {screen.phrases[0]!r}", [], None, None
-    if not region_rows or screen.phrases[-1] not in region_rows[-1]:
-        return f"the last row does not hold {screen.phrases[-1]!r}", [], None, None
+        return f"no row holds {phrases[0]!r}", [], None, None
+    if not region_rows or phrases[-1] not in region_rows[-1]:
+        return f"the last row does not hold {phrases[-1]!r}", [], None, None
 
     option_rows: list[int] = []
     expected: int | None = None
@@ -579,14 +580,15 @@ def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Ma
         return Match(screen, present=False, full=False,
                      why="no full-width rule on screen", rows=())
     body = "\n".join(found)
-    missing = [_in_order(wording, body) for wording in screen.wordings]
+    wordings = screen.wordings
+    missing = [_in_order(wording, body) for wording in wordings]
     if None not in missing:
         others = "".join(f"; nor is {phrase!r}, of another wording" for phrase in missing[1:])
         return Match(screen, present=False, full=False,
                      why=f"{missing[0]!r} is not below the last full-width rule, after the "
                          f"phrases before it{others}", rows=found)
     if screen.card:
-        card_why, _, mark, option = _card_shape(screen, found)
+        card_why, _, mark, option = _card_shape(screen, found, wordings[missing.index(None)])
         marks = [] if mark is None else [mark]
     else:
         card_why = ""

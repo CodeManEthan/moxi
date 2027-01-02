@@ -41,15 +41,16 @@ withdrawn takes none of the four.
 stage, says the step is not done; `skips` has what may be skipped and what a skip of
 the questions step lets its stage past. `skip-action:<stage>=<id>` says one finish
 action is not run for one stage and counts as done. `skip-precheck:<stage>` lets one
-stage's check run without the pre-check's gate. `credit:<stage>` is the operator's word that
-what the target gained under the head of the stage's open build is the build's work,
-taken only for a build `unclear` because its target was fast-forwarded with no reading
-of the build's (`builds.credit_refusal`); it records the head it credits, and the build
-reads `merged` from then on, owing all a merged build owes. It is taken back with
-`revoke:`, never replaced. `flow:<name>` moves the round to another flow,
-with that flow's steps as the config has them then; `stepping` has the rules. A change
-of flow is corrected by another change of flow, and is neither replaced nor taken
-back. Both are acts on the process, of a round.
+stage's check run without the pre-check's gate. `skip-ci-wait:<stage>` lets one stage
+land without waiting for its project's CI, and covers nothing else. `credit:<stage>` is
+the operator's word that what the target gained under the head of the stage's open build
+is the build's work, taken only for a build `unclear` because its target was
+fast-forwarded with no reading of the build's (`builds.credit_refusal`); it records the
+head it credits, and the build reads `merged` from then on, owing all a merged build
+owes. It is taken back with `revoke:`, never replaced. `flow:<name>` moves the round to
+another flow, with that flow's steps as the config has them then; `stepping` has the
+rules. A change of flow is corrected by another change of flow, and is neither replaced
+nor taken back. Both are acts on the process, of a round.
 
 **One write.** A ruling is one `ruling.recorded` event, whatever it changes. A ruling
 of a question names the question and holds what it becomes (its state, what a parked
@@ -512,9 +513,13 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     gates = [*form.gates]
     if (not corrects or build_kind is not None) and not standing:
         # A correction changes what is read and reopens nothing, so an ended round
-        # takes it; any other ruling of the round's own is new work, and so is a kind
-        # given to its work.
-        gates.insert(0, ending.takes_new_work(name, "a new ruling"))
+        # takes it; so does the answer for an open switch of its landed work. Any
+        # other ruling of the round's own is new work, and so is a kind given to its
+        # work.
+        answers_a_switch = None if build_kind is not None else switches.item(item)
+        gates.insert(0, ending.takes_new_work(name, "a new ruling")
+                     if answers_a_switch is None
+                     else switches.takes_settling(name, answers_a_switch, "a new ruling"))
     if build_kind is not None:
         gates += _kind_gates(build_kind, form, name=name, settings=settings,
                              again=again)
@@ -600,7 +605,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         if _QUESTION.fullmatch(form.rules or ""):
             asked_as = questions.find(held, form.rules)
             asked_by[0] = None if asked_as is None else asked_as.by
-        if corrects and not standing:
+        if (corrects or switches.item(form.rules) is not None) and not standing:
             # Recorded all the same: it changes what is read, and reopens nothing.
             ended[0] = corrections.ended(view.state)
         if build_kind is not None:
@@ -647,7 +652,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                                gates=[has_a_pointer, *gates, tags_fit], act=levels_set,
                                event=recorded, with_project=standing, wait_s=wait_s,
-                               at=at)
+                               at=at, writes=("ruling.recorded",))
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
         raise NoRound(name) from None
@@ -1298,6 +1303,18 @@ def _skip_precheck(item: str, asked: Asked) -> Form | None:
                                                  supersedes=asked.supersedes)))
 
 
+def _skip_ci_wait(item: str, asked: Asked) -> Form | None:
+    """A skip of the CI wait for one stage: it lands without waiting for its project's
+    CI. The ruling's event is the whole of it."""
+    stage = skips.parse_ci_wait(item)
+    if stage is None:
+        return None
+    _of_the_round(asked, "a skip of the CI wait")
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
+                gates=tuple(skips.ci_wait_gates(stage, name=asked.name,
+                                                supersedes=asked.supersedes)))
+
+
 def _flow(item: str, asked: Asked) -> Form | None:
     """A move of the round to another flow, any the config has: the event holds the
     new name and its steps, and is the whole of the move."""
@@ -1436,7 +1453,7 @@ def _kind_opened(item: str, asked: Asked) -> Form | None:
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
     _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _skip_precheck,
-    _flow, _credit, _unstage, _unafter, _kind_opened, _switch, _decide)
+    _skip_ci_wait, _flow, _credit, _unstage, _unafter, _kind_opened, _switch, _decide)
 
 
 def _form(item: str | None, asked: Asked) -> Form:

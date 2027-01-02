@@ -203,6 +203,7 @@ def test_an_open_switch_not_due_says_when_and_how_to_answer_it():
     facts = showing.switch_facts(one)
     assert facts[1:] == ["needs: lead   stage: B1", "how: moxi config set x y",
                          f"answer: none yet: {switches.rule_line(NAME, 'N1')}",
+                         "the lead's pick: still pending",
                          "step due once B1 is finished"]
     assert showing.switch_facts(two)[-1] == (
         "step due once every stage of the plan is finished")

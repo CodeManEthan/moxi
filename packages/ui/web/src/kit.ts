@@ -17,8 +17,10 @@
 //   label row of `role="columnheader"` cells, which adds the chevron's 36 px column itself
 //   and is not drawn at 720 px and under; `.moxi-group`, a group's heading row. A plain
 //   `<table class="moxi-table">` is drawn in the same look. `.moxi-num` right-aligns a
-//   number in tabular figures. On the stacked card, at 720 px and under, a cell with
-//   `data-label` shows that label before its content.
+//   number in tabular figures. In a `.moxi-box` the table's first child is rounded at the
+//   top and its last at the bottom, so an open or tinted row keeps the box's corners. On
+//   the stacked card, at 720 px and under, a cell with `data-label` shows that label before
+//   its content.
 // - `.moxi-state`, a plain mark and its state word; `.moxi-need`, the words of a row that
 //   needs the person, at 600.
 // - `.moxi-chip` (with `.moxi-count`, or `.moxi-waiting` at 600), `.moxi-button` (with
@@ -67,6 +69,8 @@ export const KIT_CSS = `
               padding: 0 var(--moxi-space-3); border-bottom: 1px solid var(--moxi-border); background: var(--moxi-bg-sunken);
               font-weight: 600; }
 .moxi-box > .moxi-table > :first-child { border-radius: var(--moxi-radius-lg) var(--moxi-radius-lg) 0 0; }
+.moxi-box > .moxi-table > :last-child { border-bottom-left-radius: var(--moxi-radius-lg);
+                                       border-bottom-right-radius: var(--moxi-radius-lg); }
 .moxi-group > * { display: flex; align-items: center; gap: var(--moxi-space-2); min-width: 0; }
 .moxi-num { text-align: right; justify-self: stretch; font-variant-numeric: tabular-nums; }
 .moxi-labels > .moxi-num { text-align: right; }

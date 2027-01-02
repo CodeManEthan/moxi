@@ -16,7 +16,11 @@ tests verify:
   folder first and makes it with its Git repo, and one that didn't answer goes ahead; the
   lead box under the name holds the name and `-lead` until typed in, a cleared one stays
   empty, a press right after the name is typed sends nothing until the prefilled lead's
-  questions show, and a lead cleared while its read is out drops them;
+  questions show, that press keeps the first question's focus until the question is drawn
+  (the draw landing after the press's update, or the questions' route moving and coming
+  back) and gives it up when someone moves the focus, types, closes the form or the
+  questions on screen are for a different ask, and a lead cleared while its read is out
+  drops them;
 - `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
   ones left out and names that differ by case alone kept apart, opens a folder and goes
   back up its path, and `Use this folder` fills the parent box; it works by
@@ -43,8 +47,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -102,6 +108,13 @@ SEED_ROWS = (
     ("long-project-name-that-wraps-cleanly-across-narrow-widths", "code/long-name",
      "2026-12-15T12:00:00Z"),
 )
+
+
+def _noon_after_the_seed(zone: str | None) -> float:
+    """Noon of Dec 31, 2026 in `zone` (the process's own when None): the page's clock for
+    the seeded days, which the page words without their year only in that year."""
+    there = datetime(2026, 12, 31, 12, tzinfo=None if zone is None else ZoneInfo(zone))
+    return there.timestamp()
 
 
 def _install_desk(site: Path) -> Path:
@@ -311,7 +324,7 @@ def test_the_projects_row_orders_by_last_activity_and_fits_one_row(desk_shell, u
     _seed_timed(desk_shell)
     page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900},
                        **ui_times.context_args).pages[0]
-    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    page.clock.set_fixed_time(_noon_after_the_seed(ui_times.zone))
     launcher_reqs: list[str] = []
     page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
     page.goto("/m/ui/")
@@ -402,7 +415,7 @@ def bare_shell(ui_shells, tmp_path):
 
 
 def test_add_project_from_home_makes_the_named_root_in_the_parent_and_updates_the_row(
-        bare_shell, ui_contexts):
+        bare_shell, ui_contexts, ui_press):
     page = ui_contexts(bare_shell, viewport={"width": 1440, "height": 900}).pages[0]
     page.goto("/m/ui/")
     dialog, add = _add_dialog(page)
@@ -432,7 +445,7 @@ def test_add_project_from_home_makes_the_named_root_in_the_parent_and_updates_th
     expect(section.locator('[data-action="all"]')).to_have_text("All 5 projects")
 
     expect(press).to_be_enabled()
-    press.click()
+    ui_press(press)
     expect(dialog).to_have_count(0)
     expect(section.locator('[data-action="all"]')).to_have_text("All 6 projects")
     expect(section.locator("a.pj").first).to_have_attribute("data-project", "robotics")
@@ -518,7 +531,7 @@ def _open_home_add(page, *, root: str = f"~/{kit.LOOSE}"):
 
 
 @pytest.mark.parametrize("gesture", ["enter", "click"])
-def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contexts, gesture):
+def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contexts, gesture, ui_press):
     page = ui_contexts(questions_shell).pages[0]
     dialog = _open_home_add(page)
     lead = dialog.get_by_label("Lead agent", exact=True)
@@ -564,7 +577,7 @@ def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contex
     warning = dialog.get_by_label("When should fern-lead be warned about context?")
     expect(warning).to_have_value("30%")
     warning.select_option("40%")
-    add.click()
+    ui_press(add)
     expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
     assert len(posts) == 1
     assert posts[0]["lead"] == "fern-lead"
@@ -574,7 +587,8 @@ def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contex
 
 
 @pytest.mark.parametrize("unavailable", ["failed-read", "default-folder"])
-def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_contexts, unavailable):
+def test_home_add_lists_lead_questions_it_could_not_ask(
+        questions_shell, ui_contexts, unavailable, ui_press):
     page = ui_contexts(questions_shell).pages[0]
     if unavailable == "default-folder":
         (kit.home(questions_shell) / "code" / "default-fern").mkdir()
@@ -584,14 +598,14 @@ def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_cont
         dialog = _open_home_add(page)
         page.route("**/m/projects/api/questions?*", lambda route: route.fulfill(status=500, json={}))
     dialog.get_by_label("Lead agent", exact=True).fill("fern-lead")
-    dialog.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(dialog.get_by_role("button", name="Add project", exact=True))
     expect(dialog.get_by_role("status")).to_contain_text(
         "Not asked: fixture asks: Set up how fern-lead starts?")
     assert kit.answers(questions_shell) == []
 
 
 def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_first(
-        questions_shell, ui_contexts):
+        questions_shell, ui_contexts, ui_press):
     _git_name(questions_shell)
     page = ui_contexts(questions_shell).pages[0]
     posts = []
@@ -609,7 +623,7 @@ def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_fi
         if gesture == "enter":
             path_box.press("Enter")
         else:
-            press.click()
+            ui_press(press)
         expect(make).to_be_focused()
     assert posts == []
 
@@ -631,7 +645,7 @@ def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_fi
     missing.get_by_role("button", name="Make it").click()
     expect(readme).to_be_visible()
     readme.check()
-    press.click()
+    ui_press(press)
     expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
     assert len(posts) == 1
     assert posts[0]["create"] is True and posts[0]["root"] == "~/code/projcts-robotics"
@@ -641,7 +655,7 @@ def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_fi
     assert ["projcts-robotics", "readme", "yes"] in kit.answers(questions_shell)
 
 
-def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, desk_page):
+def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, desk_page, ui_press):
     where = str(kit.home(desk_shell) / "code" / "slow-disk")
 
     def slow(route) -> None:
@@ -655,7 +669,7 @@ def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, de
         add.get_by_label("Its folder", exact=True).fill(where)
         expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it slow-disk.")
         with desk_page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/add")) as sent:
-            add.get_by_role("button", name="Add project", exact=True).click()
+            ui_press(add.get_by_role("button", name="Add project", exact=True))
         assert "create" not in sent.value.post_data_json
         expect(add.locator('[data-line="missing"]')).to_have_count(0)
     finally:
@@ -716,6 +730,86 @@ def _held(page, held: list) -> None:
     raise AssertionError("no questions request was held")
 
 
+def _hold_every_question(page) -> dict:
+    """Holds every questions read until `release` lets the ones already held continue."""
+    gate = {"holding": True, "held": []}
+
+    def handle(route) -> None:
+        if gate["holding"]:
+            gate["held"].append(route)
+        else:
+            route.continue_()
+
+    page.route("**/m/projects/api/questions?*", handle)
+    gate["release"] = lambda: _release_questions(gate)
+    return gate
+
+
+def _release_questions(gate: dict) -> None:
+    gate["holding"] = False
+    held = gate["held"]
+    gate["held"] = []
+    for route in held:
+        route.continue_()
+
+
+def _named_and_pressed(questions_shell, ui_contexts):
+    """Opens Add project, holds the lead's questions, types the name and presses Enter.
+
+    The press is waiting on that held read when this returns: the question is not drawn."""
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    gate = _hold_every_question(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "lead=robotics-lead" in req.url):
+        name.fill("robotics")
+    _held(page, gate["held"])
+    name.press("Enter")
+    return page, dialog, add, name, gate
+
+
+def _hold_draws(add) -> None:
+    """The next draws wait. `updateComplete` resolves while they wait, so a press that
+    looks for the question at that moment finds it not drawn yet."""
+    add.evaluate("""(el) => {
+      const orig = el.requestUpdate.bind(el);
+      el.__holdDraws = true;
+      el.__deferredDraws = [];
+      el.requestUpdate = function(...args) {
+        if (el.__holdDraws) {
+          el.__deferredDraws.push(() => orig(...args));
+          return;
+        }
+        return orig(...args);
+      };
+      Object.defineProperty(el, "updateComplete", {
+        configurable: true,
+        get() { return Promise.resolve(true); },
+      });
+    }""")
+
+
+def _flush_draws(page, add) -> None:
+    """Waits until a draw was held and the press has run past it, then lets the draw happen."""
+    for _ in range(400):
+        if add.evaluate("el => (el.__deferredDraws || []).length > 0"):
+            break
+        page.wait_for_timeout(25)
+    else:
+        raise AssertionError("no draw was held")
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(add.locator("[data-question]")).to_have_count(0)
+    add.evaluate("""(el) => {
+      el.__holdDraws = false;
+      const runs = el.__deferredDraws || [];
+      el.__deferredDraws = [];
+      for (const run of runs) run();
+    }""")
+
+
 def _record_adds(page) -> list:
     posts = []
     page.on("request", lambda request: posts.append(request.post_data_json)
@@ -725,7 +819,7 @@ def _record_adds(page) -> list:
 
 @pytest.mark.parametrize("gesture", ["enter", "click"])
 def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_questions_show(
-        questions_shell, ui_contexts, gesture):
+        questions_shell, ui_contexts, gesture, ui_press):
     _git_name(questions_shell)
     page = ui_contexts(questions_shell).pages[0]
     page.goto("/m/ui/")
@@ -748,7 +842,7 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
     expect(first).to_be_focused()
     expect(first).to_be_checked()
     assert posts == []
-    add.get_by_role("button", name="Add project", exact=True).click()
+    ui_press(add.get_by_role("button", name="Add project", exact=True))
     expect(dialog).to_have_count(0)
     assert len(posts) == 1
     assert posts[0]["lead"] == "robotics-lead" and posts[0]["root"] == "~/code/robotics"
@@ -756,8 +850,90 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
     assert ["robotics", "start", "yes"] in kit.answers(questions_shell)
 
 
-def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lead(
+def test_a_press_focuses_the_first_question_when_it_is_drawn_after_the_update(
         questions_shell, ui_contexts):
+    page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    _hold_draws(add)
+    with page.expect_response(lambda res: "/api/questions?" in res.url and "lead=robotics-lead" in res.url):
+        gate["release"]()
+    _flush_draws(page, add)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_visible()
+    expect(first).to_be_checked()
+    expect(first).to_be_focused()
+
+
+def test_a_press_focuses_the_first_question_when_its_route_comes_back(
+        questions_shell, ui_contexts):
+    page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    # The lead changes and comes back while the press waits, so the read answers stale,
+    # and the same question is drawn afterwards.
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'other-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("other-lead")
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'robotics-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("robotics-lead")
+    gate["release"]()
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_visible()
+    expect(first).to_be_checked()
+    expect(first).to_be_focused()
+
+
+def test_a_press_leaves_the_focus_where_someone_moved_it(questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    name.press("Shift+Tab")
+    moved = add.evaluate("""el => {
+      const active = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!active) return "";
+      return active.getAttribute("name") || active.getAttribute("data-action") || "";
+    }""")
+    assert moved not in ("", "name")
+    gate["release"]()
+    expect(add.get_by_label("Set up how robotics-lead starts?")).to_be_visible()
+    still = add.evaluate("""el => {
+      const active = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!active) return "";
+      return active.getAttribute("name") || active.getAttribute("data-action") || "";
+    }""")
+    assert still == moved
+
+
+def test_a_press_leaves_the_focus_when_someone_types(questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    name.press("x")
+    expect(name).to_have_value("roboticsx")
+    gate["release"]()
+    expect(add.get_by_label("Set up how roboticsx-lead starts?")).to_be_visible()
+    expect(name).to_be_focused()
+
+
+def test_a_press_gives_the_focus_to_nothing_after_the_form_is_closed(questions_shell, ui_contexts):
+    page, dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    add.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    button = _row_section(page).get_by_role("button", name="Add project", exact=True)
+    expect(button).to_be_focused()
+    with page.expect_response(lambda res: "/api/questions?" in res.url and "lead=robotics-lead" in res.url):
+        gate["release"]()
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(button).to_be_focused()
+    expect(page.locator("[data-question]")).to_have_count(0)
+
+
+def test_a_press_gives_no_focus_when_the_questions_are_for_a_different_ask(
+        questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'other-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("other-lead")
+    gate["release"]()
+    other = add.get_by_label("Set up how other-lead starts?")
+    expect(other).to_be_visible()
+    expect(name).to_be_focused()
+    expect(other).not_to_be_focused()
+
+
+def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lead(
+        questions_shell, ui_contexts, ui_press):
     page = ui_contexts(questions_shell).pages[0]
     page.goto("/m/ui/")
     _dialog, add = _add_dialog(page)
@@ -778,7 +954,7 @@ def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lea
     expect(add.get_by_label("Set up how robotics-lead starts?")).to_have_count(0)
     expect(tidy).to_be_visible()
     with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/add")):
-        add.get_by_role("button", name="Add project", exact=True).click()
+        ui_press(add.get_by_role("button", name="Add project", exact=True))
     assert len(posts) == 1 and "lead" not in posts[0]
     expect(add.get_by_label("Set up how robotics-lead starts?")).to_have_count(0)
 
@@ -802,7 +978,7 @@ def test_home_add_of_a_new_root_with_its_lead_renders_at_phone_and_desktop_width
     monkeypatch.setattr(browser, "_open_page", open_new_root)
     monkeypatch.setattr(browser, "_flip_band", lambda _page, *, show: None)
     page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
-    ui_render(page, module="ui", route="#projects-add-new")
+    ui_render(page, module="ui", route="#projects-add-new", fixed_text=True)
 
 
 @pytest.mark.render
@@ -823,11 +999,11 @@ def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
     monkeypatch.setattr(browser, "_open_page", open_home_add)
     monkeypatch.setattr(browser, "_flip_band", keep_band_behind_dialog)
     page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
-    ui_render(page, module="ui", route="#projects-add")
+    ui_render(page, module="ui", route="#projects-add", fixed_text=True)
 
 
 def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_contexts,
-                                                             tmp_path_factory):
+                                                             tmp_path_factory, ui_press):
     shell = ui_shells(**_desk_options(tmp_path_factory.mktemp("desk-empty")))
     kit.record_terminal(shell)
     page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
@@ -845,7 +1021,7 @@ def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_conte
     add = section.locator("moxi-projects-add")
     add.get_by_label("Where it goes", exact=True).fill(str(where.parent))
     add.get_by_label("Name", exact=True).fill("first-one")
-    add.get_by_role("button", name="Add project").click()
+    ui_press(add.get_by_role("button", name="Add project"))
     expect(section.locator('[data-part="empty"]')).to_have_count(0)
     expect(section.locator('[data-action="all"]')).to_have_text("All 1 project")
     expect(section.locator('a.pj[data-project="first-one"]')).to_be_visible()
@@ -904,7 +1080,7 @@ def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two
     )
     page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900},
                        **ui_times.context_args).pages[0]
-    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    page.clock.set_fixed_time(_noon_after_the_seed(ui_times.zone))
     launcher_reqs: list[str] = []
     page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
     page.goto("/m/ui/")
@@ -926,6 +1102,7 @@ def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two
 def test_failed_or_old_launcher_reads_fall_back_with_no_home_error(launcher_desk_shell, ui_contexts):
     _seed_timed(launcher_desk_shell)
     page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.clock.set_fixed_time(_noon_after_the_seed(None))
     page.route("**/m/launcher/api/running", lambda route: route.fulfill(status=404, body="{}"))
     page.route("**/m/launcher/api/launches*", lambda route: route.fulfill(status=500, body="{}"))
     page.goto("/m/ui/")
@@ -1481,7 +1658,7 @@ def test_the_projects_page_with_data_cuts_off_no_text(ui_shells, ui_contexts, ui
     expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
     expect(panel.locator("moxi-ui-row")).to_have_count(len(RENDER_ROWS))
     expect(panel.get_by_role("button", name="Unpin kestrel", exact=True)).to_be_attached()
-    ui_render(page, module="projects")
+    ui_render(page, module="projects", fixed_text=True)
 
 
 @pytest.mark.render
@@ -1491,4 +1668,4 @@ def test_home_with_a_pinned_project_cuts_off_no_text(desk_shell, pins_page, ui_r
     page = pins_page
     page.goto("/m/ui/#projects")
     _expect_tiles(page, [long_key, *TODAY[:3]])
-    ui_render(page, module="ui", route="#projects")
+    ui_render(page, module="ui", route="#projects", fixed_text=True)

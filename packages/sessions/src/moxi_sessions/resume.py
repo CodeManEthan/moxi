@@ -34,7 +34,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, MUSE, OPENCODE, PI
+from .shape import ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, MUSE, OPENCODE, PI
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,7 @@ class Line:
 
 #: The resume command of each harness that has one.
 LINES: dict[str, Line | None] = {
+    CHAT: None,
     CLAUDE: Line(("claude", "--resume"), in_work_dir=True),
     CODEX: Line(("codex", "resume"), in_work_dir=False),
     OPENCODE: Line(("opencode", "--session"), in_work_dir=True),

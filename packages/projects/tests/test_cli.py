@@ -56,7 +56,7 @@ def test_add_prints_the_row_as_written_and_notes_a_missing_root(capsys, tmp_path
     assert api.get("web").lead == "boss"
 
 
-def test_add_makes_a_relative_root_absolute(capsys, tmp_path, monkeypatch):
+def test_add_makes_a_relative_root_absolute(capsys, tmp_path, monkeypatch, site):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "here").mkdir()
     code, _out, err = run(capsys, "add", "here", "--root", "here")
@@ -71,7 +71,7 @@ def test_add_expands_the_home_dir(capsys, tmp_path, monkeypatch):
     assert api.get("h").root == str(tmp_path / "h")
 
 
-def test_add_json_prints_the_read_api_fields(capsys, tmp_path):
+def test_add_json_prints_the_read_api_fields(capsys, tmp_path, site):
     got = run_json(capsys, "add", "web", "--root", str(tmp_path), "--kind", "agent")
     assert set(got) == {"key", "root", "kind", "lead", "associated", "notes_root",
                         "created", "agents", "dirs"}
@@ -345,7 +345,7 @@ def test_add_json_past_an_entry_that_wont_load_carries_the_warning(capsys, site,
     assert warning.startswith("skipped broken") and "moxi uninstall broken" in warning
 
 
-def test_add_json_that_skips_nothing_is_the_project_alone(capsys, golden_copy):
+def test_add_json_that_skips_nothing_is_the_project_alone(capsys, golden_copy, site):
     body = run_json(capsys, "add", "new", "--root", rooted("/srv/new"))
     assert body == api.get("new").as_dict()
 

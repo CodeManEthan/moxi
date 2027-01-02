@@ -179,8 +179,8 @@ def test_the_tool_is_read_only_ends_with_the_untrusted_line_and_bounds_its_input
                               "description": "How many hits."}
     for switch in ("results", "subagents", "scratch", "forks"):
         assert props[switch]["default"] is False
-    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi", "grok",
-                                        "muse", "antigravity", "copilot"]
+    assert props["harness"]["enum"] == ["antigravity", "chat", "claude", "codex", "copilot",
+                                        "grok", "muse", "opencode", "pi"]
     assert "Grok Build, Muse Code, Antigravity" in only.description
     assert isinstance(connector.MEMORY.limit, HOST.Limit)
 
@@ -268,6 +268,35 @@ def test_the_search_tool_reports_the_first_read_and_the_switch(db):
     assert "left out of new reads" in result.text and old_sessions.ENABLE_LINE in result.text
     result, _ = search({"words": "deploy"})
     assert "deploy the widgets" in result.text and "left out of new reads" not in result.text
+
+
+def test_search_chat_hit_opens_the_app_qualified_session():
+    root = sessions_api.root("chat")
+    for app, text in (("notes", "Nuthatch census"), ("claude", "Nuthatch calendar")):
+        path = root / app / "shared.jsonl"
+        path.parent.mkdir(parents=True)
+        at = "2026-01-02T03:04:05Z"
+        header = dict(type="chat", format=1, app=app, id="shared", title="Bird list",
+                      created_at=at, updated_at=at, read_by="fixture")
+        message = dict(type="message", id="same-message", role="user", at=at,
+                       blocks=[{"type": "text", "text": text}])
+        path.write_text(json.dumps(header) + "\n" + json.dumps(message) + "\n",
+                        encoding="utf-8")
+
+    assert ingest.run("walk", then=lambda args: None).finished_first_read
+    result, _ = search({"words": "nuthatch", "harness": "chat"})
+    hits = result.structured["hits"]
+    assert {hit["session"] for hit in hits} == {"notes:shared", "claude:shared"}
+    assert {hit["held_in"] for hit in hits} == {"uploaded"}
+    entry, = metadata.entry_points(group="moxi.connector.providers", name="sessions")
+    sessions_provider = entry.load()
+    asyncio.run(sessions_provider.start(dict(os.environ)))
+    read_session = next(tool for tool in sessions_provider.tools if tool.name == "read_session")
+    for hit in hits:
+        args = {"harness": hit["harness"], "session": hit["session"], "around": hit["at"]}
+        read = asyncio.run(read_session.call(args, Ctx()))
+        assert read.refusal is None, read.text
+        assert hit["snippet"] in read.text
 
 
 def test_a_generation_at_schema_one_refuses_index_unreadable_and_the_row_warns():

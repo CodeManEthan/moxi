@@ -9,7 +9,8 @@ panel shows its questions as fields. Both writes accept `answers` and list unans
 questions in `asked`.
 
 **Reads** call the read API's functions (`list_projects`, `get`, `kinds`) and the remove
-status read, and never write. `/api/github` gives the GitHub repo one project's root
+status read, and never write; `/api/github-account` and `/api/github-name` ask `gh`
+(`moxi_projects.github_new`), each within its own 5 seconds. `/api/github` gives the GitHub repo one project's root
 names, asked of git through `pagestat.github`, which waits at most its own bound and
 never holds up another read. The list adds whether each root is a directory now, asked
 through `pagestat`, which never lets a read wait on a hung mount past its bound, the home
@@ -27,8 +28,8 @@ not the terminal's, and the two can differ. Its `note` is the line a write would
 refused with now (below), or null.
 
 **The terminal comparison.** Before anything else, the key lookup included, every write
-route (add, with or without create, set, agents add, agents remove, remove and the save
-of the projects folder) asks `pagecheck.line()`: ui's check, over the store file, the home
+route (add, with or without create, set, agents add, agents remove, remove, the GitHub
+repo's making and the save of the projects folder) asks `pagecheck.line()`: ui's check, over the store file, the home
 folder and the folders of every contribution the route consults, placed once from the
 core's record of the user's last run in a terminal and once from this server's
 environment. The save of the projects folder consults no contribution; it compares
@@ -39,7 +40,9 @@ add, a set and a remove load the contributions once and hand the act the same on
 compared. This server never records.
 
 **Acts** call the acts the verbs call, with the body's values as the verb's flags:
-`acts.add`, `acts.set_fields`, `acts.add_agent`, `acts.remove_agent` and `acts.remove`.
+`acts.add`, `acts.set_fields`, `acts.add_agent`, `acts.remove_agent` and `acts.remove`;
+`/api/github-create`, which no verb makes, calls `github_new.create` after the
+comparison, as a write route does.
 Each refuses before it makes anything, as the verb does. Paths must be absolute: a
 relative one is refused, because this server's working directory is not the user's
 terminal's. A leading `~` or `~/` (on Windows `~\\` too) in a root or a notes root is
@@ -103,8 +106,8 @@ import moxi.modules
 import moxi.names
 import moxi.paths
 
-from moxi_projects import (acts, api, contributions, pagecheck, pagestat, rules, settings,
-                           store)
+from moxi_projects import (acts, api, contributions, github_new, pagecheck, pagestat, rules,
+                           settings, store)
 from moxi_projects import browse as _browse
 from moxi_projects.api import DEFAULT_KIND, Busy, Project, ProjectsError
 from moxi_projects.errors import NoGit
@@ -217,6 +220,44 @@ def github(call: Any) -> dict[str, Any]:
     except ProjectsError as exc:
         raise _answer(exc) from None
     return {"github": pagestat.github(found.root)}
+
+
+def github_account(call: Any) -> dict[str, Any]:
+    """`GET /api/github-account`: the account `gh` is signed in to on github.com, or
+    null, within `github_new.READ_S`, and whether an installed package offers the check
+    for a public repo."""
+    return {"account": github_new.account(timeout_s=github_new.READ_S),
+            "public_check": contributions.load().offers_mark_public}
+
+
+def github_name(call: Any) -> dict[str, Any]:
+    """`GET /api/github-name?name=N`: whether the signed-in account has a repo named N on
+    github.com, `yes`, `no` or `unknown`, within `github_new.READ_S`."""
+    name = call.query["name"]
+    return {"name": name, "state": github_new.name_state(name, timeout_s=github_new.READ_S)}
+
+
+def github_create(call: Any) -> dict[str, Any]:
+    """`POST /api/github-create`: make project `key`'s GitHub repo, named by its key, and
+    connect its folder, within `github_new.CREATE_S` (`github_new.create`), after the
+    terminal comparison. With `public` and `public_check`, the check for a public repo is
+    switched on through the contributions' `mark_public`; when no package offers it,
+    nothing is asked for. 422 for no such key."""
+    found = contributions.load()
+    _compare(found)
+    body = call.body
+    try:
+        project = api.get(body["key"])
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    visibility = body["visibility"]
+    asked = (visibility == "public" and bool(body.get("public_check", False))
+             and found.offers_mark_public)
+    mark = (lambda repo: found.mark_public(project, repo)) if asked else None
+    outcome = github_new.create(project.root, project.key, visibility=visibility,
+                                mark=mark, timeout_s=github_new.CREATE_S)
+    return github_new.answer_of(outcome, root=project.root, visibility=visibility,
+                                asked=asked)
 
 
 #: The separators that may follow a leading `~`: `/` everywhere, and a backslash too on Windows.
@@ -483,7 +524,9 @@ def packages(call: Any) -> dict[str, Any]:
     (`start_packages`), each with its announcement's `short_summary` and `summary` and
     `ticked`, false for one project K's list leaves out (K matched ignoring case, and
     needing no project yet); every one ticked without `key`. `changeable` and `note` say
-    whether this request may change the list. 422 when projects' config can't be read."""
+    whether this request may change the list, and `left_out` is the whole list K's entry
+    holds, names the answer doesn't show among them. 422 when projects' config can't be
+    read."""
     key = call.query.get("key")
     try:
         left_out = () if not key else api.packages_left_out(key)
@@ -495,7 +538,8 @@ def packages(call: Any) -> dict[str, Any]:
         rows.append({"name": name, "short_summary": found.short_summary or "",
                      "summary": found.summary or "", "ticked": name not in left_out})
     marked = page_person()
-    return {"packages": rows, "changeable": marked, "note": None if marked else NO_MARK}
+    return {"packages": rows, "changeable": marked, "note": None if marked else NO_MARK,
+            "left_out": list(left_out)}
 
 
 def remove_check(call: Any) -> dict[str, Any]:

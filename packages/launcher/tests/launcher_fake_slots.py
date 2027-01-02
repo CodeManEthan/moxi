@@ -341,6 +341,7 @@ AGY_QUOTA = Screen(
 AGY_CARD = Screen(
     name="AGY_CARD",
     phrases=("↑/↓ Navigate", "esc to cancel"),
+    other_phrases=(("↑/↓ navigate", "esc to cancel"),),
     option="(any)", move=True, then="gone", marker=">", ruled=True,
     answerable=False, card=True)
 AGY_TRUST_DIR = Screen(

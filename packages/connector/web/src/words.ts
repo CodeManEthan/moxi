@@ -338,6 +338,14 @@ export const SERVER_WORDS: Readonly<Record<string, string>> = Object.freeze({
   unknown: "didn't answer in time",
 });
 export const PASTE_THIS = "this is what you paste into the app";
+export const SECURITY_NOTES = "Security notes";
+/** The connector's security notes, its page's section first: the published document, so
+ * the link leads somewhere on every install. */
+export const SECURITY_URL = "https://github.com/CodeManEthan/moxi/blob/main/packages/connector/docs/security.md"
+  + "#the-connectors-page";
+export const WHERE_EACH_APP = "Where each app takes it";
+/** The README's part on each app: where it keeps its connector settings. */
+export const APPS_URL = "https://github.com/CodeManEthan/moxi/blob/main/packages/connector/README.md#apps";
 export const CODE_HERE = "a sign-in code can be made at your terminal here";
 export const NO_CODE_HERE = "no sign-in code can be made on this machine";
 

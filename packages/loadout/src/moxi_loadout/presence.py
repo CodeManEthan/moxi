@@ -5,7 +5,8 @@ they are on the machine, and so does a harness of the user's own. Every other ro
 loadout's table names the folders its presence is asked of (`presence_dirs` in
 `moxi_loadout.takes`): such a harness is present while one of them holds something loadout
 didn't put there. A folder that holds only loadout's own things says nothing about the
-harness, since an earlier install made it.
+harness, since an earlier install made it. Antigravity has two such folders, its config
+folder and its program's own folder, and either one counts.
 
 What loadout put there is known from the placer's records and loadout's ledger, never from
 a name: a placement with all it holds, loadout's ignore files, and a file that holds
@@ -62,8 +63,7 @@ def is_present(harness: str, data: Mapping | None = None,
     for r in records:
         if r.get("harness") == harness:
             written.setdefault(place.target_key(r["file"]), []).append(r)
-    home = hz.home(harness, env)
-    return any(_holds_more(home / name, placed, written)
+    return any(_holds_more(hz.where(harness, name, env), placed, written)
                for name in takes.ROWS[harness].presence_dirs)
 
 
@@ -100,7 +100,8 @@ def _only_loadouts(path: Path, records: list) -> bool:
     try:
         if not path.read_bytes().strip():
             return True
-        doc = entries.read_file(path, records[0].get("kind", "") if records else "")
+        first = records[0] if records else {}
+        doc = entries.read_file(path, first.get("kind", ""), first.get("harness", ""))
         for r in records:
             if not r.get("prior"):
                 if r.get("kind") == muse_servers.KIND:
@@ -108,7 +109,7 @@ def _only_loadouts(path: Path, records: list) -> bool:
                     if not isinstance(servers, dict) or servers.get(r["key"][-1]) != r["written"]:
                         continue
                 entries.take_out(doc, r)
-        if any(r.get("kind") == muse_servers.KIND and r.get("created_file") for r in records) \
+        if any(r.get("harness") == "muse" and r.get("created_file") for r in records) \
                 and muse_servers.only_schema(doc.data):
             return True
         left = doc.kind == "toml" and doc.dumps().strip()   # a comment is the person's too

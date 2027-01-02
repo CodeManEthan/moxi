@@ -409,7 +409,9 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "note": answer["note"],
         "group": row.group, "sub": row.sub,
         "label": row.label or row.name.replace("_", " ").capitalize(),
-        "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
+        "danger": list(row.danger),
+        "asks_less": list(catalog.marks(row)) if row.settable else None,
+        "carry": row.carry, "modes": list(row.modes),
         "shown": answer["shown"],
         "typed": row.typed_with is None or available(row.typed_with),
         "not_yet": [],
@@ -429,17 +431,23 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
         "requires": None, "needs_absent": False, "note": None,
         "group": spec.group, "sub": None,
         "label": spec.label or name.replace("_", " ").capitalize(),
-        "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
+        "danger": [], "asks_less": [catalog.ANY_VALUE], "carry": True, "modes": [],
+        "shown": True, "typed": True,
         "not_yet": sorted(children.NOT_YET.get(name, ())), "targets": {},
     }
 
 
 def child_keys() -> dict[str, Any]:
-    """The fields of every key a child preset takes and of its report, the same for every
-    harness."""
+    """The fields of every key a child preset takes, of its report, of the tables it holds
+    (`children.TABLES`) and of the rows it takes in a form of its own
+    (`children.ROW_FORMS`), the same for every harness."""
     return {"definition_fields": [child_field(name, spec) for name, spec in children.KEYS.items()],
             "report_fields": [child_field(name, spec)
-                              for name, spec in children.REPORT_KEYS.items()]}
+                              for name, spec in children.REPORT_KEYS.items()],
+            "table_fields": [child_field(name, spec)
+                             for name, spec in children.TABLES.items()],
+            "list_forms": [child_field(name, spec)
+                           for name, spec in children.ROW_FORMS.items()]}
 
 
 #: The note a child key a fork leaves unused carries on the page.
@@ -447,7 +455,8 @@ _UNUSED_FOR_FORK = "unused for a fork"
 
 
 def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
-    """The generated definition, attachment, report and catalog fields for children.
+    """The generated definition, attachment, report, table, list-form and catalog fields
+    for children.
 
     A start's list holds the catalog rows that start takes, none named as a child key, and
     for a fork each key it leaves unused (`children.FORK_UNUSED`), shown off with the note
@@ -463,7 +472,9 @@ def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, An
     fork += [{**entry, "needs_absent": True, "note": _UNUSED_FOR_FORK}
              for entry in definition if entry["name"] in children.FORK_UNUSED]
     return {"definition_fields": definition, "attachment_fields": attachment,
-            "report_fields": report, "rows_by_start": {"fork": fork, "fresh": fresh}}
+            "report_fields": report, "table_fields": keys["table_fields"],
+            "list_forms": keys["list_forms"],
+            "rows_by_start": {"fork": fork, "fresh": fresh}}
 
 
 def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any]]:

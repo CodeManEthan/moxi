@@ -154,7 +154,7 @@ def test_today_earlier_days_and_turn_off(history_repos, ui_shell, ui_contexts, u
                     panel = kit.open_page(page)
                     open_history(panel, history_repos[name], ui_press)
                     page.screenshot(path=tmp_path / f"{name}-{width}-{theme}.png", full_page=True)
-    ui_render(page, module="repo", route="repo/~!2Fcode!2Fatlas-api")
+    ui_render(page, module="repo", route="repo/~!2Fcode!2Fatlas-api", fixed_text=True)
 
 
 def test_today_shows_when_older_lines_are_left_out(history_repos, ui_shell, ui_contexts):

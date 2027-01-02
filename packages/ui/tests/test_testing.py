@@ -389,6 +389,38 @@ def test_a_shell_keeps_a_tests_fake_harness_ahead_of_its_stand_in(
     assert os.path.samefile(shutil.which("claude", path=env["PATH"]), fake)
 
 
+def test_a_shell_finds_a_gh_signed_in_nowhere_and_no_token(tmp_path_factory, monkeypatch):
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("gh-shell")
+    with short_dir("outer-gh-") as outer:
+        called = outer / "called"
+        console_script(outer, "gh", f"open({str(called)!r}, 'a').write('gh\\n')\n")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer), os.environ["PATH"])))
+        monkeypatch.setenv("GH_TOKEN", "made-up")
+        write_stand_ins(home)
+        env = shell_env(home, extra={"GITHUB_TOKEN": "made-up", "GH_ENTERPRISE_TOKEN": "x"})
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"} & set(env)
+        found = shutil.which("gh", path=env["PATH"])
+        assert found is not None and Path(found).parent == home / "bin"
+        done = subprocess.run([found, "api", "user"], env=env, capture_output=True,
+                              text=True, timeout=30, check=False)
+        assert done.returncode == 4
+        assert "gh auth login" in done.stderr
+        assert not called.exists()
+
+
+def test_a_shell_keeps_a_tests_own_gh_ahead_of_its_stand_in(tmp_path_factory, monkeypatch):
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("own-gh-shell")
+    fake_dir = tmp_path_factory.mktemp("own-gh")
+    fake = console_script(fake_dir, "gh", "print('the test fake')\n")
+    write_stand_ins(home)
+    env = shell_env(home, extra={"PATH": os.pathsep.join((str(fake_dir), os.environ["PATH"]))})
+    assert os.path.samefile(shutil.which("gh", path=env["PATH"]), fake)
+
+
 def test_a_shell_without_a_harness_program_finds_no_fake_or_outer_program(
         tmp_path_factory, monkeypatch):
     from moxi import harnesses, proc
@@ -963,6 +995,66 @@ def test_a_failed_browser_test_keeps_its_trace_where_ui_traces_says(tmp_path, ui
     summary = done.stdout.strip().splitlines()[-1]
     assert "1 failed" in summary and "error" not in summary, done.stdout
     assert [p.suffix for p in traces_dir.iterdir()] == [".zip"]
+
+
+@pytest.mark.browser
+def test_a_tests_shells_end_after_its_contexts_and_the_shared_shell_still_answers(
+        tmp_path, fixture_site, request):
+    engine = request.config.getoption("--ui-browser")
+    traces_dir = tmp_path / "traces"
+    (tmp_path / "conftest.py").write_text('pytest_plugins = ["moxi_dev.testing"]\n')
+    (tmp_path / "sitecustomize.py").write_text(
+        'import sys\nprint("test shell stderr", file=sys.stderr)\n')
+    (tmp_path / "test_shell_lifetimes.py").write_text(textwrap.dedent(f"""
+        import psutil
+        import pytest
+
+        site = [{str(tmp_path)!r}, {str(fixture_site)!r}]
+        processes, pages, closed = [], [], []
+
+        @pytest.fixture(scope="module")
+        def shared(ui_shells):
+            return ui_shells(site=site)
+
+        @pytest.fixture
+        def for_test(ui_shells, tmp_path_factory):
+            home = tmp_path_factory.mktemp("given")
+            shell = ui_shells(site=site, home=home)
+            assert shell.home == home
+            shell.stop()
+            assert shell.stop() is None
+            return shell.start()
+
+        def test_opens_shells_and_fails(shared, for_test, ui_shells, ui_contexts):
+            for shell in (for_test, ui_shells(site=site)):
+                context = ui_contexts(shell)
+                context.on("close", lambda _, shell=shell: closed.append(shell.running))
+                pages.extend(context.pages)
+                assert shell.session().get("/m/fixture/api/summary")[0] == 200
+                server = shell.wait_server("fixture", "running")
+                processes.extend([psutil.Process(shell.info.pid), psutil.Process(server["pid"])])
+            pytest.fail("keep both traces")
+
+        def test_only_the_shared_shell_is_left(shared, ui_browser):
+            assert len(processes) == 4
+            _, left = psutil.wait_procs(processes, timeout=5)
+            assert len(left) == 0, f"live test shells or page servers: {{left}}"
+            assert closed == [True, True]
+            assert ui_browser.contexts == []
+            assert len(pages) == 2 and all(page.is_closed() for page in pages)
+            assert shared.session().get("/m/fixture/api/summary")[0] == 200
+    """))
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
+                           "--ui-browser", engine, "--ui-traces", str(traces_dir)],
+                          cwd=tmp_path, capture_output=True, text=True,
+                          timeout=_INNER_LAUNCH_RUN_S)
+    if done.returncode == 0 and (reason := _inner_skip_reason(done.stdout)) is not None:
+        pytest.skip(reason)
+    out = done.stdout + done.stderr
+    assert done.returncode == 1 and re.search(r"\b1 failed, 1 passed\b", out), out
+    assert "Failed: keep both traces" in out
+    assert "Captured stderr from shell 1 teardown" in out and "test shell stderr" in out
+    assert [path.suffix for path in traces_dir.iterdir()] == [".zip", ".zip"]
 
 
 #: The inner run's bound on the fixtures' own calls, in seconds: `CALL_S`, shortened.
@@ -1589,6 +1681,58 @@ def test_read_clipped_returns_what_check_clipped_raises_on(ui_page):
         check_clipped(ui_page, widths=(1280,), toggle_band=False)
 
 
+_FOCUS_ROW = """() => {
+  const row = document.createElement("li");
+  row.id = "focus-row";
+  row.tabIndex = -1;
+  const button = document.createElement("button");
+  button.id = "focus-button";
+  button.textContent = "Press";
+  row.append(button);
+  document.body.append(row);
+}"""
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_expect_focused_says_where_the_focus_is_when_it_never_comes(ui_page):
+    from moxi_ui.testing.browser import expect_focused
+
+    ui_page.evaluate(_FOCUS_ROW)
+    ui_page.locator("#focus-row").focus()
+    expect_focused(ui_page.locator("#focus-row"), wait_ms=500)
+    # The last look has the time to answer, for an element that is there and for one that
+    # never comes, and the failure names the element that holds the focus.
+    for locator in (ui_page.locator("#focus-button"), ui_page.locator("#never-there")):
+        with pytest.raises(AssertionError, match='never held the focus in 300 ms; it is on <li id="focus-row"'):
+            expect_focused(locator, wait_ms=300)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_expect_focused_after_a_press_holds_the_row_only_where_a_press_focuses_no_button(
+        ui_page, monkeypatch):
+    from moxi_ui.testing import browser
+
+    ui_page.evaluate(_FOCUS_ROW)
+    row, button = ui_page.locator("#focus-row"), ui_page.locator("#focus-button")
+    row.focus()
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: True)
+    browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    with pytest.raises(AssertionError, match="#focus-row.*it is on <button"):
+        button.focus()
+        browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: False)
+    browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    row.focus()
+    with pytest.raises(AssertionError, match="#focus-button.*it is on <li"):
+        browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    # The changed control must be there, wherever the focus is.
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: True)
+    with pytest.raises(AssertionError, match="#never-there'> is not attached"):
+        browser.expect_focused(ui_page.locator("#never-there"), pressed_in=row, wait_ms=300)
+
+
 class _FrameLatePage:
     """A page whose shell, like the real one, opens the band of pages for a wide width
     and closes it for a narrow one only at its next frame: a frame passes on a two-frame
@@ -1654,6 +1798,63 @@ def test_read_clipped_names_each_read_by_the_band_the_page_shows_once_a_width_ha
     assert [(one["width"], one["band"].startswith("band shown"), one["found"]) for one in read] == [
         (one["width"], one["found"] == ["open"], one["found"]) for one in read]
     assert len(read) == (8 if toggle_band else 2)
+
+
+@pytest.mark.parametrize("name", ["check_width", "check_clipped", "read_clipped"])
+def test_module_layout_checks_accept_the_desk_line_only_on_request(name):
+    from moxi_ui.testing import browser
+
+    page = Mock()
+    page.locator("#moxi-panel > .moxi-desk").count.return_value = 1
+    seen = {"scroll": 390, "width": 390, "body": 390, "wide": [], "found": []}
+    page.evaluate.side_effect = lambda script, *args: None if script == browser._READING else seen
+    options = {} if name == "check_width" else {"widths": (390,), "toggle_band": False}
+    check = getattr(browser, name)
+
+    with pytest.raises(AssertionError, match="fixture's page opens at the desk"):
+        check(page, module="fixture", **options)
+    page.wait_for_function.assert_not_called()
+
+    assert check(page, module="fixture", allow_desk_line=True, **options)
+    page.wait_for_function.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["width", "clip", "shots"])
+@pytest.mark.parametrize("allow_desk_line", [False, True])
+def test_checks_and_shots_pass_the_desk_line_option_to_the_opener_only_on_request(
+        entry, allow_desk_line, tmp_path, tmp_path_factory, monkeypatch):
+    from moxi_ui.testing import browser
+
+    opened = Mock()
+
+    def open_page(page, module, route):
+        opened(page, module, route)
+
+    monkeypatch.setattr(browser, "_open_page", opened if allow_desk_line else open_page)
+    page = Mock()
+    page.evaluate.return_value = {"scroll": 390, "width": 390, "body": 390,
+                                  "wide": [], "found": []}
+    options = {"allow_desk_line": True} if allow_desk_line else {}
+    if entry == "width":
+        browser.check_width(page, module="fixture", route="kit", **options)
+    elif entry == "clip":
+        monkeypatch.setattr(browser, "settled", Mock())
+        browser.check_clipped(page, module="fixture", route="kit", widths=(390,),
+                              toggle_band=False, **options)
+    else:
+        request = Mock()
+        request.config.stash = pytest.Stash()
+        request.config.stash[kit._SHOT_WIDTHS] = (390,)
+        request.config.stash[kit._DARK_WIDTHS] = ()
+        request.node.stash = pytest.Stash()
+        request.node.nodeid = "test_render"
+        request.getfixturevalue.return_value.return_value.pages = [page]
+        monkeypatch.setattr(kit, "_open_settled", Mock())
+        monkeypatch.setattr(browser, "settled", Mock())
+        monkeypatch.setattr(browser, "shoot_page", Mock(return_value=([], [])))
+        kit._shoot(request, tmp_path_factory, object(), tmp_path, "fixture:kit", "fixture", "kit",
+                   allow_desk_line=allow_desk_line, fixed_text=False, clock_at=None)
+    opened.assert_called_once_with(page, "fixture", "kit", **options)
 
 
 #: In the page: the box `[left, top, right, bottom]` of the pixels that differ between two
@@ -1872,6 +2073,8 @@ def test_the_fixture_page(ui_page, ui_render, monkeypatch):
 
     def reading(page, **kwargs):
         assert kwargs["require_stable"] is True
+        # Asked for no fixed text, the page is shot as it draws.
+        assert kwargs["fixed_text"] is None
         seen.append((kwargs["theme"], page.evaluate(READ)))
         return shoot(page, **kwargs)
 
@@ -1958,6 +2161,74 @@ def test_ui_render_with_ui_shots_shoots_the_page_and_writes_its_record(
         # The dark scheme changes the page, so no dark shot is kept as a light one.
         assert shot["theme"] == "light" or "files" in shot, shot
     assert written == named | {"fixture.json"}
+
+
+#: An inner run's render test that draws a time of day and a length on the page before
+#: each shot and reads them back after it, with the page's clock; `ASKED` is what it hands
+#: `ui_render` beside the page.
+_FIXED_TEXT_TEST = """
+import calendar
+import time
+
+import pytest
+
+ASKED = {asked}
+WANT = {want!r}
+
+@pytest.mark.render
+def test_the_page(ui_page, ui_render, monkeypatch):
+    from moxi_ui.testing import browser
+
+    shoot, read = browser.shoot_page, []
+
+    def shooting(page, **kwargs):
+        page.evaluate("(text) => {{ const p = document.createElement('p'); p.id = 'stamp'; "
+                      "p.textContent = text; document.body.append(p); }}",
+                      "seen at 2:05 PM, took 14m")
+        taken = shoot(page, **kwargs)
+        read.append((page.locator("#stamp").text_content(), page.evaluate("Date.now()")))
+        return taken
+
+    monkeypatch.setattr(browser, "shoot_page", shooting)
+    record = ui_render(ui_page, module="fixture", **ASKED)
+    clock_ms = calendar.timegm(time.strptime(record["clock_at"], "%Y-%m-%dT%H:%M:%SZ")) * 1000
+    assert len(read) == 3, read
+    assert read == [(WANT, clock_ms)] * 3, read
+    if "clock_at" in ASKED:
+        assert clock_ms == ASKED["clock_at"] * 1000
+"""
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("asked", "want"), [
+    ({}, "seen at 2:05 PM, took 14m"),
+    ({"fixed_text": True, "clock_at": 1767225600}, "seen at 00:00 AM, took 00m")],
+    ids=["as-it-draws", "fixed-text"])
+def test_ui_render_writes_fixed_text_only_when_asked_and_fixes_the_clock_at_clock_at(
+        tmp_path, ui_browser, fixture_site, asked, want):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "conftest.py").write_text(textwrap.dedent(f"""
+        import pytest
+
+        pytest_plugins = ["moxi_dev.testing"]
+
+        @pytest.fixture(scope="module")
+        def ui_shell_options():
+            return {{"site": [{str(fixture_site)!r}]}}
+    """))
+    (run_dir / "test_render.py").write_text(_FIXED_TEXT_TEST.format(asked=asked, want=want))
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--basetemp", str(tmp_path / "inner"),
+                           "--ui-browser", ui_browser.browser_type.name,
+                           "--ui-shots", str(tmp_path / "shots"),
+                           "--ui-shot-widths", "390,1280", "--ui-shot-dark-widths", "1280",
+                           str(run_dir)],
+                          cwd=run_dir, capture_output=True, text=True, timeout=150,
+                          env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    out = done.stdout + done.stderr
+    assert "1 passed" in out, out
 
 
 def test_a_page_whose_record_is_already_shot_moves_none_of_its_files_in(tmp_path):

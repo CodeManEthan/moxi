@@ -113,10 +113,10 @@ history: 1 event
   1  {shown(T1, seconds=True)}  planner  round.opened
 """
     found = data(capsys, B)
-    assert list(found) == ["name", "project", "slug", "folder", "notice", "status",
+    assert list(found) == ["name", "project", "slug", "folder", "notice", "status", "idea",
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
-                           "steps", "checklist", "broken", "step", "close", "done_when",
+                           "steps", "checklist", "broken", "asked", "step", "close", "done_when",
                            "skips",
                            "stages", "on_hold", "step_workers", "step_claims",
                            "versions",
@@ -126,14 +126,14 @@ history: 1 event
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:28]} == {
+    assert {key: found[key] for key in list(found)[:30]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
-        "ended": None, "description": "a placeholder round", "lead": None,
+        "idea": None, "ended": None, "description": "a placeholder round", "lead": None,
         "parent": None,
         "inherits": [], "flow": "fix",
         "steps": steps, "checklist": None,
-        "broken": None,
+        "broken": None, "asked": None,
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]}, "done_when": None,
@@ -929,7 +929,8 @@ def test_a_queue_file_that_cant_be_read_is_said_on_its_builds_and_the_rest_shows
     (line,) = [one for one in block_of(text, "B1") if one.startswith("    merge queue")]
     assert line.startswith("    merge queue: not read (")
     assert not any(one.startswith("    merge queue") for one in block_of(text, "B2"))
-    assert text.splitlines()[-1].startswith("  ")
+    assert [one for one in text.splitlines()
+            if not one.startswith("usual usage ")][-1].startswith("  ")
 
 
 def test_each_tied_launcher_job_says_the_level_the_launcher_walks_it_at(

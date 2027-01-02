@@ -28,7 +28,7 @@ import type { SessionAnswer } from "./list-feed.ts";
 import { folderWords, lastSegment, rowName, sessionPath, startWords } from "./list.ts";
 import type { Times } from "/m/ui/client.js";
 import { boxResumeRoute, RESUME, sessionLine } from "./opened.ts";
-import { headerFields, HIDDEN } from "./views.ts";
+import { headerFields, HIDDEN, withOlder } from "./views.ts";
 import type { FeedState, Field, Target } from "./views.ts";
 
 /** The link back to the list. */
@@ -36,10 +36,11 @@ export const BACK = "Sessions";
 export const DETAILS = "Details";
 export const REFRESH = "Refresh";
 
-/** The request for the facts of the one session `target` names: the opened row's.
- * Null for a subagent, which is not a session of the list. */
-export function headPath(target: Target): string | null {
-  return target.agent === null ? sessionPath(target.harness, target.session) : null;
+/** The request for the facts of the one session `target` names: the opened row's, with
+ * the older sessions' key when `older`. Null for a subagent, which is not a session of the
+ * list. */
+export function headPath(target: Target, older = false): string | null {
+  return target.agent === null ? withOlder(sessionPath(target.harness, target.session), older) : null;
 }
 
 /** What stands above a transcript. A null is a piece that is not drawn. */

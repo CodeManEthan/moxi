@@ -190,7 +190,7 @@ def preset_file(shell):
 
 
 def trigger(piece, kind: str):
-    return piece.locator(f'.where [data-item="{kind}-preset"] button.pre')
+    return piece.locator(f'[data-item="{kind}-preset"] button.pre')
 
 
 def open_palette(piece, kind: str):
@@ -251,7 +251,7 @@ def test_project_and_place_menus_fit_the_box_beside_options(page):
     expect(project).to_have_count(0)
 
     piece.locator(".where .face").click()
-    place = piece.locator('[data-menu="where"].tabbed')
+    place = piece.locator('[data-menu="where"]')
     expect(place).to_be_visible()
     place_box = place.bounding_box()
     assert place_box["width"] == 536
@@ -1322,7 +1322,7 @@ def test_a_saved_seat_sheet_with_its_start_renders_whole(page, shell, preset_fil
 
     monkeypatch.setattr(browser, "_open_page", open_sheet_page)
     monkeypatch.setattr(browser, "_flip_band", flip_band_beside_sheet)
-    ui_render(page, module="ui", route="box/edit-seat/planner")
+    ui_render(page, module="ui", route="box/edit-seat/planner", fixed_text=True)
 
 
 #: The presets, with the seat pilot set off the lists.

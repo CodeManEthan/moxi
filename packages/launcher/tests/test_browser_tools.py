@@ -509,7 +509,7 @@ _GAP = """home => {
   const root = home.shadowRoot;
   const count = root.querySelector('moxi-ui-home-count');
   const prompt = root.querySelector('section.spot moxi-launcher-prompt');
-  const where = prompt.shadowRoot.querySelector('.where');
+  const where = prompt.shadowRoot.querySelector('.above');
   const above = count.getBoundingClientRect().bottom;
   const title = count.shadowRoot.querySelector('h1, .hd');
   return {gap: where.getBoundingClientRect().top - above, height: where.getBoundingClientRect().height,
@@ -542,7 +542,7 @@ def test_the_line_above_the_launch_box_clears_the_count_line_closed_and_open(
 def test_the_box_stays_where_it_is_when_the_line_above_it_is_drawn(ui_shell, ui_contexts):
     page = ui_contexts(ui_shell, viewport=DESK).pages[0]
     piece = kit.open_home(page)
-    line, box = piece.locator(".where"), piece.locator(".box")
+    line, box = piece.locator(".above"), piece.locator(".box")
     expect(line).to_be_visible()
     drawn = box.bounding_box()
     # As before the first read of the places: the box with no line above it.
@@ -558,7 +558,7 @@ def test_on_a_phone_wide_page_the_line_above_the_box_stays_in_the_flow_as_it_was
     piece = kit.open_home(page)
     # No top margin of the piece's own, and the line right over the box.
     assert piece.evaluate("el => getComputedStyle(el).marginTop") == "0px"
-    line, box = piece.locator(".where").bounding_box(), piece.locator(".box").bounding_box()
+    line, box = piece.locator(".above").bounding_box(), piece.locator(".box").bounding_box()
     assert round(line["y"] + line["height"] + 10) == round(box["y"]), (line, box)
 
 
@@ -650,7 +650,7 @@ def test_the_desk_with_three_boxes_its_states_meters_a_note_and_launches_renders
             shots.append(str(shot))
             if scheme == "light" and size is WIDE:
                 # Home under an address of its own, beside the other pictures of Home.
-                ui_render(page, module="ui", route="#tools")
+                ui_render(page, module="ui", route="#tools", fixed_text=True)
             page.close()
     assert len(shots) == 5
 

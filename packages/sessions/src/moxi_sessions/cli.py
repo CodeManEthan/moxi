@@ -99,12 +99,12 @@ from datetime import UTC, datetime, timedelta
 from moxi import times
 from moxi.config import ConfigError
 
-from . import claude, cloudcli, cowork, uploadcli, view
+from . import archivewalk, claude, cloudcli, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
-from .shape import CLAUDE, CODEX, GROK, HARNESSES, OPENCODE, document
+from .shape import CHAT, CLAUDE, CODEX, GROK, HARNESSES, OPENCODE, document
 from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, _default_root, configured_cut,
                      root, root_origin, roots as harness_roots)
 
@@ -123,7 +123,7 @@ TIME_FORMS = ("a time as list and read print it (2026-11-06 2:03:22 PM or 2026-1
 LIST_DEFAULT = 30
 
 #: What `find` calls a harness's record when it finds none.
-RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
+RECORD = {CHAT: "chat file", CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
           "muse": "session file", GROK: "updates file",
           "antigravity": "transcript file", "pi": "session file",
           "copilot": "events file"}
@@ -220,7 +220,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
 
 def _find(args, prog: str) -> int:
     session = args.session
-    if not claude.SAFE_ID_RE.match(session):
+    from .chat import valid_key
+
+    if not (claude.SAFE_ID_RE.fullmatch(session)
+            or args.harness in (CHAT, None) and valid_key(session)):
         print(f"{prog} find: {session!r} is not a session id", file=sys.stderr)
         return 2
     found = find(args.harness, session, include_archives=True)
@@ -319,7 +322,8 @@ def _root(args) -> int:
         return 0
     for origin in origins:
         entries = all_entries[origin.harness]
-        print(f"{origin.harness}: {origin.path} ({LIVE})")
+        kind = UPLOADED if origin.harness == CHAT else LIVE
+        print(f"{origin.harness}: {origin.path} ({kind})")
         print(f"  from: {origin.detail}")
         for item in entries[1:]:
             kind = item["held_in"]
@@ -403,11 +407,14 @@ def _list(args, prog: str) -> int:
                   f"and files under {where} could not be listed; the sessions in them "
                   "are not counted", file=sys.stderr)
     for row in rows:
-        label = row["name"] or row["folder"] or "-"
+        label = row.get("title") or row["name"] or row["folder"] or "-"
+        harness = row["harness"]
+        if row.get("app"):
+            harness = f"{harness} · {row['app']}"
         held_in = row.get("held_in")
         if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
-        print("  ".join((_when(row["started"]), _when(row["changed"]), row["harness"],
+        print("  ".join((_when(row["started"]), _when(row["changed"]), harness,
                          label, row["session"])))
         said = row["activity"]
         if args.text and said is not None:
@@ -425,6 +432,8 @@ def _list_row(row: dict, redact, *, text: bool) -> dict:
     out = dict(row)
     if redact is not None and isinstance(row["name"], str):
         out["name"] = redact(row["name"])
+    if redact is not None and isinstance(row.get("title"), str):
+        out["title"] = redact(row["title"])
     said = row["activity"]
     if said is not None:
         out["activity"] = {"at": said["at"], "who": said["who"]}
@@ -519,7 +528,10 @@ def _shown_line(shown: view.Shown, count: int) -> str:
 
 def _read(args, prog: str) -> int:
     session = args.session
-    if not claude.SAFE_ID_RE.match(session):
+    from .chat import valid_key
+
+    if not (claude.SAFE_ID_RE.fullmatch(session)
+            or args.harness in (CHAT, None) and valid_key(session)):
         print(f"{prog} read: {session!r} is not a session id", file=sys.stderr)
         return 2
     turns = TURNS_DEFAULT if args.turns is None else args.turns
@@ -565,6 +577,8 @@ def _read(args, prog: str) -> int:
         print(f"{prog} read: --before-position {exc}", file=sys.stderr)
         return 2
     try:
+        if held_in == ARCHIVE:
+            archivewalk.check_file_data(source.path)
         if args.all:
             shown = view.whole(item, redactor.redact, outputs=outputs)
         elif at is not None:

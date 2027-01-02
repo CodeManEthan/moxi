@@ -121,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 50
+DERIVED = 54
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -160,8 +160,9 @@ DECISION = "decision"
 STANDING = "standing"
 #: And each open switch, due or not: what it is, how it is turned on, who it needs,
 #: its stage, the operator's answer that stands, the log fields that determine its
-#: open state, which way its step turns it and whether it is due, read from the log
-#: alone (`switches.of_round`).
+#: open state, which way its step turns it, whether it is due, the lead's pick and
+#: whether it is of the round's landed work (`switches.of_landed_work`), read from the
+#: log alone (`switches.of_round`).
 SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
@@ -171,7 +172,9 @@ HOLD = "hold"
 #: `kind:` and its name (`levels.items`), which the list says with no log read.
 LEVEL = "level"
 #: And what a round opened past the small fixes' list says is broken now, with its
-#: proof, under the id `opening` (`small_fixes.broken_items`).
+#: proof, under the id `opening`, or what a later mark says is broken, under `marked`,
+#: or the pointer to where the person asked to have it now, under `asked`
+#: (`small_fixes.broken_items`).
 BROKEN = "broken"
 #: And each build of the round, open or not, with its span: its repo, its stage, when
 #: its builder started and when it was handed over, under the line of its commission
@@ -193,13 +196,17 @@ UNCHECKED = "unchecked"
 #: sentence (`finished.item`), and in a project's own log its first use of the list,
 #: under `began`, with the rounds ready then (`finished.began_item`).
 FINISHED = "finished"
+#: And an idea's entry, under `entry`, while the round is an idea: whose it is, its
+#: newest note and how many there are (`ideas.item`).
+IDEA = "idea"
 
 
 def _step(folded: state.State):
     # What says a step's state reads the modules of the verbs, which append through
     # this one: it is loaded when a log is first read, not with this module.
     from . import steps
-    return steps.at(folded)
+    # An idea is at no step until its go.
+    return () if folded.status == state.IDEA else steps.at(folded)
 
 
 def _stages(folded: state.State):
@@ -224,7 +231,8 @@ def _switches(folded: state.State):
                 "needs": one.needs, "stage": one.stage, "answer": one.answer,
                 "answered_by": one.answered_by, "install": one.install,
                 "turned": one.turned, "step": one.step,
-                "due": switches.is_due(folded, one), "by": one.by, "at": one.at}
+                "due": switches.is_due(folded, one), "by": one.by, "at": one.at,
+                "pick": one.pick, "landed": switches.of_landed_work(folded, one)}
         if one.kind is not None:
             body.update(kind=one.kind, landing=one.landing, repo=one.repo,
                         prefix=one.prefix, host=one.host)
@@ -250,6 +258,13 @@ def _times(folded: state.State):
     # imports the index.
     from . import build_times
     return build_times.items(folded)
+
+
+def _idea(folded: state.State):
+    # The ideas' module writes through the write path, which updates the index: it too
+    # is loaded when a log is first read.
+    from . import ideas
+    return ideas.item(folded)
 
 
 def _finished(folded: state.State):
@@ -284,7 +299,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
     BROKEN: _broken, SPAN: usual_time.items, TIMES: _times, LATER: _later,
-    UNCHECKED: _unchecked, FINISHED: _finished}
+    UNCHECKED: _unchecked, FINISHED: _finished, IDEA: _idea}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -937,7 +952,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN", "TIMES", "LATER", "UNCHECKED", "FINISHED",
+           "SPAN", "TIMES", "LATER", "UNCHECKED", "FINISHED", "IDEA",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "wait_rounds", "usable",
            "disagreements"]

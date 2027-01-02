@@ -148,8 +148,7 @@ def ended(child) -> bool:
 @pytest.fixture
 def own_shell(ui_shells):
     """`ui_shells` for a test that needs a shell of its own: each shell it starts is done
-    with its launches (`done_with`) and stopped with its page servers when the test ends.
-    `ui_shells` alone stops its shells only when the module ends."""
+    with its launches (`done_with`) and stopped with its page servers when the test ends."""
     with ExitStack() as stack:
         def start(**options):
             shell = stack.enter_context(kit.for_the_test(ui_shells(**options)))
@@ -1088,7 +1087,7 @@ _COLOURS = """(piece) => {
     go: of(".go").backgroundColor, more: of(".more").backgroundColor, accent: token("accent"),
     goText: of(".go").color, onAccent: token("on-accent"),
     box: of("textarea").color, said: of(".said p").color, text: token("text"),
-    word: of(".where .k").color, dim: token("text-dim"),
+    word: of(".where .face .v").color, dim: token("text-dim"),
     edge: of(".box").borderTopColor, chip: of(".chip").backgroundColor, border: token("border"),
     page: getComputedStyle(document.body).backgroundColor,
   };
@@ -1115,16 +1114,16 @@ def test_the_button_alone_is_coloured_in_light_and_in_dark(fake, ui_contexts):
     assert (light["text"], light["page"]) != (dark["text"], dark["page"]), seen
 
 
-def test_on_a_narrow_page_the_line_sits_over_the_box_and_nothing_scrolls_sideways(
+def test_on_a_narrow_page_the_place_sits_in_the_box_and_nothing_scrolls_sideways(
         fake, ui_page, ui_width_check):
     ui_page.set_viewport_size({"width": 400, "height": 800})
     piece = kit.open_home(ui_page)
     ui_width_check(ui_page, width=400)
-    # The line is in the flow, right over the box, and the piece is the page less its margins.
+    # The place's button is in the box, and the piece is the page less its margins.
     line, box = piece.locator(".where").bounding_box(), piece.locator(".box").bounding_box()
     held = piece.bounding_box()
     assert held["x"] == 16 and held["width"] == 400 - 32, held
-    assert held["y"] <= line["y"] and line["y"] + line["height"] + 10 == box["y"], (line, box)
+    assert box["y"] < line["y"] and line["y"] + line["height"] < box["y"] + box["height"], (line, box)
     # The chip has a line of its own, and the button sits under it at the right.
     chip, go = piece.locator(".chip").bounding_box(), piece.locator(".go").bounding_box()
     more = piece.locator(".more").bounding_box()

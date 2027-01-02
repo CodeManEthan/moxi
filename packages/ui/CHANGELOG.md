@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- In a `.moxi-box` the kit rounds a table's last child at the bottom, so an open or
+  tinted last row keeps the box's rounded bottom corners.
+- `ui_render(..., fixed_text=True)` shoots a render test's page with fixed text,
+  pytest's temp root as the run's temp folder, so two shot runs of one commit give the
+  same pictures; it is off unless asked for, and Moxi's own render tests ask for it.
+  `ui_render(..., clock_at=...)` fixes the shot's page clock at a time the test seeded
+  its data from. The temp folder reads as one path of exactly 100 characters.
+- `moxi ui shots --fixed-text`, and the test kit's `shoot_page(fixed_text=FixedText(...))`,
+  write each well-formed time of day (`00:00 AM`, `00:00`), length (`00m`, `00h 00m`,
+  `0000.0 ms`) and the run's temp folder in one fixed form just before each take, through
+  open shadow roots, so two runs of one commit draw the same text. Both are off unless
+  asked for; `NaN:NaN`, a raw ISO stamp and a time with `Z` still show.
+- `ui_shells` stops the shells and page servers a test starts after its browser contexts
+  close. Shells started during wider fixture setup stop at module teardown.
+- For module authors: every test shell puts a `gh` signed in nowhere among its stand-ins,
+  so no page server under it runs the machine's own `gh` or reaches GitHub; a test's own
+  `gh` first on the PATH still wins. `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms
+  are left out of a test shell's environment, also when a test's `env` names them.
+- The phone gateway no longer takes a devices file it can't read for an empty one. On
+  Windows a read meets the file while a pairing, sign-in or revoke replaces it, and the
+  2 s look then signed every phone out; the read is now tried again, the sessions are
+  kept for up to 10 seconds while the file stays unread, and no pairing or sign-in is
+  accepted until it can be read (a 503 with `{"reason": "unread"}`, said on the phone's
+  page). The desk's list of phones, `moxi ui gateway devices` and `revoke`, and the
+  doctor say the file can't be read instead of showing no devices.
+- Module layout checks and `ui_render` require `allow_desk_line=True` to accept the phone's desk line.
+- On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
+  it why not. A session that ends while a page is open goes there too, past a page that
+  holds; only the gateway's marked 403, a push stream refused with it or no key counts,
+  and a 403 without the mark is one refused read, so the page stays.
+- On the phone the band ends with `This phone is <name>`, the name the phone was paired
+  under, and `Sign out`, its last stop for Tab.
+- On the phone the shell mounts no side panel at any width, and Home counts what needs you
+  for itself there.
+- On the phone the band holds only the pages a paired phone reads (with the full install,
+  Home, Sessions, Services and Modules), and another installed module's page says it
+  opens at the desk, with a link to Home, in place of a page of failed reads.
+- For module authors: a page component may carry `phone_needs`, the modules beside its own
+  that its phone screen is made of; a list, even an empty one, says the page is a paired
+  phone's. The Modules page's value gives each module's row `has_phone_page` and
+  `has_phone_acts`, worked out from it and from what the gateway reaches, and ui's own
+  page says `[]`.
+- `moxi ui gateway enable` and `disable`, run by the operator at their own terminal, add and
+  remove the `ui/gateway` tunnel entry in their own process: tunnel's lines, then one
+  question; `disable` no longer asks a second time. Any other run still goes through `moxi
+  tunnel add` or `moxi tunnel remove`, and the command exits with its code; `disable` with no
+  terminal now runs the child too, where it printed the command and exited 0. A no to the
+  add puts back the switch and the shell `enable` turned on itself; a plan tunnel changed
+  after the answer is refused with exit 75 and asked nothing more; a run that isn't the
+  operator's goes to the child whether or not it has a terminal, and the child's refusal is
+  followed by the command for the operator; beside a tunnel without interface 2 the operator's
+  removal goes through the child as before.
 - The phone's offline page shows when Moxi last answered as a row between rules, the
   key on the left and the day and time on the right, and leaves the row out when it
   isn't known. The retry line sits close under `Try again`, and a last line says that

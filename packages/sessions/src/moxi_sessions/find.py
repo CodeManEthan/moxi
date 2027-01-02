@@ -82,13 +82,13 @@ from typing import Any
 from moxi.archives import WAIT_S, first_holding
 from moxi.config import ConfigError
 
-from . import antigravity, archives, claude, cloud, codex, copilot, cowork, grok, muse, pi
+from . import antigravity, archives, chat, claude, cloud, codex, copilot, cowork, grok, muse, pi
 from .errors import Unreadable
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+from .shape import (ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
                     PI, UNKNOWN)
-from .source import (ARCHIVE, CLOUD, COWORK, CUT, LIVE, WORKFLOW_DIR, ConfiguredCut, HarnessRoot,
+from .source import (ARCHIVE, CLOUD, COWORK, CUT, LIVE, UPLOADED, WORKFLOW_DIR, ConfiguredCut, HarnessRoot,
                      Header, Source, check_cut, claude_header, codex_head, codex_header,
-                     configured_cut, copilot_header, grok_header, muse_header,
+                     chat_header, configured_cut, copilot_header, grok_header, muse_header,
                      opencode_header, pi_header,
                      plain_unpack, root as default_root, root_kind,
                      roots as harness_roots, sessions_root_of, sidecar_labels,
@@ -219,13 +219,35 @@ class Found:
 
 
 def _refused(session_id: Any) -> str | None:
-    if not isinstance(session_id, str) or not claude.SAFE_ID_RE.match(session_id):
+    if not isinstance(session_id, str) or not claude.SAFE_ID_RE.fullmatch(session_id):
         return (f"{REFUSED}: {session_id!r} is not a session id the search looks up")
     return None
 
 
+def _probe_chat(root: Path, session_id: str, *, held_in: str = UPLOADED) -> Probe:
+    app, _, one = session_id.partition(":")
+    try:
+        if one:
+            paths = (root / app / f"{one}.jsonl",)
+        else:
+            paths = tuple(path / f"{session_id}.jsonl" for path in root.iterdir()
+                          if chat.NAME_RE.fullmatch(path.name) and not path.is_symlink()
+                          and path.is_dir())
+        hits = tuple(Hit(Source(CHAT, str(path), key)) for path in paths
+                     if (key := chat.key_of(path.parent.name, path.name)) is not None
+                     and not path.parent.is_symlink() and not path.is_symlink() and path.is_file())
+    except FileNotFoundError:
+        return Probe(str(root), MISS, held_in=held_in)
+    except OSError as exc:
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
+    if len(hits) > 1:
+        keys = ", ".join(sorted(hit.source.session_id for hit in hits))
+        return Probe(str(root), f"{REFUSED}: name the chat as {keys}", held_in=held_in)
+    return Probe(str(root), HIT if hits else MISS, hits, held_in=held_in)
+
+
 def _probe_claude(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
-    probe = claude.probe_root(root, session_id)
+    probe = claude.probe_root(root, session_id, keep=held_in != ARCHIVE)
     if not probe.hit:
         return Probe(probe.root, probe.outcome, held_in=held_in)
     return Probe(probe.root, HIT, (Hit(Source(CLAUDE, probe.path, session_id)),),
@@ -354,7 +376,7 @@ def _probe_copilot(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe
     return Probe(str(root), HIT if found else MISS, hits, held_in=held_in)
 
 
-_PROBES = {CLAUDE: _probe_claude, CODEX: _probe_codex, OPENCODE: _probe_opencode,
+_PROBES = {CHAT: _probe_chat, CLAUDE: _probe_claude, CODEX: _probe_codex, OPENCODE: _probe_opencode,
            MUSE: _probe_muse, GROK: _probe_grok, ANTIGRAVITY: _probe_antigravity,
            PI: _probe_pi, COPILOT: _probe_copilot}
 
@@ -394,7 +416,7 @@ def find(harness: str, session_id: str, *, root: Any = None,
     if cut is not None:
         return _find_cut(cut, harness, session_id, root)
     targets = _roots(harness, root)
-    why = _refused(session_id)
+    why = None if harness == CHAT and chat.valid_key(session_id) else _refused(session_id)
     if why is not None:
         return Found(harness, str(session_id),
                      tuple(Probe(str(hr.path), why, held_in=hr.held_in) for hr in targets))
@@ -1152,6 +1174,25 @@ def _pi_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     return out
 
 
+def _chat_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """The chat format files under each app's directory."""
+    out = []
+    for app_dir in walk.entries(root):
+        if not chat.NAME_RE.fullmatch(app_dir.name) or not walk.is_dir(app_dir):
+            continue
+        for entry in walk.entries(Path(app_dir.path), listed=True):
+            key = chat.key_of(app_dir.name, entry.name)
+            if key is None:
+                continue
+            st = walk.file_stat(entry, key)
+            if st is None:
+                continue
+            source = Source(CHAT, entry.path, key)
+            header = walk.header(source, st.st_size, chat_header) if heads else None
+            out.append(_listed(source, "main", walk, st, header=header))
+    return out
+
+
 def _copilot_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     """Each session's `<session id>/events.jsonl` under the root as `main`, the source of
     its main agent; a session folder with no such file yet gives nothing. Its helpers'
@@ -1197,7 +1238,7 @@ def _copilot_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
 
 #: The source reader each harness uses; the public function owns their different call
 #: signatures.
-SOURCE_READERS = {CLAUDE: _claude_sources, CODEX: _codex_sources,
+SOURCE_READERS = {CHAT: _chat_sources, CLAUDE: _claude_sources, CODEX: _codex_sources,
                   OPENCODE: _opencode_sources, MUSE: _muse_sources,
                   GROK: _grok_sources, ANTIGRAVITY: _antigravity_sources,
                   PI: _pi_sources, COPILOT: _copilot_sources}
@@ -1315,7 +1356,7 @@ def sources(harness: str, *, root: str | Path | None = None,
         held_in = root_kind(harness, path)
     else:
         path = default_root(harness)
-        held_in = LIVE
+        held_in = UPLOADED if harness == CHAT else LIVE
     reader = SOURCE_READERS[harness]
     if reader is _opencode_sources:
         listing = _opencode_sources(path, modified_since)
@@ -1338,7 +1379,7 @@ def sources(harness: str, *, root: str | Path | None = None,
         imports = codex.read_imports(codex.imports_path(path))
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
     elif reader in (_muse_sources, _grok_sources, _antigravity_sources, _pi_sources,
-                    _copilot_sources):
+                    _copilot_sources, _chat_sources):
         entries = reader(path, walk, heads=heads)
     else:  # held by the table walk test
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1473,7 +1514,7 @@ def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
                    else _claude_sources(path, walk, heads=heads))
     elif harness == CODEX:
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
-    elif harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
+    elif harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT, CHAT):
         entries = SOURCE_READERS[harness](path, walk, heads=heads)
     else:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1510,6 +1551,7 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
     * OpenCode has its live database (`sources("opencode")`'s), then the upload store's
       database once an upload made it; a session the live database holds is left out of
       the store's listing and counted in its `shadowed`.
+    * Chat lists its upload root alone, with `absent` set while the folder is missing.
 
     While a cut list is configured, one listing per folder of the list for `harness`, as
     `sources` lists it, with every entry checked at once; a harness the list leaves out
@@ -1522,6 +1564,11 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
     cut = configured_cut()
     if cut is not None:
         return _cut_corpus(cut, harness, since, heads=heads)
+    if harness == CHAT:
+        path = default_root(CHAT)
+        listing, _ = _list_dir(CHAT, path, since=_since_of(since, str(path)),
+                               heads=heads, imports=None, shadow=frozenset(), held_in=UPLOADED)
+        return (listing,)
     all_roots = harness_roots(harness)
     live = all_roots[0].path
     later = all_roots[1:]
@@ -2189,7 +2236,7 @@ def _cut_subagents(cut: ConfiguredCut, item: Any) -> SubagentListing:
 
 
 #: The subagent reader each harness uses.
-SUBAGENT_READERS = {CLAUDE: _claude_subagents, CODEX: _codex_subagents,
+SUBAGENT_READERS = {CHAT: _no_subagents, CLAUDE: _claude_subagents, CODEX: _codex_subagents,
                     OPENCODE: _opencode_subagents, MUSE: _muse_subagents,
                     GROK: _grok_subagents, ANTIGRAVITY: _antigravity_subagents,
                     PI: _no_subagents, COPILOT: _copilot_subagents}
@@ -2249,6 +2296,8 @@ def session_of(harness: str, root: str | os.PathLike,
     parts = rel.parts
     if not parts:
         return None
+    if harness == CHAT:
+        return chat.key_of(*parts) if len(parts) == 2 else None
     if harness == CODEX:
         match = _CODEX_THREAD_RE.search(parts[-1])
         return match.group(1).lower() if match else None

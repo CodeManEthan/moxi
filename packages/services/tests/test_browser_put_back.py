@@ -286,7 +286,7 @@ def test_put_it_back_puts_a_changed_env_line_back_and_the_approval_holds(
     buttons = part.locator('[data-part="approve-acts"] button')
     expect(buttons.filter(has_text="Put it back")).to_have_count(1)
     expect(buttons.filter(has_text="Approve")).to_have_count(1)
-    ui_render(desk, module="services", route=f"row/{MODULE}/relay")
+    ui_render(desk, module="services", route=f"row/{MODULE}/relay", fixed_text=True)
 
     # The row changes after it was drawn: the press does nothing, and the row is drawn
     # again with what it shows now.

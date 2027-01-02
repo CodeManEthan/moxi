@@ -12,10 +12,10 @@ import type { TemplateResult } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 
-import type { Cell, Column, Line, Round, Usual } from "./feed.ts";
+import type { Board, Cell, Column, Line, Round, UsageWords, Usual } from "./feed.ts";
 import {
   foldKey, foldsOf, headingWorker, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode,
-  phraseParts, sessionRoute, stageOf, stateTimes, usualWords,
+  landedWords, phraseParts, plannedWords, savedUsage, sessionRoute, stageLanded, stageOf, stateTimes, usualWords,
 } from "./model.ts";
 import type { Duration, Lengths, Motion, SessionLink } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
@@ -74,6 +74,14 @@ export interface LineHost {
   duration: Duration;
   /** Each repo's usual building time, as the board gives it. */
   usual: Readonly<Record<string, Usual>>;
+  /** Each repo's usual usage, as the board gives it; left out where it gives none. */
+  usage?: Readonly<Record<string, UsageWords>>;
+  /** The range saved for each open build, by its group, as the board gives it; left out
+   * where it gives none. */
+  saved?: Readonly<Record<string, UsageWords>>;
+  /** The recent builds and the words of each landed one, as the board gives them; left
+   * out where it gives none. */
+  landed?: Pick<Board, "recent" | "landed_usage">;
 }
 
 /** A rail of small marks, quiet, one per cell, each named by its state and, with
@@ -144,7 +152,11 @@ export function labelsRow(columns: readonly Column[]): TemplateResult {
 /** A round's lines: the round line, each other line shown, and the folds, each fold's
  * lines drawn under its own line, so the fold still shows, opened; all in one box, so
  * the round's extent reads at a glance. Under a line with an open build go its words
- * (`usualWords`), plain text in reading order, from the stage column to the box's edge. */
+ * (`usualWords`), with the range of usage saved for it, under the line of a stage whose
+ * newest build landed how that build held against its range (`landedWords`), in place of
+ * that range, and under the line of a stage not yet commissioned its repo's usual time
+ * and usage (`plannedWords`), plain text in reading order, from the stage column to the
+ * box's edge. */
 export function roundLines(round: Round, columns: readonly Column[], host: LineHost): TemplateResult {
   const shown = linesShown(round, host.unfolded);
   const folds = foldsOf(round, columns);
@@ -153,7 +165,11 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
     const first = at === 0;
     const lengths = { now: host.now, duration: host.duration };
     const age = lineAge(round, line, columns, lengths);
-    const usual = usualWords(line, host.usual, columns, lengths);
+    const landed = host.landed && !line.building ? stageLanded(host.landed, round.name, line.stage) : null;
+    const usual = usualWords(line, host.usual, columns, lengths,
+                             savedUsage({ build_usage: host.saved }, round.name, line.stage))
+      ?? (landed ? landedWords(line.stage, landed) : null)
+      ?? plannedWords(line, host.usual, host.usage, columns, lengths);
     const lead = first ? host.roundSession(round) : null;
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">
       <span class="name">${first ? html`${lead ? html`<a class="link" href=${`/m/sessions/${lead.route}`}
@@ -232,6 +248,70 @@ export class BoardFit {
     inner.style.width = "";
     // A pixel's slack, as the board's shown width is a whole number of pixels.
     board.classList.toggle("squeezed", least + 1 > board.clientWidth);
+  }
+}
+
+/** Keeps each word of a strip card's state whole: marks a row of the strip's cards
+ * `under`, which puts each card's state on a line of its own under its rail, while one
+ * card of the row can't hold its state's longest word beside its rail. A row's rails and
+ * its words then stand at one height. It looks again on each `watch` (call it after
+ * every draw), whenever the strip's width changes and whenever the page's fonts finish
+ * loading. */
+export class StripFit {
+  #strip: HTMLElement | null = null;
+  #observer: ResizeObserver | null = null;
+  #width = -1;
+
+  /** Fits `strip`, or forgets the strip when none is drawn. */
+  watch(strip: HTMLElement | null): void {
+    if (strip !== this.#strip) {
+      this.stop();
+      this.#strip = strip;
+      if (strip === null) return;
+      // A fit inside the observer's callback would resize the strip it watches, so the
+      // fit waits for the next frame.
+      this.#observer = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width === this.#width) return;
+        this.#width = entry.contentRect.width;
+        requestAnimationFrame(() => this.#fit());
+      });
+      this.#observer.observe(strip);
+      void document.fonts?.ready.then(() => this.#fit());
+      document.fonts?.addEventListener("loadingdone", this.#onFonts);
+    }
+    this.#fit();
+  }
+
+  stop(): void {
+    document.fonts?.removeEventListener("loadingdone", this.#onFonts);
+    this.#observer?.disconnect();
+    this.#observer = null;
+    this.#strip = null;
+    this.#width = -1;
+  }
+
+  #onFonts = (): void => this.#fit();
+
+  #fit(): void {
+    const strip = this.#strip;
+    if (!strip?.isConnected) return;
+    const cards = [...strip.querySelectorAll<HTMLElement>(".card")];
+    for (const card of cards) card.classList.remove("under");
+    // Beside its rail a state breaks only between its words, so a word too long for the
+    // room left of the rail runs past the state's box.
+    const rows = new Map<number, { cards: HTMLElement[]; under: boolean }>();
+    for (const card of cards) {
+      const on = card.querySelector<HTMLElement>(".bottom .on");
+      const top = Math.round(card.offsetTop);
+      const row = rows.get(top) ?? { cards: [], under: false };
+      row.cards.push(card);
+      // A pixel's slack, as the box's shown width is a whole number of pixels.
+      row.under ||= on !== null && on.scrollWidth > on.clientWidth + 1;
+      rows.set(top, row);
+    }
+    for (const row of rows.values()) {
+      if (row.under) for (const card of row.cards) card.classList.add("under");
+    }
   }
 }
 

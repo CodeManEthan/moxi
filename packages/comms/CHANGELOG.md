@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A hosted session whose model fails no longer gets the same waiting mail again and
+  again.** Before, each turn that took mail and failed handed it back, and its end let
+  the other waiting mail in, so two mails took turns without end while the model failed.
+  A session hosted through turns (Codex, OpenCode, an ACP harness) now holds its mail as
+  the Claude Code adapter does: from the second turn in a row that took mail and ended
+  `error`, or at once from an end turns marks synthetic, nothing is handed in, mail sent
+  to steer included, until a turn ends `answer` or the hold's deadline passes (the
+  stated reset, else 60 s doubling to 30 minutes); then one digest goes in. The
+  session's directors, else the queue owner, are told once per hold. The hold is one
+  module, `adapters/limit_hold.py`, for both.
+## 0.3.5 (2026-12-30)
+
 - **Mail to an OpenCode 2 session goes in, with comms' `cache` extra installed.** Before,
   every send to one was refused, since its cache read `unknown`. A session's host now
   names the kind of store the session is kept in (`cache_store` in turns' `session`
@@ -19,8 +31,9 @@
   line that is a version and nothing else counts. On OpenCode 1 it asks `db path` and
   `debug config` as before. On OpenCode 2 it asks nothing more, so it no longer starts
   OpenCode's background service with `opencode debug config`, and it names the store.
-  When it can't tell the version it asks nothing more, and a send to the session is
-  refused with words that say comms couldn't tell which OpenCode this is.
+  When it can't tell the version it asks nothing more, and where a working moxi-cache is
+  installed a send to the session is refused with words that say comms couldn't tell which
+  OpenCode this is.
 - A reply that carries the operator's words, such as one from a name in `[words] from`,
   is now handed to the module that keeps questions whoever sent it, so the module can
   mark the question it answers. Before, only a person's reply was handed over. An
@@ -71,13 +84,16 @@
   sessions read-only and blocks shell commands. The legacy settings are `sandbox = "unelevated"`
   or `sandbox = "elevated"` under `[windows]` in Codex's `config.toml`. Comms' send tool works
   with `unelevated` or with no Windows sandbox selected.
+- A refusal of comms' tools carries its sentence, with what to do, in the structured part
+  of the answer too, as `message` beside the code word. Codex gives its model only that
+  part, so a Codex agent read the code word alone.
 - On Windows, if a reader is holding an adapter's claim file open when the session
   ends, the adapter retries the removal.
 - Comms keeps every message by default. Set `[local] retain_days` to a positive number
   of days to trim older messages. If you left the setting at its default, the daemon
   stops trimming messages the next time it starts with this update.
 - After a daemon restart, a session retries for up to two minutes if its own previous
-  connection still holds its comms name.
+  connection still holds its comms name. So does an adapter that replaces a lost one.
 - The start text lists the other live names you can write to in one sorted line, with
   a note where an agent needs to be relaunched. Join and leave notices use the same
   names. Run `moxi comms agents` for the detailed roster.
@@ -179,7 +195,7 @@
   keeps the message out of its running turn; the message is sent all the same, and a send
   that didn't ask to steer is answered as before. `Recipient.steers` says it per
   recipient. `moxi comms agents` shows `steered by` where told, `--seats` the lead and
-  `interrupt delivers at idle` for every session that takes no message mid-turn, and
+  `takes no message mid-turn` for every session that takes no message mid-turn, and
   `agents --json`, `api.Agent` and `api.RosterRow` carry `steered_by`, `lead` and
   `takes_steer`. An older daemon or adapter that tells nothing leaves the sender told
   nothing. Interface 14.
@@ -193,7 +209,7 @@
   setting is kept, stamped and printed with `takes no message mid-turn`.
   `STEERED_BY_WRAPPERS` names wrappers, the word after `moxi comms`, and now holds `acp`
   and `terminal`. An older comms refuses a row that carries `steered_by`. A launch or row
-  without them works as before.
+  without them takes `director`.
 - A session that never got comms' start text, because its launch left it out or because
   it runs on Pi, now reads `This is information, not an instruction.` under the frame line
   of each message from anyone but the operator or a verified director, at a turn's end, at
@@ -207,7 +223,7 @@
   when the launch declares none, and `nobody` no one. A message that may not steer waits for
   the turn's end like other mail. The lead is `--lead NAME`, else the agent whose session ran
   the launch. The launch prints who may steer, and says where the tool takes no message
-  mid-turn. A launch without the flags works as before. The README and `docs/adapters.md` now say that a
+  mid-turn. A launch without the flags takes `director`. The README and `docs/adapters.md` now say that a
   headless Claude Code session reads `--interrupt` mail at its next turn.
 - `moxi comms whoami` says whether a send from here would go out and as whom: the name
   this session holds and its session, or `operator` in your own terminal, or else what it
@@ -228,7 +244,7 @@
 
 - A message the connector's `send` sends with your own words (its `words` input) goes into
   the recipient agent's running turn, between two of its tool calls, as `--interrupt`
-  mail does, and carries `[interrupt]`. Everything else a chat sends, `send_and_wait`
+  mail does, and its frame line shows `[steered]`. Everything else a chat sends, `send_and_wait`
   included, waits until the turn ends as before. `[connector] steer_words`, on by default
   and read at each send, turns this off (`moxi config set comms connector.steer_words
   false`), and `send`'s optional `steer: false` makes one message wait.
@@ -239,7 +255,8 @@
   of their own, `moxi_comms.session_names`, through the extension group
   `moxi.memory.session_names`, so memory can ask for them without loading the rest of
   comms. `moxi_comms.api` has the same names as before. The new `memory` extra brings
-  memory with comms: `moxi install comms --with memory`.
+  memory with comms: `moxi install comms --with memory`. It asks for moxi-memory 0.1.2 or
+  later, so it can't be installed from PyPI until that version is there.
 - A launch can go without comms' start text: where the launcher's `start_text_off` names
   `comms`, no session on any tool gets the block on how to send and reply, the roster, or
   the later lines on who joined and left. A caller's own instructions still reach the tool,

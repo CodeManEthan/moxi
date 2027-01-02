@@ -23,7 +23,7 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from moxi_loadout import patterns
-from moxi_loadout.grok_calls import matcher_names
+from moxi_loadout.hook_calls import matcher_names
 
 #: A matcher a harness reads as a list.
 _LIST = re.compile(r"[A-Za-z0-9_|]+")

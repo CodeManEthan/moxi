@@ -431,6 +431,105 @@ def test_a_post_delivered_after_a_step_ends_the_open_turn_and_opens_its_own(
     assert world.fake.kinds(h.session_id).count("session.execution.started") == 1
 
 
+def stream_held_at_the_first_step(h, monkeypatch):
+    """The host's stream stops before it handles the first `session.step.ended` until
+    `go` is set: `held` is set once it waits there, `handled` once it has handled that
+    step. Returns `(held, go, handled)`."""
+    held, go, handled = threading.Event(), threading.Event(), threading.Event()
+    real = h.on_event
+
+    def on_event(event):
+        first = event.get("type") == "session.step.ended" and not held.is_set()
+        if first:
+            held.set()
+            go.wait(PROC_WAIT_S)
+        real(event)
+        if first:
+            handled.set()
+
+    monkeypatch.setattr(h, "on_event", on_event)
+    return held, go, handled
+
+
+def test_a_reading_that_shows_a_step_before_the_post_ends_the_open_turn_first(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    events = watching(s)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    held, go, _handled = stream_held_at_the_first_step(h, monkeypatch)
+    world.fake.finish_next(sid, "content-filter")
+    world.fake.release()                        # the person's step ends; the mail goes in
+    assert held.wait(5)
+    assert until(lambda: mid in [m["id"] for m in world.fake.messages(sid)])
+    try:
+        h._reconcile_2()                        # the stream is still behind the step
+    finally:
+        go.set()
+    person = events.get(timeout=5)              # held while the post was out
+    assert opener(person) is None
+    ended = events.get(timeout=5)
+    assert (ended.turn_id, ended.outcome) == (person.turn_id, "refusal")
+    started = d.wait_started(5)
+    assert isinstance(started, Started) and started.turn_id == mid
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    assert ran(world.fake, sid, mid) == 1
+    assert {p["id"] for p in prompts(world.fake)} == {mid}
+    # The stream's late `delivered` of the mail opened no turn again.
+    assert s.facts().turn_number == 2 and not s.facts().turn_open
+
+
+def test_a_reading_that_shows_no_step_before_the_post_ties_it_to_the_open_turn(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    [person] = [m["id"] for m in world.fake.messages(sid)]
+    with world.fake.lock:                       # the mail goes in before any step
+        session = world.fake.store[sid]
+        [item] = [i for i in session["inbox"] if i["id"] == mid]
+        session["inbox"].remove(item)
+        session["delivered"].add(mid)
+        session["messages"].append({"id": mid, "time": {"created": fake_opencode_2.now_ms()},
+                                    "type": item["type"], "text": item["payload"]["text"]})
+    h._reconcile_2()
+    started = d.wait_started(5)
+    assert isinstance(started, Started) and started.turn_id == person
+    world.fake.auto = True
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    assert ran(world.fake, sid, mid) == 1
+
+
+def test_a_late_step_of_the_earlier_turn_leaves_the_posts_own_turn_unstepped(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    sid = h.session_id
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    held, go, handled = stream_held_at_the_first_step(h, monkeypatch)
+    world.fake.finish_next(sid, "content-filter")
+    world.fake.release()
+    assert held.wait(5)
+    assert until(lambda: mid in [m["id"] for m in world.fake.messages(sid)])
+    try:
+        h._reconcile_2()
+    finally:
+        go.set()
+    assert d.wait_started(5).turn_id == mid
+    assert handled.wait(5)                      # the person's step, late
+    with h._lock:
+        assert h._turn_id == mid
+        assert (h._stepped, h._finish) == (False, None)
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    with h._lock:
+        assert h._turn_id is None
+
+
 def test_an_execution_alone_and_a_compaction_alone_open_no_turn(host2):
     s, h, world = host2()
     sid = h.session_id
@@ -733,7 +832,10 @@ def test_a_fork_made_in_the_window_is_followed_and_takes_mail(host2):
     h.window = Window()
     source = h.session_id
     fork = world.fake.make_session(forked_from=source)["id"]
-    assert until(lambda: h.session_id == fork)
+    # The follow is over once the ledger names the fork: the host names it first, and a
+    # reading taken before the ledger moves is of the old session, refused stale-turn.
+    assert until(lambda: h.endpoint.ledger.read().session_id == fork)
+    assert h.session_id == fork
     d = s.deliver("to the fork", only_if_idle=True)
     started = d.wait_started(5)
     assert isinstance(started, Started)

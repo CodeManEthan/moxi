@@ -277,6 +277,8 @@ def _reading(harness, cwd, env, read):
         api = found.api if found.ok else None
         read = getattr(api, "saved_asking", None) if api is not None else None
         if not callable(read):
+            if found.state == modules.ABSENT:
+                return None, "Moxi's launcher, an optional module, isn't installed"
             return None, ("the launcher can't read its saved settings "
                           f"({found.reason or 'no saved_asking'})")
     try:

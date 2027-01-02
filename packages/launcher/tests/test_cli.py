@@ -1408,3 +1408,426 @@ def test_the_deliverer_argv_is_a_command_this_cli_parses():
     argv = first.deliverer_argv("r-1", 4242)
     args = cli.parse(argv[2:])
     assert (args.verb, args.request_id, args.pid) == ("deliver", "r-1", 4242)
+
+
+# -- the catalog prints every key a preset takes ------------------------------------------
+
+def _printed(capsys, *argv: str) -> str:
+    assert cli.main(["catalog", *argv]) == codes.OK
+    return capsys.readouterr().out
+
+
+def _sections(text: str) -> dict[str, list[str]]:
+    """The printed text's lines by group, each group's heading a line of its own."""
+    out: dict[str, list[str]] = {}
+    group = None
+    for line in text.splitlines():
+        if not line.startswith(" "):
+            group = line
+            out.setdefault(group, [])
+        elif group is not None:
+            out[group].append(line)
+    return out
+
+
+def _entries(lines: list[str]) -> dict[str, str]:
+    """Each printed row or key by its name: its line and the facts line under it."""
+    out: dict[str, str] = {}
+    name = None
+    for line in lines:
+        if line.startswith("      ") and name is not None:
+            out[name] += "\n" + line
+        elif line.startswith("  ") and not line.startswith("   "):
+            name = line.split()[0]
+            out[name] = line
+    return out
+
+
+def _compared(module) -> set[str]:
+    """Every name `module`'s code compares a key with, looks a value up by or keys a
+    table with."""
+    import ast
+    import inspect
+
+    found: set[str] = set()
+
+    def text(node) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        elif isinstance(node, ast.Name) and isinstance(getattr(module, node.id, None), str):
+            found.add(getattr(module, node.id))
+        elif isinstance(node, ast.Name) and isinstance(
+                getattr(module, node.id, None), (tuple, frozenset)):
+            found.update(v for v in getattr(module, node.id) if isinstance(v, str))
+        elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for item in node.elts:
+                text(item)
+
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if isinstance(node, ast.Compare):
+            for side in (node.left, *node.comparators):
+                text(side)
+        elif isinstance(node, ast.Subscript):
+            text(node.slice)
+        elif isinstance(node, ast.Dict):
+            for key in node.keys:
+                if key is not None:
+                    text(key)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "get" and node.args:
+            text(node.args[0])
+    return {name for name in found if name.isidentifier() and name.islower()}
+
+
+@pytest.mark.parametrize("harness", [h for h in catalog.HARNESSES
+                                     if h not in ("codex",)])
+@pytest.mark.parametrize("start", ["fork", "fresh"])
+def test_every_key_the_child_check_takes_is_printed(capsys, monkeypatch, harness, start):
+    from test_page_child_preset import accepted, child_install  # noqa: F401
+
+    from moxi_launcher import children
+
+    monkeypatch.setattr(children, "_module_entries", lambda entries: list(entries or ()))
+    keys, report, lists = accepted(harness, start)
+    rows = _entries(_sections(_printed(capsys, harness))[harness]
+                    + _sections(_printed(capsys, harness))["launcher"])
+    child = _entries(_sections(_printed(capsys, "presets"))["child"])
+    assert sorted(k for k in keys if k not in rows and k not in child) == []
+    assert sorted(k for k in report if f"report.{k}" not in child) == []
+    assert sorted(k for k in lists if k not in child) == []
+
+
+@pytest.mark.parametrize("harness", [h for h in catalog.HARNESSES
+                                     if h not in ("codex",)])
+@pytest.mark.parametrize("start", ["fork", "fresh"])
+def test_every_value_the_child_check_takes_is_printed_with_its_key(capsys, harness, start):
+    from test_page_child_preset import accepted, closed_lists, refused_as_no_value
+
+    from moxi_launcher import children
+
+    printed = _sections(_printed(capsys, harness))
+    entries = {**_entries(printed["launcher"]), **_entries(printed[harness]),
+               **_entries(_sections(_printed(capsys, "presets"))["child"])}
+
+    def listed(name: str) -> set[str]:
+        entry = entries.get(name, "")
+        return set(_listed(entry)) if "values: " in entry else set()
+
+    wrong = []
+    for name, taken in sorted(closed_lists(harness, start).items()):
+        wrong += [f"{name}: {v} is taken, not printed"
+                  for v in sorted(taken - listed(name))]
+    keys, report, _lists = accepted(harness, start)
+    shown = {*keys, *(f"report.{name}" for name in report)}
+    if start == "fork":
+        shown -= set(children.FORK_UNUSED)
+    for name in sorted(shown):
+        wrong += [f"{name}: {v} is printed, refused as no value of it"
+                  for v in sorted(listed(name))
+                  if refused_as_no_value(harness, start, name,
+                                         {"true": True, "false": False}.get(v, v))]
+    assert wrong == [], "\n".join(wrong)
+
+
+def _write_presets(text: str) -> None:
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+
+
+def _unknown(problems, where: str) -> set[str]:
+    return {str(p.key) for p in problems if p.where == where and p.code == "unknown-key"}
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_every_key_a_seat_a_project_and_defaults_take_is_printed(capsys, harness):
+    names = _compared(presets) | {row.name for h in catalog.HARNESSES
+                                  for row in (*catalog.launcher(), *catalog.load(h))}
+    names -= {"harness", "child"}
+    body = "".join(f'{name} = "x"\n' for name in sorted(names))
+    _write_presets(f'[defaults]\n{body}\n[seat.probe]\nharness = "{harness}"\n{body}\n'
+                   f'[project.probe]\nharness = "{harness}"\n{body}')
+    found = presets.check(available=lambda _m: True)
+    printed = _sections(_printed(capsys, harness))
+    rows = {**_entries(printed["launcher"]), **_entries(printed[harness])}
+    every = _sections(_printed(capsys))
+    any_rows = {name for group in every.values() for name in _entries(group)}
+    kinds = _sections(_printed(capsys, "presets"))
+    for kind, where, printed_rows in (("seat", "seat.probe", rows),
+                                      ("project", "project.probe", rows),
+                                      ("defaults", "defaults", any_rows)):
+        taken = names - _unknown(found, where)
+        own = _entries(kinds[kind])
+        assert sorted(n for n in taken if n not in printed_rows and n not in own) == [], kind
+
+
+def test_every_key_a_rotation_entry_and_its_tables_take_is_printed(capsys):
+    from moxi_launcher import rotation
+
+    names = sorted(_compared(rotation) | _compared(presets))
+    body = "".join(f'{name} = "x"\n' for name in names if name not in ("limit",
+                                                                       "fork_base"))
+    _write_presets(f'[rotation.claude]\n{body}\n[rotation.claude.limit]\n{body}\n'
+                   f'[[rotation.claude.fork_base]]\n{body}')
+    found = presets.read()
+    problems = [p for item in rotation.entries(found)
+                for p in rotation.check_entry(item, found, available=lambda _m: True)]
+    unknown = {str(p.key) for p in problems if p.code == "unknown-key"}
+    ignored = {str(p.key) for p in problems if p.code == rotation.IGNORED}
+    printed = _entries(_sections(_printed(capsys, "presets"))["rotation"])
+    taken = {n for n in names if n not in unknown} | {"limit", "fork_base"}
+    assert sorted(n for n in taken if n not in printed) == []
+    for name in names:
+        if f"limit.{name}" not in unknown and name not in ("limit", "fork_base"):
+            assert f"limit.{name}" in printed, name
+        if f"fork_base[0].{name}" not in unknown and name not in ("limit", "fork_base"):
+            assert f"fork_base.{name}" in printed, name
+    for key in ignored:
+        name = key.rsplit(".", 1)[-1]
+        assert "ignored" in printed[f"fork_base.{name}"]
+
+
+def _usage_check():
+    """usage's own limit-rule check, through the launcher's way to usage."""
+    pytest.importorskip("moxi_usage.api", reason="usage is not installed")
+    from moxi_launcher import room
+
+    api = room.usage_api()
+    if api is None:
+        pytest.skip("usage offers no room interface here")
+    return room.rule_checker(api)
+
+
+def _listed(entry: str) -> list[str]:
+    """The `values:` list of a printed entry's facts line."""
+    facts = entry.split("\n", 1)[1]
+    return facts.split("values: ", 1)[1].split(";")[0].split(", ")
+
+
+def test_the_plans_printed_for_a_limit_are_those_usages_check_takes(capsys):
+    check = _usage_check()
+    printed = _entries(_sections(_printed(capsys, "presets"))["rotation"])
+    plans = _listed(printed["limit.plan"])
+    for harness in catalog.HARNESSES:
+        refused = check(harness, {"plan": harness})
+        assert (harness in plans) == (refused == []), (harness, refused)
+    data = json.loads(_printed(capsys, "presets", "--json"))
+    entry = {e["name"]: e for e in data["rotation"]}["limit.plan"]
+    assert entry["values"] == plans and entry["unlisted"] is None
+
+
+def test_the_plans_of_a_limit_are_not_listed_and_say_why_without_usage(capsys,
+                                                                     monkeypatch):
+    from moxi_launcher import room, rotation
+
+    monkeypatch.setattr(room, "usage_api", lambda: None)
+    printed = _entries(_sections(_printed(capsys, "presets"))["rotation"])
+    assert "values: not listed here (needs usage, which is not installed)" \
+        in printed["limit.plan"]
+
+    def slow(_harness, _rule):
+        raise TimeoutError("no answer in 10.0 s")
+
+    assert rotation.plan_values(slow) == (
+        None, "usage's check did not answer: no answer in 10.0 s")
+
+
+def _a_value_outside(spec):
+    """One value just past a key's bounds or beside its values, which its check refuses."""
+    if spec.values:
+        return "not-one-of-them"
+    return (spec.high + 1) if spec.high is not None else (spec.low - 1)
+
+
+def _values_to_try(spec) -> list[object]:
+    """Every value a key's definition prints: its values, both ends of its bounds and its
+    default when set."""
+    found: list[object] = [*spec.values]
+    found += [end for end in (spec.low, spec.high) if end is not None]
+    if spec.default not in (None, "", []):
+        found.append(spec.default)
+    return found
+
+
+def test_every_limit_value_and_bound_printed_is_one_usages_check_takes():
+    import tomllib
+
+    from moxi_launcher import rotation
+
+    check = _usage_check()
+    for name, spec in rotation.LIMIT_KEYS.items():
+        assert not any("unknown field" in p for p in check("claude", {name: []})), name
+        for value in _values_to_try(spec):
+            assert check("claude", {name: value}) == [], (name, value)
+        for example in spec.examples:
+            mark = tomllib.loads(f"m = {example}")["m"]
+            assert check("claude", {name: [mark]}) == [], (name, example)
+        if spec.values or spec.low is not None or spec.high is not None:
+            assert check("claude", {name: _a_value_outside(spec)}) != [], name
+    assert any("unknown field" in p for p in check("claude", {"not_a_limit_key": 1}))
+
+
+def _entry_problems(values: dict) -> list[str]:
+    from moxi_launcher import rotation
+
+    body = "".join(f"{key} = {catalog.toml_literal(value)}\n"
+                   for key, value in values.items() if key != "fork_base")
+    tables = "".join(f"[[rotation.claude.fork_base]]\n"
+                     + "".join(f"{k} = {catalog.toml_literal(v)}\n" for k, v in base.items())
+                     for base in values.get("fork_base", ()))
+    _write_presets(f"[rotation.claude]\n{body}\n{tables}")
+    found = presets.read()
+    return [f"{p.key}: {p.problem}" for item in rotation.entries(found)
+            for p in rotation.check_entry(item, found, available=lambda _m: True,
+                                          check_rule=lambda _h, _r: [])
+            if p.level == rotation.ERROR]
+
+
+def test_every_rotation_value_and_bound_printed_is_one_the_rotation_check_takes():
+    from moxi_launcher import rotation
+
+    assert _entry_problems({}) == []
+    for name, spec in rotation.KEYS.items():
+        if spec.kind == "table":
+            continue
+        for value in _values_to_try(spec):
+            assert _entry_problems({name: value}) == [], (name, value)
+        if spec.values or spec.low is not None or spec.high is not None:
+            assert _entry_problems({name: _a_value_outside(spec)}) != [], name
+    base = {"work": "build"}
+    for name, spec in rotation.FORK_BASE_KEYS.items():
+        if spec.low is None and spec.high is None and not spec.values:
+            continue
+        for value in _values_to_try(spec):
+            said = [p for p in _entry_problems({"fork_base": [{**base, name: value}]})
+                    if f"fork_base[0].{name}" in p]
+            assert said == [], (name, value)
+        assert [p for p in _entry_problems({"fork_base": [
+            {**base, name: _a_value_outside(spec)}]}) if f"fork_base[0].{name}" in p], name
+
+
+def test_every_danger_mark_and_shipped_default_is_printed(capsys):
+    every = _sections(_printed(capsys))
+    for group, lines in every.items():
+        if group not in (catalog.LAUNCHER, *catalog.HARNESSES):
+            continue
+        rows = _entries(lines)
+        found = catalog.launcher() if group == catalog.LAUNCHER else catalog.load(group)
+        for row in found:
+            entry = rows[row.name]
+            for value in row.danger:
+                assert value in entry.split("can do harm")[1], (group, row.name)
+            if row.type == "enum":
+                for value in row.values:
+                    assert value in entry, (group, row.name, value)
+            if catalog.is_set(row.default):
+                assert "default: " + catalog.toml_literal(row.default) in entry, row.name
+
+
+def test_a_row_a_preset_cannot_set_is_printed_with_why_and_not_counted(capsys):
+    printed = _sections(_printed(capsys, "claude"))
+    lines = printed["claude"]
+    rows = _entries(lines)
+    owned = [r for r in catalog.load("claude") if r.owned]
+    assert owned and all("set by the launcher" in rows[r.name] for r in owned)
+    settable = [r for r in catalog.load("claude")
+                if catalog.describe(r)["option"] and catalog.describe(r)["offered"]]
+    assert f"  {len(settable)} of these rows a preset can set here" in "\n".join(lines)
+
+
+def test_yours_shows_the_value_your_defaults_set_and_writes_nothing(capsys):
+    _write_presets('[defaults]\nmodel = "opus"\n')
+    before = presets.path().read_bytes()
+    rows = _entries(_sections(_printed(capsys, "claude"))["claude"])
+    assert 'yours: "opus"' in rows["model"]
+    assert "yours:" not in rows["effort"]
+    assert "for example: fable, opus, sonnet" in rows["model"]
+    assert presets.path().read_bytes() == before
+
+
+def _look_ups(capsys) -> list[str]:
+    """Every `values here:` command the catalog prints, its note left off."""
+    text = _printed(capsys) + _printed(capsys, "presets")
+    return sorted({line.split("values here: ")[1].split(" (needs")[0].split(";")[0]
+                   for line in text.splitlines() if "values here: " in line})
+
+
+def names_of_modules() -> set[str]:
+    """The modules installed here, as the core's public `modules.installed` lists them."""
+    from moxi import modules
+
+    return {entry.name for entry in modules.installed()}
+
+
+def module_of(command: str) -> str | None:
+    """The module a `moxi` look-up's verb belongs to; None for a core verb or another
+    program."""
+    from moxi import names
+
+    words = command.split()
+    if len(words) < 2 or words[0] != "moxi" or not names.is_module_name(words[1]) \
+            or names.is_reserved(words[1]):
+        return None
+    return words[1]
+
+
+def ask_help(capsys, commands: list[str], installed: set[str]) -> list[str]:
+    """Run each `moxi` look-up with `--help`, skipping one whose module isn't installed;
+    each must exit 0. The commands asked, in order."""
+    import moxi.cli
+
+    asked = []
+    for command in commands:
+        words = command.split()
+        module = module_of(command)
+        if words[0] != "moxi" or module is not None and module not in installed:
+            continue
+        try:
+            code = moxi.cli.main([*words[1:], "--help"])
+        except SystemExit as exc:
+            code = exc.code
+        assert code in (0, None), command
+        capsys.readouterr()
+        asked.append(command)
+    return asked
+
+
+def test_every_look_up_that_starts_with_moxi_answers_help(capsys):
+    commands = _look_ups(capsys)
+    assert {"moxi projects list", "moxi slots list", "moxi config moxi"} <= set(commands)
+    asked = ask_help(capsys, commands, names_of_modules())
+    assert "moxi config moxi" in asked
+
+
+def test_a_look_up_of_a_module_not_installed_is_skipped_and_one_present_is_asked(
+        capsys, monkeypatch):
+    import moxi.cli
+
+    assert "launcher" in names_of_modules()
+    monkeypatch.setattr(moxi.cli, "main", lambda argv: 0)
+    commands = _look_ups(capsys)
+    asked = ask_help(capsys, commands, {"launcher", "slots"})
+    assert "moxi projects list" not in asked
+    assert {"moxi slots list", "moxi config moxi"} <= set(asked)
+    assert module_of("moxi config moxi") is None
+    assert module_of("moxi projects list") == "projects"
+
+
+def test_a_look_up_whose_module_is_not_here_is_printed_and_says_so(capsys, monkeypatch):
+    from moxi_launcher import slots
+
+    monkeypatch.setattr(slots, "links", lambda name: name != "projects")
+    rows = _entries(_sections(_printed(capsys))["launcher"])
+    assert "values here: moxi projects list (needs projects, which is not installed)" \
+        in rows["project"]
+
+
+def test_catalog_json_for_one_harness_only_gains_fields(capsys):
+    data = json.loads(_printed(capsys, "claude", "--json"))
+    assert list(data) == ["launcher", "claude"]
+    row = {r["name"]: r for r in data["claude"]}["permission_mode"]
+    assert {"label", "group", "danger", "items", "since", "look_up"} <= set(row)
+    assert "bypassPermissions" in row["danger"]
+    every = json.loads(_printed(capsys, "--json"))
+    assert set(every["presets"]) == {"seat", "project", "defaults", "child", "rotation"}
+    assert json.loads(_printed(capsys, "presets", "--json")) == every["presets"]

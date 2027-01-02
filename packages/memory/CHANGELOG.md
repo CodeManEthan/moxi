@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `moxi memory search` answers its filters from the index's own indexes and ranks inside
+  them, so a search with a common word on a large index prints in seconds; the hits and
+  their order are as before. A session whose project label changed is found whole under
+  its new label, rows read before the change included, and each hit shows that label.
+  The plain text counts the rows only to say `no match in N rows`. The library's
+  `search()` takes `counted=False` to skip the count (`rows` is then None), `timeout_s`
+  to bound the whole search, with `Result.partial` saying the time ran out, and
+  `should_stop`, which ends it with `SearchStopped`; `moxi_memory.api` offers them as
+  interface 6.
+
+- A `moxi memory reindex` typed while another rebuild is going, or is asked for and
+  hasn't begun, no longer promises that it drops no session when the index was stored
+  under an older redact version. That rebuild runs after the other one, as an ordinary
+  rebuild, so it says so and that it then drops each session whose transcript is gone
+  (each newer one, with old sessions off). The command records the rebuild it asks for
+  before it starts the child, so one typed right after it finds it.
+- `moxi-memory-ingest --rebuild`, `--relabel`, `--all` and `--walk --asked` on a machine
+  where memory was never set up now say so on stderr, name `moxi install memory
+  --setup-only`, and exit 3, so a script that asked for one doesn't take it for done. The
+  starts Moxi makes by itself, the timer's plain `--walk` among them, still exit 0.
+
+- Memory indexes uploaded chats by default when sessions offers interface 23. Use
+  `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
+  gives app-qualified ids that `read_session` can open.
+
 - The doctor now explains every Memory problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. Where `moxi memory
   reindex` would lose what the index held from before memory was set up, as with old

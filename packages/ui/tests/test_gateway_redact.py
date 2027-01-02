@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from moxi_ui.gateway import audit as audit_mod
 from moxi_ui.gateway.access import OPEN_PATHS, PAGES
 from moxi_ui.gateway.acts import Acts
 from moxi_ui.gateway.mount import Mount
-from moxi_ui.gateway.devices import Devices
+from moxi_ui.gateway.devices import Devices, devices_path
 from moxi_ui.gateway.router import (ICONS, PHONE_PATH, REFUSED_HEADER, GatewayRouter, mark,
                                     strip, watch)
 from moxi_ui.gateway.shapes import handle, redact_value, scrub
@@ -524,6 +525,18 @@ def test_a_device_that_is_gone_gets_a_403_for_its_name(tmp_path: Path) -> None:
     assert (row["kind"], row["status"], row["device"]) == ("request", 403, device.id)
 
 
+def test_a_phone_is_told_its_name_cant_be_read_while_the_device_file_cant_be(
+        tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    path = devices_path(gate.state_dir)
+    good = path.read_bytes()
+    path.write_bytes(good[:-3])
+    answer = gate.get("/gw/phone")
+    assert answer.status == 503 and answer.body == b"" and gateway_policy(answer)
+    path.write_bytes(good)
+    assert gate.get("/gw/phone").json() == {"name": "Pixel"}
+
+
 def test_a_stale_device_still_reads_its_name_until_its_session_ends(tmp_path: Path) -> None:
     gate = Gate(tmp_path).paired()
     assert Devices.of(gate.state_dir).stale_of(HOST, "cloudflare")
@@ -536,6 +549,19 @@ def test_a_stale_device_still_reads_its_name_until_its_session_ends(tmp_path: Pa
 
 MARK = REFUSED_HEADER.decode()
 REFUSED = (b"Moxi-Refused", b"session")
+
+
+def test_the_client_reads_the_mark_by_the_routers_name() -> None:
+    # The name is the router's own; the client spells it out, so the two are tied here.
+    web = Path(__file__).resolve().parents[1] / "web"
+    source = (web / "src" / "push.ts").read_text(encoding="utf-8")
+    spelled = re.findall(r'export const REFUSED_HEADER = "([^"]+)";', source)
+    assert spelled == [REFUSED[0].decode()]
+    assert spelled[0].lower().encode() == REFUSED_HEADER
+    assert re.search(r'=== "(\w+)"', source[source.index("export function refusalMarked"):]).group(1) \
+        == REFUSED[1].decode()
+    built = (Path(__file__).resolve().parents[1] / "src" / "moxi_ui" / "web" / "client.js").read_text(encoding="utf-8")
+    assert f'"{spelled[0]}"' in built
 
 
 def test_the_checks_refusal_of_a_session_carries_the_mark(tmp_path: Path) -> None:

@@ -363,7 +363,7 @@ def test_render_thread_with_mail(ui_shells, tmp_path, ui_contexts, ui_render, op
     thread = open_thread(page, route=route)
     expect(thread.locator('li[data-kind="mail"] .card-body')).to_have_count(2)
     expect(thread.locator('li[data-kind="foryou"] .card-body')).to_have_count(1)
-    ui_render(page, module="sessions", route=route)
+    ui_render(page, module="sessions", route=route, fixed_text=True)
 
 
 @linux_only

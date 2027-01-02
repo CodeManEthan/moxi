@@ -38,7 +38,7 @@ from playwright.sync_api import expect
 
 import roster_kit
 import shim_drive
-from conftest import cache_absent, write_transcript
+from conftest import assistant_line, cache_absent, write_transcript
 from moxi import modules
 from moxi import paths as moxi_paths
 from moxi.store import transaction
@@ -139,15 +139,31 @@ def cold_shim(rig, who: dict) -> Any:
     return rig.shim(**who, session_id=session_id)
 
 
+#: The hour and minute in the shell's zone every session of `warm_today_shim` starts at
+#: today: one digit for the hour in the 12-hour clock, so its start is as short as a start
+#: of today can be written in either clock.
+SHORT_START = (9, 5)
+
+
 def warm_today_shim(rig, who: dict, zone: str) -> Any:
-    """A shim whose session's cache is warm until a time that is still today in `zone`. A
-    request made now keeps it warm for an hour, so in the last hour of a day its request
-    lies far enough back that the hour ends a second before midnight."""
+    """A shim whose session started today in `zone` at `SHORT_START`, whatever the time is
+    now, and whose cache is warm until a time that is still today there. The start is the
+    stamp of the transcript's first line, where sessions reads it; before `SHORT_START` it
+    lies ahead of now, which the page words by its day alone (`started today` and the
+    time), and which the cache clock passes over, as it reads the request and no prompt
+    stamped after it. A request made now keeps the cache warm for an hour, so in the last
+    hour of a day the request lies far enough back that the hour ends a second before
+    midnight. Today is in this year, so the start is never written with its year."""
     now = time.time()
     today = datetime.fromtimestamp(now, ZoneInfo(zone))
     midnight = (today + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    hour, minute = SHORT_START
+    started = today.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
     session_id = str(uuid.uuid4())
-    write_transcript(session_id, max(0.0, now + WARM_S + 1 - midnight.timestamp()))
+    asked = assistant_line(max(0.0, now + WARM_S + 1 - midnight.timestamp()), now=now)
+    write_transcript(session_id, lines=[
+        {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(started)),
+         "message": {"role": "user", "content": "hello"}}, asked])
     return rig.shim(**who, session_id=session_id)
 
 
@@ -375,7 +391,7 @@ CELL_LINES = """(row) => [...row.querySelectorAll(':scope > [role="cell"]:not(.c
 def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
         page_shell, rig, ui_contexts, ui_render, ui_times):
     seed_expiry_notices()
-    # A time tomorrow carries its day, and such a cell may take two lines.
+    # A time of another day carries its day, and such a cell may take two lines.
     warm_today_shim(rig, PLANNER, ui_times.zone)
     warm_today_shim(rig, REVIEWER, ui_times.zone)
     bound(rig, P, R)
@@ -429,7 +445,7 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
     page.set_viewport_size({"width": 1280, "height": 900})
     # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
     # `--ui-shots`, the page shot for the judge.
-    ui_render(page, module="comms")
+    ui_render(page, module="comms", fixed_text=True)
 
 
 #: A row's cells that carry a label and show something: each one's label, and what its
@@ -1113,8 +1129,9 @@ def test_earlier_today_and_before_today_add_their_messages(page_shell, rig, ui_c
     expect(root.locator('[data-group="earlier-today"]')).to_have_count(0)
     before = root.locator('[data-group="before"]')
     expect(before.locator(".gk")).to_have_text("Before today")
+    # The page writes a day of another year than its own with the year.
     expect(before.locator('[data-line="before"] span')).to_have_text(
-        re.compile(r"^2 messages, back to \w{3} \w{3} \d{1,2}$"))
+        re.compile(r"^2 messages, back to \w{3} (?:\w{3} \d{1,2}|\d{4}-\d{2}-\d{2})$"))
     before.locator("button").click()
     yesterday = root.locator('[data-part="messages"] section.grp').nth(1)
     expect(yesterday.locator(".gk")).to_have_text("Yesterday")

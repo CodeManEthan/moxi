@@ -97,14 +97,17 @@ SUBCOMMANDS = (
 )
 
 REFUSE_WINDOWS = ("Muse has no session messages on Windows, so a named Muse session can't "
-                  "run in its own terminal there. Leave the name out.")
+                  "run in its own terminal there. "
+                  "To use Muse without agents' messages, run `muse` by itself.")
 REFUSE_SYSTEM = ("A named Muse session in its own terminal hasn't been tried on {system}, "
-                 "so Moxi doesn't start one there. Leave the name out.")
+                 "so Moxi doesn't start one there. "
+                 "To use Muse without agents' messages, run `muse` by itself.")
 REFUSE_OLD = ("Muse {version} can't take agents' messages in its terminal: 1.5.1 or newer "
-              "is needed. Update Muse, or leave the name out.")
+              "is needed. Update Muse. "
+              "To use Muse without agents' messages, run `muse` by itself.")
 REFUSE_NO_VERSION = ("Muse's version can't be read ({why}), so Moxi can't tell whether its "
                      "terminal takes agents' messages: 1.5.1 or newer is needed. Update "
-                     "Muse, or leave the name out.")
+                     "Muse. To use Muse without agents' messages, run `muse` by itself.")
 REFUSE_HOST_SETTING = "-c {key} is set by Moxi's terminal host itself; leave it out."
 REFUSE_FIGHTING_FLAG = ("{flag} doesn't go with a Muse terminal that takes agents' "
                         "messages; leave it out.")

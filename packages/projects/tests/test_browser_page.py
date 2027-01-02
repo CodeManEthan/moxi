@@ -258,7 +258,7 @@ def test_the_page_keeps_the_contract(seeded, ui_page, ui_component_check):
 
 
 def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line(
-        ui_shells, ui_shell_options, ui_contexts, tmp_path_factory):
+        ui_shells, ui_shell_options, ui_contexts, tmp_path_factory, ui_press):
     shell = ui_shells(**ui_shell_options)
     moved = str(tmp_path_factory.mktemp("terminal-data"))
     record_terminal(shell, MOXI_PROJECTS_DATA_HOME=moved)
@@ -280,7 +280,8 @@ def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line
     where_to = root(shell, "pagerow")
     fill_root(aside, where_to)
     expect(aside.get_by_label("Name", exact=True)).to_have_value("pagerow")
-    aside.get_by_role("button", name="Add project").click()
+    # Once the questions an installed module puts are drawn, which move the button.
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text(line)
@@ -324,7 +325,7 @@ def test_a_shell_with_no_git_refuses_a_create_with_the_lasting_fix(
 # --- the list ---------------------------------------------------------------------------------
 
 def test_a_contribution_that_wont_load_is_named_and_an_add_goes_ahead_with_its_warning(
-        ui_shells, ui_contexts, tmp_path_factory):
+        ui_shells, ui_contexts, tmp_path_factory, ui_press):
     site = fake_site(tmp_path_factory.mktemp("broken"), "fake_broken", "broken", BROKEN)
     shell = ui_shells(site=[str(site)])
     record_terminal(shell)
@@ -339,7 +340,7 @@ def test_a_contribution_that_wont_load_is_named_and_an_add_goes_ahead_with_its_w
     where = root(shell, "skipping")
     Path(where).mkdir(parents=True)
     fill_root(aside, where)
-    aside.get_by_role("button", name="Add project").click()
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "done")
     expect(said).to_contain_text("Added skipping at ~/work/skipping.")
@@ -373,7 +374,7 @@ def test_an_add_with_create_makes_a_git_repository_that_the_list_then_shows(
 
 
 def test_a_lost_add_answer_reads_the_list_again_and_says_it_may_have_been_added(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     panel = open_panel(ui_page)
     reads = reads_of(ui_page, "api/projects")
 
@@ -386,7 +387,7 @@ def test_a_lost_add_answer_reads_the_list_again_and_says_it_may_have_been_added(
     where = root(ui_shell, "lost-made")
     Path(where).mkdir(parents=True)
     fill_root(aside, where)
-    aside.get_by_role("button", name="Add project").click()
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "unknown")
     expect(said).to_have_text("It may have been added.")
@@ -401,7 +402,7 @@ def test_a_lost_add_answer_reads_the_list_again_and_says_it_may_have_been_added(
 # --- edit ---------------------------------------------------------------------------------------
 
 def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     add(ui_shell, "editable")
     panel = open_panel(ui_page)
     aside = edit_panel(panel, "editable")
@@ -410,7 +411,9 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
     moved = root(ui_shell, "moved-away")
     aside.get_by_label("Folder", exact=True).fill(moved)
     aside.get_by_label("Kind", exact=True).select_option("agent")
-    save.click()
+    # Pressed once the panel's reads are in: its packages list comes in above `Save` and
+    # moves it down the panel, so a pointer aimed at it before then lands where it was.
+    ui_press(save)
     close_after_missing_root_note(panel, aside, moved)
     # The new folder doesn't exist yet, so the Folder row says so rather than the kind.
     item = row(panel, "editable")
@@ -420,7 +423,7 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
 
     aside = edit_panel(panel, "editable")
     aside.get_by_label("Folder", exact=True).fill("work/relative")
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text("fix:")
@@ -429,13 +432,13 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
 
 
 def test_a_list_read_between_the_save_and_the_press_keeps_the_edit_button(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     add(ui_shell, "read-again")
     panel = open_panel(ui_page)
     aside = edit_panel(panel, "read-again")
     moved = root(ui_shell, "read-again-away")
     aside.get_by_label("Folder", exact=True).fill(moved)
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     close_after_missing_root_note(panel, aside, moved)
     item = row(panel, "read-again")
     expect(root_row(item)).to_contain_text(f"{tilde(ui_shell, moved)} doesn't exist")
@@ -454,7 +457,7 @@ def test_a_list_read_between_the_save_and_the_press_keeps_the_edit_button(
 
 
 def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     first = add(ui_shell, "edited")
     second = root(ui_shell, "edited-moved")
     Path(second).mkdir(parents=True)
@@ -479,7 +482,7 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
 
     # Only the kind is changed, so only the kind is sent, and the terminal's folder stands.
     aside.get_by_label("Kind", exact=True).select_option("agent")
-    save.click()
+    ui_press(save)
     panel_closed(panel)
     expect(root_row(item)).to_have_text(f"{tilde(ui_shell, second)} · an agent's home")
     assert [json.loads(request.post_data) for request in sets] == [
@@ -498,7 +501,7 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
     expect(root_row(item)).to_contain_text("a code project")
     expect(aside.locator('[data-line="stale"]')).to_have_text("This project has changed since you opened it.")
     expect(field).to_have_value(third)
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     close_after_missing_root_note(panel, aside, third)
     expect(root_row(item)).to_contain_text(tilde(ui_shell, third))
     assert json.loads(sets[-1].post_data) == {"key": "edited", "root": third}
@@ -508,7 +511,8 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
 
 # --- lead and agents ----------------------------------------------------------------------------
 
-def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_shell, ui_page):
+def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_shell, ui_page,
+                                                                   ui_press):
     add(ui_shell, "crewed")
     panel = open_panel(ui_page)
     item = row(panel, "crewed")
@@ -537,7 +541,7 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
         for question in questions:
             expect(aside.get_by_label(question["text"], exact=True)).to_have_value(question["suggested"])
         assert sets == []
-        save.click()
+        ui_press(save)
         expect(aside.locator('[data-line="said"]')).to_have_attribute("data-outcome", "done")
         aside.get_by_role("button", name="Close", exact=True).click()
     panel_closed(panel)
@@ -553,7 +557,7 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
     agent = aside.get_by_label("Add an agent by name")
     agent.fill("captain")
     agent.press("Enter")
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text("fix:")
@@ -563,7 +567,7 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
     aside.get_by_role("button", name="Take off captain").click()
     aside.get_by_role("button", name="Take off deckhand").click()
     aside.get_by_label("Lead", exact=True).fill("")
-    aside.get_by_role("button", name="Save").click()
+    ui_press(aside.get_by_role("button", name="Save"))
     panel_closed(panel)
     expect(agents_row).to_have_text("no lead")
     after = shown(ui_shell, "crewed")
@@ -585,3 +589,98 @@ def test_the_page_fits_a_phone(seeded, ui_shell, ui_page, ui_width_check):
     row(panel, "alpha").locator('[data-part="foot"] [data-action="edit"]').click()
     expect(panel.locator('moxi-projects-panel [data-part="panel"]')).to_be_visible()
     ui_width_check(ui_page)
+
+
+# --- name cell and pin --------------------------------------------------------------------------
+
+def _name_box(item) -> tuple[list[dict[str, float]], float, float]:
+    """The name's client rects relative to the row, the row's height, and the cell's inner
+    width."""
+    rects, height, inner = item.evaluate("""row => {
+      const cell = row.querySelector('.c-project');
+      const name = row.querySelector('[data-line="name"]');
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const rowBox = row.getBoundingClientRect();
+      const cellStyle = getComputedStyle(cell);
+      const inner = cell.getBoundingClientRect().width
+        - parseFloat(cellStyle.paddingLeft) - parseFloat(cellStyle.paddingRight);
+      const rects = Array.from(range.getClientRects(), ({top, left, right, bottom}) => ({
+        top: Math.round((top - rowBox.top) * 10) / 10,
+        left: Math.round((left - rowBox.left) * 10) / 10,
+        right: Math.round((right - rowBox.left) * 10) / 10,
+        bottom: Math.round((bottom - rowBox.top) * 10) / 10,
+      }));
+      return [rects, Math.round(rowBox.height * 10) / 10, Math.round(inner * 10) / 10];
+    }""")
+    return rects, height, inner
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_name_uses_the_columns_width_and_stays_put_when_pin_shows(
+        small_shell, ui_contexts, width):
+    medium = "reviewer-home"
+    wide_phone = "a-project-name-using-the-cell"
+    long_key = "long-project-name-that-wraps-cleanly-across-narrow-widths"
+    for key in (medium, wide_phone, long_key):
+        if shown(small_shell, key) is None:
+            add(small_shell, key)
+    page = ui_contexts(small_shell, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_panel(page)
+    single_line = medium if width == 1280 else wide_phone
+    for key in (single_line, long_key):
+        item = row(panel, key)
+        pin = item.get_by_role("button", name=f"Pin {key}", exact=True)
+        expect(pin).to_be_attached()
+        page.mouse.move(1, 1)
+        expect(pin).to_have_css("opacity", "0")
+        idle_rects, idle_height, cell_inner = _name_box(item)
+        idle_lines = sorted({r["top"] for r in idle_rects})
+        if key == single_line:
+            assert len(idle_lines) == 1, (key, width, idle_rects, cell_inner)
+        else:
+            # The wrapped name spans most of the cell's inner width rather than stopping
+            # short to reserve room for the hidden Pin.
+            span = max(r["right"] for r in idle_rects) - min(r["left"] for r in idle_rects)
+            assert span > cell_inner - 50, (key, width, span, cell_inner, idle_lines)
+        # Showing Pin by hover keeps the row's height and the name's place unchanged.
+        item.locator('[data-line="name"]').hover()
+        expect(pin).to_have_css("opacity", "1")
+        assert _name_box(item) == (idle_rects, idle_height, cell_inner)
+        # Showing Pin by keyboard focus keeps them unchanged too.
+        page.mouse.move(1, 1)
+        expect(pin).to_have_css("opacity", "0")
+        pin.focus()
+        expect(pin).to_be_focused()
+        expect(pin).to_have_css("opacity", "1")
+        assert _name_box(item) == (idle_rects, idle_height, cell_inner)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_on_a_touch_screen_pin_shows_without_hover_and_keeps_the_name_in_place(
+        small_shell, ui_contexts, width):
+    medium = "reviewer-home"
+    long_key = "long-project-name-that-wraps-cleanly-across-narrow-widths"
+    for key in (medium, long_key):
+        if shown(small_shell, key) is None:
+            add(small_shell, key)
+    page = ui_contexts(small_shell, has_touch=True, viewport={"width": width, "height": 900}).pages[0]
+    panel = open_panel(page)
+    assert page.evaluate('matchMedia("(hover: none)").matches')
+    for key in ("atlas-api", medium, long_key):
+        item = row(panel, key)
+        pin = item.get_by_role("button", name=f"Pin {key}", exact=True)
+        expect(pin).to_have_css("opacity", "1")
+        before = _name_box(item)
+        # Without hover Pin is always shown, clears the name, and stays inside its cell.
+        pin_box = pin.bounding_box()
+        cell_box = item.locator(".c-project").bounding_box()
+        row_box = item.bounding_box()
+        assert pin_box is not None and cell_box is not None and row_box is not None
+        max_name_right = max(row_box["x"] + r["right"] for r in before[0])
+        assert pin_box["x"] >= max_name_right + 3, (key, width, pin_box, max_name_right)
+        assert pin_box["y"] >= cell_box["y"] - 1
+        assert pin_box["y"] + pin_box["height"] <= cell_box["y"] + cell_box["height"] + 1
+        pin.focus()
+        expect(pin).to_be_focused()
+        assert _name_box(item) == before

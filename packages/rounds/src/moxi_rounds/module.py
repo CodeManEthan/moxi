@@ -48,7 +48,13 @@ OPTIONAL = {
              "names, where its cloud_build.week_stop is above 0, for moxi rounds place, "
              "which previews where a build of the project would be placed; nothing routes "
              "a build by it yet. Without it, or with one that doesn't offer interface 12, "
-             "the preview says such a project's builds would be placed here, and why.",
+             "the preview says such a project's builds would be placed here, and why. "
+             "Saves the usual usage ranges of a build's repo as its guess at its "
+             "commission, closes its group with the runs made for it at its landing or "
+             "drop and saves what it used, and moxi rounds show prints an open build's "
+             "usual usage to a person, never to a launched agent; the Rounds page shows "
+             "each repo's usual usage and the range saved for each open build. Without it "
+             "nothing is saved, printed or shown.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "
@@ -137,11 +143,20 @@ SEGMENT = None
 #: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
 #: runs again whenever it reads one, kept to a size; the cloud sessions, one small
 #: file a project with a row for each check's session this machine has going, which only
-#: bounds how many go at once; and the passes, one small file a loop (a repo's lander)
-#: with how many of its passes failed in a row, which starts again at 0 when lost. The
+#: bounds how many go at once; the passes, one small file a loop (a repo's lander)
+#: with how many of its passes failed in a row, which starts again at 0 when lost; the
+#: record of the questions a chat app held that were let go, with the message each
+#: putter is owed, which nothing rebuilds; and the held set's cache of what each round's
+#: log says of its puts, read again from the logs when missing. The
 #: logs themselves are the user's files, in the folders
 #: the user chose, and the lock files hold nothing, so neither is a store.
-STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
+STORES = {"app_holds": {"root": "state", "path": "app-holds.jsonl", "kind": "jsonl",
+                        "private": True, "retention": "keep", "rebuildable": False,
+                        "lazy": True},
+          "app_holds_cache": {"root": "cache", "path": "app-holds-cache.json",
+                              "kind": "file", "private": True, "retention": "keep",
+                              "rebuildable": True, "lazy": True},
+          "ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
           "cloud_sessions": {"root": "state", "path": "cloud-sessions", "kind": "dir",
                              "private": True, "retention": "keep", "rebuildable": False,

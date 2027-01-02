@@ -24,7 +24,7 @@ launched.
                           [--json]
     moxi launcher presets set rotation NAME [KEY=VALUE ...] [--unset KEY ...] [--json]
     moxi launcher presets remove seat|project|child|rotation NAME [--json]
-    moxi launcher catalog [HARNESS] [--json]
+    moxi launcher catalog [HARNESS | presets] [--json]
     moxi launcher handoff dir [--json]
     moxi launcher handoff take [FILE] [--key KEY] [--json]
     moxi launcher handoffs [--key KEY] [--json]
@@ -107,7 +107,8 @@ child report key uses `report.KEY`. `presets remove` takes one out whole. Settin
 removing a rotation entry print a line for each setup the change took off the lists of
 agents and setups, or listed again (`rotation.Listing`); `--json` gives them as `unlisted`
 and `listed_again`. `catalog` lists the flag rows this
-install offers. `handoff dir` prints the handoff folder for this session; `handoff take`
+install offers, each with its values, its default and yours; `catalog presets` the keys
+each kind of preset takes beside them. `handoff dir` prints the handoff folder for this session; `handoff take`
 records a handoff as picked, this session's waiting one when no FILE is named, so its seat's
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
@@ -1010,6 +1011,8 @@ def _project_agents(args: argparse.Namespace, presets) -> int:
 def _catalog(args: argparse.Namespace, prog: str) -> int:
     from . import catalog
 
+    if args.harness == PRESET_KEYS:
+        return _catalog_presets(args)
     if args.harness is not None and args.harness not in catalog.HARNESSES:
         print(f"{prog} catalog: no harness {args.harness!r}; the harnesses are "
               f"{', '.join(catalog.HARNESSES)}", file=sys.stderr)
@@ -1020,14 +1023,18 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
     described.update((harness, [catalog.describe(row) for row in catalog.load(harness)])
                      for harness in harnesses)
     if args.json:
+        if args.harness is None:
+            described[PRESET_KEYS] = _preset_keys()
         print(json.dumps(described, indent=2))
         return codes.OK
+    yours = _yours()
     for name, rows in described.items():
         print(name)
         if args.harness is None and catalog.plain(name):
             print(f"  {name} launches leave out the launcher rows "
                   f"{', '.join(_left_out(catalog, name))}; moxi launcher catalog {name} "
                   "says why")
+        settable = 0
         for row in rows:
             if row["owned"]:
                 where = "set by the launcher"
@@ -1044,6 +1051,199 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
                     where += " on " + ", ".join(row["targets"])
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
+            facts = _row_facts(row, yours)
+            if facts:
+                print(f"      {facts}")
+            settable += bool(row["option"] and row["offered"])
+        print(f"  {settable} of these rows a preset can set here; each other row says why "
+              "not, and one with no 'asks less' asks nothing less with any value")
+    return codes.OK
+
+
+#: The word `moxi launcher catalog` takes in place of a harness to list the keys each kind
+#: of preset takes beside the catalog's rows.
+PRESET_KEYS = "presets"
+
+
+def _yours() -> dict[str, object]:
+    """The rows your `[defaults]` sets, read and never written; none when the presets file
+    can't be read."""
+    from . import presets
+
+    try:
+        return dict(presets.read().defaults)
+    except (ConfigError, OSError):
+        return {}
+
+
+def _look_up_text(command: str | None) -> str | None:
+    """`values here: COMMAND`, saying so when the module the command needs is not here."""
+    if not command:
+        return None
+    from . import slots
+    from moxi import names
+
+    words = command.split()
+    module = words[1] if len(words) > 1 and words[0] == "moxi" else None
+    if module is not None and names.is_module_name(module) and module != "config" \
+            and not slots.links(module):
+        return f"values here: {command} (needs {module}, which is not installed)"
+    return f"values here: {command}"
+
+
+def _facts(kind: str, values: Sequence[str] | None, examples: Sequence[str] | None,
+           default: object, *, look_up: str | None = None,
+           danger: Sequence[str] = (), asks_less: Sequence[str] = (),
+           yours: object = None, low: object = None, high: object = None,
+           unlisted: str | None = None) -> str:
+    """One row's or key's facts on a line: the values it takes, or `for example:` where
+    they are only suggestions, or, where another module holds the values and can't give
+    them, `unlisted`, why; its bounds, the shipped default, `yours:` from your
+    `[defaults]`, where to look its values up and the values that can do harm: those that
+    ask less (`asks_less`, in words), which hold every `danger` value, else `danger`."""
+    from . import catalog
+
+    out: list[str] = []
+    if kind == "bool":
+        out.append("values: true, false")
+    elif values:
+        out.append("values: " + ", ".join(values))
+    elif unlisted:
+        out.append(f"values: not listed here ({unlisted})")
+    if examples:
+        out.append("for example: " + ", ".join(examples))
+    if low is not None or high is not None:
+        out.append(f"from {low}" + (f" to {high}" if high is not None else " up"))
+    if default is not None and default != "" and default != []:
+        out.append("default: " + catalog.toml_literal(default))
+    if yours is not None:
+        out.append("yours: " + catalog.toml_literal(yours))
+    looked = _look_up_text(look_up)
+    if looked:
+        out.append(looked)
+    if asks_less:
+        out.append("can do harm, asks less: " + ", ".join(
+            [*asks_less, *(value for value in danger if value not in asks_less)]))
+    elif danger:
+        out.append("can do harm: " + ", ".join(danger))
+    return "; ".join(out)
+
+
+def _row_facts(row: Mapping[str, object], yours: Mapping[str, object]) -> str:
+    """The facts line of one described catalog row: a row a preset can set says which of
+    its values ask less, in words."""
+    from . import catalog
+
+    suggested = row["type"] in ("string", "path")
+    values = None if suggested else row["values"]
+    examples = row["values"] if suggested else None
+    harness, name = str(row["harness"]), str(row["name"])
+    found = (catalog.launcher() if harness == catalog.LAUNCHER
+             else catalog.load(harness)).rows.get(name)
+    words = catalog.mark_words(found) if found is not None and found.settable else ()
+    return _facts(str(row["type"]), values, examples, row["default"],
+                  look_up=row["look_up"], danger=row["danger"], asks_less=words,
+                  yours=yours.get(str(row["name"])))
+
+
+def _key_json(name: str, spec, case: str | None = None) -> dict:
+    return {"name": name, "type": spec.kind, "doc": spec.doc, "default": spec.default,
+            "values": list(spec.values) or None, "examples": list(spec.examples) or None,
+            "low": spec.low, "high": spec.high, "items": spec.items,
+            "look_up": spec.look_up, "case": case}
+
+
+def _preset_keys() -> dict[str, list[dict]]:
+    """Each kind of preset's keys outside the catalog, read from the definitions its check
+    reads, each with the case it applies in (None for every case): `seat`, `project` and
+    `defaults` (each beside every row of its harness and the launcher's), `child` (a
+    child preset's keys, its report's, its tables and its list forms, beside the rows of
+    its harness) and `rotation` (an entry's keys and its inner tables' keys)."""
+    from . import catalog, children, presets, rotation
+
+    nested = children.TABLES[children.TABLE]
+    child_table = {"name": f"{children.TABLE}.NAME", "type": nested.kind,
+                   "doc": "A child preset turned on for this preset's launches, its keys "
+                          "over the saved child preset's; its keys are child's.",
+                   "default": None, "values": None, "examples": None, "low": None,
+                   "high": None, "items": nested.items, "look_up": None, "case": None}
+    home = {"name": presets.HOME, "type": "string",
+            "doc": "Where the seat starts: a path, or a project key where projects is "
+                   "installed; one place at most, with " + ", ".join(presets.PLACE_ROWS)
+                   + ".", "default": "", "values": None, "examples": None, "low": None,
+            "high": None, "items": None, "look_up": "moxi projects list",
+            "case": "a seat only"}
+    listed = {"name": presets.LISTED, "type": "bool",
+              "doc": "Whether the lists of agents and setups show the preset; left out, "
+                     "it is shown unless a lane of the run queue uses it.",
+              "default": None, "values": None, "examples": None, "low": None,
+              "high": None, "items": None, "look_up": None, "case": None}
+    refused = [{"name": name, "type": catalog.row(catalog.LAUNCHER, name).type
+                if catalog.row(catalog.LAUNCHER, name) else "string",
+                "doc": f"Refused in [defaults]: {why}.", "default": None, "values": None,
+                "examples": None, "low": None, "high": None, "items": None,
+                "look_up": None, "case": "not in [defaults]"}
+               for name, why in presets.PER_SEAT.items()]
+    child: list[dict] = []
+    for name, spec in children.KEYS.items():
+        case = "not on a fork" if name in children.FORK_UNUSED else None
+        child.append(_key_json(name, spec, case))
+    for name, spec in children.REPORT_KEYS.items():
+        child.append(_key_json(f"report.{name}", spec, "in its report table"))
+    for name, spec in children.TABLES.items():
+        if name != "report":
+            child.append(_key_json(name, spec, "in a seat's, a project's or [defaults]' "
+                                   "child preset, not in a child of a child"))
+    for name, spec in children.ROW_FORMS.items():
+        child.append(_key_json(name, spec, "as a list, where a launch takes one"))
+    child.append({"name": "ROW", "type": "row", "doc": "Any row of the child's harness or "
+                  "the launcher's; a fork takes only rows a fork keeps its own, and "
+                  + ", ".join(sorted(children.FORK_ROWS)) + ". No child runs on "
+                  + ", ".join(sorted(children.NO_CHILDREN)) + ".", "default": None,
+                  "values": None, "examples": None, "low": None, "high": None,
+                  "items": None, "look_up": None, "case": None})
+    rotation_keys = [_key_json(name, spec) for name, spec in rotation.KEYS.items()]
+    for table in ("limit", "fork_base"):
+        for name, spec in rotation.KEYS[table].keys.items():
+            rotation_keys.append(_key_json(f"{table}.{name}", spec, f"in {table}"))
+    plan = next(entry for entry in rotation_keys if entry["name"] == "limit.plan")
+    plans, why = rotation.plan_values()
+    plan["values"] = list(plans) if plans is not None else None
+    plan["unlisted"] = why
+    for name in rotation.IGNORED_FORK_BASE_KEYS:
+        rotation_keys.append({"name": f"fork_base.{name}", "type": "any",
+                              "doc": "Accepted and ignored, with a warning: a fork base "
+                                     "has no count of jobs and no age.",
+                              "default": None, "values": None, "examples": None,
+                              "low": None, "high": None, "items": None, "look_up": None,
+                              "case": "ignored"})
+    return {"seat": [home, listed, child_table], "project": [listed, child_table],
+            "defaults": [child_table, *refused], "child": child,
+            "rotation": rotation_keys}
+
+
+def _catalog_presets(args: argparse.Namespace) -> int:
+    """`moxi launcher catalog presets`: each kind of preset's keys beside the rows."""
+    keys = _preset_keys()
+    if args.json:
+        print(json.dumps(keys, indent=2))
+        return codes.OK
+    beside = {"seat": "every row of the seat's harness and every launcher row",
+              "project": "every row of the preset's harness and every launcher row",
+              "defaults": "every launcher row and every row of any harness",
+              "child": None, "rotation": None}
+    for kind, entries in keys.items():
+        print(kind)
+        if beside[kind]:
+            print(f"  takes {beside[kind]} (moxi launcher catalog HARNESS), and:")
+        for entry in entries:
+            case = entry["case"] or ""
+            print(f"  {entry['name']:<26} {case:<24} {entry['doc']}")
+            facts = _facts(entry["type"], entry["values"], entry["examples"],
+                           entry["default"], look_up=entry["look_up"], low=entry["low"],
+                           high=entry["high"], unlisted=entry.get("unlisted"))
+            if facts:
+                print(f"      {facts}")
     return codes.OK
 
 
@@ -1895,9 +2095,13 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     presets.add_argument("--json", action="store_true", help="print JSON")
 
     catalog = verbs.add_parser("catalog", help="list the flag rows this install offers",
-                               description="List the flag rows offered on this install.")
+                               description="List the flag rows offered on this install, "
+                                           "each with its values, its shipped default and "
+                                           "yours; with presets, the keys each kind of "
+                                           "preset takes beside them.")
     catalog.add_argument("harness", nargs="?", metavar="HARNESS",
-                         help="list only this harness's rows")
+                         help="list only this harness's rows; presets lists the keys "
+                              "each kind of preset takes beside the rows")
     catalog.add_argument("--json", action="store_true", help="print JSON")
 
     handoff = verbs.add_parser("handoff", help="print this session's handoff folder, or take "

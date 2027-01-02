@@ -1,7 +1,7 @@
 """The browser checks every module runs on its own components: the contract check, the
 360 px width check and the clipped-text check (`check_clipped`, which raises on what
 `read_clipped` finds); the shots a render test takes of its page (`shoot_page`, with
-`shot_height` and `shot_stem`); the two helpers a test uses to read back what its page
+`shot_height` and `shot_stem`, and `FixedText`, the text it writes in one form); the two helpers a test uses to read back what its page
 copied, `ready_copying` and `copied`, in any engine; `press`, the click that waits until
 no read that decides the page's layout is out (`settled`); and `tab`, the key a keyboard
 user of the page's engine and system presses to move the focus on or back.
@@ -641,7 +641,8 @@ def check_component(page: Any, module: str, name: str,
 
 def check_width(page: Any, *, module: str | None = None, name: str = "page",
                 attrs: Mapping[str, str] | None = None, route: str = "",
-                width: int = PHONE_WIDTH, height: int = 800) -> dict[str, Any]:
+                width: int = PHONE_WIDTH, height: int = 800,
+                allow_desk_line: bool = False) -> dict[str, Any]:
     """The width check: at a viewport `width` CSS px wide (360 by default) the document
     has no horizontal scroll, and no element reaches past its right edge (where a parent
     that doesn't scroll would cut it off).
@@ -656,15 +657,15 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
     With no `module` it checks the page as it is. With `module` and `name` `page` it
     first opens that module's panel at `route` through `navigate()`; with another `name`
     it first places that component (with `attrs`) in the panel, once the page has settled
-    as `check_component` places, where it is left. Raises
-    `AssertionError` naming the elements that reach past the right edge; returns the
-    widths it measured.
+    as `check_component` places, where it is left. The shell's desk line raises
+    `AssertionError` unless `allow_desk_line=True`. The check also raises for elements
+    that reach past the right edge and otherwise returns the widths it measured.
     """
     page.set_viewport_size({"width": width, "height": height})
     if module is not None:
         _on_shell(page)
         if name == "page":
-            _open_page(page, module, route)
+            _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         else:
             settled(page)
             mark = f"{module}.{name}.{time.monotonic_ns()}"
@@ -684,11 +685,26 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
     return seen
 
 
-def _open_page(page: Any, module: str, route: str) -> None:
-    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn."""
+def _open_requested_page(page: Any, module: str, route: str, *, allow_desk_line: bool) -> None:
+    # Tests that supply their own opener can take just the page, module and route.
+    if allow_desk_line:
+        _open_page(page, module, route, allow_desk_line=True)
+    else:
+        _open_page(page, module, route)
+
+
+def _open_page(page: Any, module: str, route: str, *, allow_desk_line: bool = False) -> None:
+    """Open `module`'s panel at `route` through `navigate()`, and wait until it has drawn:
+    its page or the shell's desk line. Raise if the desk line stands without opt-in."""
     page.evaluate("async ([m, r]) => (await import('/m/ui/client.js')).navigate(m, r)",
                   [module, route])
-    page.locator(f"#moxi-panel > moxi-{module}-page").wait_for(state="attached")
+    page.locator(f"#moxi-panel > moxi-{module}-page, #moxi-panel > .moxi-desk").first.wait_for(
+        state="attached")
+    if page.locator("#moxi-panel > .moxi-desk").count():
+        if not allow_desk_line:
+            raise AssertionError(f"{module}'s page opens at the desk. Pass allow_desk_line=True "
+                                 "to check the desk line.")
+        return
     page.wait_for_function(
         f"() => document.querySelector('#moxi-panel > moxi-{module}-page')"
         "?.shadowRoot?.querySelector('*') != null", timeout=RENDER_MS)
@@ -722,18 +738,20 @@ def _flip_band(page: Any, *, show: bool) -> None:
 def read_clipped(page: Any, *, module: str | None = None, route: str = "",
                  widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
                  toggle_band: bool = True,
-                 ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
-    """What the clipped-text check finds, without raising: one entry for each width and
-    band state it read, with the `width`, the `band` (`band hidden`, `band shown`, `band
-    hidden again` or `band shown again`) and `found`, a line for each element cut off (see
-    `check_clipped`, which raises on any).
+                 ellipsis_share: float = ELLIPSIS_SHARE,
+                 allow_desk_line: bool = False) -> list[dict[str, Any]]:
+    """What the clipped-text check finds, without raising on clipping: one entry for each
+    width and band state it read, with the `width`, the `band` (`band hidden`, `band shown`,
+    `band hidden again` or `band shown again`) and `found`, a line for each element cut off
+    (see `check_clipped`, which raises on any).
 
     With `toggle_band`, at each width it reads the page with the shell's band of pages
     hidden, shown, hidden again and shown again, toggled through its button, and leaves it
     hidden. Without it, it reads the page once at each width, in the band state the page
     is in. At each width it reads the band only once the page has drawn a frame at that
     width. With `module` it first opens that module's panel at `route` through
-    `navigate()`; with none it reads the page as it is.
+    `navigate()`; with none it reads the page as it is. The shell's desk line raises
+    `AssertionError` unless `allow_desk_line=True`.
     """
     if module is not None:
         _on_shell(page)
@@ -747,7 +765,7 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
         # `_flip_band`): a band read before then holds the old width's state.
         page.evaluate(_NEXT_FRAME)
         if module is not None and not read:
-            _open_page(page, module, route)
+            _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
         for at, show in enumerate(states):
             if toggled and (at > 0 or _band_open(page)):
@@ -764,7 +782,8 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
 def check_clipped(page: Any, *, module: str | None = None, route: str = "",
                   widths: Sequence[int] = CLIP_WIDTHS, height: int = 900,
                   toggle_band: bool = True,
-                  ellipsis_share: float = ELLIPSIS_SHARE) -> list[dict[str, Any]]:
+                  ellipsis_share: float = ELLIPSIS_SHARE,
+                  allow_desk_line: bool = False) -> list[dict[str, Any]]:
     """The clipped-text check: at each of `widths` (CSS px; 1280, 1440, 1920 and 390 by
     default), no text and no control on the page is cut off by the layout.
 
@@ -803,11 +822,13 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
     at each width with the shell's band of pages hidden, shown, hidden again and shown
     again, toggled through its button, leaving it hidden. With `module` it first opens
     that module's panel at `route` through `navigate()`; with none it reads the page as it
-    is. Raises `AssertionError` naming each element cut off, at what width and band state,
-    and the text it hides; returns what it read at each width and state.
+    is. The shell's desk line raises `AssertionError` unless `allow_desk_line=True`.
+    The check also raises for each element cut off, naming its width, band state and
+    the text it hides. Otherwise it returns what it read at each width and state.
     """
     read = read_clipped(page, module=module, route=route, widths=widths, height=height,
-                        toggle_band=toggle_band, ellipsis_share=ellipsis_share)
+                        toggle_band=toggle_band, ellipsis_share=ellipsis_share,
+                        allow_desk_line=allow_desk_line)
     what = f"{module}'s page" if module else page.url
     cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]]
     if cut:
@@ -841,6 +862,111 @@ def shot_stem(page_name: str) -> str:
     return stem
 
 
+#: The one path the run's temp folder reads as in fixed text (`FixedText`): exactly
+#: `FIXED_TEMP_CHARS` long, longer than the usual temp roots on Linux, macOS and Windows,
+#: so a path that clips at a width still clips once it reads this.
+FIXED_TEMP_CHARS = 100
+FIXED_TEMP = "/tmp/test-run-" + "0" * (FIXED_TEMP_CHARS - len("/tmp/test-run-"))
+#: The fewest digits a length's whole part has in fixed text, by its unit: each the
+#: widest the packages' formatters print. `ms` from the statusline's render time
+#: (`1234.5 ms`), `s` from sessions' request lengths under a minute (`59.9 s`), `m` and
+#: `h` from `times.duration` (`59m`, `23h`), and `d` for the days it counts on with no
+#: bound (`365d`). A longer value keeps all its digits.
+FIXED_DIGITS = {"ms": 4, "s": 2, "m": 2, "h": 2, "d": 3}
+#: The fewest digits of a spelled-out length before `ago` (`12 minutes ago`).
+FIXED_AGO_DIGITS = 2
+
+
+@dataclass(frozen=True)
+class FixedText:
+    """What `shoot_page` writes in one fixed form just before each take, so two runs of
+    one commit draw the same text (see `shoot_page`). `temp_dirs` are the run's temp
+    folders, each matched as given and resolved, with either slash, and read as
+    `FIXED_TEMP`."""
+
+    temp_dirs: tuple[str, ...] = ()
+
+    def paths(self) -> list[str]:
+        """Each form of `temp_dirs` matched on the page, the longest first: as given and
+        resolved, each with forward slashes and with backslashes, without a trailing
+        slash."""
+        found: set[str] = set()
+        for given in self.temp_dirs:
+            forms = {str(given)}
+            try:
+                forms.add(str(Path(given).resolve()))
+            except OSError:
+                pass
+            for form in forms:
+                for one in (form.replace("\\", "/"), form.replace("/", "\\")):
+                    one = one.rstrip("/\\")
+                    if one:
+                        found.add(one)
+        return sorted(found, key=lambda one: (-len(one), one))
+
+
+# Writes the fixed text into every text node and text field of the document and of each
+# open shadow root under it, once: a page that puts its own text back is left as it then
+# draws. Only well-formed text is matched: a time of day with its hour and minute in
+# range and nothing after it that makes it a stamp (`Z`, ` UTC`, an offset, a fraction),
+# not inside an ISO stamp; a length of `ms`, `s`, `m`, `h` or `d` after a number that
+# is no part of a word; a number of seconds to years before `ago`. Returns how many
+# nodes it changed.
+_JS_FIX_TEXT = r"""([paths, fixedPath, digits, agoDigits]) => {
+  const TIME = /(?<![\w:./\\+-])(\d{1,2}):(\d{2})(:\d{2})?(?:(\s?)([AP]M))?(?![\w:]|\.\d|\s?UTC\b|[+-]\d)/g;
+  const LENGTH = /(?<![\w.:,</\\-])(\d+)(?:\.(\d+))?(\s?)(ms|s|m|h|d)(?![\w%])/g;
+  const AGO = /(?<![\w.:,-])(\d+)( (?:second|minute|hour|day|week|month|year)s? ago)\b/g;
+  const zeros = (count) => "0".repeat(count);
+  const fixTime = (whole, hour, minute, seconds, gap, half) => {
+    const h = Number(hour);
+    if (Number(minute) > 59 || (seconds && Number(seconds.slice(1)) > 59)) return whole;
+    if (half ? h < 1 || h > 12 : h > 23) return whole;
+    return "00:00" + (seconds ? ":00" : "") + (half ? `${gap}AM` : "");
+  };
+  const fixLength = (whole, number, fraction, gap, unit) => {
+    if (gap && unit !== "ms" && unit !== "s") return whole;
+    const fixed = zeros(Math.max(number.length, digits[unit]));
+    return fixed + (fraction === undefined ? "" : "." + zeros(fraction.length)) + gap + unit;
+  };
+  const fix = (text) => {
+    let out = text;
+    for (const path of paths) out = out.split(path).join(fixedPath);
+    return out.replace(TIME, fixTime).replace(LENGTH, fixLength)
+      .replace(AGO, (whole, number, rest) => zeros(Math.max(number.length, agoDigits)) + rest);
+  };
+  const FIELDS = new Set(["", "text", "search", "url"]);
+  let changed = 0;
+  const roots = [document];
+  while (roots.length) {
+    const root = roots.pop();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement?.localName;
+      if (parent === "script" || parent === "style") continue;
+      const fixed = fix(node.data);
+      if (fixed !== node.data) { node.data = fixed; changed += 1; }
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+      const field = element.localName === "textarea"
+        || (element.localName === "input" && FIELDS.has(element.getAttribute("type") ?? ""));
+      if (field) {
+        const fixed = fix(element.value);
+        if (fixed !== element.value) { element.value = fixed; changed += 1; }
+      }
+    }
+  }
+  return changed;
+}"""
+
+
+def fix_text(page: Any, fixed: FixedText) -> int:
+    """Write `fixed`'s forms into `page`'s text once, through open shadow roots (see
+    `shoot_page`); returns how many text nodes and text fields it changed."""
+    return page.evaluate(_JS_FIX_TEXT, [fixed.paths(), FIXED_TEMP, FIXED_DIGITS,
+                                        FIXED_AGO_DIGITS])
+
+
 def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
     """The page, top down, in PNG tiles `width` by `height` CSS px (the last one shorter
     when the page ends inside it), at most `SHOT_TILES`; and whether the page runs past
@@ -859,7 +985,8 @@ def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
 
 def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[str, str],
                again: bool = True, require_stable: bool = False,
-               ellipsis_share: float = ELLIPSIS_SHARE) -> tuple[list[dict[str, Any]],
+               ellipsis_share: float = ELLIPSIS_SHARE,
+               fixed_text: FixedText | None = None) -> tuple[list[dict[str, Any]],
                                                                 list[dict[str, Any]]]:
     """Shoot `page`, already open on the page to shoot, at its viewport's size, into
     `shots_dir`, and read the clipped-text check at each shot.
@@ -875,6 +1002,17 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     With `require_stable`, each shot needs two consecutive takes with the same tile
     bytes. It waits for the page to settle before each take and raises after four
     takes without a match, naming the shot.
+
+    With `fixed_text`, just before each take it writes the page's text that depends on
+    when or where it was shot in one fixed form (`fix_text`), in the document and its
+    open shadow roots: a time of day reads `00:00 AM` under the 12-hour clock and `00:00`
+    under the 24-hour one (`00:00:00` with seconds); a length keeps its unit and gets
+    zeros for its digits, at least `FIXED_DIGITS` of them (`14m` reads `00m`, `3h 05m`
+    `00h 00m`, `64.8 ms` `0000.0 ms`, `12 minutes ago` `00 minutes ago`); and each of its
+    `temp_dirs` reads `FIXED_TEMP`. Only well-formed text is matched, so `NaN:NaN`, a raw
+    ISO stamp or a time with `Z` still shows. It writes once per take, so a page that
+    draws its own text again is shot as it then is. The clipped-text read runs on the
+    fixed text. Without it the page is shot as it is.
 
     `kept` maps a digest of a shot's bytes to the first file of the shot first kept with
     them, across every call for one page: a shot equal to one already kept writes no file
@@ -900,11 +1038,15 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
         if show is not None:
             _flip_band(page, show=show)
         settled(page)
+        if fixed_text is not None:
+            fix_text(page, fixed_text)
         tiles, cut = _tiles(page, width, height)
         takes = 1
         if require_stable:
             for takes in range(2, _SHOT_TAKES + 1):
                 settled(page)
+                if fixed_text is not None:
+                    fix_text(page, fixed_text)
                 next_tiles, cut = _tiles(page, width, height)
                 if tiles == next_tiles:
                     break
@@ -1011,13 +1153,19 @@ def press(locator: Any, *, wait_ms: int = WAIT_MS, **click_args: Any) -> None:
     locator.click(**click_args)
 
 
+def webkit_on_macos(page: Any) -> bool:
+    """Whether `page` runs in WebKit on macOS, which follows the system's ways with the
+    focus where every other engine and system agree: `tab` and `expect_focused` say how."""
+    browser = page.context.browser
+    return sys.platform == "darwin" and browser is not None and browser.browser_type.name == "webkit"
+
+
 def _focus_keys(page: Any) -> tuple[str, str]:
     """The keys that move the focus on and back on `page`. WebKit on macOS follows the
     system's keyboard navigation: a plain Tab there skips links, and buttons too unless
     Full Keyboard Access is on, and Option-Tab walks every control. Every other engine and
     system walks every control with Tab."""
-    browser = page.context.browser
-    if sys.platform == "darwin" and browser is not None and browser.browser_type.name == "webkit":
+    if webkit_on_macos(page):
         return "Alt+Tab", "Alt+Shift+Tab"
     return "Tab", "Shift+Tab"
 
@@ -1027,6 +1175,64 @@ def tab(page: Any, *, back: bool = False) -> None:
     keyboard user of its engine and system presses: Option-Tab (Option-Shift-Tab) in WebKit
     on macOS, Tab (Shift+Tab) elsewhere."""
     page.keyboard.press(_focus_keys(page)[1 if back else 0])
+
+
+#: The element that holds the page's focus, followed through each shadow root.
+_JS_FOCUSED = """() => {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  return at;
+}"""
+#: How long the last look at the focus may take: a look that has to wait for its element
+#: fails on its own timeout, which says nothing of where the focus is.
+_LAST_LOOK_MS = 1_000
+
+
+def _holds_focus(locator: Any, timeout_ms: int) -> bool:
+    """Whether the focus is on `locator`'s element; False when no element answers it in
+    `timeout_ms` (Playwright's `TimeoutError`)."""
+    try:
+        return locator.evaluate(f"(el) => ({_JS_FOCUSED})() === el", timeout=timeout_ms)
+    except Exception as exc:
+        if type(exc).__name__ == "TimeoutError":
+            return False
+        raise
+
+
+def expect_focused(locator: Any, *, pressed_in: Any = None, wait_ms: int = WAIT_MS) -> None:
+    """Wait until the page holds its focus on `locator`'s element (Playwright's sync API),
+    followed through each shadow root, and raise `AssertionError` saying where the focus is
+    after `wait_ms`. Unlike Playwright's `to_be_focused` it does not ask that the page's
+    window be the system's active one: where the page puts the focus is what it holds.
+
+    `pressed_in` is for the focus a mouse press on `locator`, a button, leaves, and is the
+    focusable element around it (a row). Every engine focuses a pressed button except WebKit
+    on macOS, which follows the system there: a press gives a button no focus, and the focus
+    goes to the nearest focusable element around it. There the check is that `locator` is
+    attached and that the focus is on `pressed_in`, so it stayed where the press was and was
+    not lost; everywhere else, that it is on `locator`."""
+    target = locator
+    if pressed_in is not None and webkit_on_macos(locator.page):
+        try:
+            locator.wait_for(state="attached", timeout=wait_ms)
+        except Exception as exc:
+            if type(exc).__name__ != "TimeoutError":
+                raise
+            raise AssertionError(f"{locator} is not attached after {wait_ms} ms") from None
+        target = pressed_in
+    page = target.page
+    deadline = time.monotonic() + wait_ms / 1000
+    while time.monotonic() < deadline:
+        if _holds_focus(target, max(1, int((deadline - time.monotonic()) * 1000))):
+            return
+        page.wait_for_timeout(_LOOK_MS)
+    if _holds_focus(target, _LAST_LOOK_MS):
+        return
+    held = page.evaluate(f"""() => {{
+      const at = ({_JS_FOCUSED})();
+      return at === null ? "nothing" : at.outerHTML.slice(0, 200);
+    }}""")
+    raise AssertionError(f"{target} never held the focus in {wait_ms} ms; it is on {held}")
 
 
 #: How many more times `fetch_read` sends a read whose connection was reset.

@@ -6,12 +6,13 @@ keep enough to reuse a read, including the rollouts a walk excludes from the ses
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass, fields, replace
+from dataclasses import astuple, dataclass, field, fields, replace
 from pathlib import Path
 
 from moxi import store
@@ -174,6 +175,19 @@ class Snapshot:
     compressed: frozenset[tuple[str, str]] = frozenset()
 
 
+@dataclass(frozen=True)
+class Page:
+    archives: tuple[ArchiveState, ...]
+    rows: tuple[Session, ...] = ()
+    count: int = 0
+    oldest: float | None = None
+    compressed: int = 0
+    program: int = 0
+    has_more: bool = False
+    # The main sessions of both kinds under the filters, by the folder that gives them.
+    held: Mapping[ArchiveKey, int] = field(default_factory=dict)
+
+
 _ARCHIVE_COLUMNS = (
     "finished_at, progress_at, failed_at, reason, read_count, walk_id, unreadable_count"
 )
@@ -279,6 +293,23 @@ def file_records(conn: sqlite3.Connection, key: ArchiveKey) -> dict[str, FileRec
         (key.harness, key.root))}
 
 
+def read_locations(keys: Sequence[ArchiveKey], session: str
+                   ) -> tuple[set[str], set[str]]:
+    """Roots with any indexed file, and roots with this id. Opens only the index."""
+    populated, known = set(), set()
+    with _reading() as conn:
+        if conn is not None:
+            for key in keys:
+                params = (key.harness, key.root)
+                if conn.execute("SELECT 1 FROM files WHERE harness = ? AND root = ? LIMIT 1",
+                                params).fetchone():
+                    populated.add(key.root)
+                if conn.execute("SELECT 1 FROM files WHERE harness = ? AND root = ? "
+                                "AND session_id = ? LIMIT 1", (*params, session)).fetchone():
+                    known.add(key.root)
+    return populated, known
+
+
 def read_snapshot(keys: Sequence[ArchiveKey], *,
                   live: Iterable[tuple[str, str]] = ()) -> Snapshot:
     """Rows and folder progress for the named folders only.
@@ -299,10 +330,7 @@ def read_snapshot(keys: Sequence[ArchiveKey], *,
             params = (key.harness, key.root)
             spawned: Counter[str] = Counter()
             if key.harness == CODEX:
-                spawned.update(dict(conn.execute(
-                    "SELECT parent_id, COUNT(*) FROM files WHERE harness = ? AND root = ? "
-                    "AND kind = ? AND parent_id IS NOT NULL GROUP BY parent_id",
-                    (*params, SPAWNED))))
+                spawned = _spawned(conn, key)
             for row in conn.execute(
                     f"SELECT {_FILE_COLUMNS} FROM sessions WHERE harness = ? AND root = ?",
                     params):
@@ -322,6 +350,96 @@ def read_snapshot(keys: Sequence[ArchiveKey], *,
                     seen.add(identity)
     rows.sort(key=lambda row: (-row.file.at, row.key.harness, row.file.session_id))
     return Snapshot(states, tuple(rows), frozenset(compressed))
+
+
+def _spawned(conn: sqlite3.Connection, key: ArchiveKey) -> Counter[str]:
+    return Counter(dict(conn.execute(
+        "SELECT parent_id, COUNT(*) FROM files WHERE harness = ? AND root = ? "
+        "AND kind = ? AND parent_id IS NOT NULL GROUP BY parent_id",
+        (key.harness, key.root, SPAWNED))))
+
+
+def read_page(keys: Sequence[ArchiveKey], *, live: Set[tuple[str, str]],
+              matches: Callable[..., bool], program: bool,
+              after: tuple[int, str, str] | None, limit: int) -> Page:
+    """Read the counts and one page together. Choose the winning copy before filtering."""
+    if not keys:
+        return Page(())
+    with _reading() as conn:
+        states = tuple(archive_state(conn, key) if conn is not None else ArchiveState(key)
+                       for key in keys)
+        if conn is None:
+            return Page(states)
+        conn.create_function("is_live", 2, lambda harness, session: (harness, session) in live)
+        conn.create_function("matches", 6, matches)
+        # Divide the integer as FileRecord.at does. SQLite casts to REAL first,
+        # which can round a file time differently from the cursor we give back.
+        conn.create_function("mtime_seconds", 1, lambda mtime_ns: mtime_ns / 1_000_000_000,
+                             deterministic=True)
+        cursor = ""
+        if after is not None:
+            conn.create_function("past_cursor", 3, lambda at, harness, session:
+                                 (-round(at * 1_000_000_000), harness, session) > after)
+            cursor = "AND past_cursor(at, harness, session_id)"
+        values = ", ".join("(?, ?, ?)" for _ in keys)
+        params = [value for position, key in enumerate(keys)
+                  for value in (key.harness, key.root, position)]
+        columns = ", ".join(f"shown.{field.name}" for field in fields(FileRecord))
+        results = conn.execute(f"""
+            WITH roots(harness, root, position) AS (VALUES {values}),
+            ranked AS (
+                SELECT files.harness, files.root, path,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY files.harness, session_id
+                        ORDER BY position, kind = 'main' DESC, mtime_ns DESC, path DESC
+                    ) AS preference
+                FROM roots JOIN files USING (harness, root)
+                WHERE kind IN ('main', 'compressed') AND NOT is_live(files.harness, session_id)
+            ), winners AS (
+                SELECT files.*,
+                    COALESCE(last_at, started, mtime_seconds(mtime_ns)) AS at,
+                    COALESCE(by_program, 0) <> 0 AS program
+                FROM ranked JOIN files USING (harness, root, path)
+                WHERE preference = 1
+            ), eligible AS (
+                SELECT * FROM winners
+                WHERE kind = 'compressed'
+                    OR matches(harness, session_id, at, work_dir, work_dir_exists, name)
+            ), stats AS (
+                SELECT COUNT(*) FILTER (WHERE kind = 'main' AND program = ?) AS count,
+                    MIN(at) FILTER (WHERE kind = 'main' AND program = ?) AS oldest,
+                    COUNT(*) FILTER (WHERE kind = 'compressed') AS compressed,
+                    COUNT(*) FILTER (WHERE kind = 'main' AND program) AS program,
+                    (SELECT json_group_array(json_array(harness, root, held)) FROM (
+                        SELECT harness, root, COUNT(*) AS held FROM eligible
+                        WHERE kind = 'main' GROUP BY harness, root)) AS held
+                FROM eligible
+            ), shown AS (
+                SELECT * FROM eligible
+                WHERE kind = 'main' AND program = ? {cursor}
+                ORDER BY at DESC, harness, session_id
+                LIMIT ?
+            )
+            SELECT stats.*, shown.harness, shown.root, {columns}
+            FROM stats LEFT JOIN shown ON TRUE
+            ORDER BY shown.at DESC, shown.harness, shown.session_id
+            """, (*params, program, program, program, limit + 1)).fetchall()
+        count, oldest, compressed, program_count, held_json = results[0][:5]
+        held = {ArchiveKey(harness, root): n for harness, root, n in json.loads(held_json or "[]")}
+        rows = []
+        spawned: dict[ArchiveKey, Counter[str]] = {}
+        for _, _, _, _, _, harness, root, *file_values in results[:limit]:
+            if harness is None:
+                break
+            key = ArchiveKey(harness, root)
+            record = FileRecord(*file_values)
+            if harness == CODEX:
+                if key not in spawned:
+                    spawned[key] = _spawned(conn, key)
+                record = replace(record, subagents=spawned[key][record.session_id])
+            rows.append(Session(key, record))
+    return Page(states, tuple(rows), count, oldest, compressed, program_count,
+                has_more=len(results) > limit, held=held)
 
 
 def sync_archives(keys: Sequence[ArchiveKey]) -> bool:

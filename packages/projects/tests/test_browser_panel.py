@@ -135,7 +135,7 @@ def fixture_page(fixture_shell, ui_contexts):
 
 # --- Add --------------------------------------------------------------------------------------
 
-def test_a_path_typed_with_a_tilde_is_added_under_its_own_name(small_shell, small_page):
+def test_a_path_typed_with_a_tilde_is_added_under_its_own_name(small_shell, small_page, ui_press):
     where = kit.home(small_shell) / "code" / "wren-tools"
     (where / ".git").mkdir(parents=True, exist_ok=True)
     try:
@@ -162,7 +162,7 @@ def test_a_path_typed_with_a_tilde_is_added_under_its_own_name(small_shell, smal
         expect(aside.get_by_label("Kind", exact=True)).to_have_value("project")
         expect(aside.get_by_label("Notes folder")).to_have_count(0)
 
-        aside.get_by_role("button", name="Add project").click()
+        ui_press(aside.get_by_role("button", name="Add project"))
         said = aside.locator('[data-line="said"]')
         expect(said).to_have_attribute("data-outcome", "done")
         expect(said).to_have_text("Added wren-tools at ~/code/wren-tools.")
@@ -218,7 +218,7 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
 
 
 def test_the_field_says_how_a_path_stands_to_a_project_and_a_taken_name_is_refused(
-        small_shell, small_page):
+        small_shell, small_page, ui_press):
     aside = add_panel(small_page)
     field = aside.get_by_label("Folder", exact=True)
     name = aside.get_by_label("Name", exact=True)
@@ -226,7 +226,7 @@ def test_the_field_says_how_a_path_stands_to_a_project_and_a_taken_name_is_refus
     expect(said_under_field(aside)).to_have_text("The folder exists. That folder is atlas-api's already.")
     expect(name).to_have_value("atlas-api")
     expect(aside.locator('[data-line="name"]')).to_have_text("That name is taken.")
-    aside.get_by_role("button", name="Add project").click()
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text("fix:")
@@ -274,7 +274,7 @@ def test_an_answer_for_a_value_the_field_no_longer_holds_is_dropped(small_shell,
     small_page.unroute("**/m/projects/api/folder?*")
 
 
-def test_more_holds_the_notes_root_where_notes_is_installed(fixture_shell, fixture_page):
+def test_more_holds_the_notes_root_where_notes_is_installed(fixture_shell, fixture_page, ui_press):
     where = kit.home(fixture_shell) / "code" / "wren-notes"
     where.mkdir(parents=True, exist_ok=True)
     try:
@@ -285,7 +285,7 @@ def test_more_holds_the_notes_root_where_notes_is_installed(fixture_shell, fixtu
         aside.get_by_label("Notes folder", exact=True).fill("~/notes/code/wren-notes")
         expect(aside.locator('[data-line="more"]')).to_have_text(
             "a code project · no lead · notes in ~/notes/code/wren-notes")
-        aside.get_by_role("button", name="Add project").click()
+        ui_press(aside.get_by_role("button", name="Add project"))
         expect(aside.locator('[data-line="said"]')).to_have_attribute("data-outcome", "done")
         found = saved(fixture_shell, "wren-notes")
         assert found is not None and found["root"] == str(where), found
@@ -296,7 +296,7 @@ def test_more_holds_the_notes_root_where_notes_is_installed(fixture_shell, fixtu
 
 
 def test_the_questions_show_as_fields_set_to_their_suggestions_and_the_add_sends_them(
-        fixture_shell, fixture_page):
+        fixture_shell, fixture_page, ui_press):
     where = kit.home(fixture_shell) / "code" / "wren-asks"
     where.mkdir(parents=True, exist_ok=True)
     kit.asks(fixture_shell)
@@ -312,7 +312,7 @@ def test_the_questions_show_as_fields_set_to_their_suggestions_and_the_add_sends
         expect(shelf).to_have_count(0)
         tidy.select_option("yes")
         aside.get_by_label("Which shelf?", exact=True).fill("top")
-        aside.get_by_role("button", name="Add project").click()
+        ui_press(aside.get_by_role("button", name="Add project"))
         said = aside.locator('[data-line="said"]')
         expect(said).to_have_attribute("data-outcome", "done")
         expect(said).to_contain_text("fixture: kept where = top")
@@ -470,7 +470,7 @@ def submit_while_reading(page, lead, button, gesture: str, *, name: str):
 @pytest.mark.parametrize("mode", ["add", "edit"])
 @pytest.mark.parametrize("gesture", ["enter", "click"])
 def test_a_press_before_the_lead_questions_show_waits_for_the_next_press(
-        fixture_shell, fixture_page, mode, gesture):
+        fixture_shell, fixture_page, mode, gesture, ui_press):
     kit.asks(fixture_shell)
     page = fixture_page
     posts = posts_to(page, "api/add", "api/set", "api/agents-remove")
@@ -501,7 +501,7 @@ def test_a_press_before_the_lead_questions_show_waits_for_the_next_press(
         warning = aside.get_by_label("When should fern-lead be warned about context?")
         expect(warning).to_have_value("30%")
         warning.select_option("40%")
-        button.click()
+        ui_press(button)
 
         said = aside.locator('[data-line="said"]')
         expect(said).to_have_attribute("data-outcome", "done")
@@ -521,7 +521,7 @@ def test_a_press_before_the_lead_questions_show_waits_for_the_next_press(
 
 @pytest.mark.parametrize("mode", ["add", "edit", "default-folder"])
 def test_unavailable_questions_allow_the_write_and_show_what_went_unasked(
-        fixture_shell, fixture_page, mode):
+        fixture_shell, fixture_page, mode, ui_press):
     kit.asks(fixture_shell)
     key = "default-fern" if mode == "default-folder" else "fern-tools"
     where = kit.home(fixture_shell) / "code" / key
@@ -544,7 +544,7 @@ def test_unavailable_questions_allow_the_write_and_show_what_went_unasked(
         if mode != "default-folder":
             fixture_page.route(QUESTIONS, lambda route: route.fulfill(status=500, json={}))
         lead.fill("fern-lead")
-        button.click()
+        ui_press(button)
         said = aside.locator('[data-line="said"]')
         expect(said).to_have_attribute("data-outcome", "done")
         expect(said).to_contain_text("Not asked: fixture asks: Set up how fern-lead starts?")
@@ -608,4 +608,4 @@ def test_panel_with_lead_questions_renders_at_phone_and_desktop_widths(
     monkeypatch.setattr(browser, "_open_page", open_panel)
     monkeypatch.setattr(browser, "_flip_band", flip_band_beside_panel)
     show(fixture_page)
-    ui_render(fixture_page, module="projects", route=route)
+    ui_render(fixture_page, module="projects", route=route, fixed_text=True)

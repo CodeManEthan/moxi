@@ -380,7 +380,7 @@ Other Moxi modules use it through `moxi_sessions.api` (cache reads its transcrip
 way), and it adds four commands, besides `moxi sessions cloud` (see
 [Cloud sessions](#cloud-sessions)):
 
-- `moxi sessions find SESSION [--harness claude|codex|opencode|muse|grok|antigravity] [--root PATH] [--json]`
+- `moxi sessions find SESSION [--harness H] [--root PATH] [--json]`
   prints where a session's records are, or every root it looked in and why each held none,
   and exits 1 then. It looks in every non-archive root, then the harness's archive folders, then
   each `--root` (for OpenCode, a database). When no folder holds the session and an
@@ -776,6 +776,7 @@ the set.
 moxi sessions upload ~/from-laptop/projects      # a copied projects folder
 moxi sessions upload rollout-2026-11-30T23-47-02-01a23024-....jsonl
 moxi sessions upload session.json --json         # opencode export ses_... > session.json
+moxi sessions upload claude-export.zip
 moxi sessions upload --formats                   # each format's name and line
 moxi sessions uploads list [--harness H] [--json]
 moxi sessions uploads remove SESSION [--harness H] [--app APP]
@@ -795,6 +796,15 @@ The formats, each recognised by its content and asked in this order:
 - `opencode-export`: `opencode export <id>`'s JSON. Its rows go into the store's database;
   the export carries no part times, so each part takes its message's time, and a model
   step's times read as its message's.
+- `claude-ai-export`: the zip from Claude's Settings → Privacy → Export data, or its
+  `conversations.json` alone. The reader skips the other zip members unopened and
+  stores each conversation as a chat with app `claude`. If the conversation branches,
+  it follows the newest message back through its parents and reports the number of
+  messages outside that path. A conversation over 512 MiB or missing a required field
+  is refused on its own.
+  The reader keeps only the fields in the [chat line format](#chat-line-format).
+  It drops summaries, account data, message `updated_at`, block citations and timestamps,
+  `display_content`, attachment sizes and types, and `file_uuid`.
 
 More formats come from installed packages, through the entry-point group
 `moxi.sessions.formats` (`moxi_sessions.formats` says what a format is). Each is asked
@@ -803,7 +813,8 @@ sessions` names one that won't load.
 
 **The store** is `uploads/` in sessions' data folder, laid out as each harness lays out
 its own records (`claude/sessions/<uuid>.jsonl`, `codex/YYYY/MM/DD/rollout-...jsonl`,
-`opencode/opencode.db`), so its sessions read as any other. Each stored path is built from
+`opencode/opencode.db`, `chat/<app>/<id>.jsonl`), so its sessions read as any other.
+Each stored path is built from
 ids that pass the harness reader's tests, never from an uploaded file's name, and the
 reader reads each file whole before it is put in place. The store and its record
 (`uploads.json` in sessions' state folder) are private to you. The record holds ids,
@@ -814,8 +825,9 @@ where they are and nothing is written beside them. One upload runs at a time
 (`uploads.lock`); a second says it is waiting.
 
 **One session, one copy.** A stored session is keyed by its harness and id (a Codex
-thread's rollouts are one set). Its own time is the newest time its lines carry (OpenCode:
-the export's `time.updated`). Each session of an upload is:
+thread's rollouts are one set). Chats also use the app, so two apps can share an id.
+The time used to compare copies is the newest time in the transcript, OpenCode's
+`time.updated`, or the chat header's `updated_at`.
 
 | | |
 |---|---|
@@ -830,7 +842,8 @@ An upload never deletes: a newer copy keeps every stored file it doesn't bring (
 transcript without its subagent folder keeps the stored subagent files), and an OpenCode
 export keeps the stored rows it doesn't bring. Only `moxi sessions uploads remove` removes
 a stored session, files and rows only, never a folder; its rows stay in memory's search
-until `moxi memory reindex`. When a stored file can't be removed (another process holds
+until `moxi memory reindex`. If two apps share a chat id, give `--app APP` to choose
+which copy to remove. When a stored file can't be removed (another process holds
 it open on Windows), it says so with the OS's reason but doesn't name the file, writes the
 record again from what the store still holds, and exits 1. An archive folder that doesn't
 answer is named ("not compared with ...") and the session stored.
@@ -868,6 +881,30 @@ upload and named by the doctor's `uploads` row until then. The page server takes
 to `uploads.max_file_mib` as it stood when the page server started. The phone has no
 `Upload`.
 
+### Chat line format
+
+The `chat` harness reads Moxi chat files from the upload store under
+`chat/<app>/<id>.jsonl`. The first line is a JSON object with `type: "chat"`,
+`format: 1`, `app`, `id`, `title` (text or null), `created_at`, `updated_at`, and
+`read_by` (the format that wrote it). Timestamps are ISO 8601.
+
+Each following line has `type: "message"`, an `id`, `role` (`user` or `assistant`),
+`at` (ISO 8601), and a list of `blocks`. A block has a `type` and the fields below.
+
+| Block | Fields |
+| --- | --- |
+| `text` | `text` |
+| `thinking` | `text` |
+| `tool_use` | `id`, `name`, `input` |
+| `tool_result` | `tool_use_id`, `text`, `is_error` |
+| `attachment` | `name`, `text` |
+| `file` | `name` |
+| `other` | `kind`, `text` |
+
+The reader uses fields it knows in newer versions and treats an unknown block type as
+`other`. Use `moxi sessions list --harness chat` to list chats. To read one, use
+`moxi sessions read ID --harness chat`. Use `APP:ID` when more than one app has that ID.
+
 ## Archive folders
 
 A harness deletes or moves old transcripts, so you may keep copies elsewhere: copied out
@@ -889,8 +926,14 @@ OpenCode has no archive key: its records are one database the harness keeps. Non
 configured by default.
 
 **sessions never writes, creates, moves, renames, deletes or locks anything in an archive
-folder, and never changes a mode there.** It opens files there read only. Claude Code
-can't resume a session from an archive folder, and nothing cleans one but you.
+folder, and never changes a mode there.** It opens files there read only.
+
+To resume an older session, copy its file and any same-named directory beside it
+back to the corresponding folder in the harness's own root. The next listing picks
+up the live copy. Claude Code clears old transcripts, so it can clear a transcript
+you copied back with its old date. If the archive folder is another account's own
+root, you can add that account to the core `accounts` list to see and resume its
+sessions as ordinary sessions.
 
 **Offline is not gone.** A folder answers when it can be listed within `archives.answer_wait_s`
 (5 seconds by default; raise it for a slow link). Before a call asks archive folders,
@@ -912,9 +955,16 @@ Only a caller that asks pays that wait:
   since=None, heads=True)` lists every folder of a harness, the live roots and then each
   archive folder, one `Listing` each, for a caller that walks
   them all.
-- Every other reader (the sessions page, the list, other modules' own lookups) reads the
-  non-archive roots only. A session only in an archive folder is refused by the page, which names
-  the root it asked.
+- The Sessions page server's older-session routes require `archived=1`.
+  `/api/archived` filters and pages a local index of the configured folders. It starts a
+  detached walk for each folder due for a refresh. If a folder goes offline, its last
+  indexed rows stay visible in the response. Each folder's entry counts the sessions it
+  gives under the request's filters. The ordinary list uses the live roots.
+- An opted-in session request tries the live roots first. If it needs an archive
+  folder, the thread, earlier turns, subagents and background shells use separate
+  readers. Up to four older reads can run at once. A request waits up to ten seconds,
+  including any wait for a reader. The shell view uses the transcript and output
+  tails Sessions already kept.
 
 What the API says of a folder: a probe of one that doesn't answer is `unreadable: <why>`,
 never `miss`; `Found.unknown` is true when no folder asked holds the session and one
@@ -943,6 +993,10 @@ with the same path, size and modification time. On Windows and macOS, the walk l
 files that the operating system marks as not downloaded using file metadata alone.
 On Linux it reads the head and tail of each new transcript. An archive folder that stops
 answering keeps its last known entries.
+
+Opening a marked older session on the page or with `moxi sessions read` tries to read
+the file. If the read returns no data or fails, download the file or make it available
+offline in your file sync app, then try again.
 
 The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
 the local index. They show whether the index is readable and report each folder's saved
@@ -1577,8 +1631,7 @@ folder's name or of the name the session was given in Claude Code (the one its r
 shows), in any case, from two characters on. Those matches have no heading. When
 memory can search your typed prompts, matches found only there appear under
 `In your prompts`. Each matching row shows a `You typed:` excerpt with the matching
-words in bold. The search covers the sessions in the list. Sessions kept only in an
-archive are outside that list. Beside the find field are three
+words in bold. The find looks through the older sessions too (below). Beside the find field are three
 filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
 narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
 or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
@@ -1592,6 +1645,46 @@ says why: `No project matches.`, `No project holds a folder these sessions ran i
 projects' own sentence when it could not be read. A folder no project holds can't be
 picked there; its rows still name the folder. The list is read when the page opens, when its tab is shown again, and
 every 30 seconds while the tab is visible; groups you showed more of stay as they were.
+
+**Older sessions.** With an archive folder set up (see [Archive folders](#archive-folders)),
+the list ends in one more group, closed: `Older sessions, kept in /mnt/old/claude-projects`,
+or `kept in 2 other folders`, with its count, and one line, `1,204 sessions, back to Jun 3`,
+which names the folders when there are two or more. It holds the sessions that only an
+archive folder holds; a session a harness's own folder still has stands in the list as
+always, and is never drawn twice. A folder under your home folder is written with `~`.
+`Show` opens the group, 30 sessions at a time and then `N more · Show`, newest first; its
+last line is the sessions a program started, as in a day. Its rows are the list's own: the
+State cell says `not running in Moxi`, and `not downloaded` where the file is marked so,
+Last message is when the session last changed, and the Cache cell is empty. The group is in
+no day, no count of the header and no filter menu, but the filters and the find narrow it
+too, and it is not drawn when they leave none of its sessions. Lines under it say what its
+folders are doing: `Reading the folder, 2,400 files so far` on a first walk; `/mnt/old isn't
+answering; its sessions are listed as they were on Nov 14`, or `... so its sessions can't be
+listed yet` for one never read; `Moxi couldn't read 3 parts of /mnt/old`; `12 Codex sessions
+there are compressed and not listed`; and `No sessions beyond the ones in the list above`
+once every folder is read whole and no filter is set. With no session in the list but older
+ones, the find field, the filters and the group are drawn, and no `No sessions yet.`.
+
+A find opens the group by itself: the older sessions whose name, id or folder match stand
+under its heading, below the list's matches and `In your prompts`, and a session matched by
+one of your prompts alone stands there too when it is an older one. The group is asked for
+after the list's first answer, so that it never shows a copy of a session the list holds.
+
+An older session opens in place and on its own page as any other. The page asks for it as
+always and, when no live folder has it, once more in the archive folders; every later read
+of that opening, `Earlier turns`, its subagents, the reading pane and its background shells,
+asks there too. Under its facts one line says where it is kept: `Kept in
+/mnt/old/claude-projects. It can't be resumed from there.`. It has no `Resume`, no command
+and no message box, whatever launcher says. When some of its background shells couldn't be
+read, a line says so: `Moxi couldn't read all of this session's background shells.`. When
+its folder doesn't answer, the page says so in the server's words: `/mnt/old isn't
+answering. The session is kept there; try again when it is back.`, or `/mnt/old is slow to
+answer. Try again in a moment.`, and draws no `Subagents` box of the same refusal. Only a session found there is drawn without them: one found
+nowhere, as a session just started whose transcript isn't written yet, keeps its `Resume`
+and message box while the server's words stand. A press on `Refresh` asks again; the reads every 30
+seconds do not look in the archive folders again. To resume one, copy it back (see
+[Archive folders](#archive-folders)). Other pages and the window block never ask the
+archive folders.
 
 **Running now.** With launcher installed, the sessions it runs now come first, under
 `Running` (noted `launched by Moxi`, its chip the number of rows), in the order Home draws
@@ -1702,8 +1795,10 @@ a newer list only when that list shows the session changed.
 project's key) in its place, `harness`, `when` (`today`, `7d`, `30d`, or a
 range of days such as `2026-11-01..2026-11-05`, either end left open), `find` (the text as
 it was sent), `more` (how many times each group's `Show` read more, such as
-`recent:1,2026-11-09:2`) and `program` (each day whose program line is open, and how far it
-was paged). A key is written only when it differs from its default, so the plain list is
+`recent:1,2026-11-09:2`; `archived:1` is the older sessions' group opened, and each count
+past 1 one more `Show` of it, or in a find, where it stands open, each `Show`) and `program`
+(each day whose program line is open, and how far it was paged; `archived:N` for the older
+sessions' program line). A key is written only when it differs from its default, so the plain list is
 `/m/sessions/` with no `?`. Each change rewrites the address in place and adds no history
 entry, so one Back leaves the list. Back from a transcript, a reload and a link opened
 elsewhere bring the list back with its filters, find and depth: the list reads each group
@@ -1974,9 +2069,43 @@ The page server runs in the shell's environment, so the roots it reads are the o
 environment and sessions' settings name, which can differ from your terminal's.
 
 Other modules' pages can place the one-session view with the shell's `place()`, as the
-`window` block, with the attributes `harness` (`claude`, `codex` or `opencode`), `session`
-and, for a Claude Code or Muse Code subagent, `agent`. It links to the page at the session's address. A
-subagent chosen in the block opens in the block, with Back to return.
+`window` block, with the attributes `harness` (any harness sessions reads), `session`
+and, for a subagent, `agent`. A Claude Code, Muse Code or Copilot CLI subagent opens
+under its session; for every other harness a subagent is a session of its own, so the
+block opens the `agent` id as the session. `archived="true"` looks in archive folders too
+when no live folder has the session, for each read the block makes. It links to the page
+at the usual address of the session or subagent it shows, with no query, also when the
+answer came from an archive folder. A subagent chosen in the block opens in the block,
+with Back to return.
+
+With `at`, a moment in epoch seconds, and optionally `kind` (`user`, `assistant`, `tool`
+or `result`), the block shows the records around the moment instead of the last turns,
+counted as records: 30 on either side at first. The record nearest the moment, the first
+of `kind` among several as near, has a border and a tint and reads `The moment you opened`
+to a screen reader, and the block scrolls to it once; a later page or a refresh leaves
+the reader where they are. `Show earlier` and `Show later` each read 60 more records on
+their side, up to 480; a side with more past that says `Open in Sessions for the rest`. A
+session none of whose records has a time shows its last turns. Without `at` the block
+reads and pages as it always has.
+
+The block tells the page that placed it whether the transcript can be shown: after each
+read that changes it, it sends `moxi-window-state`, which bubbles out of the block, with
+`{state, line}`. `state` is `shown` (line null), `missing` (every folder asked answered
+and none has the session: `This session's transcript isn't in any folder Sessions
+reads.`), `offline` (an archive folder that has the session, or may have it, isn't
+answering, or the lookup is slow, in sessions' words) or `unreadable` (anything else,
+a live folder that couldn't be read among them, with sessions' reason); the block draws
+the same line.
+
+`/api/window` answers both. With `at=` (and `kind=`, `earlier=` and `later=`, each up to
+480) it reads forward from the session's start and returns the records around the
+moment, with `here`, the place of the nearest record in `records`, and `has_earlier` and
+`has_later`; it leaves out `turns`, `before` and `ended`. It reads on until 481 records
+past the nearest so far, so the same record is `here` for every `earlier` and `later`.
+`at` with `turns` or `before` is refused, and so are `kind`, `earlier` and `later` without
+`at`. With `with_state=1` a transcript that can't be shown is a 200 with `state` and
+`line` and no records, and one that can carries `state` `shown`; without it each of those
+is the 422 it always was.
 
 **On the Projects page.** With the `projects` extra too, and projects' page in the shell,
 sessions places a `project-facts` component on the Projects page. A project's row gets
@@ -2149,7 +2278,7 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity`, `pi` or `copilot`), `since` (an age
+(`antigravity`, `chat`, `claude`, `codex`, `copilot`, `grok`, `muse`, `opencode` or `pi`), `since` (an age
 such as `7d` or `12h`, a time as the tools show one, such as `2026-11-06 2:03 PM`, or an
 ISO 8601 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
 (`main`, or `program` for one a program started), `started` and `changed` as ISO 8601 with the time settings' zone's offset,
@@ -2233,7 +2362,7 @@ id or text read.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.14/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -2266,7 +2395,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 22. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 23. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -2391,6 +2520,10 @@ Interface 22 is interface 21 plus one kept line for a session, `save_description
 `descriptions` (see [A session's description](#a-sessions-description)). A module that
 calls them loads sessions with `interface=22`.
 
+Interface 23 is interface 22 plus `chat` in `HARNESSES`, the `ChatSession` format
+type, `chat.valid_key` and the `app` argument to `remove_upload`. Load sessions with
+`interface=23` to list and read chats or write a format that returns `ChatSession`.
+
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
 the prompt), `model` (the model's own turn or call), `peer` and `coordinator` (mail
@@ -2411,4 +2544,4 @@ counts as part of it. It changes text, so a caller that redacts runs it as
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/sessions/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.14/packages/sessions/LICENSE).

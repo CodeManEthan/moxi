@@ -26,7 +26,7 @@ import contextlib, sys
 from moxi_ui import shots
 
 
-def open_browser(browser, clock_at):
+def open_browser(browser, clock_at, *, fixed_text=False):
     def shoot(url, *, stem, shots_dir, widths, dark_widths):
         made = []
         for width, theme in ([(one, "light") for one in widths]

@@ -1,5 +1,6 @@
 """Small fixes: the project's list, the groups cut from it and made, the refusal of a
-separate build for one, the way past it for something broken now, and the pass that
+separate build for one, the ways past it for what the person asked to have now and for something broken now, and
+the pass that
 makes the due groups by itself."""
 
 from __future__ import annotations
@@ -7,14 +8,16 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from conftest import GitRepo
+from moxi import files as moxi_files
 from moxi_rounds import (commissioning, log, notice_timer, opening, ruling, small_fixes,
-                         starting, telling)
+                         starting, telling, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 
@@ -772,6 +775,110 @@ def test_a_stage_commissioned_again_and_dropped_again_sends_back_only_what_it_he
         None, FIRST, FIRST]
 
 
+class _WouldWait(BaseException):
+    """A write that another write's lock would hold back, raised before it writes."""
+
+
+def holding_back(monkeypatch):
+    """While `on`, a write that needs a lock this process holds raises `_WouldWait`, as
+    a write in another process would wait there for it to end."""
+    real = write._lock
+    state = {"on": False}
+
+    @contextmanager
+    def lock(path, wait_s):
+        if state["on"] and moxi_files.lock_held(path):
+            raise _WouldWait(path)
+        with real(path, wait_s):
+            yield
+
+    monkeypatch.setattr(write, "_lock", lock)
+    return state
+
+
+def dropped_group(project, capsys):
+    """Drop the build of the group `FIRST` (fix-a, fix-b, fix-c), its worktree removed;
+    give the command that commissions its stage again."""
+    three(project)
+    opened_group(project, capsys)
+    end_build(project, "dropped")
+    kept = Path(small_fixes_expand(round_events(
+        project.rounds, "fixes-pkg-a-1", "build.commissioned")[0]["worktree"]))
+    if kept.exists():
+        project.repo.git("worktree", "remove", "--force", str(kept))
+    existing = ["--existing"] if project.repo.git("branch", "--list", "fixes-pkg-a-1") \
+        else []
+    capsys.readouterr()
+    return ["commission", FIRST, "B1", "--builder", "coder", "--kind", "work", *existing,
+            "--as", "lead"]
+
+
+def claim_all():
+    """A second group's claim of every waiting fix, nothing held back."""
+    return small_fixes.make(PROJ, by="scout", now=stamp(8 * DAY),
+                            builds=lambda key, settings: ([], []))
+
+
+def test_a_claim_between_a_groups_commission_read_and_its_line_takes_none_of_its_fixes(
+        project, capsys, monkeypatch):
+    again = dropped_group(project, capsys)
+    held = holding_back(monkeypatch)
+    real_bring = commissioning.private_files.bring
+    waited = []
+
+    def bring(*args, **kwargs):
+        # The commission has read the list and not written its line yet.
+        held["on"] = True
+        try:
+            claim_all()
+        except _WouldWait:
+            waited.append("claim")
+        finally:
+            held["on"] = False
+        return real_bring(*args, **kwargs)
+
+    monkeypatch.setattr(commissioning.private_files, "bring", bring)
+
+    assert main(again) == 0
+    assert waited == ["claim"]
+    monkeypatch.setattr(commissioning.private_files, "bring", real_bring)
+    claim_all()
+
+    assert where("fix-a", "fix-b", "fix-c") == [("grouped", FIRST)] * 3
+    assert {one.round_name for one in small_fixes.read(PROJ)[1].open_claims()} == {FIRST}
+
+
+def test_a_groups_commission_between_a_claims_read_and_its_line_is_refused_with_no_fix(
+        project, capsys, monkeypatch):
+    again = dropped_group(project, capsys)
+    held = holding_back(monkeypatch)
+    real_listing = small_fixes._listing_of
+    waited = []
+
+    def listing_of(view, home):
+        # The claim reads the list under the project's lock: the commission comes now.
+        if not waited and not held["on"]:
+            held["on"] = True
+            try:
+                main(again)
+            except _WouldWait:
+                waited.append("commission")
+            finally:
+                held["on"] = False
+        return real_listing(view, home)
+
+    monkeypatch.setattr(small_fixes, "_listing_of", listing_of)
+    claim_all()
+    monkeypatch.setattr(small_fixes, "_listing_of", real_listing)
+
+    assert waited == ["commission"]
+    assert where("fix-a", "fix-b", "fix-c") == [("grouped", SECOND)] * 3
+    capsys.readouterr()
+    assert main(again) == 3
+    assert "nothing to build" in capsys.readouterr().err
+    assert len(round_events(project.rounds, "fixes-pkg-a-1", "build.commissioned")) == 1
+
+
 @pytest.mark.parametrize("how", ["finished", "merged by the lander"])
 def test_a_group_never_dropped_fixes_every_fix_it_holds_when_it_lands(
         project, capsys, how):
@@ -913,6 +1020,8 @@ def test_with_grouped_an_opening_in_a_fix_only_flow_is_refused_with_the_add_comm
 
     said = capsys.readouterr().err
     assert ADD in said and "--broken use|data|landings --proof PTR" in said
+    assert "for what the person asked to have now, open a round with --flow fix " \
+           "--asked PTR;" in said
     assert not (project.rounds / "a-round").exists()
     assert main(["open", "proj-a/b-round", "--description", "a placeholder round",
                  "--flow", "small", "--as", "lead"]) == 0
@@ -1037,6 +1146,7 @@ def test_a_round_of_another_project_is_refused_a_build_in_a_grouped_one(
                      "coder", "--kind", "work", "--as", "lead"]) == 3
         said = capsys.readouterr().err
         assert ADD in said and "--broken use|data|landings --proof PTR" in said
+        assert "--flow fix --asked PTR" in said
 
     assert round_log(rounds_b, "a-round").read_bytes() == before
     assert project.repo.git("branch", "--list", "work") == ""
@@ -1100,6 +1210,20 @@ def test_a_fix_to_something_broken_is_built_from_any_projects_round(
 
     assert main(["open", name, "--description", "a", "--flow", "fix", "--broken", reason,
                  "--proof", "comms:77", "--checklist", "none", "--as", "lead"]) == 0
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
+                 "coder", "--kind", "work", "--as", "lead"]) == 0
+
+
+@pytest.mark.parametrize("home", [PROJ, OTHER])
+def test_what_the_person_asked_for_now_is_built_from_any_projects_round(
+        project, write_config, home):
+    other_project(project.tmp, project.repo)
+    write_config('[defaults]\nflow = "small"\n' + GROUPED + CHECKLIST
+                 + "[projects.proj-b]\n" + CHECKLIST)
+    name = f"{home}/a-round"
+
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--asked",
+                 "comms:91", "--checklist", "none", "--as", "lead"]) == 0
     assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
 
@@ -1244,8 +1368,9 @@ def test_broken_with_a_proof_opens_records_shows_lists_and_commissions(
     (["--proof", "comms:77"], 2, "--broken and --proof go together"),
     (["--broken", "later", "--proof", "comms:77"], 2, "is none of use, data, landings"),
     (["--broken", "data", "--proof", "a hunch"], 3, "is not a pointer"),
-    (["--broken", "data", "--proof", "comms:77", "--flow", "small"], 3,
-     "what is missing is --flow fix"),
+    (["--broken", "data", "--proof", "comms:77", "--flow", "full"], 3,
+     "the flow full takes no such mark: it has a design step and no level above it in "
+     "the tiers (track, fix, small, full); what is missing is --flow fix"),
 ])
 def test_broken_without_a_proof_or_with_a_wrong_one_is_refused(project, capsys,
                                                                write_config, more, code,
@@ -1260,13 +1385,13 @@ def test_broken_without_a_proof_or_with_a_wrong_one_is_refused(project, capsys,
 
 
 @pytest.mark.parametrize(("more", "missing"), [
-    ([], "--flow fix"), (["--flow", "small"], "--flow fix"),
+    ([], "--flow fix"), (["--flow", "full"], "--flow fix"),
     (["--flow", "fix", "--checklist", "public-surface"], "--checklist none"),
     (["--flow", "fix"], None),
-], ids=["no flow", "a flow with a design", "marks that step up", "no marks said"])
+], ids=["no flow", "a flow with no mark", "marks that step up", "no marks said"])
 def test_a_broken_opening_that_lacks_an_option_is_given_the_whole_command(
         project, capsys, write_config, more, missing):
-    write_config('[defaults]\nflow = "small"\n' + GROUPED + CHECKLIST)
+    write_config('[defaults]\nflow = "full"\n' + GROUPED + CHECKLIST)
     name = "proj-a/a-round"
     opens = ["open", name, "--description", "TEXT"]
 
@@ -1292,10 +1417,9 @@ def test_the_missing_flow_is_one_the_config_has_without_a_design(project, capsys
     write_config('[flows.fix]\nsteps = [ { step = "design", by = "lead" }, '
                  f'{{ step = "build", by = "builder" }}, {finish} ]\n[flows.quick]\n'
                  f'steps = [ {{ step = "build", by = "builder" }}, {finish} ]\n')
-    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "fix",
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "full",
                  "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
-    assert "what is missing is --flow " in (said := capsys.readouterr().err)
-    assert "what is missing is --flow fix" not in said
+    assert "what is missing is --flow quick" in capsys.readouterr().err
 
 
 def test_the_help_says_broken_never_speaks_for_what_may_break_later(capsys):
@@ -1323,6 +1447,512 @@ def test_a_broken_opening_nobody_is_told_of_stands_and_says_so(project, capsys,
            "raises": "the send failed: the placeholder line is down"}[how]
     assert f"nobody was told: {why}\n" in said
     assert round_events(project.rounds, "a-round")[0]["broken"] == "use"
+
+
+def test_asked_opens_records_shows_lists_commissions_and_tells_the_lead(
+        project, capsys, write_config, monkeypatch):
+    write_config(GROUPED)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+
+    assert main(["open", name, "--description", "a placeholder round", "--flow", "fix",
+                 "--asked", "comms:91", "--as", "lead"]) == 0
+
+    said = capsys.readouterr().out
+    assert "asked for now, record comms:91\nthe project's lead was told\n" in said
+    [event] = round_events(project.rounds, "a-round")
+    assert (event["asked"], event["small_fixes"]) == ("comms:91", [PROJ])
+    assert "broken" not in event and "proof" not in event
+    assert main(["show", name]) == 0
+    assert "asked for now, record comms:91\n" in capsys.readouterr().out
+    assert main(["show", name, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert (shown["asked"], shown["broken"]) == ("comms:91", None)
+    assert main(["list", PROJ]) == 0
+    assert "asked for now, record comms:91" in capsys.readouterr().out
+    assert main(["list", PROJ, "--json"]) == 0
+    [row] = json.loads(capsys.readouterr().out)["rounds"]
+    assert (row["asked"], row["broken"]) == ("comms:91", None)
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
+                 "coder", "--kind", "work", "--as", "lead"]) == 0
+    [key] = comms.told
+    assert key == ("broken", name) and comms.told[key].to == [LEAD]
+    assert "asked for now, record comms:91" in comms.told[key].text
+    assert f"moxi rounds show {name}" in comms.told[key].text
+
+
+@pytest.mark.parametrize(("more", "code", "words"), [
+    (["--asked", "comms:91", "--broken", "use", "--proof", "comms:77"], 2,
+     "--broken and --asked don't go together"),
+    (["--asked", "a hunch"], 3, "'a hunch' is not a pointer to where the operator said it"),
+    (["--asked", "comms:91", "--flow", "small"], 3,
+     "--asked is for a round whose flow has no design step, and the flow small has one; "
+     "what is missing is --flow fix"),
+], ids=["with broken", "no known shape", "a flow with a design"])
+def test_asked_with_broken_a_design_step_or_a_wrong_pointer_is_refused(
+        project, capsys, write_config, more, code, words):
+    write_config(GROUPED)
+    argv = ["open", "proj-a/a-round", "--description", "a", *more]
+    if "--flow" not in more:
+        argv += ["--flow", "fix"]
+    assert main([*argv, "--as", "lead"]) == code
+    said = capsys.readouterr().err
+    assert words in said
+    if code == 3:
+        assert "moxi rounds open proj-a/a-round --description TEXT --flow fix --asked PTR" \
+            in said
+    assert not (project.rounds / "a-round").exists()
+
+
+def test_on_a_flow_with_a_design_step_asked_is_refused_and_broken_taken(
+        project, capsys, write_config):
+    write_config(GROUPED)
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "small",
+                 "--asked", "comms:91", "--as", "lead"]) == 3
+    assert "--asked is for a round whose flow has no design step, and the flow small " \
+           "has one; what is missing is --flow fix" in capsys.readouterr().err
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "small",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 0
+
+
+def test_an_asked_opening_that_lacks_checklist_none_is_given_the_whole_command(
+        project, capsys, write_config):
+    write_config('[defaults]\nflow = "small"\n' + GROUPED + CHECKLIST)
+    name = "proj-a/a-round"
+
+    assert main(["open", name, "--description", "TEXT", "--asked", "comms:91",
+                 "--as", "lead"]) == 3
+
+    whole = f"moxi rounds open {name} --description TEXT --flow fix --asked PTR " \
+            "--checklist none"
+    assert whole in capsys.readouterr().err
+    argv = whole.replace("PTR", "comms:91").split()[2:]
+    assert main([*argv, "--as", "lead"]) == 0
+
+
+def test_the_help_says_asked_is_for_what_the_person_asked_to_have_now(capsys):
+    assert main(["open", "--help"]) == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "It is for what the person asked to have now: an agent's own find goes on " \
+           "the list, however small" in said
+
+
+def test_an_older_log_without_asked_reads_as_before(project, capsys, write_config):
+    write_config(GROUPED)
+    older = project.rounds / "a-round"
+    older.mkdir(parents=True)
+    log.append(log.round_log(older), "round.opened",
+               {"description": "a", "flow": "fix", "steps": [
+                   {"step": "build", "by": "builder"},
+                   {"step": "finish", "by": "builder"}], "small_fixes": [PROJ],
+                "broken": "use", "proof": "comms:77"}, by="lead")
+    name = "proj-a/a-round"
+
+    assert main(["show", name, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert (shown["asked"], shown["broken"]) == (None, {"broken": "use",
+                                                        "proof": "comms:77"})
+    assert main(["show", name]) == 0
+    assert "asked for now" not in capsys.readouterr().out
+    assert main(["list", PROJ, "--json"]) == 0
+    [row] = json.loads(capsys.readouterr().out)["rounds"]
+    assert (row["asked"], row["broken"]) == (None, {"broken": "use", "proof": "comms:77"})
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
+                 "coder", "--kind", "work", "--as", "lead"]) == 0
+
+
+def test_an_index_row_made_before_asked_is_made_again(project, capsys, write_config,
+                                                      monkeypatch):
+    from moxi_rounds import index
+
+    write_config(GROUPED)
+    name = "proj-a/a-round"
+    with monkeypatch.context() as older:
+        # An older moxi made the round's row: it knew no `asked`.
+        older.setattr(index, "DERIVED", index.DERIVED - 1)
+        older.setattr(small_fixes, "asked_of", lambda state: None)
+        assert main(["open", name, "--description", "a", "--flow", "fix", "--asked",
+                     "comms:91", "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    assert main(["list", PROJ, "--json"]) == 0
+    [row] = json.loads(capsys.readouterr().out)["rounds"]
+    assert (row["asked"], row["broken"]) == ("comms:91", None)
+
+
+# -- the mark on every flow with a level above it ----------------------------------------
+
+#: Tiers with a flow above `full`, so that `full` has a level above it.
+ABOVE_FULL = ('tiers = ["track", "fix", "small", "full", "most"]\n[flows.most]\nsteps = [\n'
+              + "".join(f'  {{ step = "{one}", by = "helper" }},\n' for one in (
+                  "design", "verify-design", "build", "verify-build", "finish", "retro"))
+              + "]\n")
+
+
+@pytest.mark.parametrize("config", ["[projects.proj-a]\n", GROUPED],
+                         ids=["any", "grouped"])
+def test_broken_on_small_is_taken_shown_listed_and_tells_nobody(
+        project, capsys, write_config, monkeypatch, config):
+    write_config(config + CHECKLIST)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+
+    assert main(["open", name, "--description", "a", "--flow", "small", "--broken",
+                 "data", "--proof", "comms:77", "--as", "lead"]) == 0
+
+    said = capsys.readouterr().out
+    assert said.endswith("broken: data, proof comms:77\n")
+    assert "told" not in said
+    assert comms.calls == []
+    assert main(["show", name, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["broken"] == {"broken": "data",
+                                                              "proof": "comms:77"}
+    assert main(["list", PROJ]) == 0
+    assert "broken: data, proof comms:77" in capsys.readouterr().out
+
+
+def test_broken_on_the_last_flow_of_the_tiers_is_refused_and_names_one_that_takes_it(
+        project, capsys, write_config):
+    write_config('tiers = ["track", "fix", "small"]\n')
+
+    assert main(["open", "proj-a/a-round", "--description", "TEXT", "--flow", "small",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    assert "the flow small takes no such mark: it has a design step and no level above " \
+           "it in the tiers (track, fix, small); what is missing is --flow fix" in said
+    whole = "moxi rounds open proj-a/a-round --description TEXT --flow fix --broken use " \
+            "--proof PTR"
+    assert whole in said
+    assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_broken_on_a_flow_the_tiers_do_not_list_is_refused(project, capsys,
+                                                         write_config):
+    write_config('[flows.own]\nsteps = [ { step = "design", by = "lead" }, '
+                 '{ step = "build", by = "builder" }, { step = "finish", by = "builder" } ]\n')
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "own",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
+    assert "the flow own takes no such mark" in capsys.readouterr().err
+
+
+def test_broken_on_full_is_taken_where_the_tiers_have_a_flow_above_it(
+        project, capsys, write_config):
+    write_config(ABOVE_FULL)
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "full",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 0
+    assert main(["open", "proj-a/b-round", "--description", "a", "--flow", "most",
+                 "--broken", "use", "--proof", "comms:77", "--as", "lead"]) == 3
+    assert "the flow most takes no such mark" in capsys.readouterr().err
+
+
+def test_broken_with_marks_that_step_up_to_a_flow_with_a_level_above_is_taken(
+        project, capsys, write_config, monkeypatch):
+    write_config(ABOVE_FULL + "[projects.proj-a]\n" + CHECKLIST)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+
+    assert main(["open", "proj-a/a-round", "--description", "a", "--flow", "fix",
+                 "--checklist", "public-surface", "--broken", "use", "--proof",
+                 "comms:77", "--as", "lead"]) == 0
+
+    said = capsys.readouterr().out
+    assert "stepped up to full" in said and said.endswith("broken: use, proof comms:77\n")
+    assert comms.calls == []
+
+
+def test_broken_with_marks_that_step_up_to_full_is_refused(project, capsys,
+                                                         write_config):
+    write_config("[projects.proj-a]\n" + CHECKLIST)
+
+    assert main(["open", "proj-a/a-round", "--description", "TEXT", "--flow", "fix",
+                 "--checklist", "public-surface", "--broken", "use", "--proof",
+                 "comms:77", "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    assert "the items --checklist marks step this one up to the flow full, which takes " \
+           "no such mark: it has a design step and no level above it" in said
+    whole = "moxi rounds open proj-a/a-round --description TEXT --flow fix --broken use " \
+            "--proof PTR --checklist none"
+    assert whole in said
+    assert not (project.rounds / "a-round").exists()
+    assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_a_refusal_on_a_flow_with_a_design_step_names_it_and_leaves_checklist_out(
+        project, capsys, write_config):
+    write_config("[projects.proj-a]\n" + CHECKLIST)
+
+    assert main(["open", "proj-a/a-round", "--description", "TEXT", "--flow", "small",
+                 "--broken", "use", "--proof", "a hunch", "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    whole = "moxi rounds open proj-a/a-round --description TEXT --flow small --broken " \
+            "use --proof PTR"
+    assert whole in said and "--checklist" not in said
+    assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_the_help_of_broken_no_longer_holds_it_to_grouped_projects(capsys):
+    assert main(["open", "--help"]) == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "for a round whose flow, once open, has a level above it in the tiers or no " \
+           "design step" in said
+    assert "for a flow with no design step (--flow fix) where the project keeps small " \
+           "fixes on its list" not in said.split("--asked PTR")[0]
+
+
+# -- marking an open round --------------------------------------------------------------
+
+FIX_STEPS = [{"step": "build", "by": "builder"}, {"step": "finish", "by": "builder"}]
+
+
+def opened_by_hand(project, slug, **fields):
+    """A round of `proj-a` in the flow `fix`, its opening written straight to its log
+    with `fields` beside the usual ones."""
+    round_dir = project.rounds / slug
+    round_dir.mkdir(parents=True)
+    log.append(log.round_log(round_dir), "round.opened",
+               {"description": "a", "flow": "fix", "steps": FIX_STEPS, **fields},
+               by="lead")
+    return f"{PROJ}/{slug}"
+
+
+@pytest.mark.parametrize("flow", ["track", "fix", "small"])
+def test_mark_broken_is_recorded_shown_and_listed_and_tells_nobody(
+        project, capsys, monkeypatch, flow):
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", flow, "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    assert main(["mark", name, "--broken", "landings", "--proof", "comms:77",
+                 "--as", "lead"]) == 0
+
+    assert capsys.readouterr().out == f"{name}   broken: landings, proof comms:77\n"
+    [event] = round_events(project.rounds, "a-round", "round.broken")
+    assert (event["broken"], event["proof"], event["actor"]) == ("landings", "comms:77",
+                                                                 "lead")
+    assert comms.calls == []
+    assert main(["show", name]) == 0
+    assert "broken: landings, proof comms:77\n" in capsys.readouterr().out
+    assert main(["show", name, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["broken"] == {"broken": "landings",
+                                                              "proof": "comms:77"}
+    assert main(["list", PROJ]) == 0
+    assert "broken: landings, proof comms:77" in capsys.readouterr().out
+    assert main(["list", PROJ, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["rounds"][0]["broken"] == {
+        "broken": "landings", "proof": "comms:77"}
+
+
+@pytest.mark.parametrize(("more", "code", "words"), [
+    (["--broken", "use"], 2, "--broken and --proof go together"),
+    (["--proof", "comms:77"], 2, "--proof goes with --broken"),
+    (["--broken", "later", "--proof", "comms:77"], 2, "is none of use, data, landings"),
+    (["--broken", "use", "--proof", "a hunch"], 3, "is not a pointer to what shows it "
+                                                   "broken"),
+], ids=["no proof", "no reason", "no such reason", "no pointer"])
+def test_mark_broken_without_its_proof_or_with_a_wrong_one_is_refused(
+        project, capsys, more, code, words):
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    assert main(["mark", name, *more, "--as", "lead"]) == code
+
+    said = capsys.readouterr().err
+    assert words in said
+    assert round_events(project.rounds, "a-round", "round.broken") == []
+    if code == 3:
+        whole = f"moxi rounds mark {name} --broken use --proof PTR"
+        assert whole in said
+        assert main([*whole.replace("PTR", "comms:77").split()[2:], "--as", "lead"]) == 0
+
+
+def test_mark_broken_on_a_flow_that_takes_no_mark_is_refused(project, capsys):
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "full", "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    assert main(["mark", name, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 3
+
+    said = capsys.readouterr().err
+    assert f"{name} follows the flow full, which takes no mark of a fix for something " \
+           "broken: it has a design step and no level above it in the tiers (track, fix, " \
+           "small, full)" in said
+    assert f"moxi rounds show {name}" in said
+    assert round_events(project.rounds, "a-round", "round.broken") == []
+
+
+def test_mark_broken_reads_the_flow_the_round_follows_now(project, capsys):
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "small", "--as", "lead"]) == 0
+    assert main(["mark", name, "--flow", "full", "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    assert main(["mark", name, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 3
+    assert "follows the flow full, which takes no mark" in capsys.readouterr().err
+
+
+def test_mark_broken_is_taken_on_full_where_the_tiers_have_a_flow_above_it(
+        project, capsys, write_config):
+    write_config(ABOVE_FULL)
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "full", "--as", "lead"]) == 0
+    assert main(["mark", name, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 0
+
+
+@pytest.mark.parametrize(("fields", "words"), [
+    ({"fix_group": ["fix-a"]}, "is a small-fix group's round"),
+    ({"asked": "comms:91"}, "was opened with --asked"),
+    ({"broken": "data", "proof": "comms:5"}, "was marked at its opening (broken: data, "
+                                             "proof comms:5), and a round is marked once"),
+], ids=["a group", "asked", "marked at the opening"])
+def test_mark_broken_on_a_group_an_asked_or_a_marked_round_is_refused(
+        project, capsys, fields, words):
+    name = opened_by_hand(project, "a-round", **fields)
+
+    assert main(["mark", name, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 3
+
+    assert words in capsys.readouterr().err
+    assert round_events(project.rounds, "a-round", "round.broken") == []
+
+
+def test_mark_broken_twice_is_refused_and_the_first_mark_stands(project, capsys):
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--as", "lead"]) == 0
+    assert main(["mark", name, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    assert main(["mark", name, "--broken", "data", "--proof", "comms:78",
+                 "--as", "lead"]) == 3
+
+    assert "was marked already (broken: use, proof comms:77), and a round is marked " \
+           "once" in capsys.readouterr().err
+    assert len(round_events(project.rounds, "a-round", "round.broken")) == 1
+
+
+def test_mark_broken_on_a_closed_round_is_refused(project, capsys):
+    name = opened_by_hand(project, "a-round")
+    log.append(log.round_log(project.rounds / "a-round"), "round.closed", {}, by="lead")
+
+    assert main(["mark", name, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 3
+
+    assert "takes a mark of a fix for something broken no longer" in \
+        capsys.readouterr().err
+    assert round_events(project.rounds, "a-round", "round.broken") == []
+
+
+def test_mark_broken_on_a_round_that_is_not_there_is_refused(project, capsys):
+    assert main(["mark", "proj-a/no-round", "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 3
+    assert not (project.rounds / "no-round").exists()
+
+
+def test_a_later_mark_lets_no_build_past_the_list(project, capsys, write_config):
+    write_config(GROUPED)
+    plain = opened_by_hand(project, "a-round", small_fixes=[PROJ])
+    marked = opened_by_hand(project, "b-round", small_fixes=[PROJ])
+    assert main(["mark", marked, "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 0
+    capsys.readouterr()
+
+    refusals = []
+    for name in (plain, marked):
+        assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ,
+                     "--branch", "work", "--builder", "coder", "--kind", "work",
+                     "--as", "lead"]) == 3
+        refusals.append(capsys.readouterr().err.replace(name, "NAME"))
+
+    assert refusals[0] == refusals[1]
+    assert "keeps small fixes on its list" in refusals[0]
+
+
+def commissioned(name):
+    return main(["commission", "--finished-line", "quiet", name, "--repo", PROJ,
+                 "--branch", "work", "--builder", "coder", "--kind", "work",
+                 "--as", "lead"])
+
+
+def test_broken_on_small_ruled_to_fix_lets_no_build_past_the_list(
+        project, capsys, write_config, monkeypatch):
+    write_config(GROUPED)
+    monkeypatch.setattr(telling, "comms_api", FakeComms)
+    plain = "proj-a/a-round"
+    marked = "proj-a/b-round"
+    opening.open_round(plain, description="a", by="lead", flow="small")
+    assert main(["open", marked, "--description", "a", "--flow", "small", "--broken",
+                 "use", "--proof", "comms:77", "--as", "lead"]) == 0
+    for name in (plain, marked):
+        ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
+    capsys.readouterr()
+
+    refusals = []
+    for name in (plain, marked):
+        assert commissioned(name) == 3
+        refusals.append(capsys.readouterr().err.replace(name, "NAME"))
+
+    assert refusals[0] == refusals[1]
+    assert ADD in refusals[0]
+
+
+def test_broken_whose_marks_stepped_it_up_ruled_back_to_fix_lets_no_build_past_the_list(
+        project, capsys, write_config, monkeypatch):
+    write_config(ABOVE_FULL + GROUPED + CHECKLIST)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--checklist",
+                 "public-surface", "--broken", "use", "--proof", "comms:77",
+                 "--as", "lead"]) == 0
+    assert comms.calls == []
+    ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
+    capsys.readouterr()
+
+    assert commissioned(name) == 3
+
+    assert ADD in capsys.readouterr().err
+    assert project.repo.git("branch", "--list", "work") == ""
+
+
+def test_broken_on_fix_that_told_the_lead_is_let_past_the_list(
+        project, capsys, write_config, monkeypatch):
+    write_config(GROUPED)
+    comms = FakeComms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    name = "proj-a/a-round"
+    assert main(["open", name, "--description", "a", "--flow", "fix", "--broken", "use",
+                 "--proof", "comms:77", "--as", "lead"]) == 0
+    assert len(comms.calls) == 1
+    capsys.readouterr()
+
+    assert commissioned(name) == 0
+
+
+def test_broken_on_an_opening_from_before_the_mark_on_a_design_flow_is_let_past(
+        project, capsys, write_config):
+    write_config(GROUPED)
+    name = opened_by_hand(project, "a-round", small_fixes=[PROJ], broken="use",
+                          proof="comms:77")
+
+    assert commissioned(name) == 0
+
+
+def test_the_help_of_mark_names_broken(capsys):
+    assert main(["mark", "--help"]) == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "mark the open round as a fix for something broken now" in said
+    assert "it tells nobody and opens no way past the small fixes' list" in said
 
 
 # -- by itself ---------------------------------------------------------------------------

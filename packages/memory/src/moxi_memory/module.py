@@ -11,7 +11,7 @@ run. comms, the launcher, notes and repo are optional links.
 # The announcement's version. It speaks schema 6, which adds the `ingest` timer's words for
 # a person (`title` and `purpose` in `TIMERS`).
 ANNOUNCES = 6
-INTERFACES = frozenset({2, 3, 4, 5})
+INTERFACES = frozenset({2, 3, 4, 5, 6})
 API = "moxi_memory.api"
 #: What `moxi memory` runs, in process, as `main(argv, prog="moxi memory")`.
 CLI = "moxi_memory.cli:main"

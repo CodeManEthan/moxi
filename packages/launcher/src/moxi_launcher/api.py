@@ -177,8 +177,10 @@ nothing was passed, `LaunchResult.base` says `no-credentials`. A row made before
 was recorded takes the short list alone from the replaying process, and
 `LaunchResult.base` says `job`. A resume into the caller's own terminal adds the
 caller's terminal names (`TERM`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`).
-Then the scrub and the stamps. No other variable of the replaying process reaches the
-child.
+A launch into a slot, a first launch and each replay alike, then takes the desktop's
+names (`desktop_names.NAMES`) as the user manager holds them at that moment, over the
+row's and the caller's (`desktop_names`). Then the scrub and the stamps. No other variable
+of the replaying process reaches the child.
 
 **A fork** is a replay of the launch row of the session it forks, made by `moxi launcher
 fork` (`fork.fork`): a new session that starts from a copy of that session's
@@ -969,7 +971,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     found_lead = lead_mod.find(request, resolved, env=caller)
 
     ids = _with_ids(request, resolved.harness, _target_of(resolved))
-    child, base = _child_base(request, caller)
+    desktop_lines: list[str] = []
+    child, base = _child_base(request, caller, target=_target_of(resolved),
+                              warn=desktop_lines.append)
 
     def composed(seat: memory_seat.Seat | None = None):
         made = compose.build(ids, resolved, env=env, child_env=child, create=True,
@@ -1057,6 +1061,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         warnings = _warnings(resolved, composition)
         if base == "no-credentials":
             warnings += (NO_CREDENTIALS,)
+        warnings += tuple(desktop_lines)
         if reading is not None and reading.state == signin_mod.UNKNOWN:
             warnings += (_unknown_signin(reading),)
         try:
@@ -1170,8 +1175,10 @@ def preview_resolution(request, *, env: Mapping[str, str] | None = None,
     resolved = _named(request, resolved, env, read_only_log=read_only_log)
     caller = dict(os.environ if env is None else env)
     found_lead = lead_mod.find(request, resolved, env=caller)
+    desktop_lines: list[str] = []
+    child, _ = _child_base(request, caller, target=_target_of(resolved),
+                           warn=desktop_lines.append)
     if getattr(request, "replay", False):
-        child, _ = _child_base(request, caller)
         ids = _with_ids(request, resolved.harness, _target_of(resolved))
         composition = compose.build(ids, resolved, env=env, child_env=child,
                                     lead=found_lead)
@@ -1179,7 +1186,8 @@ def preview_resolution(request, *, env: Mapping[str, str] | None = None,
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent),
                                     lead=found_lead)
-    composition = targets.runnable(composition, child_env(request, composition, env))
+    composition = targets.runnable(
+        composition, common.child_env(child, composition, moxi_modules.session_env()))
     kids = tuple(getattr(resolved, "children", ()) or ())
     start, lines = children.seat_start(composition.harness, kids, env=env,
                                        off=start_text.names(composition.values))
@@ -1188,7 +1196,7 @@ def preview_resolution(request, *, env: Mapping[str, str] | None = None,
                                        is_fork=bool(_fork_of(request)))
     composed = dataclasses.replace(
         composition, start_plan=composition.start_plan or start, launch_start=begun,
-        warnings=_warnings(resolved, composition) + seat)
+        warnings=_warnings(resolved, composition) + tuple(desktop_lines) + seat)
     version = launch_resolution.version(unnamed, composed) if preset_book is not None else None
     return composed, version
 
@@ -1223,7 +1231,7 @@ def child_env(request, composition: Composition,
     every session's stamps, then the launch's own, as `launch` builds it. Starts and
     writes nothing."""
     caller = dict(os.environ if env is None else env)
-    child, _ = _child_base(request, caller)
+    child, _ = _child_base(request, caller, target=composition.target)
     return common.child_env(child, composition, moxi_modules.session_env())
 
 
@@ -2204,14 +2212,18 @@ def _passed_words_warning(count: int) -> str:
     return f"{count} passed-on {word} from the earlier launch left out of this replay"
 
 
-def _child_base(request, caller: Mapping[str, str]) -> tuple[dict[str, str], str | None]:
+def _child_base(request, caller: Mapping[str, str], *, target: str = "",
+                warn: Callable[[str], None] | None = None,
+                ) -> tuple[dict[str, str], str | None]:
     """The environment the child's is built from, and where its base came from: the
     caller's whole environment for a fresh launch (None); for a replay
     (`common.replay_env`), the row's recorded base (`row`, or `no-credentials` when it
     shows a sign-in that nothing passed), or the caller's short list for a row that has
-    none (`job`)."""
+    none (`job`). A launch into a slot (`target`) then takes the desktop's names as the
+    user manager holds them now (`desktop_names.read`, `desktop_names.apply`), over the
+    caller's and the row's; `warn` is called with their warning line, if any."""
     if not getattr(request, "replay", False):
-        return caller, None
+        return _with_desktop(caller, target, None, warn)
     names = _pass_env(director=bool(getattr(request, "director", False)))
     if request.fork_of:
         terminal = (request.target or "terminal") == "terminal"
@@ -2219,11 +2231,26 @@ def _child_base(request, caller: Mapping[str, str]) -> tuple[dict[str, str], str
         terminal = bool(request.resume_of) and request.row.target == "terminal"
     stored = request.row.base_env
     if stored is None:
-        return common.replay_env(common.short_env(caller), caller, names,
-                                 terminal=terminal), "job"
+        return _with_desktop(common.replay_env(common.short_env(caller), caller, names,
+                                               terminal=terminal), target, "job", warn)
     passed = [name for name in names if name in caller]
     where = "no-credentials" if common.no_credentials(stored, passed) else "row"
-    return common.replay_env(stored, caller, names, terminal=terminal), where
+    return _with_desktop(common.replay_env(stored, caller, names, terminal=terminal),
+                         target, where, warn)
+
+
+def _with_desktop(env: dict[str, str], target: str, where: str | None,
+                  warn: Callable[[str], None] | None) -> tuple[dict[str, str], str | None]:
+    """`env` and `where` for a launch that isn't into a slot; for one that is, `env` with
+    the desktop's names read fresh, `warn` called with their warning line, if any."""
+    if target != "slot":
+        return env, where
+    from . import desktop_names
+
+    fresh, line = desktop_names.apply(env, desktop_names.read())
+    if line is not None and warn is not None:
+        warn(line)
+    return fresh, where
 
 
 #: The warning of a replay that may start signed out.
