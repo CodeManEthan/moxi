@@ -458,6 +458,8 @@ def test_the_windows_pid_view_reads_only_the_named_process_paths(monkeypatch):
 def test_the_live_guard_reads_its_user_without_login_names_in_its_env(monkeypatch):
     for name in ("LNAME", "LOGNAME", "USER", "USERNAME"):
         monkeypatch.delenv(name, raising=False)
+    # A test run started from Codex would find that Codex among its own parents.
+    monkeypatch.setattr(kill_process, "_root_for", lambda *_args: None)
     assert kill_process._current_user()
     command = "taskkill /PID 4242 /F" if sys.platform == "win32" else "kill 4242"
     call = ToolCall("claude", "s1", None, "Bash", input={"command": command}, env={})

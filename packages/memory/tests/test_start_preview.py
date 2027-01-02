@@ -535,12 +535,21 @@ def test_memory_registers_its_preview_with_turns_start_count():
     assert [e.value for e in found] == ["moxi_memory.start_preview:preview"]
 
 
+def assert_notes_answers(parts):
+    """The installed notes, when it has a start count entry, answers with nothing wrong;
+    notes 0.1.3 has none, and then the count holds no row of it."""
+    entries = importlib.metadata.entry_points(group="moxi.turns.start_previews", name="notes")
+    assert ("notes" in parts.answers) is bool(entries)
+    if entries:
+        assert parts.answers["notes"].reason is None
+
+
 def test_turns_counts_memory_and_notes_and_shows_memorys_row_off_with_its_words(conn,
                                                                                   shop):
     own_sessions(conn, 2)
     parts = start_parts(request(shop, name="planner"))
     assert parts.answers["memory"].reason is None
-    assert parts.answers["notes"].reason is None
+    assert_notes_answers(parts)
     assert joined(parts.answers["memory"].parts) == joined(
         start_preview.preview(request(shop, name="planner")))
     [on] = [r for r in start_cost(parts).rows if r.name == "memory"]
@@ -674,7 +683,7 @@ def test_both_stores_and_their_pending_changes_keep_their_bytes(comms, conn, sho
         assert str(lines_store()) in before
         parts = both(request(shop, name="planner"), caplog)
         assert_kept(before, home_tree())
-        assert parts.answers["notes"].reason is None
+        assert_notes_answers(parts)
         text = joined(parts.answers["memory"].parts)
         assert text.count(KEPT_LINE) == 2
         assert text == started(event(shop))
