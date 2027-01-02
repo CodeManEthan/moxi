@@ -152,13 +152,11 @@ def extension(tmp_path):
             "rules": {},
         }), encoding="utf-8")
         data = {
-            "runner": str(runner or program),
-            "table": str(table),
-            "hooks": [{"name": name, "event": event, "pi_event": pi_event,
-                       "tools": tools, "timeout_s": timeout}
-                      for name, event, pi_event, tools, timeout in
-                      [(h[0], h[1], h[5], h[6], h[4]) for h in hooks]],
-            "rules": rules,
+            "hooks": {h[0]: [{"name": h[0], "event": h[1], "pi_event": h[5],
+                              "runner": str(runner or program), "table": str(table),
+                              "tools": h[6], "timeout_s": h[4]}] for h in hooks},
+            "rules": ({"reads": {"runner": str(runner or program), "table": str(table)}}
+                      if rules else {}),
         }
         (ext_dir / "moxi-loadout.json").write_text(json.dumps(data), encoding="utf-8")
         proc = subprocess.run([*NODE, str(driver), str(ext_dir / "index.ts"), scenario],

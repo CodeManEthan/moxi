@@ -228,6 +228,10 @@ def entry_files(harness: str, env: Mapping[str, str] | None = None) -> list[Path
               if p not in found]
     if harness == "claude":
         found.append(claude_json(env))
+    elif harness == "pi":
+        from moxi_loadout import pi_files
+
+        found += [pi_files.index_file(env), pi_files.data_file(env)]
     elif harness == "codex":
         found += [home_dir / rules_file().relative_to(codex_home()), home_dir / "config.toml"]
     elif harness == "grok":

@@ -88,7 +88,7 @@ def test_an_item_that_names_pi_goes_there_and_brings_no_other(lo):
     assert presence.is_present("pi")
     out = install.install()
     assert given(out) == {("mcp", "docs", "ok"), ("skill", "review", "ok"),
-                          ("hook", "guard", "off"), ("global", "global", "ok")}
+                          ("hook", "guard", "partly"), ("global", "global", "ok")}
 
 
 @pytest.mark.parametrize("mode", ["managed", "if-absent"])
@@ -255,5 +255,5 @@ def test_an_entry_the_user_had_first_shows_pi(lo):
         {"mcpServers": {"docs": {"args": [], "command": "docs-mcp", "env": {}}}}),
         encoding="utf-8")
     assert install.install().code == 0
-    assert held()["entries"][0]["prior"] is True
+    assert next(r for r in held()["entries"] if r["kind"] == "pi-mcp")["prior"] is True
     assert presence.is_present("pi")

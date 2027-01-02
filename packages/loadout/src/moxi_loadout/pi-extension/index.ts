@@ -12,10 +12,15 @@ type Hook = {
   name: string;
   event: string;
   pi_event: string;
+  runner: string;
+  table: string;
   tools?: string[];
   timeout_s?: number;
 };
-type Data = { runner?: string; table?: string; hooks?: Hook[]; rules?: boolean };
+type Data = {
+  hooks?: Record<string, Hook[] | { descriptors?: Hook[] }>;
+  rules?: Record<string, { runner: string; table: string }>;
+};
 type Answer = Record<string, unknown>;
 
 const DATA_FILE = "moxi-loadout.json";
@@ -40,9 +45,8 @@ export default function (pi: ExtensionAPI) {
   let dataFault = "";
   try {
     data = JSON.parse(readFileSync(join(here, DATA_FILE), "utf8")) as Data;
-    if (!data || typeof data.runner !== "string" || typeof data.table !== "string"
-        || !Array.isArray(data.hooks)) {
-      dataFault = "loadout's Pi data file doesn't name its runner, table and hooks";
+    if (!data || typeof data !== "object" || !data.hooks || typeof data.hooks !== "object") {
+      dataFault = "loadout's Pi data file doesn't name its hooks";
       data = null;
     }
   } catch (exc) {
@@ -63,9 +67,11 @@ export default function (pi: ExtensionAPI) {
   }
   function hooksFor(piEvent: string, event: string, toolName?: string): Hook[] {
     if (!data?.hooks) return [];
-    return data.hooks.filter((hook) => hook.pi_event === piEvent && hook.event === event
-      && (!toolName || !hook.tools || hook.tools.length === 0
-          || hook.tools.includes(toolName)));
+    return Object.values(data.hooks)
+      .flatMap((value) => Array.isArray(value) ? value : value?.descriptors ?? [])
+      .filter((hook) => hook.pi_event === piEvent && hook.event === event
+        && (!toolName || !hook.tools || hook.tools.length === 0
+            || hook.tools.includes(toolName)));
   }
   function base(ctx: any, extra: Record<string, unknown>): Record<string, unknown> {
     return {
@@ -79,17 +85,18 @@ export default function (pi: ExtensionAPI) {
   // Starts the runner once. A runner that is gone, can't be read, hangs or answers
   // with a field this extension doesn't know is a fault: the call goes on and the
   // person sees one warning a session. Its own line on stderr is shown as it came.
-  function runRunner(name: string, payload: Record<string, unknown>, timeoutS: number,
+  function runRunner(runner: string, table: string, name: string,
+                     payload: Record<string, unknown>, timeoutS: number,
                      ctx: any): Promise<Answer | null> {
     return new Promise((resolve) => {
-      if (!data?.runner || !data?.table) {
+      if (!runner || !table) {
         warn(ctx, `moxi-loadout: ${dataFault || "loadout's Pi data file is missing"}`);
         resolve(null);
         return;
       }
       let child: ReturnType<typeof spawn>;
       try {
-        child = spawn(data.runner, ["pi", data.table, name], {
+        child = spawn(runner, ["pi", table, name], {
           shell: false,
           detached: process.platform !== "win32",
           stdio: ["pipe", "pipe", "pipe"],
@@ -162,7 +169,7 @@ export default function (pi: ExtensionAPI) {
     const known = ANSWER_FIELDS[event] ?? [];
     const out: Answer[] = [];
     const answers = await Promise.all(list.map((hook) =>
-      runRunner(hook.name, payload, hook.timeout_s ?? 600, ctx)));
+      runRunner(hook.runner, hook.table, hook.name, payload, hook.timeout_s ?? 600, ctx)));
     for (const answer of answers) {
       if (!answer) continue;
       const unknown = Object.keys(answer).filter((key) => !known.includes(key));
@@ -215,12 +222,15 @@ export default function (pi: ExtensionAPI) {
         for (const key of Object.keys(event.input)) delete event.input[key];
         Object.assign(event.input, changed);
       }
-      if (!deny && data?.rules && SHELLS.includes(event.toolName)) {
-        const rule = await runRunner("_rules", base(ctx, {
-          tool_name: event.toolName,
-          tool_input: { command: event.input?.command },
-          tool_use_id: event.toolCallId,
-        }), 600, ctx);
+      const ruleTarget = !deny && data?.rules
+        ? Object.values(data.rules)[0] : undefined;
+      if (ruleTarget && SHELLS.includes(event.toolName)) {
+        const rule = await runRunner(ruleTarget.runner, ruleTarget.table, "_rules",
+          base(ctx, {
+            tool_name: event.toolName,
+            tool_input: { command: event.input?.command },
+            tool_use_id: event.toolCallId,
+          }), 600, ctx);
         if (rule?.decision === "deny") deny ||= String(rule.reason || "A permission rule refuses the call");
         else if (rule?.decision === "ask") ask ||= String(rule.reason || "A permission rule asks");
       }

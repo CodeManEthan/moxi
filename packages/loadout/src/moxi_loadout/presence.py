@@ -95,7 +95,13 @@ def _only_loadouts(path: Path, records: list) -> bool:
     """Whether the file at `path` holds nothing but what loadout's `records` of it name."""
     from moxi_loadout import entries
     from moxi_loadout import harness as hz
-    from moxi_loadout import muse_servers
+    from moxi_loadout import muse_servers, pi_files
+
+    if path == pi_files.index_file():
+        try:
+            return path.read_text(encoding="utf-8") == pi_files.source_text()
+        except OSError:
+            return False
 
     try:
         if not path.read_bytes().strip():

@@ -118,10 +118,11 @@ harnesses = ["pi"]
     states = _states(outcome)
     for name in ("mymod-tools", "mymod", "comms"):
         assert states[("mcp", name, "pi", "user")] == "blocked"
-    assert {(r.name, r.state, r.reason, r.code) for r in outcome.rows
-            if r.name in ("guard", "reads")} == {
-        ("guard", "off", "loadout writes no hooks for Pi", 0),
-        ("reads", "off", "loadout writes no permission rules for Pi", 0)}
+    assert {(r.name, r.state) for r in outcome.rows if r.name in ("guard", "reads")} == {
+        ("guard", "partly"), ("reads", "blocked")}
+    assert any("No live run has shown" in r.reason for r in outcome.rows
+               if r.name == "guard")
+    assert any("turns" in r.reason for r in outcome.rows if r.name == "reads")
     assert not any("guard" in note or "reads" in note for note in outcome.notes)
 
 
@@ -180,6 +181,74 @@ def mcp_server_names(harness, *, cwd, env):
         "mcpServers": {"mine": {"url": "https://mine.example.invalid/mcp"}},
     }
     assert _states(outcome)[("mcp", "comms", "pi", "user")] == "blocked"
+
+
+def test_pi_hooks_and_rules_stand_through_the_extension(
+        loadout_dir, tmp_path, monkeypatch):
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    kit.manifest(loadout_dir, '''[user]
+hooks = ["guard"]
+permissions = ["reads"]
+[hook.guard]
+event = "PreToolUse"
+matcher = "Bash"
+command = "guard"
+harnesses = ["pi"]
+[permissions.reads]
+deny = [{ shell = ["curl"] }]
+ask = [{ shell = ["git", "push"] }]
+harnesses = ["pi"]
+''')
+    outcome = install.install()
+    assert outcome.code == 0, outcome.text()
+    ext = agent_dir / "extensions" / "moxi-loadout"
+    assert (ext / "index.ts").is_file()
+    data = json.loads((ext / "moxi-loadout.json").read_text(encoding="utf-8"))
+    assert data["hooks"]["guard"]["descriptors"][0]["pi_event"] == "tool_call"
+    assert data["hooks"]["guard"]["descriptors"][0]["tools"] == ["bash", "powershell"]
+    assert data["rules"]["reads"]["runner"].endswith("moxi-loadout-hook")
+    from moxi_loadout import stores
+
+    table = json.loads(stores.hooks_path().read_text(encoding="utf-8"))
+    assert table["pi"]["guard"]["event"] == "PreToolUse"
+    assert table["rules"] == {"reads": {"ask": [["git", "push"]], "deny": [["curl"]]}}
+    states = _states(outcome)
+    assert states[("hook", "guard", "pi", "user")] == "partly"
+    assert states[("permissions", "reads", "pi", "user")] == "partly"
+    # A second install writes nothing and keeps both rows.
+    again = install.install()
+    assert again.code == 0, again.text()
+    assert _states(again)[("hook", "guard", "pi", "user")] == "partly"
+    # Taking the items out takes the extension and its folder with them.
+    kit.manifest(loadout_dir, "[user]\n")
+    removed = install.install()
+    assert removed.code == 0, removed.text()
+    assert not ext.exists()
+    assert (agent_dir / "extensions").is_dir()
+
+
+def test_pi_rules_without_turns_read_blocked(loadout_dir, tmp_path, monkeypatch):
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    kit.manifest(loadout_dir, '''[user]
+permissions = ["reads"]
+[permissions.reads]
+deny = [{ shell = ["curl"] }]
+harnesses = ["pi"]
+''')
+    from moxi_loadout import shell_rules
+
+    monkeypatch.setattr(shell_rules, "reader", lambda: None)
+    outcome = install.install()
+    states = _states(outcome)
+    assert states[("permissions", "reads", "pi", "user")] == "blocked"
+    row = next(r for r in outcome.rows if r.name == "reads" and r.harness == "pi")
+    assert "turns" in row.reason
 
 
 def test_pi_agent_dir_uses_the_cores_file_url_reader(

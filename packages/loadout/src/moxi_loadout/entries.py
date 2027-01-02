@@ -101,7 +101,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import antigravity_hooks, antigravity_settings, borrowed, globalfile, grok_config
 from moxi_loadout import harness as hz
-from moxi_loadout import hook_files, hook_reach, muse_calls, muse_servers, opencode_rules, takes
+from moxi_loadout import hook_files, hook_reach, muse_calls, muse_servers, opencode_rules, pi_calls, pi_files, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -227,6 +227,8 @@ class Run:
     #: Shared hooks that can run alongside an installed plain copy of the same command.
     overlapping_hooks: set[str] = field(default_factory=set)
     hook_table_failed: bool = False
+    #: Whether a `--replace` claim covers a Pi item whose extension file was edited.
+    pi_replace: bool = False
 
     def note_item(self, item: str, harness: str, code: str) -> None:
         kind, _, name = item.partition(":")
@@ -276,7 +278,8 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                     continue
                 try:
                     built = _build(kind, name, table, h, loadout_dir, run)
-                    if not built and kind == "hook" and h in _ONE_COMMAND:
+                    if not built and ((kind == "hook" and h in (*_ONE_COMMAND, "pi"))
+                                      or (kind == "permissions" and h == "pi")):
                         carried.add((item, h))
                     if (not built and kind == "permissions" and h == "muse"
                             and (run.rows[-1].state == "missing" or run.rows[-1].unsupported)):
@@ -479,6 +482,59 @@ def _muse_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
                   hook_files.muse_rule_group(command), partly=partly, runner_rules=limits)]
 
 
+def _pi_index_hash() -> str:
+    return hashlib.sha256(pi_files.source_text().encode("utf-8")).hexdigest()
+
+
+def _pi_runner(run, kind: str, name: str, h: str, file: str) -> str | None:
+    try:
+        return str(paths.script(hook_files.SCRIPT))
+    except FileNotFoundError:
+        run.rows.append(Row(USER, kind, name, h, "missing", hook_files.RUNNER_MISSING,
+                            file, ERROR))
+        return None
+
+
+def _pi_hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    from moxi_loadout import stores
+
+    file = str(pi_files.data_file())
+    if (runner := _pi_runner(run, "hook", name, h, file)) is None:
+        return []
+    data = hook_files.hook_data(table["event"], table.get("matcher") or "",
+                                expand_command(table["command"], loadout_dir),
+                                table.get("timeout"))
+    found = hook_reach.reach(h, table)
+    value = {"descriptors": pi_files.descriptors(name, data, runner,
+                                                 str(stores.hooks_path())),
+             "index": _pi_index_hash()}
+    return [Entry(item, h, file, "pi-data", ["hooks", name], value,
+                  partly=found.partly, mendable=found.mendable, runner_hook=data)]
+
+
+def _pi_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    from moxi_loadout import shell_rules, stores
+
+    if shell_rules.reader() is None:
+        raise _Carry("Pi's permission rules need Moxi's turns module. Install turns, "
+                     "then run moxi loadout install")
+    file = str(pi_files.data_file())
+    limits = {action: [rule["shell"] for rule in table[action]]
+              for action in ("ask", "deny") if table.get(action)}
+    if not limits:
+        partly = ("Pi asks nobody by itself, so an allow rule holds only as an exception "
+                  "to an ask") if table.get("allow") else ""
+        run.rows.append(Row(USER, "permissions", name, h, "partly" if partly else "off",
+                            partly or "This item has no portable shell rules", file))
+        return []
+    if (runner := _pi_runner(run, "permissions", name, h, file)) is None:
+        return []
+    value = {"index": _pi_index_hash(), "runner": runner, "table": str(stores.hooks_path())}
+    return [Entry(item, h, file, "pi-data", ["rules", name], value, runner_rules=limits,
+                  partly="No live run has shown Pi's permission rules through loadout's "
+                         "extension yet")]
+
+
 def _antigravity_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
     path, native = str(hz.kind_file(h, "permissions")), table.get(h) or {}
     windows = sys.platform == "win32"
@@ -593,6 +649,8 @@ WRITERS = {
     "muse-hooks": _muse_hook,
     "muse-servers": _muse_mcp,
     "opencode-servers": _opencode_mcp,
+    "pi-hooks": _pi_hook,
+    "pi-rules": _pi_permissions,
     "pi-servers": _pi_mcp,
 }
 
@@ -1111,6 +1169,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     _mark_hooks(run)
     _mark_grok_permissions(run)
     _mark_muse_hooks(run)
+    _mark_pi(run, claims)
     _mark_muse_servers(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
@@ -1850,7 +1909,9 @@ def _mark_hooks(run: Run, file: str | None = None) -> None:
     what of its calls doesn't reach it, which they can where its matcher is why."""
     for a in run.actions:
         e = a.entry
-        if e is None or e.kind != "hook" or file not in (None, e.file):
+        if e is None or (e.kind != "hook" and e.runner_hook is None
+                         and not e.runner_rules) \
+                or file not in (None, e.file):
             continue
         groups = _groups(run.docs[e.file], e.key) if e.file in run.docs else []
         untrusted, mendable = _untrusted(e, groups.index(e.value)) \
@@ -1915,6 +1976,40 @@ def _mark_muse_hooks(run: Run, file: str | None = None) -> None:
         e.note = ""
         if commands.count(e.key[2]) > 1 or e.runner_hook["command"] in commands:
             e.note = "Muse can run this hook twice because the same command is in your settings"
+
+
+def _mark_pi(run: Run, claims: dict) -> None:
+    """Pi's extension file beside its data file: missing, or a person's edit of it."""
+    actions = [a for a in run.actions if a.entry is not None
+               and a.entry.harness == "pi" and a.entry.kind == "pi-data"]
+    if not actions:
+        return
+    idx = pi_files.index_file()
+    source = pi_files.source_text()
+    try:
+        current = idx.read_text(encoding="utf-8") if idx.is_file() else None
+    except OSError:
+        current = None
+    known = {pi_files.index_hash(source)}
+    for a in run.actions:
+        written = (a.record or {}).get("written")
+        if isinstance(written, dict) and isinstance(written.get("index"), str):
+            known.add(written["index"])
+    if current is None:
+        for a in actions:
+            if a.op == "ok":
+                a.op = "add"
+        return
+    if pi_files.index_hash(current) in known:
+        return
+    if any(_claimed(claims, a.entry.ident(), a.entry.harness) for a in actions):
+        run.pi_replace = True
+        return
+    for a in actions:
+        if a.op in ("ok", "add", "update"):
+            a.op, a.reason = "modified", (
+                "Pi's extension file was edited; run moxi loadout install --replace "
+                "to overwrite it")
 
 
 def _mark_muse_servers(run: Run, file: str | None = None) -> None:
@@ -2117,7 +2212,8 @@ def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
     checked = [
         (i, r, a) for i, (r, a) in enumerate(rows)
         if r.harness in hook_files.RUNNERS and (
-            r.state in ("ok", "partly") or r.harness in _ONE_COMMAND and r.state == "stale")
+            r.state in ("ok", "partly")
+            or r.harness in (*_ONE_COMMAND, "pi") and r.state == "stale")
         and a.entry is not None and a.entry.runner_hook is not None
     ]
     for harness in hook_files.RUNNERS:
@@ -2379,7 +2475,21 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             say(f"put loadout's permission rules for opencode in order ({file})")
     for a, lead in followers:
         a.done, a.written = lead.done, lead.written
+    pi_expected = {(r.get("written") or {}).get("index") for r in data.get("entries", ())
+                   if isinstance(r, dict) and r.get("harness") == "pi"
+                   and isinstance(r.get("written"), dict)}
+    pi_todo = [a for a in todo
+               if (a.entry.harness if a.entry else (a.record or {}).get("harness")) == "pi"
+               and (a.entry.kind if a.entry else (a.record or {}).get("kind")) == "pi-data"]
     _record(run, data, scope)
+    try:
+        pi_files.sync(data, {h for h in pi_expected if isinstance(h, str)},
+                      force=run.pi_replace,
+                      standing=(any(a.entry is not None for a in pi_todo)
+                                if pi_todo else None))
+    except OSError as exc:
+        run.lines.append(f"Loadout can't write Pi's extension ({exc}). Run moxi loadout "
+                         "install again")
     try:
         if sections or wrote_rules:
             removed_muse = {a.record["item"].removeprefix("hook:") for a in todo

@@ -353,7 +353,7 @@ def _installed_rules(table: dict) -> dict:
 def _ledger_rules(data: dict) -> dict:
     return {record["item"].removeprefix("permissions:"): record["runner_rules"]
             for record in data.get("entries", ())
-            if record.get("harness") == "muse" and record.get("runner_rules")}
+            if record.get("harness") in ("muse", "pi") and record.get("runner_rules")}
 
 
 def _keep_placement_counts(hooks: dict, installed: dict) -> dict:
