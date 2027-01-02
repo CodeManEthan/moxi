@@ -151,15 +151,17 @@ def test_hooks_and_permissions_go_to_each_harness_one_write_per_file(lo, monkeyp
     assert writes.count(settings()) == 1
     assert not any("guard-rm" in n for n in out.notes)   # its row says it
     records = ledger.read()["entries"]
-    assert {r["kind"] for r in records} == {"hook", "permission", "rules"}
+    assert {r["kind"] for r in records} == {"hook", "permission", "pi-data", "rules"}
     # A second run finds everything in place and writes nothing.
     writes.clear()
     again = install.install()
     assert again.code == 0 and writes == []
     after = states(install.status())
-    # Pi takes neither kind, and Codex runs a hook only once it is trusted.
+    # Pi takes both kinds through its extension, and Codex runs a hook only once
+    # it is trusted.
     assert {key: state for key, state in after.items() if state != "ok"} == {
-        ("hook", "guard-rm", "pi"): "off", ("permissions", "git-reads", "pi"): "off",
+        ("hook", "guard-rm", "pi"): "partly",
+        ("permissions", "git-reads", "pi"): "partly",
         ("hook", "guard-rm", "codex"): "partly"}
 
 

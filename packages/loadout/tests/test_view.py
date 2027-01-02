@@ -372,7 +372,7 @@ def test_a_kind_or_form_a_harness_has_no_place_for_reads_unsupported(lo):
     kit.manifest(lo, '[user]\nskills = ["review"]\nagents = ["helper"]\nhooks = ["guard-rm"]\n'
                      'permissions = ["ls-reads"]\n' + HOOK + PERMS)
     assert unsupported(rows()) == {False: set(), True: {
-        ("agent", "pi"), ("hook", "pi"), ("hook", "opencode"), ("permissions", "pi")}}
+        ("agent", "pi"), ("hook", "opencode")}}
     kit.manifest(lo, '[user]\nagents = ["codexer"]\n')
     assert unsupported(rows()) == {False: set(), True: {
         ("agent", "claude"), ("agent", "opencode"), ("agent", "pi")}}

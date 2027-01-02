@@ -286,7 +286,7 @@ def test_pi_scoped_hook_run_changes_only_its_own_lines(loadout_dir, tmp_path, mo
     assert _states(install.status())[("hook", "other", "pi", "user")] == "partly"
 
 
-def test_pi_persons_file_keeps_the_extension_folder(loadout_dir, tmp_path, monkeypatch):
+def test_pi_persons_file_keeps_the_extension_dir(loadout_dir, tmp_path, monkeypatch):
     loadout_dir = _configure(loadout_dir)
     agent_dir = tmp_path / "pi-agent"
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
