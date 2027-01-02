@@ -1,0 +1,27 @@
+{
+ "tip": "360a5e7eeeee49fe4a176ef7ebe16f04b6234bae",
+ "base": "13400816055070ffce5441d35578fe57f0d2fe9a",
+ "command": "uv run --locked moxi-dev check --base \"13400816055070ffce5441d35578fe57f0d2fe9a\"",
+ "exit": 1,
+ "packages": {
+  "launcher": "failed"
+ },
+ "failed_ids": [
+  "tests/test_browser_home_agent_card.py::test_use_no_preset_drops_only_the_identity_supplied_by_the_pick[False-project-crew]",
+  "tests/test_browser_home_agent_card.py::test_use_no_preset_drops_only_the_identity_supplied_by_the_pick[True-project-crew]"
+ ],
+ "flaky": [
+  "tests/test_browser_home_agent_card.py::test_a_pick_auto_opens_options_only_where_the_box_lies_clear_of_it[False-1100-True]"
+ ],
+ "environment_failures": [],
+ "skipped": {
+  "launcher": 10
+ },
+ "duration_s": 2940,
+ "failure_text": {
+  "tests/test_browser_home_agent_card.py::test_use_no_preset_drops_only_the_identity_supplied_by_the_pick[False-project-crew]": "E           playwright._impl._errors.TimeoutError: Locator.click: Timeout 20000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-menu=\\\"where\\\"]\").locator(\".prow[data-place=\\\"agent:crew\\\"], .prow[data-place=\\\"agent:crew:project:crew\\\"]\")\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/playwright/_impl/_connection.py:636: TimeoutError",
+  "tests/test_browser_home_agent_card.py::test_use_no_preset_drops_only_the_identity_supplied_by_the_pick[True-project-crew]": "E           playwright._impl._errors.TimeoutError: Locator.click: Timeout 20000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-menu=\\\"where\\\"]\").locator(\".prow[data-place=\\\"agent:crew\\\"], .prow[data-place=\\\"agent:crew:project:crew\\\"]\")\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/playwright/_impl/_connection.py:636: TimeoutError",
+  "tests/test_browser_home_agent_card.py::test_a_pick_auto_opens_options_only_where_the_box_lies_clear_of_it[False-1100-True]": "        box = piece.locator(\".box\").bounding_box()\n>       assert box[\"x\"] + box[\"width\"] <= side[\"x\"] + 1, (box, side)\n                                          ^^^^^^^^^\nE       TypeError: 'NoneType' object is not subscriptable\n\ntests/test_browser_home_agent_card.py:339: TypeError"
+ },
+ "notes": "launcher: 3 failed, 16514 passed, 10 skipped; two project-crew pick tests failed again alone (crew row never appears in the where menu), the 1100px auto-open test passed alone. git 2.43.0 (git-core PPA blocked), older than 2.54; Chromium 1243 linked as 1248."
+}
