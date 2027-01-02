@@ -13,9 +13,9 @@ from types import SimpleNamespace
 import design_kit
 import pytest
 
-from moxi_rounds import (commissioning, finishing, freezing, log, marking, needs,
-                         notice_timer, opening, parked, ruling, starting, step_workers,
-                         steps)
+from moxi_rounds import (board, commissioning, finishing, freezing, log, marking, needs,
+                         notice_timer, opening, parked, ruling, showing, starting,
+                         step_workers, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -834,6 +834,28 @@ def test_in_a_go_round_the_self_start_writes_and_queues_the_builders_brief(
     # queue as its builder, as a queued step's holder is named elsewhere.
     assert events(own_dir, "build.commissioned")[-1]["builder"] == (
         starting.QUEUED_BUILDER)
+
+
+def test_the_queue_as_builder_reads_queued_in_show_and_on_the_board(planned, comms):
+    own_dir = planned(on=False)
+    finished(own_dir)
+    state = folded(own_dir)
+    state.started = {"said": "Yes, go.", "record": PTR}
+    ctx = starting._Context(name=ROUND, stage="B2", lead=LEAD, by="driver",
+                            settings=starting.own.load(), api=comms, env=None,
+                            say=None, state=state)
+    starting._start(ctx, None)
+
+    shown = showing.as_text(showing.show(ROUND, refresh=False))
+    [line] = [one for one in shown.splitlines() if one.strip().startswith("B2:")]
+    assert "queued" in line and "builder the queue" not in line
+    assert "the queue" not in shown
+    found = showing.show(ROUND, refresh=False)
+    made = board.part(found, {}, models=starting.own.load()["models"])
+    record = board.record(made, "commission", "B2", board.Items())
+    facts = {one["key"]: one["value"] for one in record["facts"]}
+    assert facts.get("builder") != starting.QUEUED_BUILDER
+    assert "the queue" not in str(record)
 
 
 def _go_ctx(own_dir, comms, *, stage="B2"):

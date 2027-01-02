@@ -7,7 +7,7 @@ matches and whose conditions all hold acts; none matching does nothing.
 | Row | Step in `next` | Act | Switch |
 |---|---|---|---|
 | 1 | `commission` ready | the self-start (`starting`): commission, queue the brief given ahead, tell the lead | `start_when_ready` |
-| 2 | `verify-design` ready, no verdict at the design's current version | write the checker's brief, then mark `verify-design` for the queue with no worker named, as rows 3 and 5 mark a build's check | a go on the round, also with `drive` off |
+| 2 | `verify-design` ready, no verdict at the design's current version | write the checker's brief, then mark `verify-design` for the queue with no worker named, as rows 3 and 5 mark a build's check, at most twice for the design's current version (counted by its `go.tried` events for `verify-design`, as row 7 counts its own), then the lead is told | a go on the round, also with `drive` off |
 | 7 | the newest design verdict sent the design back at its current version | a design job with the report, through the go's own request (`going.brief_for`, its worker mark and its try), at most twice since the last publishable verdict, then the lead is told | a go on the round, also with `drive` off |
 | 3 | `verify-build` ready, no build verdict | with the newest hand-in at the tip reading `state: done`: `brief --role check`, then `mark --step verify-build --queued` | `drive` |
 | 4 | `fix` ready | below `drive_fix_passes` fix passes, on a stage that declared no slices: `brief --role fix --report R --goes fix`, then `mark --step fix --queued` | `drive` |
@@ -502,17 +502,33 @@ def _design_rows(name: str, found: showing.Shown, *, settings, dry_run: bool,
             and verify.state == steps.READY
             and not any(one.design == current for one in verdicts)):
         held = busy(steps.VERIFIES)
+        frozen_at = state.versions[-1].event or 0
+        asked = sum(1 for event in state.history
+                    if event.get("type") == going.TRY
+                    and event.get("step") == steps.VERIFIES
+                    and event.get("how") == "queue"
+                    and (event.get("n") or 0) > frozen_at)
         if held is not None:
             made.append(Decision(None, steps.VERIFIES, 2, DECLINED, held))
+        elif asked >= 2:
+            line = (f"{name}: the design check has been asked for twice and is "
+                    f"still not checked; read it with: moxi rounds show {name}")
+            if not dry_run:
+                _tell_by_order(api, say, state, lead_name, found.project_lead,
+                               ("drive", name, steps.VERIFIES, "design-checks"), line)
+            made.append(Decision(None, steps.VERIFIES, 2, TOLD, line,
+                                   code="design-checks"))
         elif dry_run:
             made.append(Decision(None, steps.VERIFIES, 2, WOULD_QUEUE,
                                    "write a check brief and queue it"))
         else:
             brief = _check_brief(name, found)
             where = write.Where(found.project, round_dir.parent, found.slug)
+            number = asked + 1
             write.record(where, by=ACTOR,
                          event=lambda _view, _result: [
-                             going.worker_mark(state, steps.VERIFIES, brief=brief)])
+                             going.worker_mark(state, steps.VERIFIES, brief=brief),
+                             going.tried(steps.VERIFIES, "queue", number=number)])
             made.append(Decision(None, steps.VERIFIES, 2, QUEUED,
                                    "marked verify-design for the queue",
                                    brief=str(brief)))

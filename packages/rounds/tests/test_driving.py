@@ -1021,14 +1021,16 @@ def _found(own_dir, verdicts=()):
     return found
 
 
-def _verdict(own_dir, found, design):
-    before = list(found.state.verdicts)
-    _sent_back(own_dir, found)
-    one = found.state.verdicts[-1]
-    one = states.Verdict(**{**one.__dict__, "design": design,
-                            "n": max(e["n"] for e in log.read(log.round_log(own_dir))) + 1})
-    found.state.verdicts[:] = [*before, one]
-    return one
+def _verdict(own_dir, design):
+    """Record a sent-back design verdict through the log, as a real verdict is."""
+    report = own_dir / f"verify-{design}.md"
+    report.write_text(
+        "# Check\n\nFold first.\n\n```toml rounds\n"
+        'kind = "design"\nverdict = "fold-first"\npass = "full"\n'
+        f'by = "checker-{design}"\nmodel = "a-model"\ndesign = {design}\n'
+        'exists = "searched"\n```\n', encoding="utf-8")
+    verdicts.record(SELF_ROUND, report, by=f"checker-{design}")
+    return folded(own_dir).verdicts[-1]
 
 
 def _rows(found, own_dir, comms):
@@ -1050,9 +1052,9 @@ def test_the_whole_course_from_a_real_go(designed, comms):
         "design to be checked, it is marked for the queue"]
 
     _claim(own_dir, "verify-design", "checker-1")
+    first = _verdict(own_dir, 1)
     found = _found(own_dir)
-    first = _verdict(own_dir, found, 1)
-    found.state.verdicts[:] = [first]
+    assert [one.n for one in found.state.verdicts] == [first.n]
     [one] = [d for d in _rows(found, own_dir, comms) if d.row == 7]
     assert one.act == driving.QUEUED and "verify-1.md" in Path(one.brief).read_text(
         encoding="utf-8")
@@ -1062,20 +1064,65 @@ def test_the_whole_course_from_a_real_go(designed, comms):
     design.write_text(design.read_text(encoding="utf-8") + "\nA second pass.\n",
                       encoding="utf-8")
     freezing.freeze(SELF_ROUND, by="designer-2")
-    found = _found(own_dir, verdicts=[first])
+    found = _found(own_dir)
     [one] = [d for d in _rows(found, own_dir, comms) if d.row == 2]
     assert one.act == driving.QUEUED
 
     _claim(own_dir, "verify-design", "checker-2")
-    found = _found(own_dir, verdicts=[first])
-    second = _verdict(own_dir, found, 2)
-    found.state.verdicts[:] = [first, second]
+    second = _verdict(own_dir, 2)
+    found = _found(own_dir)
+    assert [one.n for one in found.state.verdicts] == [first.n, second.n]
     made = _rows(found, own_dir, comms)
     [one] = [d for d in made if d.row == 7]
     assert one.act == driving.TOLD and one.code == "design-returns"
     assert [key for key in comms.told if key[-1] == "design-returns"]
     made = _rows(found, own_dir, comms)
     assert not [d for d in made if d.row == 7 and d.act == driving.QUEUED]
+
+
+@pytest.mark.parametrize("ended_state", ["failed", "removed", "done"])
+def test_a_check_job_that_ends_with_no_verdict_is_asked_for_twice_then_told(
+        repo, tmp_path, capsys, comms, write_config, monkeypatch, ended_state):
+    own_dir = _disk_go_round(repo, tmp_path, capsys, write_config)
+    write_config("[projects.proj-a]\nstart_when_ready = false\n")
+    launcher = stand_in(monkeypatch, Launcher([]))
+
+    def row2():
+        made = driving.drive(SELF_ROUND, comms=comms)
+        return [d for d in made.decisions if d.row == 2]
+
+    def asked():
+        return [one for one in events(own_dir, going.TRY)
+                if one.get("step") == "verify-design"]
+
+    def queued_marks():
+        return [one for one in events(own_dir, step_workers.EVENT)
+                if one.get("step") == "verify-design"]
+
+    [one] = row2()
+    assert one.act == driving.QUEUED and len(asked()) == 1 and len(queued_marks()) == 1
+    launcher.jobs = [queue_job("check-1", ended_state, name=SELF_ROUND, stage=None,
+                               step="verify-design")]
+    [one] = row2()
+    assert one.act == driving.QUEUED and len(asked()) == 2 and len(queued_marks()) == 2
+    launcher.jobs = [*launcher.jobs, queue_job("check-2", ended_state,
+                                               name=SELF_ROUND, stage=None,
+                                               step="verify-design")]
+    [one] = row2()
+    assert one.act == driving.TOLD and one.code == "design-checks"
+    assert len(asked()) == 2 and len(queued_marks()) == 2
+    assert [key for key in comms.told if key[-1] == "design-checks"]
+    for _ in range(2):
+        row2()
+    assert len(asked()) == 2 and len(queued_marks()) == 2
+    assert len([key for key in comms.told if key[-1] == "design-checks"]) == 1
+
+    design = own_dir / "design.md"
+    design.write_text(design.read_text(encoding="utf-8") + "\nA second pass.\n",
+                      encoding="utf-8")
+    freezing.freeze(SELF_ROUND, by="designer-2")
+    [one] = row2()
+    assert one.act == driving.QUEUED and len(asked()) == 3 and len(queued_marks()) == 3
 
 
 def test_a_named_worker_mark_still_holds_the_design(designed, comms):
@@ -1085,9 +1132,8 @@ def test_a_named_worker_mark_still_holds_the_design(designed, comms):
                {"step": "design", "stage": None, "role": None, "worker": "coder-9",
                 "queued": False, "brief": None, "brief_sha256": None, "harness": None},
                by="lead-1")
+    _verdict(own_dir, 1)
     found = _found(own_dir)
-    first = _verdict(own_dir, found, 1)
-    found.state.verdicts[:] = [first]
 
     [one] = [d for d in _rows(found, own_dir, comms) if d.row == 7]
     assert one.act == driving.DECLINED and "coder-9" in one.why
