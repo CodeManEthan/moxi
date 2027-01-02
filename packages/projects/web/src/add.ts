@@ -275,6 +275,8 @@ export class ProjectsAdd extends LitElement {
   /** `/api/new-folder`'s answer, null until it is read; and the projects' keys. */
   #newDir: NewDir | null = null;
   #keys: string[] = [];
+  /** Enter in a filled new-folder form while the starting folder and project list are read. */
+  #earlyEnter: HTMLInputElement | null = null;
   #rootLook = new FolderLook(() => this.requestUpdate());
   #parentLook = new FolderLook(() => this.requestUpdate());
   #savingDefault = false;
@@ -316,6 +318,7 @@ export class ProjectsAdd extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.#earlyEnter = null;
     this.#owedRoute = null;
     this.removeEventListener("focusin", this.#onFocusIn);
     this.renderRoot.removeEventListener("focusin", this.#onFocusIn);
@@ -430,16 +433,23 @@ export class ProjectsAdd extends LitElement {
   protected updated(): void {
     this.#preview.rendered();
     this.#giveOwed();
+    const input = this.#earlyEnter;
+    if (input !== null && this.#newDir !== null) {
+      this.#earlyEnter = null;
+      if ((this.renderRoot as ShadowRoot).activeElement === input) void this.#press();
+    }
   }
 
   /** Someone moved the focus: the press no longer owes it. */
   #onFocusIn = (): void => {
+    this.#earlyEnter = null;
     if (this.#owedRoute === null || this.#givingFocus) return;
     this.#owedRoute = null;
   };
 
   /** Someone typed: the press no longer owes the focus. */
   #onInput = (): void => {
+    this.#earlyEnter = null;
     this.#owedRoute = null;
   };
 
@@ -572,7 +582,7 @@ export class ProjectsAdd extends LitElement {
     const answer = this.#rootLook.answer(root);
     const otherLine = otherNameLine(form, answer, this.#keys);
     const own = ownQuestions(this.#preview.fields);
-    return html`<form data-state=${state} @pointerdown=${this.#onPointerDown}
+    return html`<form data-state=${state} @pointerdown=${this.#onPointerDown} @keydown=${this.#onKeyDown}
       @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
       <h2>Add a project</h2>
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
@@ -885,6 +895,7 @@ export class ProjectsAdd extends LitElement {
   };
 
   #cancel = (): void => {
+    this.#earlyEnter = null;
     this.#owedRoute = null;
     this.dispatchEvent(new Event(CANCEL_EVENT, { bubbles: true, composed: true }));
   };
@@ -893,6 +904,18 @@ export class ProjectsAdd extends LitElement {
   #makeIt = (): void => {
     this.form = { ...this.form, made: this.form.folder };
     void this.#press();
+  };
+
+  /** The disabled Add button drops implicit submission while the start reads are out. */
+  #onKeyDown = (event: KeyboardEvent): void => {
+    const input = event.target;
+    if (this.#newDir !== null || event.key !== "Enter" || event.isComposing || event.defaultPrevented
+        || !(input instanceof HTMLInputElement) || input.type !== "text") return;
+    const kinds = this.#feed?.value ?? null;
+    const form = shownForm(this.form, kinds);
+    if (kinds === null || !form.create || form.parent.trim() === "" || form.name.trim() === "") return;
+    event.preventDefault();
+    this.#earlyEnter = input;
   };
 
   #submit = (event: Event): void => {

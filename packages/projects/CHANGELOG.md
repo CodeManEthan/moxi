@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- If you press Enter while Add project is still getting ready, the first question
+  takes focus when it appears, unless you've moved on.
 - If Add project shows new questions while it checks the folder, you can answer them
   before you press Add project again.
 - Project names in the Projects table use the Project column's width instead of reserving

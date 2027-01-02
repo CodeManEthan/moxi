@@ -916,6 +916,43 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
     assert ["robotics", "start", "yes"] in kit.answers(questions_shell)
 
 
+@pytest.mark.parametrize("after_enter", ["stay", "tab"])
+def test_enter_while_add_reads_the_project_list(questions_shell, ui_contexts, after_enter):
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    expect(_row_section(page).get_by_role("button", name="Add project", exact=True)).to_be_visible()
+    project_reads = []
+    projects_route = "**/m/projects/api/projects"
+    page.route(projects_route, lambda route: project_reads.append(route))
+    with page.expect_request_finished(lambda req: req.url.endswith("/api/new-folder")):
+        _dialog, add = _add_dialog(page)
+
+    posts = _record_adds(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    submit = add.get_by_role("button", name="Add project", exact=True)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    name.fill("robotics")
+    expect(submit).to_be_disabled()
+    name.press("Enter")
+    expect(name).to_be_focused()
+
+    if after_enter == "tab":
+        name.press("Tab")
+        expect(add.get_by_label("Lead agent", exact=True)).to_be_focused()
+
+    with page.expect_response(projects_route):
+        (project_read,) = project_reads
+        project_read.continue_()
+
+    expect(first).to_be_checked()
+    if after_enter == "tab":
+        expect(add.get_by_label("Lead agent", exact=True)).to_be_focused()
+    else:
+        expect(first).to_be_focused()
+    assert posts == []
+
+
 def test_a_press_focuses_the_first_question_when_it_is_drawn_after_the_update(
         questions_shell, ui_contexts):
     page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
