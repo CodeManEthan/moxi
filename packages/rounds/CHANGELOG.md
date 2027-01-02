@@ -8,10 +8,17 @@
   `start_when_ready` on for its own round where the setting stands as shipped; an
   `off` the person wrote is honoured and the go's answer says so.
 - In a round with a go, write the builder's brief from the stage and the design when
-  none was given ahead, and mark the stage for the queue with no worker named. The
+  none was given ahead, with its files and its part of the design's prose, and mark
+  the stage for the queue with no worker named, its commission recording the queue
+  as its builder. A builder given ahead by name counts only while a session of that
+  name runs, and then nothing is queued. Without comms, or where its read of a name
+  raises, no name is filled in. The
   driver queues the design's check from a brief it writes, and a design job with the
   report after a check sent the design back, at most twice before the lead is told;
-  both rows run also with the project's `drive` off. The designer's brief ends with
+  both rows run also with the project's `drive` off and where `start_when_ready`
+  was written off, a fold wakes them, and the sweep finds a round with a go. A
+  `step.worker` mark whose job has ended, or that a claim, a fold or a verdict has
+  taken up, no longer holds its step. The designer's brief ends with
   its fold, then giving each first stage its builder's brief ahead.
 
 - Owned CI branches send the build's first-parent commits since its commission base

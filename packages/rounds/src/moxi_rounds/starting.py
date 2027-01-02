@@ -97,6 +97,7 @@ sent and the outcome is still returned and said.
 from __future__ import annotations
 
 import hashlib
+import re
 import shlex
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -453,10 +454,10 @@ def start_off_written(settings, project: str) -> bool:
     if not callable(source):
         return False
     try:
-        from moxi import config
-
-        if source(f"defaults.{SETTING}") != config.FILE:
+        if not own.in_file(settings, f"defaults.{SETTING}"):
             return False
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 -- an unread source reads as shipped
         return False
     return own.round_setting(settings, project, SETTING) is not True
@@ -503,21 +504,36 @@ def round_on(name: str, *, settings=None) -> bool:
     return is_on_for(settings, project, shown.state)
 
 
-def _runs(api, name: str) -> bool:
-    """Whether a session of `name` runs now, by comms' identity state for the
-    name. Where comms is absent or cannot answer, the name stands as it did
-    before this check: the launcher knows only the sessions it launched, so it
-    is not asked for a name."""
-    if api is not None:
-        state_of = getattr(api, "identity_state", None)
-        if callable(state_of):
-            try:
-                return str(state_of(name).state) == telling.HELD
-            except UnfencedTest:
-                raise
-            except Exception:  # noqa: BLE001 -- an unread comms answers nothing
-                return True
-    return True
+#: What a queued commission records as its builder: the queue assigns the worker,
+#: as `driving` names a queued step's holder.
+QUEUED_BUILDER = "the queue"
+
+
+def _receives(api, name: str) -> bool:
+    """Whether a session of `name` runs now, by `telling.Teller.can_receive`:
+    no comms, a name comms does not take, or a read that raises reads as no."""
+    if api is None:
+        return False
+    can = getattr(api, "can_receive", None)
+    if callable(can):
+        try:
+            return bool(can(name))
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- an unread answer reads as no
+            return False
+    return telling.Teller(telling.MODULE, comms=api).can_receive(name)
+
+
+def has_go(name: str, *, settings=None) -> bool:
+    """Whether the one round `name` has a go on record, whatever its project's
+    switches say."""
+    settings = own.load() if settings is None else settings
+    try:
+        shown = showing.show(name, settings=settings, refresh=False)
+    except RoundsError:
+        return False
+    return shown.state is not None and bool(shown.state.started)
 
 
 def start_ready(*, by: str, settings=None, comms=telling.LOAD, env=None,
@@ -591,7 +607,8 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
             if stage.round is not None:
                 continue
             ctx = _Context(name=name, stage=stage.id, lead=lead_name, by=by,
-                           settings=settings, api=api, env=env, say=say, state=state)
+                           settings=settings, api=api, env=env, say=say, state=state,
+                           project_lead=shown.project_lead)
             built = stages.build_of(state, stage.id)
             if built is not None:
                 cut_off = _cut_off(state, stage.id) if built == stages.BUILDING else None
@@ -757,7 +774,8 @@ def start_named(name: str, stage_id: str, *, by: str, settings=None, comms=telli
         raise shown.unreadable
     lead = leads.of(state, shown.project_lead)
     ctx = _Context(name=name, stage=stage_id, lead=None if lead is None else str(lead["name"]),
-                   by=by, settings=settings, api=api, env=env, say=say, state=state)
+                   by=by, settings=settings, api=api, env=env, say=say, state=state,
+                   project_lead=shown.project_lead)
     built = stages.build_of(state, stage_id)
     if built is not None:
         cut_off = _cut_off(state, stage_id) if built == stages.BUILDING else None
@@ -784,6 +802,7 @@ class _Context:
     env: object
     say: Callable[[str], None] | None
     state: object = None
+    project_lead: str | None = None
 
 
 def _held(ctx: _Context, hold: parked.Hold) -> Start:
@@ -829,24 +848,34 @@ def _nobody(ctx: _Context) -> Start:
 
 def _start(ctx: _Context, ahead: Given | None) -> Start:
     """Commission the stage, write its block and brief, queue it where a body was given
-    ahead, and tell the lead. The lead's name fills in as the builder only while a
+    ahead, and tell who hears it. The lead's name fills in as the builder only while a
     session of that name runs; otherwise, and with no queued body given ahead, the
-    stage stays uncommissioned."""
+    stage stays uncommissioned. In a round with a go no name is used at all: a builder
+    given ahead by name counts only while a session of that name runs, and then
+    nothing is queued; without such a session the stage gets its written brief and
+    its queue job, its commission recording `QUEUED_BUILDER` as its builder."""
     builder = ahead.builder if ahead is not None and ahead.builder else None
     has_go = ctx.state is not None and bool(getattr(ctx.state, "started", None))
-    if builder is None and has_go and not (ahead is not None and ahead.is_queued):
-        # In a round with a go the lead's name is not used at all: the brief
-        # written below is marked for the queue, which assigns the worker.
-        builder = ctx.lead or ctx.by
-    if builder is None and not (ahead is not None and ahead.is_queued):
-        if ctx.lead is not None and _runs(ctx.api, ctx.lead):
+    queued_ahead = ahead is not None and ahead.is_queued
+    hand_named = False
+    if has_go and builder is not None:
+        if _receives(ctx.api, builder):
+            hand_named = True
+        else:
+            builder = QUEUED_BUILDER
+    if builder is None and has_go:
+        builder = QUEUED_BUILDER
+    if builder is None and not queued_ahead:
+        if ctx.lead is not None and _receives(ctx.api, ctx.lead):
             builder = ctx.lead
     if builder is None:
-        if ahead is not None and ahead.is_queued:
-            # The queue assigns the worker; the name is only the commission's record.
-            builder = ctx.lead or ctx.by
+        if queued_ahead:
+            builder = (ctx.lead if not has_go and ctx.lead is not None
+                       and _receives(ctx.api, ctx.lead) else QUEUED_BUILDER)
         else:
             return _nobody(ctx)
+    if hand_named:
+        ahead = None
     try:
         made = commissioning.commission(ctx.name, ctx.stage, builder=builder, by=ctx.by,
                                         settings=ctx.settings, env=ctx.env,
@@ -870,7 +899,7 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
         kept = _parked(ctx, build=made.build, scratch=made.scratch, lines=lines,
                        commissioned=made.event)
         return kept if kept.outcome == PARKED else _ended(kept, made.scratch)
-    if has_go and not (ahead is not None and ahead.is_queued):
+    if has_go and not hand_named and not (ahead is not None and ahead.is_queued):
         ahead = _written_brief(ctx) or ahead
     return _ended(_carry(ctx, ahead, build=made.build, scratch=made.scratch, lines=lines,
                          marked=False, goes_in=_goes_in(ctx, made.event, made.level)),
@@ -897,16 +926,63 @@ def _design_entry(design: Path, stage_id: str) -> list[str]:
     return []
 
 
+def _design_stage(design: Path, stage_id: str):
+    """The design's parsed stage `stage_id` from `design`, or None where the design
+    or its entry can't be read."""
+    from . import design_block
+
+    try:
+        block = design_block.read(design)
+    except (RoundsError, OSError, UnicodeDecodeError, ValueError):
+        return None
+    return next((one for one in block.stages if one.id == stage_id), None)
+
+
+def _design_prose(design: Path, stage_id: str) -> list[str]:
+    """The prose of `design` for `stage_id`: the headed sections outside its data
+    block that name the stage, in the design's order."""
+    try:
+        rows = design.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    kept: list[str] = []
+    section: list[str] = []
+    in_block = False
+
+    def flush() -> None:
+        if section and re.search(rf"\b{re.escape(stage_id)}\b", "\n".join(section)):
+            kept.extend([*section, ""])
+
+    for row in rows:
+        if row.strip().startswith("```"):
+            if in_block:
+                in_block = False
+            elif "toml" in row:
+                in_block = True
+            continue
+        if in_block:
+            continue
+        if row.startswith("#"):
+            flush()
+            section = [row]
+        else:
+            section.append(row)
+    flush()
+    return kept
+
+
 def _written_brief(ctx: _Context) -> Given | None:
     """The builder's brief rounds writes for the stage of a round with a go, from
-    the stage and the design: its done line, its repo and branch, and the
-    design's own entry for it. Written into the round's folder, for `_carry` to
-    mark for the queue as a brief given ahead is marked."""
+    the stage and the design: its done line, its files, its repo and branch, the
+    design's own entry for it and its part of the design's prose. Written into
+    the round's folder, for `_carry` to mark for the queue as a brief given
+    ahead is marked."""
     stage = stages.find(ctx.state, ctx.stage) if ctx.state is not None else None
     if stage is None:
         return None
     project, slug = folders.split(ctx.name)
     round_dir = folders.home(project, ctx.settings).round_dir(slug)
+    design = round_dir / "design.md"
     lines = [f"# Build brief for {ctx.stage} of {ctx.name}", "",
              "Build this stage from the design's entry for it, in slices that each "
              "test and commit on their own.", "",
@@ -915,9 +991,21 @@ def _written_brief(ctx: _Context) -> Given | None:
     if stage.why:
         lines.extend([f"Why it lands on its own: {stage.why}", ""])
     lines.extend([f"Repo: {stage.repo}", f"Branch: {stage.branch}", ""])
-    entry = _design_entry(round_dir / "design.md", ctx.stage)
+    parsed = _design_stage(design, ctx.stage)
+    if parsed is not None and parsed.files is not None:
+        lines.extend([f"Files: {parsed.files} files it adds or changes, as the "
+                      "design counts them.", ""])
+    if parsed is not None and parsed.packages:
+        lines.extend([f"Packages: {', '.join(parsed.packages)}", ""])
+    if stage.slices:
+        lines.extend(["Slices:", "" , *(f"- {one.get('id')}: {one.get('what')}"
+                                        for one in stage.slices), ""])
+    entry = _design_entry(design, ctx.stage)
     if entry:
         lines.extend(["## The stage in the design", "", "```toml", *entry, "```", ""])
+    prose = _design_prose(design, ctx.stage)
+    if prose:
+        lines.extend(["## The design for this stage", "", *prose])
     lines.extend([
         "Read the design in the round's folder (`design.md`) for the part this "
         "stage builds, and the repo's lines for a build in its commission block "
@@ -1200,15 +1288,44 @@ def _refused(ctx: _Context, step: str, code: str | None, reasons: list[str], *,
                  code=code, build=build)
 
 
+def _recipient(ctx: _Context) -> str | None:
+    """Who hears a tell, by the order `go_look._names` walks: the session that
+    gave the go, the round's lead, the project's lead, comms' queue owner; the
+    first whose session runs now. Nobody with no session is told."""
+    if ctx.api is None:
+        return None
+    candidates: list[str] = []
+    state = ctx.state
+    if state is not None and getattr(state, "started", None):
+        try:
+            from . import go_look
+
+            candidates = go_look._names(ctx.api, state, ctx.project_lead)
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- comms without the order reads as the lead
+            candidates = []
+    if not candidates:
+        candidates = [one for one in (ctx.lead, ctx.project_lead) if one]
+    for name in dict.fromkeys(candidates):
+        if _receives(ctx.api, str(name)):
+            return str(name)
+    return None
+
+
 def _tell(ctx: _Context, key: tuple[str, ...], text: str) -> None:
-    """Tell the round's lead once under `key`, and say the line. Nothing is sent
-    without comms or a lead; a send that fails is retried by comms' teller."""
+    """Tell who hears it once under `key`, and say the line. Nothing is sent
+    without comms or to a name whose session does not run; a send that fails
+    is retried by comms' teller."""
     if ctx.say is not None:
         ctx.say(text)
-    if ctx.api is None or ctx.lead is None:
+    if ctx.api is None:
+        return
+    to = _recipient(ctx)
+    if to is None:
         return
     try:
-        ctx.api.tell(telling.MODULE, telling.SENDER, key, [ctx.lead], text,
+        ctx.api.tell(telling.MODULE, telling.SENDER, key, [to], text,
                      retry_reserved=True)
     except UnfencedTest:
         raise
@@ -1222,7 +1339,7 @@ __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "PARKED_KEY",
            "TAKEN", "NOT_STARTED",
            "GONE", "PARKED", "PASSED_OVER", "Given", "SetStart", "Start", "given", "set_start",
            "is_on", "is_on_for", "round_on", "go_on_for", "go_round_on",
-           "start_off_written",
+           "start_off_written", "has_go", "QUEUED_BUILDER",
            "start_ready", "start_round", "after_finish", "code_of",
            "ALL_PLANNED", "PLAN_WAITING", "PLAN_MISSING", "PLAN_NEVER", "PLAN_BUILT",
            "PLAN_RESUME", "PLAN_PARKED", "PLAN_UNREAD", "SILENT_WAITS", "Missing",

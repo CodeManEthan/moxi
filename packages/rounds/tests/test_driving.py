@@ -25,8 +25,8 @@ from test_self_start import FakeComms, finished, planned, repo  # noqa: F401
 import design_kit
 
 from moxi_rounds import (builds, checking, claiming, driving, freezing, going, hand_in,
-                         log, marking, opening, next_step, places, standing, starting,
-                         step_launch, step_workers, verdicts)
+                         ideas, log, marking, opening, next_step, places, standing,
+                         starting, step_launch, step_workers, verdicts)
 from moxi_rounds import state as states
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -992,3 +992,160 @@ def test_after_two_returns_the_lead_is_told_and_no_job_is_queued(designed, comms
     [one] = [d for d in made if d.row == 7]
     assert one.act == driving.TOLD and one.code == "design-returns"
     assert comms.told
+
+
+def _claim(own_dir, step, session):
+    log.append(log.round_log(own_dir), "step.claimed",
+               {"step": step, "role": None, "session": session, "act": session,
+                "harness": None, "sole": False}, by=session)
+
+
+def _go_mark(own_dir):
+    """The marks a real go leaves: its design `step.worker` for the queue and
+    its try, then the designer's claim."""
+    (own_dir / "brief-design.md").write_text("# Brief\n", encoding="utf-8")
+    state = folded(own_dir)
+    mark = going.worker_mark(state, "design", brief=own_dir / "brief-design.md")
+    log.append(log.round_log(own_dir), mark.type, dict(mark.fields), by="go")
+    tried = going.tried("design", "queue", number=1)
+    log.append(log.round_log(own_dir), tried.type, dict(tried.fields), by="go")
+    _claim(own_dir, "design", "designer-1")
+
+
+def _found(own_dir, verdicts=()):
+    found = _go_found(own_dir)
+    found.state = folded(own_dir)
+    found.state.started = {"said": "Yes, go.", "record": SELF_PTR,
+                           "at": "2026-01-02T12:00:00Z", "n": 1}
+    found.state.verdicts.extend(verdicts)
+    return found
+
+
+def _verdict(own_dir, found, design):
+    before = list(found.state.verdicts)
+    _sent_back(own_dir, found)
+    one = found.state.verdicts[-1]
+    one = states.Verdict(**{**one.__dict__, "design": design,
+                            "n": max(e["n"] for e in log.read(log.round_log(own_dir))) + 1})
+    found.state.verdicts[:] = [*before, one]
+    return one
+
+
+def _rows(found, own_dir, comms):
+    return driving._design_rows(SELF_ROUND, found, settings=own.load(),
+                                dry_run=False, api=comms, say=None)
+
+
+def test_the_whole_course_from_a_real_go(designed, comms):
+    own_dir = designed()
+    _go_mark(own_dir)
+
+    found = _found(own_dir)
+    [one] = [d for d in _rows(found, own_dir, comms) if d.row == 2]
+    assert one.act == driving.QUEUED
+    # The checker's brief claims as `next` prints it and names the designer.
+    brief = (own_dir / "brief-verify-design.md").read_text(encoding="utf-8")
+    assert "--role checker" in brief and "designer-1" in brief
+    assert standing.of(_found(own_dir).state, SELF_ROUND, own_dir) == [
+        "design to be checked, it is marked for the queue"]
+
+    _claim(own_dir, "verify-design", "checker-1")
+    found = _found(own_dir)
+    first = _verdict(own_dir, found, 1)
+    found.state.verdicts[:] = [first]
+    [one] = [d for d in _rows(found, own_dir, comms) if d.row == 7]
+    assert one.act == driving.QUEUED and "verify-1.md" in Path(one.brief).read_text(
+        encoding="utf-8")
+
+    _claim(own_dir, "design", "designer-2")
+    design = own_dir / "design.md"
+    design.write_text(design.read_text(encoding="utf-8") + "\nA second pass.\n",
+                      encoding="utf-8")
+    freezing.freeze(SELF_ROUND, by="designer-2")
+    found = _found(own_dir, verdicts=[first])
+    [one] = [d for d in _rows(found, own_dir, comms) if d.row == 2]
+    assert one.act == driving.QUEUED
+
+    _claim(own_dir, "verify-design", "checker-2")
+    found = _found(own_dir, verdicts=[first])
+    second = _verdict(own_dir, found, 2)
+    found.state.verdicts[:] = [first, second]
+    made = _rows(found, own_dir, comms)
+    [one] = [d for d in made if d.row == 7]
+    assert one.act == driving.TOLD and one.code == "design-returns"
+    assert [key for key in comms.told if key[-1] == "design-returns"]
+    made = _rows(found, own_dir, comms)
+    assert not [d for d in made if d.row == 7 and d.act == driving.QUEUED]
+
+
+def test_a_named_worker_mark_still_holds_the_design(designed, comms):
+    own_dir = designed()
+    _go_mark(own_dir)
+    log.append(log.round_log(own_dir), step_workers.EVENT,
+               {"step": "design", "stage": None, "role": None, "worker": "coder-9",
+                "queued": False, "brief": None, "brief_sha256": None, "harness": None},
+               by="lead-1")
+    found = _found(own_dir)
+    first = _verdict(own_dir, found, 1)
+    found.state.verdicts[:] = [first]
+
+    [one] = [d for d in _rows(found, own_dir, comms) if d.row == 7]
+    assert one.act == driving.DECLINED and "coder-9" in one.why
+
+
+def _disk_go_round(repo, tmp_path, capsys, write_config):
+    """An idea round with its go in its log, its design folded, as the driver
+    reads it from disk."""
+    from test_self_start import stage_rows
+
+    write_config("")
+    opening.open_round(SELF_ROUND, description="a placeholder round", by="planner",
+                       flow="full", lead=SELF_LEAD, idea=ideas.PERSON)
+    own_dir = tmp_path / "notes" / "rounds" / "a-round"
+    (own_dir / "design.md").write_text(design_kit.with_rows(
+        design_kit.with_round_line(
+            "# A design\n\n```toml rounds\n" + stage_rows() + "\n```\n")),
+        encoding="utf-8")
+    state = folded(own_dir)
+    log.append(log.round_log(own_dir), "round.started",
+               {"said": "Yes, go.", "record": SELF_PTR, "flow": state.flow,
+                "steps": state.steps}, by="go")
+    _go_mark(own_dir)
+    freezing.freeze(SELF_ROUND, by="designer-1")
+    capsys.readouterr()
+    return own_dir
+
+
+def test_a_fold_wakes_the_design_check_and_the_sweep_finds_a_go_round(
+        repo, tmp_path, capsys, comms, write_config):
+    own_dir = _disk_go_round(repo, tmp_path, capsys, write_config)
+
+    assert "fold" in __import__("moxi_rounds.cli", fromlist=["_WAKES_DRIVER"])._WAKES_DRIVER
+    driving.after_writes([SimpleNamespace(
+        where=SimpleNamespace(project="proj-a", slug="a-round"))], comms=comms)
+    assert "verify-design" in [q.step for q in step_workers.queued_steps(
+        folded(own_dir))]
+    assert SELF_ROUND in driving.open_rounds(own.load(), say=lambda _line: None)
+
+
+def test_an_off_written_for_start_when_ready_stops_only_the_self_start(
+        repo, tmp_path, capsys, comms, write_config):
+    own_dir = _disk_go_round(repo, tmp_path, capsys, write_config)
+    write_config("[projects.proj-a]\nstart_when_ready = false\n")
+
+    made = driving.drive(SELF_ROUND, comms=comms)
+    assert [d.row for d in made.decisions if d.act == driving.QUEUED] == [2]
+
+
+def test_the_checkers_brief_says_no_designer_session_where_none_is_on_record(
+        designed, comms):
+    own_dir = designed()
+    found = _go_found(own_dir)
+
+    _rows(found, own_dir, comms)
+
+    brief = (own_dir / "brief-verify-design.md").read_text(encoding="utf-8")
+    assert "No designer session is on record" in brief
+    assert brief.startswith(
+        f"First command: `moxi rounds claim {SELF_ROUND} --step verify-design "
+        "--role checker`.")

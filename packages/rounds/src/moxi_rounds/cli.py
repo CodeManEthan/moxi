@@ -5485,7 +5485,7 @@ def _split_command(argv: Sequence[str]) -> tuple[list[str], list[str] | None]:
 
 #: The verbs whose writes can make a step of the driver's ready: it drives each round
 #: they wrote to once they exit 0.
-_WAKES_DRIVER = frozenset({"drop", "hand-in", "rule", "verdict"})
+_WAKES_DRIVER = frozenset({"drop", "fold", "hand-in", "rule", "verdict"})
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int:

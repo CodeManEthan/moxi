@@ -52,10 +52,11 @@ queue with no launcher installed.
 
 **How it is woken.** After a finish (`after_finish`, row 1 as the self-start did, then
 the rows for each round it touched), after a verb that records a verdict, a hand-in, a
-ruling, a skip or a drop (`after_writes`), at each pass of the round notice timer
+ruling, a skip, a drop or a fold (`after_writes`), at each pass of the round notice timer
 (`notices_pass`, which runs the self-start as before and then the sweep), by the
 launcher's `drive_due` with the queue jobs that ended, and by hand with `moxi rounds
-drive`. The sweep adds every open round of a project with a switch on to the due set,
+drive`. The sweep adds every open round of a project with a switch on, and every open
+round with a go, to the due set,
 `drive-due.json` in rounds' state folder, at most every `drive.sweep_minutes`; each call
 drives up to `drive.per_tick` rounds from it, oldest first. A round another process
 drives (its lock, `drive-<project>-<slug>.lock`, tried without waiting) is put back in the
@@ -240,9 +241,12 @@ def any_on(settings, project: str) -> bool:
 
 
 def _any_on_round(settings, name: str) -> bool:
-    """Whether any driver switch is on for the one round `name`, its go included."""
+    """Whether any driver switch is on for the one round `name`, or it has a go:
+    a go's design rows run whatever its project's switches say, and an `off` the
+    person wrote for `start_when_ready` stops the build's self-start alone."""
     project = name.partition("/")[0]
-    return any_on(settings, project) or starting.round_on(name, settings=settings)
+    return (any_on(settings, project) or starting.round_on(name, settings=settings)
+            or starting.has_go(name, settings=settings))
 
 
 def filled_command(words: Sequence[str], *, name: str, stage: str,
@@ -441,6 +445,37 @@ def _tell_lead(api, say, lead: str | None, key: tuple[str, ...], line: str) -> N
         return
 
 
+def _tell_by_order(api, say, state, lead: str | None, project_lead: str | None,
+                   key: tuple[str, ...], line: str) -> None:
+    """Tell who hears `line` by the order `go_look._names` walks, once under
+    `key`, and say the line. Nobody whose session does not run is told."""
+    if say is not None:
+        say(line)
+    if api is None:
+        return
+    candidates: list[str] = []
+    if state is not None and getattr(state, "started", None):
+        try:
+            candidates = go_look._names(api, state, project_lead)
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- comms without the order reads as the lead
+            candidates = []
+    if not candidates:
+        candidates = [one for one in (lead, project_lead) if one]
+    to = next((str(one) for one in dict.fromkeys(candidates)
+               if starting._receives(api, str(one))), None)
+    if to is None:
+        return
+    try:
+        api.tell(telling.MODULE, telling.SENDER, key, [to], line,
+                 retry_reserved=True)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- comms' teller retries its own keys
+        return
+
+
 def _design_rows(name: str, found: showing.Shown, *, settings, dry_run: bool,
                  api, say) -> list[Decision]:
     """Rows 2 and 7 for a round with a go: the design's check, and the design job
@@ -459,18 +494,8 @@ def _design_rows(name: str, found: showing.Shown, *, settings, dry_run: bool,
     current = state.versions[-1].n if state.versions else None
 
     def busy(step: str) -> str | None:
-        claim = standing.claim_of(state, name, round_dir, step, read,
+        return standing.holder_of(state, name, round_dir, step, read,
                                   settings=settings, now=now)
-        if claim is not None and claim.counts:
-            return "a session is on it"
-        job = going.open_job(going.jobs_of(read, name, step))
-        if job is not None:
-            return f"job {queue_read.field(job, 'job_id')} carries it"
-        for one in step_workers.of_round(state):
-            if one.stage is None and one.step == step:
-                return ("it is marked for the queue" if one.queued
-                        else f"it is marked for {one.worker}")
-        return None
 
     verify = steps.one(state, steps.VERIFIES, name=name, register=found.register)
     if (current is not None and verify is not None
@@ -507,12 +532,12 @@ def _design_rows(name: str, found: showing.Shown, *, settings, dry_run: bool,
         held = busy(steps.DESIGN)
         if held is not None:
             made.append(Decision(None, steps.DESIGN, 7, DECLINED, held))
-        elif returns >= 2:
+        elif returns >= 2 or len(sent_back) >= 2:
             line = (f"{name}: the design has been sent back twice and is still "
                     f"not checked; read it with: moxi rounds show {name}")
             if not dry_run:
-                _tell_lead(api, say, lead_name,
-                           ("drive", name, steps.DESIGN, "design-returns"), line)
+                _tell_by_order(api, say, state, lead_name, found.project_lead,
+                               ("drive", name, steps.DESIGN, "design-returns"), line)
             made.append(Decision(None, steps.DESIGN, 7, TOLD, line,
                                    code="design-returns"))
         elif dry_run:
@@ -539,13 +564,25 @@ def _design_rows(name: str, found: showing.Shown, *, settings, dry_run: bool,
 
 
 def _check_brief(name: str, found: showing.Shown) -> Path:
-    """The checker's brief rounds writes for the design of the round `name`."""
+    """The checker's brief rounds writes for the design of the round `name`: the
+    claim as `moxi rounds next` prints it, and the session that drew the design
+    from its claim on record, or that none is on record."""
     state = found.state
-    drawer = state.versions[-1].actor if state.versions else "the designer"
-    lines = [f"First command: `moxi rounds claim {name} --step verify-design`.", "",
+    verify = steps.one(state, steps.VERIFIES, name=name, register=found.register)
+    role = (verify.entry or {}).get("by") if verify is not None else None
+    claim_line = f"moxi rounds claim {name} --step verify-design"
+    if isinstance(role, str) and role:
+        claim_line += f" --role {role}"
+    drawer = next((event.get("session") for event in reversed(state.history)
+                   if event.get("type") == "step.claimed"
+                   and event.get("step") == steps.DESIGN
+                   and event.get("session")), None)
+    drawn = (f"The design was drawn by session {drawer}." if drawer
+             else "No designer session is on record for the design.")
+    lines = [f"First command: `{claim_line}`.", "",
              f"# {state.description}", "",
              "## Check the design", "",
-             f"The design was drawn by {drawer}. The checker is another than "
+             f"{drawn} The checker is another than "
              "the one who drew it; if that is you, do not take this job.", "",
              f"Read what the step requires with `moxi rounds next {name}`.",
              f"Read the design schema with `moxi rounds next {name} --schema design`.",
@@ -907,7 +944,7 @@ def after_writes(written: Iterable[write.Written], *, settings=None,
     for name in dict.fromkeys(names):
         try:
             if (_rows_on(settings, folders.split(name)[0])
-                    or starting.go_round_on(name, settings=settings)):
+                    or starting.has_go(name, settings=settings)):
                 drive(name, settings=settings, comms=comms)
         except UnfencedTest:
             raise
@@ -1018,8 +1055,10 @@ def _update_due(fn: Callable[[dict], dict], env=None,
 def open_rounds(settings=None, *, start: bool = True,
                 say: Callable[[str], None] | None = None,
                 leads_seen: dict[str, str | None] | None = None) -> list[str]:
-    """Every open round of every project with a switch of the driver's on; without
-    `start`, of every project with a switch of rows 3 to 6 on. A round that can't be
+    """Every open round of every project with a switch of the driver's on, and every
+    open round with a go, whose design rows the sweep drives whatever its project's
+    switches say; without `start`, of every project with a switch of rows 3 to 6 on,
+    go rounds included. A round that can't be
     read is passed over, its line given to `say` (stderr, as the driver, when left
     out); the doctor's row of its log names it. `leads_seen`, when given, gets the lead
     of each open round as read here, so a tell of the same call reads no round again."""
@@ -1028,21 +1067,23 @@ def open_rounds(settings=None, *, start: bool = True,
     found = []
     homes, _unresolved = folders.homes(settings)
     for home in homes:
-        if not _wanted(settings, home.project, start=start):
-            continue
+        wanted = _wanted(settings, home.project, start=start)
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
             try:
                 shown = showing.show(name, settings=settings, refresh=False)
             except RoundsError as exc:
-                say(f"{name}: the sweep passes over it, as it can't be read "
-                    f"({_words(exc)})")
+                if wanted:
+                    say(f"{name}: the sweep passes over it, as it can't be read "
+                        f"({_words(exc)})")
                 continue
             if shown.unreadable is not None:
-                say(f"{name}: the sweep passes over it, as it can't be read "
-                    f"({_words(shown.unreadable)})")
+                if wanted:
+                    say(f"{name}: the sweep passes over it, as it can't be read "
+                        f"({_words(shown.unreadable)})")
                 continue
-            if shown.state is not None and shown.state.status == states.OPEN:
+            if (shown.state is not None and shown.state.status == states.OPEN
+                    and (wanted or shown.state.started)):
                 found.append(name)
                 if leads_seen is not None:
                     lead = leads.of(shown.state, shown.project_lead)
@@ -1259,7 +1300,7 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
             continue
         try:
             if (_wanted(settings, folders.split(name)[0], start=start)
-                    or starting.go_round_on(name, settings=settings)):
+                    or starting.has_go(name, settings=settings)):
                 one = drive(name, settings=settings, start=start, comms=comms,
                             say_fault=say)
                 answers[name] = one.put_back
@@ -1455,14 +1496,35 @@ def _wanted(settings, project: str, *, start: bool) -> bool:
 def _start_alone(settings, name: str, *, start: bool) -> bool:
     """Whether the round `name` is one only a call with row 1 drives, and this is a call
     without it: the call then leaves the round in the due set as it is, its count with
-    it, for a call that drives it."""
+    it, for a call that drives it. A round with a go is never only row 1's: its design
+    rows run in a call without row 1 too."""
+    if starting.has_go(name, settings=settings):
+        return False
     project = name.partition("/")[0]
     return not start and any_on(settings, project) and not _rows_on(settings, project)
 
 
 def _any_wanted(settings, *, start: bool) -> bool:
     homes, _unresolved = folders.homes(settings)
-    return any(_wanted(settings, home.project, start=start) for home in homes)
+    if any(_wanted(settings, home.project, start=start) for home in homes):
+        return True
+    # A round with a go is wanted by its design rows whatever its project's
+    # switches say; the index glance finds one without driving any round.
+    from . import index
+
+    for home in homes:
+        for row in index.glance(home.project, home.rounds_dir, whole=lambda _: False):
+            if row.status != states.OPEN:
+                continue
+            try:
+                state = states.fold(log.read_round(log.round_log(row.log_dir)))
+            except UnfencedTest:
+                raise
+            except (RoundsError, OSError, ValueError, KeyError):
+                continue
+            if state.started:
+                return True
+    return False
 
 
 def _sweep_due(due: Mapping, now: float, minutes) -> bool:

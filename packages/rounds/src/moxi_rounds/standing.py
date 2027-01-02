@@ -10,7 +10,7 @@ from pathlib import Path
 
 from moxi import modules, times
 
-from . import going, log, queue_read, settings as own, state as states, steps
+from . import going, log, queue_read, settings as own, state as states, step_workers, steps
 from .errors import UnfencedTest
 
 # Rounds writes these itself. Their timestamps say nothing about the worker.
@@ -96,6 +96,47 @@ def claim_of(state, name: str, round_dir: Path, step: str, read: queue_read.Read
     last_sign = _last_sign(state, round_dir, now_at)
     quiet = now_at - last_sign >= timedelta(minutes=3 * settings["go.look_minutes"])
     return Claim(event, alive, log.stamp(last_sign.timestamp()), quiet=quiet)
+
+
+def holder_of(state, name: str, round_dir: Path, step: str, read: queue_read.Read, *,
+              settings, now: str) -> str | None:
+    """Who or what holds `step` of the round, in words, or None for nobody: a claim
+    that counts (`claim_of`), an open queue job (`going.open_job`), a mark a person
+    set by hand naming its worker, or a queued mark whose job has not ended. A queued
+    mark whose job ended, or that a claim, a fold or a verdict has since taken up,
+    holds nothing: a mark never outlives its job."""
+    claim = claim_of(state, name, round_dir, step, read, settings=settings, now=now)
+    result_n = max([*(one.n or 0 for one in state.verdicts),
+                    *(one.event or 0 for one in state.versions)], default=0)
+    if claim is not None and (claim.event.get("n") or 0) < result_n:
+        claim = None
+    if claim is not None and claim.counts:
+        return f"session {claim.event['session']} is on it"
+    jobs = going.jobs_of(read, name, step)
+    job = going.open_job(jobs)
+    if job is not None:
+        return f"job {queue_read.field(job, 'job_id')} carries it"
+    mark = next((one for one in step_workers.of_round(state)
+                 if one.stage is None and one.step == step), None)
+    if mark is None:
+        return None
+    if mark.worker:
+        return f"it is marked for {mark.worker}"
+    if not mark.queued:
+        return None
+    since = mark.at or (state.started["at"] if state.started else None)
+    if since and going.ended_job(jobs, since,
+                                  previous=going.last_try(state, step).get("job")):
+        return None
+    if mark.n is not None:
+        if any(event.get("type") == "step.claimed" and event.get("step") == step
+               and (event.get("n") or 0) > mark.n for event in state.history):
+            return None
+        if any((one.event or 0) > mark.n for one in state.versions):
+            return None
+        if any((one.n or 0) > mark.n for one in state.verdicts):
+            return None
+    return "it is marked for the queue"
 
 
 def follows(state) -> bool:
@@ -230,13 +271,23 @@ def of(state, name: str, round_dir: Path, *, settings=None, now: str | None = No
     verdicts = [one for one in state.verdicts if one.kind == report_block.DESIGN]
     current = state.versions[-1].n if state.versions else None
     newest = verdicts[-1] if verdicts else None
+    settings = own.load() if settings is None else settings
+    now = log.stamp() if now is None else now
+    if read is None:
+        read = queue_read.read(state.started["at"], launches=True)
     if (newest is not None and newest.verdict == report_block.FOLD_FIRST
             and newest.design == current):
-        answers.append("the check sent the design back")
+        held = holder_of(state, name, round_dir, steps.DESIGN, read,
+                         settings=settings, now=now)
+        answers.append("the check sent the design back"
+                       if held is None else f"the check sent the design back, {held}")
         return answers
     verify = steps.one(state, steps.VERIFIES)
     if verify is not None and verify.state == steps.READY:
-        answers.append("design to be checked, nobody on it")
+        held = holder_of(state, name, round_dir, steps.VERIFIES, read,
+                         settings=settings, now=now)
+        answers.append("design to be checked, nobody on it"
+                       if held is None else f"design to be checked, {held}")
     elif verify is not None and verify.settled:
         answers.append("design checked")
     return answers

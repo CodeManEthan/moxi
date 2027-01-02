@@ -88,7 +88,7 @@ import math
 import re
 from collections.abc import Mapping
 
-from moxi.config import DEFAULT, ConfigError, Schema
+from moxi.config import DEFAULT, FILE, ConfigError, Schema
 
 from . import flows, paths
 from .paths import MODULE
@@ -670,6 +670,11 @@ def _setting(settings, project, key):
         return settings[f"defaults.{key}"]
     value = _PROJECT_ONLY[key]
     return copy.deepcopy(list(value)) if isinstance(value, tuple) else value
+
+
+def in_file(settings, key: str) -> bool:
+    """Whether `key`'s value comes from the config file, by `Settings.source`."""
+    return settings.source(key) == FILE
 
 
 def memory_mib(table) -> int | None:

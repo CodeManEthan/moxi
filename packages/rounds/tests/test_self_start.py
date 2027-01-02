@@ -36,15 +36,30 @@ GOES_IN = ("; it goes in at normal, kind work: the configured start kind; change
 
 
 class FakeComms:
-    """comms' teller as the self-start uses it: one send per key, recorded."""
+    """comms' teller as the self-start uses it: one send per key, recorded.
+    `identity_state` takes the real function's arguments and raises what it
+    raises (`ValueError`, and `DaemonError` here) when `raises` is set."""
 
-    def __init__(self, held=(LEAD,)):
+    class DaemonError(Exception):
+        pass
+
+    def __init__(self, held=(LEAD,), raises=None):
         self.told: dict[tuple, SimpleNamespace] = {}
         self.calls: list[tuple] = []
         self.held = set(held)
+        self.raises = raises
 
-    def identity_state(self, name):
+    def identity_state(self, name, scope=None, **more):
+        if self.raises is not None:
+            raised, self.raises = self.raises, None
+            raise raised
         return SimpleNamespace(state="held" if name in self.held else "unbound")
+
+    def owner(self, session, **more):
+        return SimpleNamespace(identity=getattr(self, "owner_identity", None))
+
+    def queue_owner(self, **more):
+        return getattr(self, "queue_owner_name", "")
 
     def tell(self, module, name, key, to, text, **more):
         key = tuple(key)
@@ -815,6 +830,92 @@ def test_in_a_go_round_the_self_start_writes_and_queues_the_builders_brief(
     queued = step_workers.queued_steps(folded(own_dir))
     assert [one.step for one in queued] == [steps.BUILD]
     assert queued[0].worker is None
+    # No seat's name is used in a round with a go: the commission records the
+    # queue as its builder, as a queued step's holder is named elsewhere.
+    assert events(own_dir, "build.commissioned")[-1]["builder"] == (
+        starting.QUEUED_BUILDER)
+
+
+def _go_ctx(own_dir, comms, *, stage="B2"):
+    state = folded(own_dir)
+    state.started = {"said": "Yes, go.", "record": PTR}
+    return starting._Context(name=ROUND, stage=stage, lead=LEAD, by="driver",
+                             settings=starting.own.load(), api=comms, env=None,
+                             say=None, state=state)
+
+
+@pytest.mark.parametrize("raises", [ValueError("not a name"),
+                                    FakeComms.DaemonError("the daemon refused")])
+def test_a_read_that_raises_names_nobody_and_commissions_nothing(planned, raises):
+    own_dir = planned()
+    finished(own_dir)
+
+    [done] = start(FakeComms(held=(), raises=raises))
+
+    assert done.outcome == starting.NOBODY
+    assert not events(own_dir, "build.commissioned")
+
+
+def test_a_builder_given_ahead_in_a_go_round_with_a_session_is_not_queued(
+        planned, tmp_path):
+    own_dir = planned(on=False)
+    finished(own_dir)
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+    comms = FakeComms(held=(LEAD, "coder-9"))
+
+    done = starting._start(_go_ctx(own_dir, comms), starting.given(folded(own_dir), "B2"))
+
+    assert done.outcome == starting.READY
+    assert events(own_dir, "build.commissioned")[-1]["builder"] == "coder-9"
+    assert step_workers.queued_steps(folded(own_dir)) == []
+    assert not (own_dir / "brief-build-B2.md").exists()
+
+
+def test_a_builder_given_ahead_in_a_go_round_without_a_session_gets_the_brief(
+        planned, comms):
+    own_dir = planned(on=False)
+    finished(own_dir)
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+
+    done = starting._start(_go_ctx(own_dir, comms), starting.given(folded(own_dir), "B2"))
+
+    assert done.outcome == starting.QUEUED and done.brief is not None
+    assert events(own_dir, "build.commissioned")[-1]["builder"] == (
+        starting.QUEUED_BUILDER)
+    assert [one.step for one in step_workers.queued_steps(folded(own_dir))] == [
+        steps.BUILD]
+
+
+def test_the_written_brief_carries_the_stages_files_and_its_design_prose(
+        planned, comms):
+    own_dir = planned(on=False)
+    finished(own_dir)
+    design = own_dir / "design.md"
+    text = design.read_text(encoding="utf-8")
+    design.write_text(text.replace('id = "B2"', 'id = "B2"\nfiles = 3\n'
+                                   'packages = ["rounds"]', 1)
+                      + "\n## B2\n\nB2 prose for its builder.\n", encoding="utf-8")
+
+    given = starting._written_brief(_go_ctx(own_dir, comms))
+
+    assert given is not None and given.brief == "brief-build-B2.md"
+    brief = (own_dir / "brief-build-B2.md").read_text(encoding="utf-8")
+    assert "Files: 3" in brief and "Packages: rounds" in brief
+    assert "B2 prose for its builder." in brief
+
+
+def test_nobody_is_told_by_the_go_order_not_to_the_empty_seat(planned):
+    own_dir = planned()
+    finished(own_dir)
+    comms = FakeComms(held=("owner-1",))
+    comms.queue_owner_name = "owner-1"
+    ctx = _go_ctx(own_dir, comms)
+
+    done = starting._nobody(ctx)
+
+    assert done.outcome == starting.NOBODY
+    [told] = comms.told.values()
+    assert told.to == ["owner-1"]
 
 
 def test_a_go_turns_the_self_start_on_for_its_round_alone(planned, write_config):
@@ -847,7 +948,10 @@ def test_without_comms_the_start_is_said_and_returned(planned):
     [done] = starting.after_finish(ROUND, "B1", by="finisher", comms=None,
                                    say=said.append)
 
-    assert said == [done.line] and events(own_dir, "build.commissioned")
+    # Without comms nobody vouches for the lead's session, so the name is not
+    # filled in and the stage stays uncommissioned, said and returned as such.
+    assert said == [done.line] and done.outcome == starting.NOBODY
+    assert not events(own_dir, "build.commissioned")
 
 
 # -- what the lead gives ahead ------------------------------------------------------------

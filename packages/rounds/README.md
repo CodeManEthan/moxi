@@ -1419,12 +1419,18 @@ the project's settings for that; an `off` the person wrote, in the project's own
 or in `defaults`, is honoured, and the go's answer says so. The lead's name fills in as
 a stage's builder only while a session of that name runs; otherwise, and with no
 queued body given ahead, the stage stays uncommissioned and reads "ready, nobody on
-it". In a round with a go the name is not used at all: with no brief given ahead,
-rounds writes one from the stage and the design, with its done line and the design's
-entry for the stage, and marks the stage for the queue with no worker named. The
+it". Without comms, or where its read of a name raises, nobody vouches for the name,
+so it is not filled in either. In a round with a go the name is not used at all: with no brief given ahead,
+rounds writes one from the stage and the design, with its done line, its files and
+its part of the design's prose, and marks the stage for the queue with no worker
+named, its commission recording the queue as its builder. A builder given ahead by
+name in such a round counts only while a session of that name runs, and then nothing
+is queued. The
 driver also queues a go round's design check, from a brief rounds writes, and a design
 job with the report after a check sent the design back, at most twice before the lead
-is told; those rows run also where the project's `drive` is off. It looks after each finish, at the
+is told; those rows run also where the project's `drive` is off, and where an `off`
+the person wrote for `start_when_ready` stands, since that off stops the build's
+self-start alone. A fold wakes them, and the sweep finds a round with a go. It looks after each finish, at the
 finished round and at every round with a stage that needs it, and at each pass of the
 notice timer, so a stage a ruling frees starts too. It goes through `commission`'s own
 gates, with the builder `mark --start-builder` named, else the round's lead; writes the
