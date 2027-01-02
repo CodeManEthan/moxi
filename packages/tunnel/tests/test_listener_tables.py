@@ -125,6 +125,27 @@ def test_lsof_scoped_and_mapped_forms_through_elsewhere(monkeypatch, name, kind,
     assert probe.elsewhere(5173) == expected
 
 
+@pytest.mark.parametrize("name, interface, expected", [
+    pytest.param("fe80:1::1", "lo0", "fe80::1%lo0", id="known-interface"),
+    pytest.param("fe80:1::1", None, "fe80::1%1", id="unknown-interface"),
+    pytest.param("fe80::1", None, "fe80::1", id="no-embedded-scope"),
+    pytest.param("fe80:1::1%lo0", None, "fe80:1::1%lo0", id="explicit-scope"),
+])
+def test_lsof_link_local_scope_through_elsewhere(monkeypatch, name, interface, expected):
+    def interface_name(index):
+        assert "%" not in name
+        assert index == 1
+        if interface is None:
+            raise OSError("no interface with this index")
+        return interface
+
+    monkeypatch.setattr(probe.socket, "if_indextoname", interface_name)
+    _darwin(monkeypatch, SimpleNamespace(
+        stdout=_lsof((9360, 3, "IPv6", f"[{name}]:5173")), stderr="", returncode=0,
+    ))
+    assert probe.elsewhere(5173) == expected
+
+
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_psutil_reads_system_tcp_listeners_and_treats_mapped_loopback_as_loopback(
         monkeypatch, platform):

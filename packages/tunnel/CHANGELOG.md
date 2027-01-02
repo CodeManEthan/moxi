@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On macOS the loopback-only check reports link-local IPv6 listeners with their
+  interface scope.
 - On macOS the loopback-only check for an agent's own server reads its listening
   sockets with `/usr/sbin/lsof`, which shows the person's own processes without
   root; another user's server on the same port at another address stays unseen.

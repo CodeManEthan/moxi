@@ -12,6 +12,7 @@ import socket
 import threading
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -244,12 +245,18 @@ def test_a_server_on_every_interface_is_refused(svc, tailscale):
     nothing_changed(tailscale)
 
 
-def test_an_answer_without_a_listed_listener_is_refused(svc, tailscale, monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_an_answer_without_a_listed_listener_is_refused(svc, tailscale, monkeypatch, platform):
+    monkeypatch.setattr(probe, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(probe, "_listeners", lambda port: [])
     with serving("any") as server, pytest.raises(Refused) as got:
         add(server.port, Never())
     assert "shows no listener on that port" in got.value.reason
-    assert got.value.fix == "check that your server is still running and run this again"
+    if platform == "darwin":
+        assert got.value.fix == ("check that your server is still running under your own "
+                                 "account and run this again")
+    else:
+        assert got.value.fix == "check that your server is still running and run this again"
     nothing_changed(tailscale)
 
 

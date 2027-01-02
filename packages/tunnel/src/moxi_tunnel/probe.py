@@ -67,6 +67,24 @@ class Incomplete(Refused):
 type _IP = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
+def _lsof_scope(address: _IP) -> _IP:
+    """Move macOS's embedded link-local interface index into the IPv6 scope."""
+    if not isinstance(address, ipaddress.IPv6Address) or not address.is_link_local:
+        return address
+    if address.scope_id is not None:
+        return address
+    packed = address.packed
+    index = int.from_bytes(packed[2:4], "big")
+    if not index:
+        return address
+    try:
+        scope = socket.if_indextoname(index)
+    except OSError:
+        scope = str(index)
+    host = ipaddress.IPv6Address(packed[:2] + b"\x00\x00" + packed[4:])
+    return ipaddress.IPv6Address(f"{host}%{scope}")
+
+
 def _lsof_name(value: str, kind: str | None, port: int) -> _IP:
     """One lsof socket name (`n...`) read with its type (`t...`)."""
     if value.startswith("["):
@@ -87,9 +105,10 @@ def _lsof_name(value: str, kind: str | None, port: int) -> _IP:
             return ipaddress.IPv6Address("::")
         raise ValueError(f"lsof did not show a readable socket name {value!r}")
     try:
-        return ipaddress.ip_address(host)
+        address = ipaddress.ip_address(host)
     except ValueError:
         raise ValueError(f"lsof did not show a readable socket name {value!r}") from None
+    return _lsof_scope(address)
 
 
 def _lsof_listeners(output: str, port: int) -> list[_IP]:
