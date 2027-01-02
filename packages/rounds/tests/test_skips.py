@@ -574,3 +574,69 @@ def test_a_skip_of_the_pre_check_is_no_skip_of_a_step(tmp_path, add_project, wri
     found = folded(path)
     assert skips.is_skipped(found, "precheck", "B2")
     assert skips.precheck_skipped(found, "B2").rules == "skip-precheck:B2"
+
+
+# -- the skip of the CI wait -------------------------------------------------------------
+
+
+def test_a_skip_of_the_ci_wait_stands_for_its_stage_and_is_taken_back(path):
+    made = rule("skip-ci-wait:B2")
+
+    found = folded(path)
+    assert skips.ci_wait_skipped(found, "B2").id == made.id
+    assert skips.ci_wait_skipped(found, "B2").record == "comms:12"
+    assert skips.ci_wait_skipped(found, "B1") is None
+
+    rule(f"revoke:{made.id}", record="comms:13")
+
+    assert skips.ci_wait_skipped(folded(path), "B2") is None
+
+
+def test_a_second_skip_of_the_ci_wait_must_replace_the_first(path):
+    first = rule("skip-ci-wait:B2")
+
+    with pytest.raises(Refused, match=f"the CI wait of B2 is skipped already, by {first.id}"):
+        rule("skip-ci-wait:B2")
+    second = rule("skip-ci-wait:B2", record="comms:13", supersedes=first.id)
+
+    assert skips.ci_wait_skipped(folded(path), "B2").id == second.id
+
+
+@pytest.mark.parametrize("item, words", [
+    ("skip-ci-wait:B9", "B9 is not a stage of"),
+    ("skip-ci-wait:", "does not say which stage lands without waiting"),
+    ("skip-ci-wait:check", "does not say which stage lands without waiting")])
+def test_a_skip_of_the_ci_wait_names_a_stage_of_the_round(path, item, words):
+    with pytest.raises((Refused, BadArgument), match=words):
+        rule(item)
+
+
+def test_a_skip_of_the_ci_wait_needs_the_persons_pointer(path):
+    before = path.read_bytes()
+    with pytest.raises(Refused, match="needs a pointer to where the operator said it"):
+        rule("skip-ci-wait:B2", record=None)
+    assert path.read_bytes() == before
+
+
+def test_a_skip_of_the_check_step_does_not_cover_the_ci_wait(path):
+    rule("skip:check:B2")
+
+    found = folded(path)
+    assert skips.is_skipped(found, "check", "B2")
+    assert skips.ci_wait_skipped(found, "B2") is None
+
+
+def test_a_skip_of_the_ci_wait_covers_nothing_else(path):
+    rule("skip-ci-wait:B2")
+
+    found = folded(path)
+    assert skips.live(found) == () and skips.action_live(found) == ()
+    assert not skips.is_skipped(found, "check", "B2")
+    assert skips.precheck_skipped(found, "B2") is None
+    assert skips.parse("skip-ci-wait:B2") is None
+    assert skips.parse_precheck("skip-ci-wait:B2") is None
+
+
+def test_a_skip_of_the_pre_check_does_not_cover_the_ci_wait(path):
+    rule("skip-precheck:B2")
+    assert skips.ci_wait_skipped(folded(path), "B2") is None

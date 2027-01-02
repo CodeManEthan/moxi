@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Owned CI branches send the build's first-parent commits since its commission base
+  plus eligible landed history. Each push or removal rechecks approval and uses the
+  named GitHub login. Git confirms the destination and ref status, and every owned
+  name stays available for cleanup under its original commission.
+
+- `moxi rounds rule ROUND skip-ci-wait:B<n> --record PTR` records the person's own skip of
+  the wait for a project's CI for one stage, taken back with `revoke:`. It covers that
+  wait and nothing else: a skip of the check step doesn't cover it, and it skips no step
+  and no pre-check. No gate reads it yet.
+- Rounds can push a build to a branch of its own on its project's repo on GitHub, under
+  the person's yes, and remove it at the build's end; no command uses it yet. The yes is
+  one entry, `KEY=OWNER/NAME:VISIBILITY@LOGIN`, read again before every write: origin's
+  addresses, GitHub's name and visibility for the repo, the push right and gh's account.
+  A difference ends it and a failed read stops the write, each in its own words. Only the
+  build's own commits, those a landed build had sent there by a push recorded as made,
+  and the merges of such landings go out, to a branch `moxi/<branch>-<6 characters>`
+  written down before it is made, under one address (git 2.46.0 or later), with no tags
+  and no submodules. The removal works from the records alone, and one that fails is
+  tried again by `drop --leftovers --refs --remove` where `sweep.armed` and
+  `sweep.refs_armed` let it. Its records are `owned.branch` events, which no reader of the
+  `ci` table meets.
+
 - `moxi rounds open --broken use|data|landings --proof PTR` is taken in every project, on
   every flow with a level above it and on every flow with no design step, judged on the
   flow the round follows once its checklist marks have stepped it up: with the shipped

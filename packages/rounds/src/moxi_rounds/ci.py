@@ -608,9 +608,11 @@ class Reading:
     jobs_argvs: tuple[tuple[str, ...], ...] = ()
 
 
-def _output(argv: Sequence[str], *, cwd, timeout_s: float) -> bytes:
+def _output(argv: Sequence[str], *, cwd, timeout_s: float,
+            env: Mapping[str, str] | None = None) -> bytes:
     """What `argv` printed on its standard output. Raises `ReadFailed` when it fails."""
-    env = gitreads.git_env()
+    if env is None:
+        env = gitreads.git_env()
     require_auth(argv, env=env, cwd=cwd)
     try:
         done = proc.run(list(argv), timeout_s=timeout_s, env=env,

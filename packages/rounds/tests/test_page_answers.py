@@ -564,6 +564,7 @@ EXAMPLES = {
     "a skip": ("skip:verify-build:B1", {}),
     "a skip of a finish action": ("skip-action:B1=merge", {}),
     "a skip of the pre-check": ("skip-precheck:B1", {}),
+    "a skip of the CI wait": ("skip-ci-wait:B1", {}),
     "a change of flow": ("flow:full", {"was": "fix"}),
     "a stage taken out of the plan": ("unstage:B2", {}),
     "a wait taken off a stage": ("unafter:B2=B1", {}),

@@ -820,6 +820,7 @@ def test_a_ruling_that_corrects_nothing_is_refused_on_a_round_that_has_ended(
     ("B2.M1=reject", "a ruling of a decision", "B2.M1"),
     ("skip-action:B2=pr", "a skip of a finish action", "skip-action:B2=pr"),
     ("skip-precheck:B2", "a skip of the pre-check", "skip-precheck:B2"),
+    ("skip-ci-wait:B2", "a skip of the CI wait", "skip-ci-wait:B2"),
     ("kind:ruled", "a kind opened", "kind:ruled")])
 def test_each_ruling_has_its_kind_and_the_thing_it_rules(rules, name, item):
     assert corrections.kind_of(rules).name == name
@@ -851,3 +852,8 @@ def test_a_kind_added_to_the_table_is_taken_back_and_replaced(rounds, monkeypatc
 
     assert last(rounds)["revokes"] == "C1" and "question" not in last(rounds)
     assert marks(rounds)[0] == ("C1", None, "C2")
+
+
+def test_a_skip_of_the_ci_wait_is_taken_back_with_nothing_more_and_may_be_ruled_again():
+    found = corrections.kind_of("skip-ci-wait:B2")
+    assert found.again and found.undo(None) == {} and found.instead is None
