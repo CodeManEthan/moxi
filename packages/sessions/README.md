@@ -1722,7 +1722,9 @@ last page came back full. The read runs when the list first arrives, when a late
 of rows is shown and the log is not finished, and a second after launcher's topics
 `launches` and `sessions` change. The refresh every 30 seconds does not read it again.
 A session started by hand has no control. Without launcher, and on the phone, the list
-places none and does not read the past sessions. `P` on a focused row is the shell's.
+places none and does not read the past sessions. Pinning requires a newer `moxi-ui` and
+`moxi-launcher` than 0.2.10 and 0.1.6; with those releases no pin control shows. `P` on a
+focused row is the shell's.
 
 **Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
 each read of the list and follows comms' topic `roster`. A row whose session comms' live
@@ -2373,6 +2375,9 @@ Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
 uv tool install moxi
 moxi install sessions
 ```
+
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added.
 
 The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers

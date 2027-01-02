@@ -226,6 +226,9 @@ moxi install cache
 moxi cache doctor
 ```
 
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added.
+
 `moxi install cache` brings sessions with it, and `moxi install cache --with ui` adds the
 browser page. `moxi cache doctor` then shows the watcher's unit and its state. `moxi
 uninstall cache` stops and removes the unit and takes cache out of the `moxi` tool. It

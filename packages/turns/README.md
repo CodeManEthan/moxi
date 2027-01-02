@@ -2465,7 +2465,7 @@ Limits:
 
 - Linux, macOS or Windows, and Python 3.12 or later. What a harness or a host needs of the
   system is said with it.
-- `moxi`, Moxi's core, 0.1.17 or later.
+- `moxi`, Moxi's core, 0.1.18 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
 - The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
   Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is

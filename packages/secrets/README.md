@@ -393,6 +393,9 @@ uv tool install moxi
 moxi install secrets
 ```
 
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added.
+
 Pass `--with personal-data` for the personal-data detectors, `--with re2` for the fast
 engine where available, or `--all` for all available extras.
 

@@ -21,8 +21,7 @@ classifiers = [
 ]
 # turns is required: it is the one way into a harness session (a Claude session's
 # delivery, its Stop hold and its context all go through it). comms also answers turns'
-# start count through the moxi.turns.start_previews group, which no released turns reads
-# yet; beside an older turns nobody asks, and the floor stays.
+# start count through the moxi.turns.start_previews group.
 # keyring is the credential chain's keychain step (the macOS Keychain, Windows Credential
 # Manager, the Secret Service): required, since Windows is a target and has no other.
 # mcp is the SDK comms' tools are served with, from the daemon alone, and uvicorn the

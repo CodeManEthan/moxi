@@ -19,6 +19,9 @@ uv tool install moxi
 moxi install usage
 ```
 
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added.
+
 `moxi install usage` brings sessions with it. usage's optional extras are `turns` (Claude
 session limit reports, Codex limits pulled from its app-server, the warn-at mark, the worker ceiling and
 the stop), `projects` (a session's project in the reports), `ui` (the page), `connector`
@@ -36,10 +39,10 @@ the `moxi` command.
 
 - Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install, on Windows, macOS
   and Linux. usage keeps times in UTC. Its commands show them in the machine's zone, and its
-  page in the browser's. The core's README treats macOS and Windows as untested.
-- `moxi`, Moxi's core, 0.1.16 or later, and `moxi-sessions` 0.2.13 or later.
+  page in the browser's.
+- `moxi`, Moxi's core, 0.1.18 or later, and `moxi-sessions` 0.2.15 or later.
 - Claude session limit reports, the warn-at mark and the worker ceiling need sessions
-  running under turns 0.2.13 or later. A pulled Codex reading needs turns and `codex` on
+  running under turns 0.2.15 or later. A pulled Codex reading needs turns and `codex` on
   PATH. Idle Claude accounts need Claude Code 2.1.353 or later on PATH and a plan sign-in.
   The token index, reports, prices and stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub. A limits pull can

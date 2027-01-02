@@ -172,13 +172,6 @@ you have to add its extras, such as `--with codex`, and your other modules again
 `moxi install comms` by name needs moxi 0.1.17 or later (`moxi --version`): an older one
 says that comms is not on PyPI yet and refuses. `uv tool upgrade moxi` brings a newer one.
 
-Two of comms' extras, `cache` and `memory`, can't be installed from PyPI yet: they ask for
-versions of moxi-cache and moxi-memory that aren't out. That holds for `--with cache`,
-`--with memory` and `--all`, and, once comms is installed, for `moxi install cache` and
-`moxi install memory`. Moxi refuses each of them, and a comms that is already there stays as
-it is. On a machine without comms, `moxi install comms --with cache` installs comms and then
-refuses the extra. Plain `moxi install comms` and `moxi install comms --with codex` work.
-
 `uv tool install moxi` puts the `moxi` command on PATH, and `moxi install comms` adds comms
 and turns, which it requires, to the environment `moxi` runs in. Install comms through
 `moxi install`, not on its own: a copy installed elsewhere is one `moxi` can't see. `uv

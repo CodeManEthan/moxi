@@ -2061,6 +2061,9 @@ uv tool install moxi
 moxi install memory
 ```
 
+If you already have Moxi, skip the first line. Run a second time, `uv tool install moxi`
+takes out every module you added.
+
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the second
 adds memory with turns, sessions and secrets and runs its setup. The repository's README,
 at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command
@@ -2073,8 +2076,7 @@ turns' own setup: see
 `moxi`, Moxi's core; `moxi-turns`, which calls the start line, the lists, the reminder and
 the ingest trigger; `moxi-sessions`, through which memory reads every transcript and each
 harness's retention, whose `moxi sessions read` opens a session, and which keeps the one
-line each own session shows in the lists (interface 22, `descriptions`; with an older
-sessions no line shows); and `moxi-secrets`,
+line each own session shows in the lists (interface 22, `descriptions`); and `moxi-secrets`,
 the redaction sets. The extras `comms`, `launcher`, `notes` and `repo` add the four links
 above. The extra
 `connector` adds `moxi-connector`, the public MCP host, and python-stdnum, which
