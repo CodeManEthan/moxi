@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addedProject, BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
+  addedProject, BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
   harnessStep, keptFill, keptForPick, lastFor, lastKey, lastValue, lastWhen, leadFirst, parseLast, pickedHarnessFill, PROJECT_ADDED_EVENT,
   refusalNote, WHOSE, withoutFill,
 } from "../src/fill-model.ts";
@@ -281,17 +281,15 @@ test("a launch takes the filled values of the chip's rows and of the rows its pl
   assert.deepEqual(CHIP_ROWS, ["harness", "model", "effort"]);
 });
 
-test("the item names the one value's row, or how many, in the warning colour for a value that can do harm", () => {
+test("Options' block lists each filled value with its label and words, marked when it can do harm", () => {
   const home = "/home/alice";
   const rows = fillRows({ add_dir: ["/home/alice/notes", "/srv/x"] }, CATALOG, home);
   assert.deepEqual(rows, [{ name: "add_dir", label: "Extra folders", text: "~/notes, /srv/x", danger: false }]);
-  assert.deepEqual(fillFace(rows), { text: "Extra folders", danger: false });
   const several = fillRows({ harness: "codex", permission_mode: "bypassPermissions", search: "true" }, CATALOG, home);
   assert.deepEqual(several.map((row) => [row.label, row.text, row.danger]), [
     ["Harness", "codex", false], ["Permission mode", "bypassPermissions", true], ["Web search", "on", false],
   ]);
-  assert.deepEqual(fillFace(several), { text: "3 settings", danger: true });
-  assert.equal(fillFace([]), null);
+  assert.deepEqual(fillRows({}, CATALOG, home), []);
   assert.equal(fillText(REMOTE, "", home), "on");
   assert.equal(fillText(REMOTE, null, home), "off");
   assert.equal(fillText(NATIVE, "/home/alice/x", home), "~/x");
@@ -359,7 +357,7 @@ test("a filled row the user edits is his change and leaves the item; Clear puts 
   fill = withoutFill(fill, "add_dir");
   const dirs = fields.find((row) => row.name === "add_dir");
   assert.deepEqual(valueNow(dirs, { ...fill, ...options }), []);
-  assert.equal(fillFace(fillRows(fill, fields, "")), null);
+  assert.deepEqual(fillRows(fill, fields, ""), []);
   assert.deepEqual(changes(fields, options).map((change) => change.name), ["permission_mode"]);
 });
 

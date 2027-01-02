@@ -26,6 +26,21 @@
   them after `can do harm, asks less:`, in words, every `danger` value among them;
   `--json` and Home's catalog answer gain `asks_less`. A launch and a preset are
   accepted or refused as before.
+- Home opens Options automatically only when the side panels leave room beside the box.
+  The agent card reports a failed form read for the selected preset, shows Pi's thinking
+  level, and links bare comms names to live sessions from the roster. Its Model row opens
+  the model menu in front of Options, and its other rows clear the search to show their
+  groups. `Use no preset` clears the identity supplied by the pick and keeps a typed one.
+
+- A pick of an agent in the menu of Home's place button shows its card on top of Options:
+  whether it runs, its model, permissions, tools and skills as the launch takes them, a
+  project preset's names, what its preset sets off your usual and the helpers it starts,
+  with `Edit` and `Use no preset`; from 1100 px the pick opens Options beside the column.
+  `From last launch` moves from the line above the box into Options, under the card, and
+  the Options word counts its values (`Options · 3 from last launch`), in the warning
+  colour when one can do harm. The presets file's own faults stand on top of Options, and
+  the word stands while a preset is applied even when the launch form can't be read.
+
 - The tick's pull queues the build of a stage rounds places in the cloud as one command
   job, the command rounds names, carrying the build step, and no agent's job. A placing
   that goes back here, or a mark taken off, takes the waiting command out; one that runs

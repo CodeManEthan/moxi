@@ -272,9 +272,7 @@ def seat_pilot(shell):
 def test_a_seat_stays_on_a_project_picked_and_an_agent_picked_takes_it_off(page, shell, seat_pilot):
     piece = kit.open_home(page)
     seat = piece.locator('[data-item="seat-preset"] button.pre')
-    seat.click()
-    piece.locator('[data-menu="seats"] .pr[data-preset="seat:pilot"]').click()
-    expect(piece.locator('[data-menu="seats"]')).to_have_count(0)
+    kit.pick_in_box(piece, "pilot")
     expect(seat).to_have_text("pilot▾")
     menu = open_where(piece)
     menu.locator('.prow[data-place="key:proj-a"]').click()

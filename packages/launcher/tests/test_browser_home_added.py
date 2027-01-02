@@ -151,9 +151,13 @@ def preset_face(piece):
     return piece.locator('[data-item="project-preset"] button.pre')
 
 
+#: The Options word with the one comms name filled, beside any rows changed by hand.
+FILLED_ONE = re.compile(r"^Options( · \d+)? · 1 (from last launch|by default)$")
+
+
 def fill_face(piece):
-    """The item on the line that names what was filled."""
-    return piece.locator('[data-item="fill"] > button')
+    """The Options word, which counts what was filled."""
+    return piece.locator(".opt")
 
 
 def expect_project(piece, key: str) -> None:
@@ -164,7 +168,7 @@ def expect_project(piece, key: str) -> None:
 
 def expect_lead_filled(piece) -> None:
     """The comms name is a filled value, with its `Clear`."""
-    expect(fill_face(piece)).to_have_text("Comms identity▾")
+    expect(fill_face(piece)).to_have_text(FILLED_ONE)
     expect(piece.locator(".go")).to_be_enabled()
 
 
@@ -205,7 +209,7 @@ def test_a_project_added_goes_on_the_line_with_its_lead_and_the_text_and_focus_s
     expect(page.locator("#elsewhere")).to_be_focused()
     # The name is a filled value, the project's default, with its Clear.
     fill_face(piece).click()
-    listed = piece.locator('[data-menu="fill"]')
+    listed = piece.locator('aside[data-panel] [data-block="fill"]')
     expect(listed.locator("[data-fill]")).to_have_count(1)
     expect(listed.locator('[data-fill="identity"]')).to_contain_text("Comms identitybrook-leadClear")
     page.keyboard.press("Escape")
@@ -266,7 +270,7 @@ def test_a_name_typed_by_hand_stays_for_a_project_with_no_lead(page, shell):
     added(page, shell, "quarry")
     expect_project(piece, "quarry")
     expect(piece.locator(".go")).to_be_enabled()
-    expect(fill_face(piece)).to_have_count(0)
+    expect(fill_face(piece)).not_to_have_text(FILLED_ONE)
     body = previewed(page, piece)
     assert body["values"]["identity"] == "scout" and body["values"]["project"] == "quarry", body
     assert body["values"]["brief"] == BRIEF, body
@@ -363,7 +367,7 @@ def test_a_box_on_a_session_to_resume_stays_as_it_is(page, shell):
     expect(piece.locator(".where")).to_have_attribute("data-word", "Folder")
     expect(piece.locator(".where .face")).to_have_text(face)
     expect(piece.locator("[data-box=resume]")).to_be_visible()
-    expect(fill_face(piece)).to_have_count(0)
+    expect(fill_face(piece)).not_to_have_text(FILLED_ONE)
     expect(piece.locator("textarea")).to_have_value(BRIEF)
 
 
