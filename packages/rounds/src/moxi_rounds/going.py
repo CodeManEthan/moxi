@@ -253,6 +253,11 @@ def go(name: str, *, words_: ideas.Words | None, by: str, here: bool = False,
     def request(view):
         nonlocal claimed
         state = view.state
+        from . import starting
+
+        if starting.start_off_written(settings, project):
+            lines.append("the build won't start by itself, start_when_ready is off "
+                         "for this project")
         current = steps.current(state, name=name, register=view.project_state)
         if current is None or current.step != DESIGN:
             lines.append(f"Go is recorded: {name}. Next: moxi rounds next {name}")

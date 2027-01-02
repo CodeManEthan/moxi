@@ -237,6 +237,12 @@ def any_on(settings, project: str) -> bool:
             or bool(land_command(settings, project)))
 
 
+def _any_on_round(settings, name: str) -> bool:
+    """Whether any driver switch is on for the one round `name`, its go included."""
+    project = name.partition("/")[0]
+    return any_on(settings, project) or starting.round_on(name, settings=settings)
+
+
 def filled_command(words: Sequence[str], *, name: str, stage: str,
                    worktree: str | None) -> list[str]:
     """`land_command`'s words with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled."""
@@ -280,7 +286,7 @@ def drive(name: str, *, settings=None, dry_run: bool = False, start: bool = True
     project, slug = folders.split(name)
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
-    if not any_on(settings, home.project):
+    if not _any_on_round(settings, name):
         raise Refused([Unmet(f"{home.project} has none of the driver's switches on "
                              f"({SETTING}, {starting.SETTING}, {LAND_COMMAND})",
                              _switches_line(name))])
@@ -333,7 +339,7 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
             jobs_read, say_fault) -> list[Decision]:
     made: list[Decision] = []
     project = name.partition("/")[0]
-    if start and starting.is_on(settings, project):
+    if start and starting.round_on(name, settings=settings):
         made += _row_one(name, settings=settings, dry_run=dry_run, api=api, say=say)
     drive_on = is_on(settings, project) and not is_kept_from(settings, name)
     lands = land_command(settings, project)

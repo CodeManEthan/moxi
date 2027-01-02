@@ -3,7 +3,13 @@ finished, and tells the round's lead.
 
 **The switch.** `start_when_ready`, a round setting read for the round's project
 (`defaults`, or the project's own table), shipped off. Where it is on it holds for every
-stage of every round of the project; there is no choice per stage.
+stage of every round of the project; there is no choice per stage. A round with a go
+turns it on for its own round alone where the setting stands as shipped, and nothing
+is written into the project's settings for that; an `off` the person wrote, in the
+project's own table or in `defaults` in the file, is honoured. The lead's name fills
+in as a stage's builder only while a session of that name runs; otherwise, and with
+no queued body given ahead, the stage stays uncommissioned and reads ready, nobody
+on it.
 
 **When.** After each finish of a stage (`moxi rounds finish`, and the lander's finish
 of a member), for the stages of that round and of every round with a stage that needs
@@ -140,6 +146,8 @@ ROUND_LOG = "the round's log"
 #: What a start came to, in `Start.outcome`.
 QUEUED = "queued"
 READY = "ready"
+#: The stage reads ready and nobody is on it: no session of its lead runs.
+NOBODY = "nobody"
 TAKEN = "taken"
 NOT_STARTED = "refused"
 GONE = "needs-gone"
@@ -434,6 +442,67 @@ def is_on(settings, project: str) -> bool:
     return own.round_setting(settings, project, SETTING) is True
 
 
+def start_off_written(settings, project: str) -> bool:
+    """Whether the person wrote `start_when_ready` off for `project`: in the
+    project's own table, or in `defaults` in the config file, as against the
+    value as shipped. A plain `false` read does not tell the two apart."""
+    table = own.project_table(settings, project)
+    if SETTING in table:
+        return table[SETTING] is not True
+    source = getattr(settings, "source", None)
+    if not callable(source):
+        return False
+    try:
+        from moxi import config
+
+        if source(f"defaults.{SETTING}") != config.FILE:
+            return False
+    except Exception:  # noqa: BLE001 -- an unread source reads as shipped
+        return False
+    return own.round_setting(settings, project, SETTING) is not True
+
+
+def is_on_for(settings, project: str, state) -> bool:
+    """Whether the self-start is on for one round: the project's switch, or the
+    round's own go where the switch stands as shipped. Nothing is written into
+    the project's settings for the go's turn-on."""
+    if is_on(settings, project):
+        return True
+    if state is None or not state.started:
+        return False
+    return not start_off_written(settings, project)
+
+
+def round_on(name: str, *, settings=None) -> bool:
+    """Whether the self-start is on for the one round `name`, go included."""
+    settings = own.load() if settings is None else settings
+    try:
+        shown = showing.show(name, settings=settings, refresh=False)
+    except RoundsError:
+        return False
+    if shown.state is None:
+        return False
+    project = name.partition("/")[0]
+    return is_on_for(settings, project, shown.state)
+
+
+def _runs(api, name: str) -> bool:
+    """Whether a session of `name` runs now, by comms' identity state for the
+    name. Where comms is absent or cannot answer, the name stands as it did
+    before this check: the launcher knows only the sessions it launched, so it
+    is not asked for a name."""
+    if api is not None:
+        state_of = getattr(api, "identity_state", None)
+        if callable(state_of):
+            try:
+                return str(state_of(name).state) == telling.HELD
+            except UnfencedTest:
+                raise
+            except Exception:  # noqa: BLE001 -- an unread comms answers nothing
+                return True
+    return True
+
+
 def start_ready(*, by: str, settings=None, comms=telling.LOAD, env=None,
                 say: Callable[[str], None] | None = None,
                 reader: needs.Reader | None = None) -> list[Start]:
@@ -478,15 +547,14 @@ def _rounds(*, settings) -> list[tuple[str, showing.Shown]]:
     found = []
     homes, _unresolved = folders.homes(settings)
     for home in homes:
-        if not is_on(settings, home.project):
-            continue
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
             try:
                 shown = showing.show(name, settings=settings, refresh=False)
             except RoundsError:
                 continue
-            if shown.state is not None and shown.state.status == states.OPEN:
+            if (shown.state is not None and shown.state.status == states.OPEN
+                    and is_on_for(settings, home.project, shown.state)):
                 found.append((name, shown))
     return found
 
@@ -734,14 +802,28 @@ def _gone(ctx: _Context, state: states.State, *, reader) -> list[Start]:
     return found
 
 
+def _nobody(ctx: _Context) -> Start:
+    """Leave the stage uncommissioned: it reads ready, nobody on it."""
+    line = f"{ctx.name} {ctx.stage} is ready, nobody on it"
+    _tell(ctx, (STARTED, ctx.name, ctx.stage, NOBODY), line)
+    return Start(ctx.name, ctx.stage, NOBODY, line, lead=ctx.lead)
+
+
 def _start(ctx: _Context, ahead: Given | None) -> Start:
     """Commission the stage, write its block and brief, queue it where a body was given
-    ahead, and tell the lead."""
-    builder = (ahead.builder if ahead is not None and ahead.builder else None) or ctx.lead
+    ahead, and tell the lead. The lead's name fills in as the builder only while a
+    session of that name runs; otherwise, and with no queued body given ahead, the
+    stage stays uncommissioned."""
+    builder = ahead.builder if ahead is not None and ahead.builder else None
+    if builder is None and not (ahead is not None and ahead.is_queued):
+        if ctx.lead is not None and _runs(ctx.api, ctx.lead):
+            builder = ctx.lead
     if builder is None:
-        return _refused(ctx, COMMISSION, "no-builder", [
-            f"{ctx.stage} has no builder: the round has no lead and none was given "
-            "ahead"])
+        if ahead is not None and ahead.is_queued:
+            # The queue assigns the worker; the name is only the commission's record.
+            builder = ctx.lead or ctx.by
+        else:
+            return _nobody(ctx)
     try:
         made = commissioning.commission(ctx.name, ctx.stage, builder=builder, by=ctx.by,
                                         settings=ctx.settings, env=ctx.env,
@@ -1057,9 +1139,10 @@ def _tell(ctx: _Context, key: tuple[str, ...], text: str) -> None:
 
 __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "PARKED_KEY",
            "COMMISSION", "BRIEF",
-           "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "TAKEN", "NOT_STARTED",
+           "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "NOBODY",
+           "TAKEN", "NOT_STARTED",
            "GONE", "PARKED", "PASSED_OVER", "Given", "SetStart", "Start", "given", "set_start",
-           "is_on",
+           "is_on", "is_on_for", "round_on", "start_off_written",
            "start_ready", "start_round", "after_finish", "code_of",
            "ALL_PLANNED", "PLAN_WAITING", "PLAN_MISSING", "PLAN_NEVER", "PLAN_BUILT",
            "PLAN_RESUME", "PLAN_PARKED", "PLAN_UNREAD", "SILENT_WAITS", "Missing",

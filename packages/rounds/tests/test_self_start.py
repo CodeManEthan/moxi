@@ -38,9 +38,13 @@ GOES_IN = ("; it goes in at normal, kind work: the configured start kind; change
 class FakeComms:
     """comms' teller as the self-start uses it: one send per key, recorded."""
 
-    def __init__(self):
+    def __init__(self, held=(LEAD,)):
         self.told: dict[tuple, SimpleNamespace] = {}
         self.calls: list[tuple] = []
+        self.held = set(held)
+
+    def identity_state(self, name):
+        return SimpleNamespace(state="held" if name in self.held else "unbound")
 
     def tell(self, module, name, key, to, text, **more):
         key = tuple(key)
@@ -779,6 +783,39 @@ def test_a_project_table_turns_the_switch_on_for_its_rounds(planned, comms,
     [done] = start(comms)
 
     assert done.outcome == starting.READY
+
+
+def test_a_lead_with_no_session_is_not_named_and_nothing_is_commissioned(planned):
+    own_dir = planned()
+    finished(own_dir)
+
+    [done] = start(FakeComms(held=()))
+
+    assert done.outcome == starting.NOBODY
+    assert done.line == f"{ROUND} B2 is ready, nobody on it"
+    assert not events(own_dir, "build.commissioned")
+
+
+def test_a_go_turns_the_self_start_on_for_its_round_alone(planned, write_config):
+    own_dir = planned(on=False)
+    state = folded(own_dir)
+    settings = starting.own.load()
+
+    assert starting.is_on_for(settings, "proj-a", state) is False
+    state.started = {"said": "Yes, go.", "record": PTR}
+    assert starting.is_on_for(settings, "proj-a", state) is True
+    assert starting.start_off_written(settings, "proj-a") is False
+
+
+def test_a_go_leaves_an_off_the_person_wrote_off(planned, write_config):
+    own_dir = planned(on=False)
+    write_config("[projects.proj-a]\nstart_when_ready = false\n")
+    state = folded(own_dir)
+    state.started = {"said": "Yes, go.", "record": PTR}
+    settings = starting.own.load()
+
+    assert starting.start_off_written(settings, "proj-a") is True
+    assert starting.is_on_for(settings, "proj-a", state) is False
 
 
 def test_without_comms_the_start_is_said_and_returned(planned):

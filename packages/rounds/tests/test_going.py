@@ -87,6 +87,15 @@ def test_go_opens_a_new_round_and_records_the_go(run_go):
     assert state.fold(events).status == state.OPEN
 
 
+def test_go_says_the_build_wont_start_by_itself_when_off_was_written(
+        run_go, write_config):
+    open_idea()
+    write_config("[projects.shed]\nstart_when_ready = false\n")
+    got = run_go.run()
+    assert ("the build won't start by itself, start_when_ready is off for this "
+            "project") in got.lines
+
+
 def test_go_without_a_lane_says_how_to_claim(run_go):
     open_idea()
     run_go.available = False
