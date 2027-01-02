@@ -1,0 +1,32 @@
+{
+  "name": "fxc3-b1-f2-gh-mac",
+  "commit": "b32b7986e8872f9beb7c0af2a7304b4745de7ec6",
+  "system": "macos",
+  "jobs": [
+    {
+      "name": "named",
+      "limit_minutes": 90,
+      "steps": [
+        {
+          "package": "comms",
+          "files": [
+            "tests/test_codex_turns_host.py",
+            "tests/test_comms_tools_given.py",
+            "tests/test_mcp_adapters.py",
+            "tests/test_opencode_hosted.py",
+            "tests/test_shell_send.py",
+            "tests/test_start_preview.py"
+          ],
+          "workers": 4
+        },
+        {
+          "package": "turns",
+          "files": [
+            "tests/test_contract.py"
+          ],
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}
