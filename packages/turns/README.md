@@ -1178,7 +1178,7 @@ any Claude Code session. In a `claude -p` run the start context
 comes too late to reach the agent, so a reporting child's duty line goes with its first
 prompt. With nobody watching, question mode is left out, and the removal,
 no-nested-agents and ask-step guards refuse a call when they can't check it in time. Such a run's first call often comes at once, so a call the rules
-above would refuse waits up to 2 s for the endpoint's table before it is refused. A guard
+above would refuse waits up to 12 s for the endpoint's table before it is refused. A guard
 turned on during the run reaches the next run. An Agent SDK run is guarded only where its
 Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
 Claude Code (2.1.211 doesn't) loads none, unless the caller points its `cli_path` at a

@@ -90,14 +90,16 @@ INVALID_PARAMS = -32602
 BUSY_ACTIVITY = ("working", "needs_input")
 
 REFUSE_OLD = ("Grok {version} can't take agents' messages in its terminal: 1.0.92 or newer "
-              "is needed. Update Grok, or leave the name out.")
+              "is needed. Update Grok. "
+              "To use Grok without agents' messages, run `grok` by itself.")
 REFUSE_NO_VERSION = ("Grok's version can't be read ({why}), so Moxi can't tell whether its "
                      "terminal takes agents' messages: 1.0.92 or newer is needed. Update "
-                     "Grok, or leave the name out.")
+                     "Grok. To use Grok without agents' messages, run `grok` by itself.")
 REFUSE_SANDBOX = ("Grok takes no messages in its terminal with a sandbox profile on. Leave "
-                  "sandbox_profile out, or leave the name out.")
+                  "sandbox_profile out. To use Grok without agents' messages, run `grok` by itself.")
 REFUSE_SYSTEM = ("A named Grok session in its own terminal hasn't been tried on {system}, "
-                 "so Moxi doesn't start one there. Leave the name out.")
+                 "so Moxi doesn't start one there. "
+                 "To use Grok without agents' messages, run `grok` by itself.")
 REFUSE_HOST_FLAG = "{flag} is set by Moxi's terminal host itself; leave it out."
 REFUSE_FIGHTING_FLAG = ("{flag} doesn't go with a Grok terminal that takes agents' "
                         "messages; leave it out.")

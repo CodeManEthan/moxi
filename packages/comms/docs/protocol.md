@@ -741,7 +741,20 @@ later.
 `turn_ended` is sent at every turn end of the agent's session: `handled` lists the
 digests whose turn ended with an answer, and `unhandled` those whose turn ended any other
 way (interrupted, errored or refused); empty
-lists are the person's own turn ending. `answered: true`, when the adapter sets it, says
+lists are the person's own turn ending. An adapter that hosts its session through turns
+may then hold its mail (the limit hold): it hands nothing in, mail sent to steer
+included, from the second turn in a row that took mail and ended `error` (no turn that
+ended `answer` between them; a turn that took no mail neither counts nor breaks the
+row), or at once from a turn whose end turns marks synthetic, while an interrupted or
+refused turn holds nothing. The Claude Code adapter holds from a synthetic end only. The
+hold lasts until a turn ends `answer`, the person's own included, or its deadline
+passes: the stated reset when one is in the future, else a step of 60 s that doubles to
+30 minutes. Then one digest goes in, or, with nothing queued, a `look`; a further error
+takes the next step (in a hosted session, any turn that took mail and ended `error`
+before a turn ends `answer`, however the hold first came). The rows wait meanwhile, handed to the binding or waiting at the
+daemon; nothing is acked or lost, and a daemon restart hands them to the new binding,
+which holds them the same way. The session's directors, else the queue owner, are told
+once per hold, without any message's text. `answered: true`, when the adapter sets it, says
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
 it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
 before any turn. It opens or closes no settle window, records no turn and releases no

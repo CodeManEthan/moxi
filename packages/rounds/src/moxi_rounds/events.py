@@ -108,6 +108,9 @@ TYPES = _types(
     # holds the same three. `marked`, the checklist marks a round was opened with, says
     # the move is the step-up those marks made at the opening; `by` still says who.
     EventType("flow.changed", ("was", "flow", "steps", "by", "marked")),
+    # The round was marked, after its opening, as a fix for something broken now:
+    # `broken` (use, data or landings) and `proof`, a pointer to what shows it.
+    EventType("round.broken", ("broken", "proof"), required=("broken", "proof")),
     # A design version was frozen: its number and digest, whether only records changed
     # and the pointer that says so, the trace result, what the design's block declared
     # (`declared`), what of that was new to the record and is added by this event

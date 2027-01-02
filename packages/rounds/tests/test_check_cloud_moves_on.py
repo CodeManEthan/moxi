@@ -21,6 +21,7 @@ from test_check_cloud_choice import (  # noqa: F401 -- a fixture
     another,
     killed,
     line,
+    longer_line_poll,
     nothing_held,
     over,
     packages,
@@ -415,7 +416,7 @@ def test_without_the_cloud_module_a_machine_runs_the_check(place, monkeypatch): 
 
 
 def test_a_cloud_that_takes_nothing_beside_a_machine_used_up_is_tried_till_its_wait_ends(
-        place, capsys):  # noqa: F811 -- the fixture's value
+        place, capsys, longer_line_poll):  # noqa: F811 -- the fixtures' values
     place.set(CLOUD_FIRST, runs=CUT_HERE)
     place.cloud.answers = [answer(**AWAY)] * 99
     assert main(["check", ROUND, "B1", "--wait"]) == 75

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A check of changed web files runs `npm ci` before comparing built files
+  when the worktree has Node and npm but no `node_modules`.
+
+- The scoped GitHub check gives the rounds suite 45 minutes within a 75-minute
+  job, leaving time for browser and runner setup.
+
+- Windows landing checks for rounds allow two hours, with 100 minutes of test
+  time each for the third and rest legs.
+
+- The root license checks out with LF even when Git uses `core.autocrlf`, so
+  the generated package's license matches it byte for byte.
+
 - Under `MOXI_TEST_PART` the test kit cuts the part after `MOXI_TEST_TIMED` holds the
   timed tests back, in one hook, so a part's `collected`, `digest` and `selected` leave
   the held tests out and every part holds back the same ones. The part was cut first,

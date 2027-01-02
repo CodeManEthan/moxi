@@ -69,8 +69,30 @@ delivery.
 **Settling.** The ack is the end of the turn that took the digest. turns' `turn.ended`
 names every delivery the turn took, the opening one and each steered one, by ref:
 
-    turn ended answer                  handled: the daemon deletes its rows
+    turn ended answer                  handled: the daemon deletes its rows; a limit
+                                       hold and its episode end, and the count of
+                                       failed turns clears
+    turn ended error                   unhandled: the daemon hands it again later; the
+                                       second such turn in a row arms a limit hold
+    turn ended synthetic               unhandled, and a limit hold stands at once
     turn ended otherwise               unhandled: the daemon hands it again later
+
+**The limit hold** (`limit_hold`). While a session's model fails, every hand-in fails at
+once, and a failed turn's end is a release point for the other mail that waits. So a
+turn that took mail and ended `error` counts, and the second in a row, with no turn that
+ended `answer` between them, arms the hold; a turn that took no mail and ended `error`
+neither counts nor clears the count. A turn whose end turns marks synthetic (the model
+made no request: a usage limit) arms it at once, whoever began the turn. `aborted` and
+`refusal` arm nothing, nor does a hand-in that was refused or lost. While the hold
+stands nothing is handed in, mail sent to steer included: the mail waits in the queue,
+its rows handed to this binding, and a daemon restart hands them to the new binding,
+which waits the same way. It ends when any turn ends `answer`, the person's own typed
+turn too, or when its deadline passes (the stated `resets_at` when it is in the future,
+else a step of 60 s that doubles to 30 minutes, on `watch_clock`) while no turn runs
+and nothing is in hand: then the queue goes in as one digest, or, with nothing queued,
+a `look` releases the waiting rows. The episode stays open until a turn ends `answer`:
+however the hold was first armed, each further turn that took mail and ended `error`
+arms it again at the next step. The session's directors, else the queue owner, are told once per episode.
 
 What a hand-in's own outcome does before a turn names it:
 
@@ -114,6 +136,7 @@ import time
 from pathlib import Path
 
 from . import headless as headless_mod
+from . import limit_hold as limit_hold_mod
 from .headless import ANSWER
 from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
                           lower_barred_interrupts, render_digest, report_kind_of,
@@ -127,6 +150,15 @@ FIND_STEP = 2.0
 MCP_TOKEN_CAPABILITY = "mcp-token"
 RELOAD_WAIT = 25.0
 RELOAD_JOIN = 2.0
+#: The outcome of a turn that failed, which counts toward the limit hold when the turn
+#: took mail.
+ERROR = "error"
+#: How many turns in a row that took mail and ended `error` arm the limit hold.
+FAILED_TURNS_TO_HOLD = 2
+#: The outcomes that arm no limit hold, marked synthetic or not.
+HOLDS_NOTHING = ("aborted", "refusal")
+#: What the hold's notice says of a hold the turns in a row armed.
+IN_A_ROW = "in a second turn in a row that took mail"
 
 
 def _turns_find(harness_pid: int, timeout: float):
@@ -304,6 +336,13 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         self._reloader: threading.Thread | None = None
         #: Each `mcp.reload` answer, in order (log and test visibility).
         self.reloads: list = []
+        #: The limit hold (`limit_hold.LimitHold`), its deadline on `watch_clock`, and
+        #: the turns in a row that took mail and ended `error` since the last turn that
+        #: ended `answer`.
+        self._hold = limit_hold_mod.LimitHold(
+            log=self.log, name=lambda: self.identity or self.agent.qualified,
+            directors=self._directors, clock=watch_clock)
+        self._failed_turns = 0
 
     # ------------------------------------------------------------------ the clock's evidence
     def cache_source(self) -> str | None:
@@ -615,7 +654,10 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         elif kind == "TurnEnded":
             self._turn_ended(event.turn_id, event.outcome,
                              [r.ref for r in event.deliveries],
-                             error=getattr(event, "error", None))
+                             error=getattr(event, "error", None),
+                             synthetic=getattr(event, "synthetic", False),
+                             error_kind=getattr(event, "error_kind", None),
+                             resets_at=getattr(event, "resets_at", None))
         elif kind == "Ready":
             self._ready(event.source, event.session_id)
         elif kind == "Gone":
@@ -687,9 +729,12 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         if identity and not self.offline:
             self.notify_activity(identity, **({"ref": list(digests)} if digests else {}))
 
-    def _turn_ended(self, turn_id, outcome: str, refs, *, error: str | None = None) -> None:
+    def _turn_ended(self, turn_id, outcome: str, refs, *, error: str | None = None,
+                    synthetic: bool = False, error_kind: str | None = None,
+                    resets_at: float | None = None) -> None:
         """A turn ended: each digest it names settles, `handled` on `answer` and
-        `unhandled` otherwise, in one `turn` frame."""
+        `unhandled` otherwise, in one `turn` frame. Before the frame goes, the end
+        arms or ends the limit hold (`_judge_hold`)."""
         ids: list = []
         is_brief = headless_mod.BRIEF_REF in refs
         brief_completed = False
@@ -704,6 +749,9 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                     ids.extend(hand.ids)
             first = not self._own_turned
             self._own_turned = True
+            self._judge_hold(turn_id, outcome, took_mail=bool(ids), error=error,
+                             synthetic=synthetic, error_kind=error_kind,
+                             resets_at=resets_at)
             if self.exit_watch is not None:
                 self.exit_watch.on_turn_ended(
                     outcome, error=error, is_brief=is_brief)
@@ -723,6 +771,64 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                       "handled" if completed else "unhandled")
         if first:
             self.report_refresh()          # `turned` changed: a report refresh
+
+    # ------------------------------------------------------------------ the limit hold
+    @property
+    def limit_hold(self) -> bool:
+        """Whether a limit hold stands (no mail is handed in)."""
+        return self._hold.standing
+
+    def _judge_hold(self, turn_id, outcome: str, *, took_mail: bool, error, synthetic,
+                    error_kind, resets_at) -> None:
+        """A turn's end and the limit hold, under the lock. `answer` ends the hold and
+        its episode and clears the count. A turn that took mail and ended `error`
+        counts; the second in a row arms the hold, and so, at once, does any end marked
+        synthetic. Once armed, however it was, the episode is open until a turn ends
+        `answer`, and each further turn that took mail and ended `error` arms it again
+        at the next step. `aborted` and `refusal` arm nothing, and a turn that took no
+        mail and ended `error` neither counts nor clears the count."""
+        if outcome == ANSWER:
+            self._failed_turns = 0
+            if self._hold.started is not None:
+                self.log.info("the limit hold of %s ends: turn %s ended answer",
+                              self.agent.qualified, turn_id)
+            self._hold.end_episode()
+            return
+        if outcome in HOLDS_NOTHING:
+            return
+        if took_mail and outcome == ERROR:
+            self._failed_turns += 1
+        episode_open = self._hold.started is not None
+        if synthetic or (took_mail and outcome == ERROR
+                         and (episode_open
+                              or self._failed_turns >= FAILED_TURNS_TO_HOLD)):
+            self._hold.arm(error_kind=error_kind, error=error, resets_at=resets_at,
+                           turn_id=turn_id, tells=took_mail or bool(self.queue),
+                           why=limit_hold_mod.NO_REQUEST if synthetic else IN_A_ROW)
+
+    def _hold_stands(self) -> bool:
+        """Whether the limit hold keeps this flush from handing anything in, under the
+        lock. Its deadline passed with no turn open and nothing handed, it clears (the
+        episode stays open) and this flush is its one probe: the queue as one digest,
+        or, with nothing queued, a `look`, the release point that hands the waiting
+        rows."""
+        if not self._hold.standing:
+            return False
+        if self.turn_open or not self._hold.passed() or self.hands or self.blocked:
+            if self.queue:
+                self._hold.notify()
+            return True
+        if not self.can_inject():
+            return True
+        self._hold.clear()
+        self.log.info("the limit hold of %s passed its deadline: one digest goes in",
+                      self.agent.qualified)
+        if not self.queue:
+            identity = self.identity
+            if identity and not self.offline:
+                self.notify_activity(identity, "look")
+            return True
+        return False
 
     def _learn_turned(self, source) -> bool:
         """A ready of a resumed thread whose `turned` is not known yet sets it: `startup`
@@ -838,7 +944,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         offline (a new binding's client is not installed yet). Nothing goes while a
         headless launch's brief is open: mail waits for the brief's turn to end."""
         with self._lock:
-            if headless_mod.BRIEF_REF in self.hands:
+            if headless_mod.BRIEF_REF in self.hands or self._hold_stands():
                 return None
             if self.turn_open:
                 steer = (not self.replaying and not self.offline and self.can_inject()

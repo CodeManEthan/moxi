@@ -222,13 +222,16 @@ def _protection_checks(found: object) -> list[Check] | None:
         return None
     checks: list[Check] = []
     listed = wanted.get("checks")
-    if isinstance(listed, list):
-        for one in listed:
-            if not isinstance(one, dict) or not isinstance(one.get("context"), str):
-                return None
-            app = one.get("app_id")
-            checks.append(Check(one["context"], app if isinstance(app, int) else None,
-                                "protection"))
+    if listed is None:
+        listed = []
+    if not isinstance(listed, list):
+        return None
+    for one in listed:
+        if not isinstance(one, dict) or not isinstance(one.get("context"), str):
+            return None
+        app = one.get("app_id")
+        checks.append(Check(one["context"], app if isinstance(app, int) else None,
+                            "protection"))
     named = {one.name for one in checks}
     contexts = wanted.get("contexts", [])
     if not isinstance(contexts, list) or not all(isinstance(one, str) for one in contexts):

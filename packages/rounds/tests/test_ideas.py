@@ -724,7 +724,8 @@ STEPS_NOWHERE = 'tiers = ["full", "small", "fix"]\n'
      "--checklist LIST|none --broken use --proof PTR"),
     (STEPS_NOWHERE + CHECKLIST + 'flow = "fix"\n', ("--checklist", "public-surface"),
      "--checklist LIST|none, with only items that step no round up, or none"),
-    ('flow = "full"\n', ("--broken", "use", "--proof", "comms:12"), ""),
+    ('flow = "full"\n', ("--broken", "use", "--proof", "comms:12"),
+     "--broken use --proof PTR"),
     (GROUPED + CHECKLIST.replace("[projects.proj-a]\n", "") + 'flow = "fix"\n',
      ("--checklist", "public-surface", "--broken", "use", "--proof", "comms:12"),
      "--broken use --proof PTR --checklist none"),
@@ -754,6 +755,28 @@ def test_a_go_whose_marks_step_it_up_in_a_grouped_project_goes_in(
     went = [one for one in events_of(rounds) if one["type"] == "round.started"][0]
     assert "asked" not in went
     assert folded(rounds).flow == "full"
+
+
+@pytest.mark.parametrize(("flow", "code"), [("small", 0), ("full", 3)])
+def test_a_go_with_a_design_step_takes_broken_below_the_top_level(
+        rounds, session, write_config, capsys, flow, code):
+    write_config(GROUPED + f'flow = "{flow}"\n')
+    open_idea()
+    capsys.readouterr()
+
+    assert run_cli("go", NAME, "--said", "yes", "--broken", "use", "--proof",
+                   "comms:12") == code
+    current = folded(rounds)
+    if flow == "small":
+        assert current.status == state.OPEN and current.flow == "small"
+        assert small_fixes.broken_of(current) == {"broken": "use", "proof": "comms:12"}
+        assert "asked" not in current.started
+    else:
+        err = capsys.readouterr().err
+        assert "no level above it in the tiers" in err
+        assert f"run: moxi rounds go {NAME} (--said TEXT" in err
+        assert f"moxi rounds open {NAME}" not in err and "--flow" not in err
+        assert current.status == state.IDEA and current.started is None
 
 
 # -- the go is the opening of the small fixes' fields ------------------------------------------
