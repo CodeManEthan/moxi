@@ -361,6 +361,15 @@ def _hooks(found, source, outcome) -> Row:
                               "moxi loadout install" if runner_missing
                               else "Rebuild the hook table from the manifest and ledger"),
                    fix_command=None if runner_missing else ["moxi", "loadout", "install"])
+    pi_bad = [r for r in (outcome.rows if outcome is not None else ())
+              if r.harness == "pi" and r.kind in ("hook", "permissions")
+              and r.state in ("missing", "modified")]
+    if pi_bad:
+        return Row(MODULE, "hooks", "warn", _listing(pi_bad),
+                   problem="Loadout's Pi extension is missing or was edited",
+                   fix_words="Run moxi loadout install to place it again, or "
+                             "moxi loadout install --replace to overwrite an edit",
+                   fix_command=["moxi", "loadout", "install"])
     names = found.user.names("hook") if found.exists else []
     if not names:
         return Row(MODULE, "hooks", "off", "no hooks listed")

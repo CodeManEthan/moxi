@@ -230,6 +230,102 @@ harnesses = ["pi"]
     assert (agent_dir / "extensions").is_dir()
 
 
+def _hooks_manifest(loadout_dir, *names):
+    listed = ", ".join(f'"{n}"' for n in names)
+    body = f"[user]\nhooks = [{listed}]\n"
+    for n in names:
+        body += f'[hook.{n}]\nevent = "PreToolUse"\ncommand = "true"\nharnesses = ["pi"]\n'
+    kit.manifest(loadout_dir, body)
+
+
+def test_pi_extension_edited_missing_and_replaced(loadout_dir, tmp_path, monkeypatch):
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    _hooks_manifest(loadout_dir, "guard")
+    assert install.install().code == 0
+    index = agent_dir / "extensions" / "moxi-loadout" / "index.ts"
+    index.write_text("// mine\n", encoding="utf-8")
+    states = _states(install.status())
+    assert states[("hook", "guard", "pi", "user")] == "modified"
+    assert install.install().code != 0
+    assert index.read_text(encoding="utf-8") == "// mine\n"
+    assert install.install(replace=["hook:guard@pi"]).code == 0
+    assert index.read_text(encoding="utf-8") != "// mine\n"
+    index.unlink()
+    assert _states(install.status())[("hook", "guard", "pi", "user")] == "missing"
+    assert install.install().code == 0
+    assert index.is_file()
+
+
+def test_pi_scoped_hook_run_changes_only_its_own_lines(loadout_dir, tmp_path, monkeypatch):
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    _hooks_manifest(loadout_dir, "guard", "other")
+    assert install.install().code == 0
+    from moxi_loadout import stores
+
+    table = stores.hooks_path()
+    before = json.loads(table.read_text(encoding="utf-8"))
+    _hooks_manifest(loadout_dir, "guard", "other")
+    # Change only guard's command in the manifest.
+    text = (loadout_dir / "loadout.toml").read_text(encoding="utf-8")
+    (loadout_dir / "loadout.toml").write_text(
+        text.replace('command = "true"\nharnesses = ["pi"]\n[hook.other]',
+                     'command = "false"\nharnesses = ["pi"]\n[hook.other]', 1),
+        encoding="utf-8")
+    from moxi_loadout.planner import Scope
+
+    assert install.install(Scope(item=("hook", "guard"))).code == 0
+    after = json.loads(table.read_text(encoding="utf-8"))
+    assert after["pi"]["other"] == before["pi"]["other"]
+    assert after["pi"]["guard"]["command"] == "false"
+    assert _states(install.status())[("hook", "other", "pi", "user")] == "partly"
+
+
+def test_pi_persons_file_keeps_the_extension_folder(loadout_dir, tmp_path, monkeypatch):
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    _hooks_manifest(loadout_dir, "guard")
+    assert install.install().code == 0
+    ext = agent_dir / "extensions" / "moxi-loadout"
+    (ext / "mine.txt").write_text("mine\n", encoding="utf-8")
+    kit.manifest(loadout_dir, "[user]\n")
+    assert install.install().code == 0
+    assert not (ext / "index.ts").exists()
+    assert (ext / "mine.txt").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_pi_disable_remove_and_uninstall_take_the_extension(
+        loadout_dir, tmp_path, monkeypatch):
+    from moxi_loadout import teardown, writes
+    from moxi_loadout.planner import Scope
+
+    for act in ("disable", "remove", "uninstall"):
+        loadout_dir = _configure(loadout_dir)
+        agent_dir = tmp_path / f"pi-{act}"
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+        kit.use_pi()
+        _hooks_manifest(loadout_dir, "guard")
+        assert install.install().code == 0, act
+        ext = agent_dir / "extensions" / "moxi-loadout"
+        assert (ext / "index.ts").is_file(), act
+        if act == "uninstall":
+            assert teardown.teardown() == 0
+        else:
+            if act == "disable":
+                assert writes.disable("hook:guard@pi")
+            else:
+                assert writes.remove("hook", "guard")
+            assert install.install(Scope(item=("hook", "guard"))).code == 0
+        assert not ext.exists(), act
+
+
 def test_pi_rules_without_turns_read_blocked(loadout_dir, tmp_path, monkeypatch):
     loadout_dir = _configure(loadout_dir)
     agent_dir = tmp_path / "pi-agent"
