@@ -119,11 +119,12 @@ def muse_rule_group(command: str) -> dict:
                       windows=False)
 
 
-def rule_problems(wanted: dict) -> dict[str, str]:
+def rule_problems(wanted: dict, harness: str = "muse") -> dict[str, str]:
     if not wanted:
         return {}
+    key = "pi_rules" if harness == "pi" else "rules"
     try:
-        rules = json.loads(stores.hooks_path().read_text(encoding="utf-8")).get("rules", {})
+        rules = json.loads(stores.hooks_path().read_text(encoding="utf-8")).get(key, {})
         if not isinstance(rules, dict):
             raise ValueError
     except FileNotFoundError:
@@ -290,15 +291,19 @@ def prepare_table(data: dict, wanted: dict, rules: dict | None = None,
         if servers := _muse_servers():
             table["muse_servers"] = servers
     if rules:
-        standing = _installed_rules(table)
-        combined = {}
-        for names in (_ledger_rules(data), standing, rules):
-            for name, limits in names.items():
-                previous = combined.setdefault(name, {})
-                for action, prefixes in limits.items():
-                    held = previous.setdefault(action, [])
-                    held.extend(prefix for prefix in prefixes if prefix not in held)
-        table["rules"] = combined
+        for harness, key in (("muse", "rules"), ("pi", "pi_rules")):
+            wanted_h = rules.get(harness) or {}
+            ledger = _ledger_rules(data, harness)
+            if not (wanted_h or ledger or _installed_rules(table, key)):
+                continue
+            combined = {}
+            for names in (ledger, _installed_rules(table, key), wanted_h):
+                for name, limits in names.items():
+                    previous = combined.setdefault(name, {})
+                    for action, prefixes in limits.items():
+                        held = previous.setdefault(action, [])
+                        held.extend(prefix for prefix in prefixes if prefix not in held)
+            table[key] = combined
         if rule_pending is not None:
             table["rule_pending"] = rule_pending
     _write_table(table)
@@ -337,8 +342,8 @@ def muse_pending(name: str, file: str) -> dict:
     return {}
 
 
-def _installed_rules(table: dict) -> dict:
-    rules = table.get("rules")
+def _installed_rules(table: dict, key: str = "rules") -> dict:
+    rules = table.get(key)
     if not isinstance(rules, dict):
         return {}
     return {name: limits for name, limits in rules.items()
@@ -350,10 +355,12 @@ def _installed_rules(table: dict) -> dict:
                 for action, prefixes in limits.items())}
 
 
-def _ledger_rules(data: dict) -> dict:
+def _ledger_rules(data: dict, harness: str | None = None) -> dict:
     return {record["item"].removeprefix("permissions:"): record["runner_rules"]
             for record in data.get("entries", ())
-            if record.get("harness") in ("muse", "pi") and record.get("runner_rules")}
+            if record.get("harness") in ("muse", "pi")
+            and (harness is None or record.get("harness") == harness)
+            and record.get("runner_rules")}
 
 
 def _keep_placement_counts(hooks: dict, installed: dict) -> dict:
@@ -407,7 +414,10 @@ def write_table(data: dict, sections: set[str], removed_muse: set[str], *,
         if table.get("muse") and (servers := _muse_servers()):
             table["muse_servers"] = servers
     if wrote_rules:
-        table["rules"] = _ledger_rules(data)
+        table["rules"] = _ledger_rules(data, "muse")
+        table["pi_rules"] = _ledger_rules(data, "pi")
+        if not table["pi_rules"]:
+            table.pop("pi_rules", None)
         if not table["rules"]:
             table.pop("rule_pending", None)
     _write_table(table)
@@ -519,7 +529,7 @@ _REFERENCED = {
 
 def _write_table(table: dict) -> None:
     path = stores.hooks_path()
-    if not any(table.get(section) for section in ("antigravity", "hooks", "muse", "pi", "rules")):
+    if not any(table.get(section) for section in ("antigravity", "hooks", "muse", "pi", "pi_rules", "rules")):
         path.unlink(missing_ok=True)
         return
     table.setdefault("hooks", {})

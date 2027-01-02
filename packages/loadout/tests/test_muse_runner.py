@@ -807,6 +807,20 @@ def test_shell_rules_without_turns_use_whole_words(monkeypatch):
     assert shell_rules.decision("git-deploy", "sh", RULES, typed=False) is None
 
 
+def test_muse_rules_ignore_pis_rules(tmp_path):
+    table = tmp_path / "rules.json"
+    table.write_text(json.dumps({"rules": {}, "pi_rules": RULES}), encoding="utf-8")
+    platform = "win32" if os.name == "nt" else "posix"
+    tool = muse_calls.SHELLS[platform][0]
+    body = json.dumps(muse_call(tool, {"command": "git push"}, tmp_path)).encode()
+    program = Path(sysconfig.get_path("scripts"), hook_files.SCRIPT
+                   + (".exe" if os.name == "nt" else ""))
+    result = subprocess.run([program, "muse", str(table), muse_calls.RULES_HOOK],
+                            input=body, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == b""
+
+
 @pytest.mark.parametrize(("position", "mode", "text", "decision"), [
     (0, "default", "git status", "ask"),
     (0, "bypassPermissions", "git status", "deny"),

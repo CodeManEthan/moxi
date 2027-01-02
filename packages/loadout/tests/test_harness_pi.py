@@ -214,7 +214,8 @@ harnesses = ["pi"]
 
     table = json.loads(stores.hooks_path().read_text(encoding="utf-8"))
     assert table["pi"]["guard"]["event"] == "PreToolUse"
-    assert table["rules"] == {"reads": {"ask": [["git", "push"]], "deny": [["curl"]]}}
+    assert table["pi_rules"] == {"reads": {"ask": [["git", "push"]], "deny": [["curl"]]}}
+    assert table["rules"] == {}
     states = _states(outcome)
     assert states[("hook", "guard", "pi", "user")] == "partly"
     assert states[("permissions", "reads", "pi", "user")] == "partly"

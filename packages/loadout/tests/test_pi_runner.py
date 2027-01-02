@@ -67,13 +67,15 @@ def runner(tmp_path):
     seen = tmp_path / "seen.jsonl"
 
     def start(body, *, command=None, event="PreToolUse", matcher="", timeout_s=10,
-              answer="", code=0, stderr="", hook="guard", rules=None, previous=None):
+              answer="", code=0, stderr="", hook="guard", rules=None, previous=None,
+              muse_rules=None):
         entry = dict(event=event, command=command or guard(seen, answer, code, stderr),
                      matcher=matcher, timeout=timeout_s)
         if previous is not None:
             entry["previous"] = previous
         table.write_text(json.dumps({"hooks": {}, "pi": {hook: entry},
-                                     "rules": rules or {}}), encoding="utf-8")
+                                     "rules": muse_rules or {},
+                                     "pi_rules": rules or {}}), encoding="utf-8")
         if isinstance(body, dict):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         proc = subprocess.run([program, "pi", str(table), hook], input=body,
@@ -241,6 +243,22 @@ def test_an_old_event_still_refuses_after_the_hook_moves(runner):
     _, out, got = start(body, event="PostToolUse", code=2, stderr="no",
                         previous=[["PreToolUse", ""]])
     assert got and got[0]["hook_event_name"] == "PostToolUse"
+
+
+def test_pi_rules_ignore_muses_rules(runner):
+    pytest.importorskip("moxi_turns")
+    start, cwd = runner
+    muse = {"other": {"deny": [["echo", "muse"]]}}
+    pi = {"guard": {"deny": [["echo", "pi"]]}}
+    for rules, muse_rules in ((pi, muse), (pi, muse)):
+        body = pi_call("bash", {"command": "echo muse"}, cwd)
+        _, out, _ = start(body, hook=pi_calls.RULES_HOOK, rules=rules,
+                          muse_rules=muse_rules)
+        assert out == {}
+        body = pi_call("bash", {"command": "echo pi"}, cwd)
+        _, out, _ = start(body, hook=pi_calls.RULES_HOOK, rules=rules,
+                          muse_rules=muse_rules)
+        assert out["decision"] == "deny"
 
 
 def test_pi_rules_deny_and_ask(runner, monkeypatch):

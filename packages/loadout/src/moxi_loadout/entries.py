@@ -2228,10 +2228,12 @@ def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
                 rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
     rules = [(i, r, a) for i, (r, a) in enumerate(rows)
              if r.state in ("ok", "partly", "stale") and a.entry and a.entry.runner_rules]
-    problems = hook_files.rule_problems({
-        r.name: a.record["runner_rules"] if r.state == "stale" else a.entry.runner_rules
-        for _, r, a in rules
-    })
+    problems: dict[str, str] = {}
+    for harness in ("muse", "pi"):
+        problems.update(hook_files.rule_problems({
+            r.name: a.record["runner_rules"] if r.state == "stale" else a.entry.runner_rules
+            for _, r, a in rules if r.harness == harness
+        }, harness))
     for i, r, a in rules:
         if reason := problems.get(r.name):
             rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
@@ -2365,9 +2367,11 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         keeper = Keeper()
     todo, followers = _todo(run, scope)
     wanted_hooks: dict[str, dict] = {}
-    wanted_rules = {a.entry.ident()[1]: a.entry.runner_rules
-                    for a in [*todo, *(a for a, _ in followers)]
-                    if a.entry and a.entry.runner_rules}
+    wanted_rules: dict[str, dict] = {}
+    for a in [*todo, *(a for a, _ in followers)]:
+        if a.entry and a.entry.runner_rules:
+            wanted_rules.setdefault(a.entry.harness, {})[a.entry.ident()[1]] = (
+                a.entry.runner_rules)
     wrote_rules = bool(wanted_rules) or any(
         a.record and a.record.get("runner_rules") for a in todo)
     rule_pending = None
