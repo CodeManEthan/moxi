@@ -16,7 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from moxi_loadout import hook_runner
+import loadout_kit as kit
+
+from moxi_loadout import hook_runner, install
 
 EXTENSION = Path(__file__).parent.parent / "src" / "moxi_loadout" / "pi-extension" / "index.ts"
 
@@ -100,6 +102,15 @@ const tool = { toolName: "bash", toolCallId: "c1", input: { command: "echo one" 
 if (scenario === "big-input") tool.input.command = "echo " + "x".repeat(262144);
 results.tool_call = await call("tool_call", tool);
 results.after_input = tool.input;
+if (scenario === "rules-check") {
+  results.deny_call = await call("tool_call",
+    { toolName: "bash", toolCallId: "d1", input: { command: "curl https://example.invalid" } });
+  results.ask_call = await call("tool_call",
+    { toolName: "bash", toolCallId: "a1", input: { command: "git push" } });
+  ctx.hasUI = false;
+  results.ask_nobody = await call("tool_call",
+    { toolName: "bash", toolCallId: "a2", input: { command: "git push" } });
+}
 if (scenario === "ask-no") { confirmResult = false; results.ask_no = await call("tool_call", { toolName: "bash", toolCallId: "c2", input: { command: "echo two" } }); }
 if (scenario === "changed") {
   const read = { toolName: "read", toolCallId: "c3", input: { path: "one.md" } };
@@ -376,6 +387,149 @@ def test_session_end_never_holds_past_the_budget(extension):
     out = extension([hook("guard", "SessionEnd", _guard(sleep_s=5), timeout=5,
                           pi_event="session_shutdown")])
     assert out["results"]["shutdown_ms"] < 1500
+
+
+class _Installed:
+    def __init__(self, loadout_dir, agent_dir, driver):
+        self.loadout_dir = loadout_dir
+        self.ext_dir = agent_dir / "extensions" / "moxi-loadout"
+        self.driver = driver
+
+    def install(self, *, hooks: bool, rules: bool, hook_command: str = "") -> dict:
+        listed = []
+        if hooks:
+            listed.append('hooks = ["guard"]')
+        if rules:
+            listed.append('permissions = ["reads"]')
+        body = "[user]\n" + "".join(f"{line}\n" for line in listed)
+        if hooks:
+            body += ('[hook.guard]\nevent = "PreToolUse"\nmatcher = "Bash"\n'
+                     f"command = {json.dumps(hook_command)}\nharnesses = [\"pi\"]\n")
+        if rules:
+            body += ('[permissions.reads]\ndeny = [{ shell = ["curl"] }]\n'
+                     'ask = [{ shell = ["git", "push"] }]\nharnesses = ["pi"]\n')
+        kit.manifest(self.loadout_dir, body)
+        outcome = install.install()
+        assert outcome.code == 0, outcome.text()
+        return json.loads((self.ext_dir / "moxi-loadout.json").read_text(encoding="utf-8"))
+
+    def drive(self, scenario: str = "tui") -> dict:
+        proc = subprocess.run(
+            [*NODE, str(self.driver), str(self.ext_dir / "index.ts"), scenario],
+            capture_output=True, text=True, timeout=120, cwd=self.ext_dir)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def write_data(self, text: str) -> None:
+        (self.ext_dir / "moxi-loadout.json").write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def installed(loadout_dir, tmp_path, monkeypatch):
+    if NODE is None:
+        pytest.skip(WHY)
+    kit.configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    driver = tmp_path / "driver.mjs"
+    driver.write_text(DRIVER, encoding="utf-8")
+    return _Installed(loadout_dir, agent_dir, driver)
+
+
+def _assert_rules_hold(out: dict) -> None:
+    deny = out["results"]["deny_call"]
+    assert deny["block"] is True and deny["terminate"] is True
+    assert "deny" in deny["reason"]
+    assert out["results"]["ask_call"] is None
+    assert out["confirmCalls"] >= 1
+    nobody = out["results"]["ask_nobody"]
+    assert nobody["block"] is True and "Nobody could be asked" in nobody["reason"]
+
+
+def test_installed_rules_alone_deny_and_ask(installed):
+    pytest.importorskip("moxi_turns")
+    data = installed.install(hooks=False, rules=True)
+    assert not data.get("hooks")
+    assert data["rules"]
+    _assert_rules_hold(installed.drive("rules-check"))
+
+
+def test_installed_hooks_alone_block(installed):
+    data = installed.install(hooks=True, rules=False,
+                             hook_command=_guard(code=2, stderr="no way"))
+    assert data["hooks"] and not data.get("rules")
+    out = installed.drive()
+    assert out["results"]["tool_call"] == {"block": True, "reason": "no way",
+                                           "terminate": True}
+
+
+def test_installed_hooks_and_rules_both_hold(installed):
+    pytest.importorskip("moxi_turns")
+    answer = json.dumps({"hookSpecificOutput": {"additionalContext": "hook-note"}})
+    data = installed.install(hooks=True, rules=True, hook_command=_guard(answer=answer))
+    assert data["hooks"] and data["rules"]
+    out = installed.drive("rules-check")
+    _assert_rules_hold(out)
+    assert "hook-note" in out["results"]["deny_call"]["reason"]
+
+
+def test_rules_left_after_the_last_hook_is_taken_out_still_hold(installed):
+    pytest.importorskip("moxi_turns")
+    answer = json.dumps({"hookSpecificOutput": {"additionalContext": "hook-note"}})
+    installed.install(hooks=True, rules=True, hook_command=_guard(answer=answer))
+    data = installed.install(hooks=False, rules=True)
+    assert not data.get("hooks") and data["rules"]
+    _assert_rules_hold(installed.drive("rules-check"))
+
+
+def test_hooks_left_after_the_last_rule_is_taken_out_still_hold(installed):
+    installed.install(hooks=True, rules=True,
+                      hook_command=_guard(code=2, stderr="no way"))
+    data = installed.install(hooks=True, rules=False,
+                             hook_command=_guard(code=2, stderr="no way"))
+    assert data["hooks"] and not data.get("rules")
+    out = installed.drive()
+    assert out["results"]["tool_call"] == {"block": True, "reason": "no way",
+                                           "terminate": True}
+
+
+def test_broken_hooks_beside_good_rules_still_hold_the_rules(installed):
+    pytest.importorskip("moxi_turns")
+    answer = json.dumps({"hookSpecificOutput": {"additionalContext": "hook-note"}})
+    data = installed.install(hooks=True, rules=True, hook_command=_guard(answer=answer))
+    installed.write_data(json.dumps({"hooks": "bad", "rules": data["rules"]}))
+    out = installed.drive("rules-check")
+    _assert_rules_hold(out)
+    assert any("hooks" in line for line in out["notices"])
+
+
+def test_broken_rules_beside_good_hooks_still_hold_the_hooks(installed):
+    data = installed.install(hooks=True, rules=True,
+                             hook_command=_guard(code=2, stderr="no way"))
+    installed.write_data(json.dumps({"hooks": data["hooks"], "rules": 42}))
+    out = installed.drive()
+    assert out["results"]["tool_call"] == {"block": True, "reason": "no way",
+                                           "terminate": True}
+    assert any("rules" in line for line in out["notices"])
+
+
+def test_a_data_file_that_is_not_an_object_shows_its_fault(installed):
+    pytest.importorskip("moxi_turns")
+    installed.install(hooks=False, rules=True)
+    installed.write_data(json.dumps(["not", "an", "object"]))
+    out = installed.drive()
+    assert out["results"]["tool_call"] is None
+    assert len(out["notices"]) == 1 and "data file" in out["notices"][0]
+
+
+def test_a_data_file_that_is_not_json_shows_its_fault(installed):
+    installed.install(hooks=True, rules=False,
+                      hook_command=_guard(code=2, stderr="no way"))
+    installed.write_data("{broken")
+    out = installed.drive()
+    assert out["results"]["tool_call"] is None
+    assert len(out["notices"]) == 1 and "data file" in out["notices"][0]
 
 
 def test_added_text_follows_the_result_and_structure_stays(extension):

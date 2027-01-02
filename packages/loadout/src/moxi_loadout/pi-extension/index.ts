@@ -45,10 +45,29 @@ export default function (pi: ExtensionAPI) {
   let data: Data | null = null;
   let dataFault = "";
   try {
-    data = JSON.parse(readFileSync(join(here, DATA_FILE), "utf8")) as Data;
-    if (!data || typeof data !== "object" || !data.hooks || typeof data.hooks !== "object") {
-      dataFault = "loadout's Pi data file doesn't name its hooks";
-      data = null;
+    const parsed: unknown = JSON.parse(readFileSync(join(here, DATA_FILE), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      dataFault = "loadout's Pi data file isn't an object";
+    } else {
+      // Each part stands by itself: a missing part is no hooks or no rules, and a
+      // part of the wrong type is a fault that leaves the other part standing.
+      data = parsed as Data;
+      const faults: string[] = [];
+      if (data.hooks !== undefined
+          && (typeof data.hooks !== "object" || data.hooks === null
+              || Array.isArray(data.hooks))) {
+        faults.push("its hooks aren't an object");
+        data = { ...data, hooks: undefined };
+      }
+      if (data.rules !== undefined
+          && (typeof data.rules !== "object" || data.rules === null
+              || Array.isArray(data.rules))) {
+        faults.push("its rules aren't an object");
+        data = { ...data, rules: undefined };
+      }
+      if (faults.length) {
+        dataFault = `loadout's Pi data file: ${faults.join("; ")}`;
+      }
     }
   } catch (exc) {
     dataFault = `loadout's Pi data file can't be read (${String(exc)})`;
