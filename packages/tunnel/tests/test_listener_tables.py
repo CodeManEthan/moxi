@@ -10,49 +10,75 @@ import pytest
 from moxi_tunnel import probe
 
 
-@pytest.mark.parametrize("proto, address, expected", [
-    ("tcp4", "127.0.0.1", "127.0.0.1"),
-    ("tcp46", "*", "0.0.0.0"),
-    ("tcp6", "*", "::"),
-    ("tcp6", "::1", "::1"),
-    ("tcp6", "fe80::1%lo0", "fe80::1%lo0"),
-    ("tcp6", "fd7a:115c:a1e0::da33:4357", "fd7a:115c:a1e0::da33:4357"),
-    ("tcp6", "fd7a:115c:a1e0:1234:5678:abcd:1234:abcd",
+def _lsof(*sockets):
+    """lsof -Fftn text for (pid, fd, type, name) sockets."""
+    out = []
+    pid = None
+    for sock_pid, fd, kind, name in sockets:
+        if sock_pid != pid:
+            out.append(f"p{sock_pid}")
+            pid = sock_pid
+        out.append(f"f{fd}")
+        out.append(f"t{kind}")
+        if name is not None:
+            out.append(f"n{name}")
+    return "\n".join(out) + "\n"
+
+
+def _darwin(monkeypatch, result):
+    monkeypatch.setattr(probe.sys, "platform", "darwin")
+    monkeypatch.setattr(probe.subprocess, "run", lambda *args, **kw: result)
+
+
+@pytest.mark.parametrize("kind, name, expected", [
+    ("IPv4", "127.0.0.1:5173", "127.0.0.1"),
+    ("IPv4", "*:5173", "0.0.0.0"),
+    ("IPv6", "[::1]:5173", "::1"),
+    ("IPv6", "*:5173", "::"),
+    ("IPv6", "[fe80::1%lo0]:5173", "fe80::1%lo0"),
+    ("IPv6", "[::ffff:127.0.0.1]:5173", "::ffff:127.0.0.1"),
+    ("IPv6", "[fd7a:115c:a1e0::da33:4357]:5173", "fd7a:115c:a1e0::da33:4357"),
+    ("IPv6", "[fd7a:115c:a1e0:1234:5678:abcd:1234:abcd]:5173",
      "fd7a:115c:a1e0:1234:5678:abcd:1234:abcd"),
 ])
-def test_netstat_reads_the_whole_local_ip(proto, address, expected):
-    output = (
-        "Active Internet connections (including servers)\n"
-        "Proto Recv-Q Send-Q Local Address Foreign Address (state)\n"
-        "tcp4  0  0  192.0.2.2.5173  192.0.2.1.22  ESTABLISHED\n"
-        "tcp6  0  0  ?.5174          *.*           LISTEN\n"
-        "tcp4  0  0  192.0.2.2.22    192.0.2.1.5173  ESTABLISHED\n"
-        f"{proto}  0  0  {address}.5173  *.*  LISTEN\n"
+def test_lsof_reads_each_named_form(kind, name, expected):
+    output = _lsof((9360, 3, kind, name))
+    assert probe._lsof_listeners(output, 5173) == [ipaddress.ip_address(expected)]
+
+
+def test_lsof_reads_several_sockets_of_one_process_and_several_processes():
+    output = _lsof(
+        (9360, 3, "IPv4", "127.0.0.1:5173"),
+        (9360, 4, "IPv6", "[::1]:5173"),
+        (9361, 3, "IPv4", "127.0.0.1:5173"),
     )
-    assert probe._netstat_listeners(output, 5173) == [ipaddress.ip_address(expected)]
+    assert probe._lsof_listeners(output, 5173) == [
+        ipaddress.ip_address("127.0.0.1"),
+        ipaddress.ip_address("::1"),
+        ipaddress.ip_address("127.0.0.1"),
+    ]
 
 
-@pytest.mark.parametrize("row", [
-    "tcp6  0  0  fe80::1%abcdefghijklmnopqrstuvwxy123456.5173  *.*  LISTEN",
-    "tcp6  0  0  ?.5173  *.*  LISTEN",
-    "tcp4  0  0  127.0.0.1.5173  *.*",
-    "tcp4  0  0  127.0.0.1.5173  *.*  ?",
+@pytest.mark.parametrize("output", [
+    "p9360\nf3\ntIPv4\n",
+    "p9360\nf3\ntIPv4\nf4\ntIPv4\nn127.0.0.1:5173\n",
+    "p9360\nf3\ntIPv4\nn\n",
+    "p9360\nf3\ntIPv4\nn?:5173\n",
+    "p9360\nf3\ntIPv6\nn[::1:5173\n",
+    "p9360\nf3\ntIPv4\nn127.0.0.1:5174\n",
 ])
-def test_netstat_refuses_an_unreadable_row_on_the_port(monkeypatch, row):
-    monkeypatch.setattr(probe.sys, "platform", "darwin")
-    monkeypatch.setattr(probe.subprocess, "run", lambda *args, **kw: SimpleNamespace(
-        stdout=f"tcp4  0  0  127.0.0.1.5173  *.*  LISTEN\n{row}\n", stderr="",
-    ))
+def test_lsof_refuses_a_socket_with_no_readable_name(monkeypatch, output):
+    _darwin(monkeypatch, SimpleNamespace(stdout=output, stderr="", returncode=0))
     with pytest.raises(probe.Incomplete) as got:
         probe.elsewhere(5173)
     assert "TCP listeners can't be read" in got.value.reason
     assert "check that your account can list" in got.value.fix
 
 
-def test_netstat_uses_the_full_path_and_has_a_time_limit(monkeypatch):
-    def times_out(argv, *, capture_output, check, text, timeout):
-        assert argv == ["/usr/sbin/netstat", "-anl", "-p", "tcp"]
-        assert capture_output and check and text
+def test_lsof_uses_the_full_path_and_has_a_time_limit(monkeypatch):
+    def times_out(argv, *, capture_output, text, timeout):
+        assert argv == ["/usr/sbin/lsof", "-nP", "-iTCP:5173", "-sTCP:LISTEN", "-Fftn"]
+        assert capture_output and text
         assert timeout > 0
         raise subprocess.TimeoutExpired(argv, timeout)
 
@@ -62,14 +88,41 @@ def test_netstat_uses_the_full_path_and_has_a_time_limit(monkeypatch):
         probe.elsewhere(5173)
 
 
-def test_a_netstat_warning_refuses_even_if_the_command_succeeds(monkeypatch):
-    monkeypatch.setattr(probe.sys, "platform", "darwin")
-    monkeypatch.setattr(probe.subprocess, "run", lambda *args, **kw: SimpleNamespace(
-        stdout="tcp4  0  0  127.0.0.1.5173  *.*  LISTEN\n",
-        stderr="netstat: net.inet.tcp.pcblist_n: Permission denied\n",
+def test_an_lsof_warning_refuses_even_if_the_command_succeeds(monkeypatch):
+    _darwin(monkeypatch, SimpleNamespace(
+        stdout=_lsof((9360, 3, "IPv4", "127.0.0.1:5173")),
+        stderr="lsof: cannot read something\n", returncode=0,
     ))
-    with pytest.raises(probe.Incomplete, match="Permission denied"):
+    with pytest.raises(probe.Incomplete, match="cannot read something"):
         probe.elsewhere(5173)
+
+
+def test_an_lsof_exit_other_than_no_listener_refuses(monkeypatch):
+    _darwin(monkeypatch, SimpleNamespace(stdout="", stderr="", returncode=2))
+    with pytest.raises(probe.Incomplete, match="TCP listeners can't be read"):
+        probe.elsewhere(5173)
+
+
+def test_lsof_no_listener_refuses_with_the_own_account_step(monkeypatch):
+    _darwin(monkeypatch, SimpleNamespace(stdout="", stderr="", returncode=1))
+    with pytest.raises(probe.Incomplete) as got:
+        probe.elsewhere(5173)
+    assert "shows no listener on that port" in got.value.reason
+    assert got.value.fix == ("check that your server is still running under your own "
+                             "account and run this again")
+
+
+@pytest.mark.parametrize("name, kind, expected", [
+    ("[fe80::1%lo0]:5173", "IPv6", "fe80::1%lo0"),
+    ("[::1%lo0]:5173", "IPv6", None),
+    ("[::ffff:127.0.0.1]:5173", "IPv6", None),
+    ("*:5173", "IPv6", "every address of this computer"),
+])
+def test_lsof_scoped_and_mapped_forms_through_elsewhere(monkeypatch, name, kind, expected):
+    _darwin(monkeypatch, SimpleNamespace(
+        stdout=_lsof((9360, 3, kind, name)), stderr="", returncode=0,
+    ))
+    assert probe.elsewhere(5173) == expected
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])

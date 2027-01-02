@@ -117,7 +117,9 @@ first that fails: services is installed and new enough to say what the service i
 no module's target names the port in its setting and no other recorded target forwards to
 it; Tailscale is ready, which is yours to set up; something answers on `127.0.0.1:PORT`;
 the computer's TCP listener list shows the port is loopback-only, with Tailscale's own IPs
-left out where Tailscale serves that port number itself; and the server answers the name
+left out where Tailscale serves that port number itself (on macOS that list shows your
+own processes alone, so the server has to run under your own account and another user's
+server on the same port at another address stays unseen); and the server answers the name
 it would be opened under as it answers `127.0.0.1`, since some servers, Vite for one, refuse names
 they don't know. A refusal may quote up to 300 characters of what the server said; that
 goes to the agent, never into what you are asked.

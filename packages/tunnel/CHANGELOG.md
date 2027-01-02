@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On macOS the loopback-only check for an agent's own server reads its listening
+  sockets with `/usr/sbin/lsof`, which shows the person's own processes without
+  root; another user's server on the same port at another address stays unseen.
 - The loopback-only check for an agent's own server now reads the computer's TCP
   listeners. A loopback server no longer fails because a different local IP times out.
 - `moxi tunnel add services/NAME --loopback-port PORT` gives an agent's own web server,

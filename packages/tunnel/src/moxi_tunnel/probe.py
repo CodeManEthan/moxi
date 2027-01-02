@@ -36,10 +36,8 @@ from .errors import Refused
 
 #: How long the first request may wait for the server's answer, in seconds.
 PAGE_S = 30.0
-#: How long macOS netstat may take to list the listening sockets, in seconds.
-_NETSTAT_S = 5.0
-#: The address field width of macOS netstat's long IPv6 format, in characters.
-_NETSTAT_ADDRESS_CHARS = 39
+#: How long macOS lsof may take to list the listening sockets, in seconds.
+_LSOF_S = 5.0
 #: How long a connection to 127.0.0.1 may take, in seconds.
 CONNECT_S = 2.0
 #: How much of the server's answer a refusal quotes, in characters.
@@ -68,41 +66,65 @@ class Incomplete(Refused):
 
 type _IP = ipaddress.IPv4Address | ipaddress.IPv6Address
 
-_FULL_IPV6 = re.compile(r"(?:[0-9a-fA-F]{4}:){7}[0-9a-fA-F]{4}")
-_NETSTAT_TCP_STATES = {
-    "CLOSED",
-    "CLOSE_WAIT",
-    "CLOSING",
-    "ESTABLISHED",
-    "FIN_WAIT_1",
-    "FIN_WAIT_2",
-    "LAST_ACK",
-    "LISTEN",
-    "SYN_RCVD",
-    "SYN_SENT",
-    "TIME_WAIT",
-}
+
+def _lsof_name(value: str, kind: str | None, port: int) -> _IP:
+    """One lsof socket name (`n...`) read with its type (`t...`)."""
+    if value.startswith("["):
+        end = value.find("]")
+        if end < 0 or not value[end + 1:].startswith(":"):
+            raise ValueError(f"lsof did not show a readable socket name {value!r}")
+        host, shown_port = value[1:end], value[end + 2:]
+    else:
+        host, sep, shown_port = value.rpartition(":")
+        if not sep:
+            raise ValueError(f"lsof did not show a readable socket name {value!r}")
+    if shown_port != str(port):
+        raise ValueError(f"lsof did not show a readable socket name {value!r}")
+    if host == "*":
+        if kind == "IPv4":
+            return ipaddress.IPv4Address("0.0.0.0")
+        if kind == "IPv6":
+            return ipaddress.IPv6Address("::")
+        raise ValueError(f"lsof did not show a readable socket name {value!r}")
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(f"lsof did not show a readable socket name {value!r}") from None
 
 
-def _netstat_listeners(output: str, port: int) -> list[_IP]:
-    """Read macOS netstat's numeric local endpoints for the port's TCP listeners."""
-    found = []
+def _lsof_listeners(output: str, port: int) -> list[_IP]:
+    """Read macOS lsof's `-Fftn` listening sockets for the port.
+
+    Each `f` line starts a socket of its own; a socket with no `n` line
+    before the next `f` or `p` line, or at the end, can't be read."""
+    found: list[_IP] = []
+    in_socket = False
+    has_name = False
+    kind: str | None = None
+
+    def close_socket() -> None:
+        if in_socket and not has_name:
+            raise ValueError("lsof showed a socket with no readable name")
+
     for line in output.splitlines():
-        fields = line.split()
-        if len(fields) < 4 or fields[0] not in ("tcp", "tcp4", "tcp6", "tcp46"):
+        if not line:
             continue
-        address, _, local_port = fields[3].rpartition(".")
-        if local_port != str(port):
-            continue
-        if len(fields) < 6 or fields[5] not in _NETSTAT_TCP_STATES:
-            raise ValueError(f"netstat did not show a readable TCP state for port {port}")
-        if fields[5] != "LISTEN":
-            continue
-        if address == "*":
-            address = "::" if fields[0] == "tcp6" else "0.0.0.0"
-        if len(address) >= _NETSTAT_ADDRESS_CHARS and not _FULL_IPV6.fullmatch(address):
-            raise ValueError(f"netstat may have shortened the address {address!r}")
-        found.append(ipaddress.ip_address(address))
+        field, value = line[0], line[1:]
+        if field == "p":
+            close_socket()
+            in_socket, has_name, kind = False, False, None
+        elif field == "f":
+            close_socket()
+            in_socket, has_name, kind = True, False, None
+        elif field == "t":
+            if in_socket:
+                kind = value
+        elif field == "n":
+            if not in_socket:
+                raise ValueError("lsof showed a socket name with no socket")
+            found.append(_lsof_name(value, kind, port))
+            has_name = True
+    close_socket()
     return found
 
 
@@ -110,12 +132,16 @@ def _listeners(port: int) -> list[_IP]:
     """The local IPs of the computer's TCP listeners on this port."""
     if sys.platform == "darwin":
         result = subprocess.run(
-            ["/usr/sbin/netstat", "-anl", "-p", "tcp"],
-            capture_output=True, check=True, text=True, timeout=_NETSTAT_S,
+            ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fftn"],
+            capture_output=True, text=True, timeout=_LSOF_S,
         )
         if result.stderr.strip():
             raise OSError(result.stderr.strip())
-        return _netstat_listeners(result.stdout, port)
+        if result.returncode == 1 and not result.stdout.strip():
+            return []
+        if result.returncode != 0:
+            raise OSError(f"lsof exited {result.returncode}")
+        return _lsof_listeners(result.stdout, port)
     found = []
     for conn in psutil.net_connections(kind="tcp"):
         if conn.status != psutil.CONN_LISTEN:
@@ -148,9 +174,11 @@ def elsewhere(port: int, *, skip: Iterable[str] = ()) -> str | None:
                          "run this again in a moment. If it keeps failing, check that "
                          "your account can list this computer's TCP listeners") from None
     if not listed:
+        fix = ("check that your server is still running under your own account and "
+               "run this again" if sys.platform == "darwin" else
+               "check that your server is still running and run this again")
         raise Incomplete(f"127.0.0.1 answered on port {port}, but the TCP listener list "
-                         "shows no listener on that port",
-                         "check that your server is still running and run this again")
+                         "shows no listener on that port", fix)
 
     left_out = _skip_ips(skip)
     for address in listed:
