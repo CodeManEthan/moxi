@@ -16,7 +16,11 @@ tests verify:
   folder first and makes it with its Git repo, and one that didn't answer goes ahead; the
   lead box under the name holds the name and `-lead` until typed in, a cleared one stays
   empty, a press right after the name is typed sends nothing until the prefilled lead's
-  questions show, and a lead cleared while its read is out drops them;
+  questions show, that press keeps the first question's focus until the question is drawn
+  (the draw landing after the press's update, or the questions' route moving and coming
+  back) and gives it up when someone moves the focus, types, closes the form or the
+  questions on screen are for a different ask, and a lead cleared while its read is out
+  drops them;
 - `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
   ones left out and names that differ by case alone kept apart, opens a folder and goes
   back up its path, and `Use this folder` fills the parent box; it works by
@@ -726,6 +730,86 @@ def _held(page, held: list) -> None:
     raise AssertionError("no questions request was held")
 
 
+def _hold_every_question(page) -> dict:
+    """Holds every questions read until `release` lets the ones already held continue."""
+    gate = {"holding": True, "held": []}
+
+    def handle(route) -> None:
+        if gate["holding"]:
+            gate["held"].append(route)
+        else:
+            route.continue_()
+
+    page.route("**/m/projects/api/questions?*", handle)
+    gate["release"] = lambda: _release_questions(gate)
+    return gate
+
+
+def _release_questions(gate: dict) -> None:
+    gate["holding"] = False
+    held = gate["held"]
+    gate["held"] = []
+    for route in held:
+        route.continue_()
+
+
+def _named_and_pressed(questions_shell, ui_contexts):
+    """Opens Add project, holds the lead's questions, types the name and presses Enter.
+
+    The press is waiting on that held read when this returns: the question is not drawn."""
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    gate = _hold_every_question(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "lead=robotics-lead" in req.url):
+        name.fill("robotics")
+    _held(page, gate["held"])
+    name.press("Enter")
+    return page, dialog, add, name, gate
+
+
+def _hold_draws(add) -> None:
+    """The next draws wait. `updateComplete` resolves while they wait, so a press that
+    looks for the question at that moment finds it not drawn yet."""
+    add.evaluate("""(el) => {
+      const orig = el.requestUpdate.bind(el);
+      el.__holdDraws = true;
+      el.__deferredDraws = [];
+      el.requestUpdate = function(...args) {
+        if (el.__holdDraws) {
+          el.__deferredDraws.push(() => orig(...args));
+          return;
+        }
+        return orig(...args);
+      };
+      Object.defineProperty(el, "updateComplete", {
+        configurable: true,
+        get() { return Promise.resolve(true); },
+      });
+    }""")
+
+
+def _flush_draws(page, add) -> None:
+    """Waits until a draw was held and the press has run past it, then lets the draw happen."""
+    for _ in range(400):
+        if add.evaluate("el => (el.__deferredDraws || []).length > 0"):
+            break
+        page.wait_for_timeout(25)
+    else:
+        raise AssertionError("no draw was held")
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(add.locator("[data-question]")).to_have_count(0)
+    add.evaluate("""(el) => {
+      el.__holdDraws = false;
+      const runs = el.__deferredDraws || [];
+      el.__deferredDraws = [];
+      for (const run of runs) run();
+    }""")
+
+
 def _record_adds(page) -> list:
     posts = []
     page.on("request", lambda request: posts.append(request.post_data_json)
@@ -764,6 +848,88 @@ def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_qu
     assert posts[0]["lead"] == "robotics-lead" and posts[0]["root"] == "~/code/robotics"
     assert "fixture.start=yes" in posts[0]["answers"]
     assert ["robotics", "start", "yes"] in kit.answers(questions_shell)
+
+
+def test_a_press_focuses_the_first_question_when_it_is_drawn_after_the_update(
+        questions_shell, ui_contexts):
+    page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    _hold_draws(add)
+    with page.expect_response(lambda res: "/api/questions?" in res.url and "lead=robotics-lead" in res.url):
+        gate["release"]()
+    _flush_draws(page, add)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_visible()
+    expect(first).to_be_checked()
+    expect(first).to_be_focused()
+
+
+def test_a_press_focuses_the_first_question_when_its_route_comes_back(
+        questions_shell, ui_contexts):
+    page, _dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    # The lead changes and comes back while the press waits, so the read answers stale,
+    # and the same question is drawn afterwards.
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'other-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("other-lead")
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'robotics-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("robotics-lead")
+    gate["release"]()
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_visible()
+    expect(first).to_be_checked()
+    expect(first).to_be_focused()
+
+
+def test_a_press_leaves_the_focus_where_someone_moved_it(questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    name.press("Shift+Tab")
+    moved = add.evaluate("""el => {
+      const active = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!active) return "";
+      return active.getAttribute("name") || active.getAttribute("data-action") || "";
+    }""")
+    assert moved not in ("", "name")
+    gate["release"]()
+    expect(add.get_by_label("Set up how robotics-lead starts?")).to_be_visible()
+    still = add.evaluate("""el => {
+      const active = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!active) return "";
+      return active.getAttribute("name") || active.getAttribute("data-action") || "";
+    }""")
+    assert still == moved
+
+
+def test_a_press_leaves_the_focus_when_someone_types(questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    name.press("x")
+    expect(name).to_have_value("roboticsx")
+    gate["release"]()
+    expect(add.get_by_label("Set up how roboticsx-lead starts?")).to_be_visible()
+    expect(name).to_be_focused()
+
+
+def test_a_press_gives_the_focus_to_nothing_after_the_form_is_closed(questions_shell, ui_contexts):
+    page, dialog, add, _name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    add.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    button = _row_section(page).get_by_role("button", name="Add project", exact=True)
+    expect(button).to_be_focused()
+    with page.expect_response(lambda res: "/api/questions?" in res.url and "lead=robotics-lead" in res.url):
+        gate["release"]()
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(button).to_be_focused()
+    expect(page.locator("[data-question]")).to_have_count(0)
+
+
+def test_a_press_gives_no_focus_when_the_questions_are_for_a_different_ask(
+        questions_shell, ui_contexts):
+    _page, _dialog, add, name, gate = _named_and_pressed(questions_shell, ui_contexts)
+    add.evaluate("(el) => { el.form = { ...el.form, lead: 'other-lead' }; }")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("other-lead")
+    gate["release"]()
+    other = add.get_by_label("Set up how other-lead starts?")
+    expect(other).to_be_visible()
+    expect(name).to_be_focused()
+    expect(other).not_to_be_focused()
 
 
 def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lead(
