@@ -22,9 +22,10 @@ RUNNER_SECTIONS = {
     "claude": "hooks",
     "grok": "hooks",
     "muse": "muse",
+    "pi": "pi",
 }
 #: The harnesses whose hooks go through the runner, each with its lines in the table.
-RUNNERS = ("antigravity", "grok", "muse")
+RUNNERS = ("antigravity", "grok", "muse", "pi")
 _GROK_HOOK_NAME_ENV = "GROK_HOOK_NAME"
 _PREFIX = f'[ -z "${_GROK_HOOK_NAME_ENV}" ] || [ ! -x '
 # A word as shlex.quote writes it, including concatenated quotes for apostrophes.
@@ -202,6 +203,10 @@ def _events(section: str):
     """The events the runner's lines in `section` may name."""
     if section == "muse":
         return muse_calls.EVENTS
+    if section == "pi":
+        from moxi_loadout import pi_calls
+
+        return pi_calls.EVENTS
     if section == "antigravity":
         from moxi_loadout import antigravity_calls
 
@@ -487,15 +492,28 @@ def _commands(data, root: tuple[str, ...] = ("hooks",), *, flat: bool = False):
                 yield from group_handlers(group, flat=flat)
 
 
+def _referenced_pi_hooks() -> set[str]:
+    from moxi_loadout import harness as hz
+
+    try:
+        data = json.loads((hz.pi_home() / "extensions" / "moxi-loadout"
+                           / "moxi-loadout.json").read_text(encoding="utf-8"))
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        return set(hooks) if isinstance(hooks, dict) else set()
+    except (OSError, ValueError):
+        return set()
+
+
 _REFERENCED = {
     "antigravity": _referenced_antigravity_hooks,
     "muse": _referenced_muse_hooks,
+    "pi": _referenced_pi_hooks,
 }
 
 
 def _write_table(table: dict) -> None:
     path = stores.hooks_path()
-    if not any(table.get(section) for section in ("antigravity", "hooks", "muse", "rules")):
+    if not any(table.get(section) for section in ("antigravity", "hooks", "muse", "pi", "rules")):
         path.unlink(missing_ok=True)
         return
     table.setdefault("hooks", {})

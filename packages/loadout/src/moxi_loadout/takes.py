@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from moxi_loadout import antigravity_calls, grok_calls, muse_calls
+from moxi_loadout import antigravity_calls, grok_calls, muse_calls, pi_calls
 
 
 @dataclass(frozen=True)
@@ -563,11 +563,13 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           }),
     Takes("pi", "mcp.json", "AGENTS.md",
           agent=Kind(None, "Pi doesn't read loadout agent files"),
-          hook=Kind(None, "loadout writes no hooks for Pi"),
-          permissions=Kind(None, "loadout writes no permission rules for Pi"),
+          hook=Kind("pi-hooks"),
+          permissions=Kind("pi-rules"),
           mcp=Kind("pi-servers"),
           place_dirs={"skill": "skills"},
           presence_dirs=(".",),
+          events=tuple(pi_calls.EVENTS),
+          event_values=pi_calls.EVENT_VALUES,
           borrows={"skill": (
               Borrows("~/.agents/skills", "Pi 1.10.0 docs", hint="start Pi with --no-skills"),
               Borrows(".agents/skills", "Pi 1.10.0 docs", hint="start Pi with --no-skills"),

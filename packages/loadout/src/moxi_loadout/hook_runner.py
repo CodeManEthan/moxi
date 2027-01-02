@@ -930,6 +930,334 @@ def _muse_rule_answer(payload: dict, rules: dict) -> dict:
     return _muse_limits(event, answer, payload)
 
 
+class PiInput:
+    """One of Pi's calls, or one part of an edit with several, as a guard gets it, with
+    what is needed to put a changed input back under Pi's names."""
+
+    def __init__(self, name: str, fields: dict, *, call=None, raw: dict,
+                 part: int | None = None, own: str = ""):
+        self.own = own
+        self.name = name
+        self.fields = fields
+        self.call = call
+        self.raw = raw
+        self.part = part
+
+    def changes(self, changed: dict) -> dict:
+        """Pi's fields that `changed` sets otherwise than the guard was given them."""
+        call = self.call
+        if call is None:
+            return {key: value for key, value in changed.items()
+                    if self.fields.get(key, _ABSENT) != value}
+        reverse = {claude: own for own, claude in call.fields.items()}
+        reverse.update({name: name for name in call.keep})
+        out = {}
+        for key, value in changed.items():
+            if self.fields.get(key, _ABSENT) == value:
+                continue
+            if self.part is not None:
+                part_reverse = {claude: own for own, claude in call.part_fields.items()}
+                if key == "file_path":
+                    raise Refuse("The hook changed the file of one part of an edit")
+                if key not in part_reverse:
+                    raise Refuse(f"The hook changed {key}, which Pi's {self.own} edit "
+                                 "part has no field for")
+                out[part_reverse[key]] = value
+            elif key not in reverse:
+                raise Refuse(f"The hook changed {key}, which Pi's {self.own} has no "
+                             "field for")
+            else:
+                out[reverse[key]] = value
+        return out
+
+
+def _pi_inputs(payload: dict, finders: list, cwd: str):
+    """The calls a guard is asked about for one of Pi's calls: none when the matcher
+    means none, one for each part of an edit with several, else one."""
+    from moxi_loadout import pi_calls
+
+    own, raw = payload.get("tool_name"), payload.get("tool_input")
+    if not isinstance(own, str) or not isinstance(raw, dict):
+        raise ValueError("expected a tool name and an input object")
+    if own.startswith("mcp__") or "__" in own:
+        name = own if own.startswith("mcp__") else f"mcp__{own}"
+        if any(finds(name) for finds in finders):
+            yield PiInput(name, raw, raw=raw, own=own)
+        return
+    call = pi_calls.CALLS.get(own)
+    if call is None:
+        if any(finds(own) for finds in finders):
+            yield PiInput(own, raw, raw=raw, own=own)
+        return
+    for finds in finders:
+        if names := call.matching(own, finds, windows=True):
+            break
+    else:
+        return
+    fields = {}
+    for key in call.keep:
+        if key in raw:
+            fields[key] = raw[key]
+    fields.update(_rename({key: raw[key] for key in call.fields if key in raw}, call.fields))
+    if isinstance(path := fields.get("file_path"), str) and path:
+        fields["file_path"] = _absolute(path, cwd)
+    parts = raw.get(call.parts) if call.parts else None
+    if isinstance(parts, list):
+        if not parts or not all(isinstance(part, dict) for part in parts):
+            raise Refuse(f"A hook could not read the parts of Pi's {own} call")
+        for position, part in enumerate(parts):
+            yield PiInput(names[0], dict(fields, **_rename(
+                {key: part[key] for key in call.part_fields if key in part},
+                call.part_fields)), call=call, raw=raw, part=position, own=own)
+        return
+    yield PiInput(names[0], fields, call=call, raw=raw, own=own)
+
+
+def _pi_event_value(event: str, payload: dict) -> str:
+    from moxi_loadout import pi_calls
+
+    value = payload.get("value")
+    if not isinstance(value, str):
+        return ""
+    return pi_calls.EVENT_RENAMES.get(event, {}).get(value, value)
+
+
+def _pi_guard_payload(event: str, payload: dict, cwd: str, tool) -> dict:
+    call = {"session_id": payload.get("session_id"), "transcript_path": payload.get("transcript_path"),
+            "cwd": cwd, "hook_event_name": event}
+    if tool is not None:
+        call.update(tool_name=tool.name, tool_input=tool.fields,
+                    tool_use_id=payload.get("tool_use_id"))
+        if event in ("PostToolUse", "PostToolUseFailure"):
+            call["tool_response"] = payload.get("content")
+    elif event == "UserPromptSubmit":
+        call["prompt"] = payload.get("text") if isinstance(payload.get("text"), str) else ""
+    elif event == "Stop":
+        call["stop_hook_active"] = payload.get("stop_hook_active") is True
+    else:
+        field = hook_calls.EVENT_FIELDS.get(event)
+        if field:
+            call[field] = _pi_event_value(event, payload)
+    return call
+
+
+def _pi_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
+               matchers: list[str], timeout_s: float) -> dict:
+    """The guard's combined answer to one of Pi's events, in Claude's terms."""
+    import time
+    from subprocess import SubprocessError, TimeoutExpired
+
+    from moxi_loadout import patterns
+
+    try:
+        finders = [_matcher(matcher) for matcher in
+                   ([""] if event in hook_calls.NO_MATCHER else matchers)]
+    except patterns.Unreadable as exc:
+        raise Refuse(f"Loadout could not translate the hook matcher: {exc}") from exc
+    if event in hook_calls.TOOL_EVENTS:
+        inputs = list(_pi_inputs(payload, finders, cwd))
+    else:
+        field = hook_calls.EVENT_FIELDS.get(event)
+        value = _pi_event_value(event, payload) if field else ""
+        if field and not any(finds(value) for finds in finders):
+            return {}
+        inputs = [None]
+    if not inputs:
+        return {}
+    run_dir = cwd if os.path.isdir(cwd) else os.getcwd()
+    deadline = time.monotonic() + timeout_s
+    asked, contexts, changed, last = None, [], {}, {}
+    crash = None
+    for tool in inputs:
+        call = _pi_guard_payload(event, payload, cwd, tool)
+        remaining_s = deadline - time.monotonic()
+        try:
+            if remaining_s <= 0:
+                raise TimeoutExpired(argv, timeout_s)
+            code, stdout, stderr = _run_command(
+                argv, json.dumps(call).encode("utf-8"), run_dir, env, remaining_s)
+        except (OSError, SubprocessError):
+            if crash:
+                break
+            if asked is not None or changed:
+                raise Refuse(_LIMIT_THEN_FAILURE) from None
+            raise
+        if code not in (0, 2):
+            crash = crash or _guard_crash(event, code, stderr)
+            continue
+        part = _answer(event, code, stdout, stderr, None)
+        if not part and code == 0 and event in ("SessionStart", "UserPromptSubmit"):
+            try:
+                json.loads(stdout)
+            except (ValueError, UnicodeError):
+                plain = stdout.decode("utf-8", errors="replace").strip()
+                if plain:
+                    part = {"hookSpecificOutput": {"hookEventName": event,
+                                                   "additionalContext": plain}}
+        if part.get("decision") == "block" or part.get("continue") is False:
+            return part
+        specific = part.get("hookSpecificOutput")
+        specific = specific if isinstance(specific, dict) else {}
+        if isinstance(context := specific.get("additionalContext"), str) and context:
+            contexts.append(context)
+        if event != "PreToolUse":
+            if part:
+                last = part
+            continue
+        decision = specific.get("permissionDecision")
+        if decision == "deny":
+            return part
+        if decision == "defer":
+            raise Refuse("The hook deferred its decision, and Pi would let the call proceed")
+        if decision == "ask" and asked is None:
+            asked = specific.get("permissionDecisionReason") or ""
+        if "updatedInput" in specific:
+            new = specific["updatedInput"]
+            if not isinstance(new, dict):
+                raise Refuse("The hook returned an updatedInput that is not an object")
+            if tool is not None and (moved := tool.changes(new)):
+                changed[tool.part] = moved
+    if crash:
+        if asked is not None or changed:
+            raise Refuse(_LIMIT_THEN_FAILURE)
+        raise ValueError(crash)
+    if event != "PreToolUse":
+        if contexts:
+            last.setdefault("hookSpecificOutput", {})["additionalContext"] = "\n".join(contexts)
+        return last
+    specific = {"hookEventName": event}
+    if asked is not None:
+        specific |= {"permissionDecision": "ask", "permissionDecisionReason": asked}
+    if contexts:
+        specific["additionalContext"] = "\n".join(contexts)
+    if changed:
+        specific["updatedInput"] = _pi_rewrite(inputs[0].raw, inputs[0].call, changed)
+    return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
+
+
+def _pi_rewrite(raw: dict, call, changed: dict) -> dict:
+    """Pi's whole input with each change laid over the call's own fields."""
+    out = dict(raw)
+    for position, moved in sorted(changed.items(), key=lambda item: item[0] or 0):
+        if position is None:
+            out.update(moved)
+            continue
+        parts = [dict(part) for part in out[call.parts]]
+        parts[position].update(moved)
+        out[call.parts] = parts
+    try:
+        json.dumps(out, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise Refuse("The hook returned an updatedInput with an incomplete Unicode "
+                     "character") from exc
+    return out
+
+
+def _pi_form(event: str, answer: dict) -> dict:
+    """Loadout's own answer form for Pi's extension, built from known fields alone."""
+    from moxi_loadout import pi_calls
+
+    allowed = pi_calls.ANSWER_FIELDS[event]
+    specific = answer.get("hookSpecificOutput")
+    specific = specific if isinstance(specific, dict) else {}
+    out: dict = {}
+    reason = answer.get("reason") or specific.get("permissionDecisionReason") or ""
+    if answer.get("continue") is False:
+        reason = answer.get("stopReason") or reason or "The hook stopped the session"
+        if event == "PreToolUse":
+            return {"decision": "deny", "reason": str(reason)}
+        if event in ("Stop", "UserPromptSubmit", "PreCompact"):
+            return {"reason": str(reason)}
+        if isinstance(reason, str) and reason:
+            out["additionalContext"] = reason
+    if answer.get("decision") == "block":
+        if event == "PreToolUse":
+            return {"decision": "deny", "reason": str(reason or "A hook refused the call")}
+        if event in ("Stop", "UserPromptSubmit", "PreCompact"):
+            return {"reason": str(reason or "A hook refused it")}
+        if isinstance(reason, str) and reason:
+            out["additionalContext"] = reason
+    decision = specific.get("permissionDecision")
+    if event == "PreToolUse" and decision == "deny":
+        return {"decision": "deny", "reason": str(reason or "A hook refused the call")}
+    if event == "PreToolUse" and decision == "ask":
+        said = str(reason or "The hook asks for approval").rstrip(".")
+        if "updatedInput" in specific:
+            return {"decision": "deny",
+                    "reason": f"{said}. The hook changed the tool input while asking "
+                              "for approval, so loadout refuses the call."}
+        out["decision"] = "ask"
+        out["reason"] = said
+    if isinstance(context := specific.get("additionalContext"), str) and context:
+        out["additionalContext"] = context
+    if event == "PreToolUse" and isinstance(specific.get("updatedInput"), dict):
+        out["updatedInput"] = specific["updatedInput"]
+    for key in ("updatedToolOutput", "updatedMCPToolOutput"):
+        if key in specific and isinstance(specific[key], str):
+            out["updatedToolOutput"] = specific[key]
+    return {key: value for key, value in out.items() if key in allowed}
+
+
+def _run_pi(table: str, hook: str, body: bytes) -> int:
+    from moxi_loadout import pi_calls
+
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("expected a JSON object on stdin")
+    with open(_table_path(table), encoding="utf-8") as fh:
+        data = json.load(fh)
+    if hook == pi_calls.RULES_HOOK:
+        if payload.get("tool_name") not in pi_calls.SHELLS:
+            return 0
+        _write_answer(_pi_rule_answer(payload, data.get("rules", {})))
+        return 0
+    line = data["pi"][hook]
+    _, command, _, timeout_s = hook_values(line, pi_calls.EVENTS)
+    event = line["event"]
+    current, *previous = hook_selectors(line, pi_calls.EVENTS)
+    matchers = [matcher for selected, matcher in (*previous, current) if selected == event]
+    if not matchers:
+        return 0
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        cwd = os.getcwd()
+    env = dict(os.environ)
+    env[_PROJECT_DIR_ENV] = cwd
+    argv = _shell(command, env)
+    try:
+        answer = _pi_answer(event, payload, cwd, env, argv, matchers, timeout_s)
+    except Refuse as exc:
+        if event == "PreToolUse":
+            _write_answer({"decision": "deny", "reason": str(exc)})
+            return 0
+        if event in ("PreCompact", "Stop", "UserPromptSubmit"):
+            _write_answer({"reason": str(exc)})
+            return 0
+        raise ValueError(str(exc)) from None
+    _write_answer(_pi_form(event, answer))
+    return 0
+
+
+def _pi_rule_answer(payload: dict, rules: dict) -> dict:
+    if not rules:
+        return {}
+    raw = payload.get("tool_input")
+    text = raw.get("command") if isinstance(raw, dict) else None
+    if not isinstance(text, str):
+        raise ValueError("expected shell text")
+    from moxi_loadout import shell_rules
+
+    dialect = "powershell" if payload.get("tool_name") == "powershell" else "sh"
+    found = shell_rules.decision(text, dialect, rules, typed=False)
+    if found is None:
+        return {}
+    action, name, prefix, unread = found
+    reason = f"Loadout permission rule {name!r} says {action} for {' '.join(prefix)}."
+    if unread:
+        reason += " Loadout couldn't read the shell text."
+    return {"decision": action, "reason": reason}
+
+
 def _write_answer(answer: dict) -> None:
     if answer:
         text = json.dumps(answer, ensure_ascii=False)
@@ -950,10 +1278,13 @@ def main() -> int:
         harness = sys.argv[1] if len(sys.argv) == 4 else ""
         if harness == "antigravity":
             from moxi_loadout.antigravity_runner import run
+        elif harness == "pi":
+            run = _run_pi
         elif harness == "grok" or harness == "muse":
             run = _run_muse if harness == "muse" else _run
         else:
-            raise ValueError("usage: moxi-loadout-hook antigravity|grok|muse <table> <hook name>")
+            raise ValueError("usage: moxi-loadout-hook antigravity|grok|muse|pi "
+                             "<table> <hook name>")
         return run(sys.argv[2], sys.argv[3], sys.stdin.buffer.read())
     except (KeyError, OSError, SubprocessError, TypeError, ValueError) as exc:
         line = " ".join(str(exc).splitlines())

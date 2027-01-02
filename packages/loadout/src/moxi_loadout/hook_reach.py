@@ -56,11 +56,18 @@ def reach(harness: str, hook: Mapping, *, platform: str = sys.platform,
     if event not in row.events:
         if harness == "muse" and event in (off := takes.muse_calls.OFF_EVENTS):
             return Reach(off=off[event])
+        if harness == "pi":
+            from moxi_loadout import pi_calls
+
+            if event in pi_calls.OFF_EVENTS:
+                return Reach(off=pi_calls.OFF_EVENTS[event])
         if harness == "antigravity" and event in (off := takes.antigravity_calls.OFF_EVENTS):
             return Reach(off=off[event])
         return Reach(off=f"{harness} starts no hook on {event}")
     if harness == "muse":
         return _muse(row, event, matcher, platform)
+    if harness == "pi":
+        return _pi(row, event, matcher, platform)
     if harness == "antigravity":
         return _antigravity(event, matcher, platform)
     if row.tools is takes.GROK_TOOLS:
@@ -243,6 +250,45 @@ def _muse(row: takes.Takes, event: str, matcher: str, platform: str) -> Reach:
     gaps.extend(call.gap for own, call in tools if call.gap
                 and (own != "monitor" or not means("Bash")))
     return Reach(partly=_reason(gaps, "Muse"))
+
+
+def _pi(row: takes.Takes, event: str, matcher: str, platform: str) -> Reach:
+    """What Pi delivers once loadout's extension and the runner have translated it."""
+    from moxi_loadout import pi_calls
+
+    gaps = [pi_calls.EVENTS[event]] if pi_calls.EVENTS[event] else []
+    if event in hook_calls.NO_MATCHER:
+        return Reach(partly=_reason(gaps, "Pi"))
+    try:
+        means = matchers.meaning(matcher)
+    except patterns.Unreadable:
+        return Reach(off=f"Pi can't read the matcher {matcher}")
+    except patterns.Unsure:
+        if event in TOOL_EVENTS:
+            return Reach(partly=_reason([
+                f"The runner refuses every Pi call on {event} because it can't translate "
+                f"{matcher}",
+                "Write the matcher as a list of names",
+            ], "Pi"))
+        return Reach(partly=f"Loadout can't tell which calls in Pi match {matcher}")
+    if event not in TOOL_EVENTS:
+        try:
+            unshown = _grok_values(row, event, matcher, means)
+        except patterns.Unsure:
+            return Reach(partly=f"Loadout can't tell which calls in Pi match {matcher}")
+        if unshown:
+            gaps.append(f"Pi has not been shown to start {event} on {_listed(unshown)}")
+        return Reach(partly=_reason(gaps, "Pi"))
+    windows = platform == "win32"
+    tools = [(own, call) for own, call in pi_calls.CALLS.items()
+             if call.matching(own, means, windows=windows)]
+    mcp = matchers.means_mcp(matcher)
+    if not tools and not mcp:
+        return Reach(off=f"No known Pi call matches {matcher}")
+    gaps.extend(call.gap for _, call in tools if call.gap)
+    if mcp:
+        gaps.append("The runner can't give Claude's mcp_server field")
+    return Reach(partly=_reason(gaps, "Pi"))
 
 
 def _antigravity(event: str, matcher: str, platform: str) -> Reach:

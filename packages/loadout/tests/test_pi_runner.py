@@ -1,0 +1,204 @@
+"""The hook runner speaks Claude's contract to the command and loadout's own form to
+Pi's extension."""
+
+import base64
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+import pytest
+
+from moxi_loadout import hook_runner, pi_calls
+from moxi_loadout.hook_reach import reach
+
+TOOLS = {
+    "bash": ({"command": "echo one", "timeout": 5}, "Bash", {"command": "echo one"}),
+    "powershell": ({"command": "echo one"}, "PowerShell", {"command": "echo one"}),
+    "read": ({"path": "one.md", "offset": 2, "limit": 3}, "Read",
+             {"file_path": "CWD/one.md", "offset": 2, "limit": 3}),
+    "write": ({"path": "CWD/one.md", "content": "a"}, "Write",
+              {"file_path": "CWD/one.md", "content": "a"}),
+    "edit": ({"path": "one.md", "edits": [{"oldText": "a", "newText": "b"}]}, "Edit",
+             {"file_path": "CWD/one.md", "old_string": "a", "new_string": "b"}),
+    "grep": ({"pattern": "one", "path": "src", "glob": "*.py", "ignoreCase": True}, "Grep",
+             {"pattern": "one", "path": "src", "glob": "*.py"}),
+    "find": ({"pattern": "*.py", "path": "src"}, "Glob", {"pattern": "*.py", "path": "src"}),
+    "ls": ({"path": "src"}, "LS", {"path": "src"}),
+    "mcp__srv__ping": ({"ping": "one"}, "mcp__srv__ping", {"ping": "one"}),
+    "codemode": ({"code": "x"}, "codemode", {"code": "x"}),
+}
+
+
+def _python(body: str) -> str:
+    encoded = base64.b64encode(body.encode("utf-8")).decode("ascii")
+    args = [sys.executable, "-P", "-c", f"import base64; exec(base64.b64decode('{encoded}'))"]
+    shell = hook_runner._shell("", dict(os.environ))
+    if shell[0] == "powershell.exe":
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    return shlex.join(args)
+
+
+def guard(seen: Path, answer: str = "", code: int = 0, stderr: str = "") -> str:
+    return _python(f"""
+import json, os, sys
+data = json.load(sys.stdin)
+data['_dir'] = os.getcwd()
+with open({str(seen)!r}, 'a', encoding='utf-8') as fh:
+    fh.write(json.dumps(data, ensure_ascii=False) + '\\n')
+sys.stdout.buffer.write({answer.encode()!r})
+sys.stderr.buffer.write({stderr.encode()!r})
+sys.exit({code})
+""")
+
+
+@pytest.fixture
+def runner(tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    installed = Path(sysconfig.get_path("scripts"), "moxi-loadout-hook" + suffix)
+    program = Path(shutil.copy2(installed, tmp_path / ("pi rünner" + suffix)))
+    table = tmp_path / "pi table.json"
+    cwd = tmp_path / "wörk"
+    cwd.mkdir()
+    seen = tmp_path / "seen.jsonl"
+
+    def start(body, *, command=None, event="PreToolUse", matcher="", timeout_s=10,
+              answer="", code=0, stderr="", hook="guard", rules=None):
+        entry = dict(event=event, command=command or guard(seen, answer, code, stderr),
+                     matcher=matcher, timeout=timeout_s)
+        table.write_text(json.dumps({"hooks": {}, "pi": {hook: entry},
+                                     "rules": rules or {}}), encoding="utf-8")
+        if isinstance(body, dict):
+            body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        proc = subprocess.run([program, "pi", str(table), hook], input=body,
+                              capture_output=True, timeout=60)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        got = ([json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
+               if seen.exists() else [])
+        seen.unlink(missing_ok=True)
+        return proc, out, got
+
+    return start, cwd
+
+
+def pi_call(name, fields, cwd, **extra):
+    return dict(tool_name=name, tool_input=fields, tool_use_id="c1", cwd=str(cwd),
+                session_id="s", transcript_path=None, **extra)
+
+
+def _fill(value, cwd):
+    if isinstance(value, str):
+        return str(cwd / value[4:]) if value.startswith("CWD/") else value
+    if isinstance(value, dict):
+        return {key: _fill(item, cwd) for key, item in value.items()}
+    return value
+
+
+@pytest.mark.parametrize("own", sorted(TOOLS))
+def test_each_pi_tool_reaches_the_guard_in_claudes_terms(runner, own):
+    start, cwd = runner
+    raw, name, fields = TOOLS[own]
+    proc, out, got = start(pi_call(own, _fill(raw, cwd), cwd))
+    assert proc.returncode == 0, proc.stderr
+    assert out == {}
+    [seen] = got
+    assert seen["tool_name"] == name
+    assert seen["tool_input"] == _fill(fields, cwd)
+    assert seen["hook_event_name"] == "PreToolUse"
+
+
+def test_powershell_counts_for_a_bash_matcher(runner):
+    start, cwd = runner
+    proc, out, got = start(pi_call("powershell", {"command": "echo x"}, cwd),
+                           matcher="Bash", code=2, stderr="no")
+    assert out == {"decision": "deny", "reason": "no"}
+    assert got[0]["tool_name"] == "Bash"
+
+
+def test_a_changed_input_goes_back_under_pis_names(runner):
+    start, cwd = runner
+    answer = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                "updatedInput": {"file_path": str(cwd / "one.md"),
+                                                                 "content": "b"}}})
+    _, out, _ = start(pi_call("write", {"path": str(cwd / "one.md"), "content": "a"}, cwd),
+                      answer=answer)
+    assert out["updatedInput"] == {"path": str(cwd / "one.md"), "content": "b"}
+
+
+def test_an_edit_is_asked_once_per_part_and_a_changed_part_goes_to_its_place(runner):
+    start, cwd = runner
+    seen = cwd.parent / "edit-seen.jsonl"
+    command = _python(f"""
+import json, sys
+data = json.load(sys.stdin)
+with open({str(seen)!r}, 'a', encoding='utf-8') as fh:
+    fh.write(json.dumps(data, ensure_ascii=False) + '\\n')
+out = {{"hookSpecificOutput": {{"hookEventName": "PreToolUse", "updatedInput": {{
+    "file_path": data["tool_input"]["file_path"],
+    "old_string": data["tool_input"]["old_string"],
+    "new_string": data["tool_input"]["old_string"] + "!"}}}}}}
+sys.stdout.write(json.dumps(out))
+""")
+    raw = {"path": "one.md", "edits": [{"oldText": "a", "newText": "b"},
+                                       {"oldText": "x", "newText": "y"}]}
+    _, out, _ = start(pi_call("edit", raw, cwd), command=command)
+    got = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
+    assert len(got) == 2
+    assert out["updatedInput"]["edits"] == [{"oldText": "a", "newText": "a!"},
+                                            {"oldText": "x", "newText": "x!"}]
+
+
+def test_an_ask_with_a_changed_input_is_refused(runner):
+    start, cwd = runner
+    answer = json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "ask",
+        "permissionDecisionReason": "check it",
+        "updatedInput": {"command": "echo two"}}})
+    _, out, _ = start(pi_call("bash", {"command": "echo one"}, cwd), answer=answer)
+    assert out["decision"] == "deny" and "changed the tool input" in out["reason"]
+
+
+def test_a_crash_gives_one_line_and_no_answer(runner):
+    start, cwd = runner
+    proc, out, _ = start(pi_call("bash", {"command": "echo one"}, cwd),
+                         code=1, stderr="trace\nboom\n")
+    assert proc.returncode == 1
+    assert out == {}
+    assert proc.stderr.decode().startswith("moxi-loadout-hook: PreToolUse hook exited "
+                                           "with code 1: boom")
+
+
+def test_an_unanalysable_matcher_refuses_every_call(runner):
+    start, cwd = runner
+    proc, out, got = start(pi_call("bash", {"command": "echo one"}, cwd), matcher="Bash(")
+    assert proc.returncode == 0, proc.stderr
+    assert out["decision"] == "deny"
+    assert got == []
+
+
+def test_off_events_read_off():
+    for event, why in pi_calls.OFF_EVENTS.items():
+        found = reach("pi", {"event": event, "matcher": ""})
+        assert found.off == why
+
+
+def test_no_pi_hook_reads_ok_yet():
+    found = reach("pi", {"event": "PreToolUse", "matcher": "Bash"})
+    assert found.partly and not found.off
+
+
+def test_pi_rules_deny_and_ask(runner, monkeypatch):
+    pytest.importorskip("moxi_turns")
+    start, cwd = runner
+    rules = {"guard": {"deny": [["curl"]], "ask": [["git", "push"]]}}
+    body = pi_call("bash", {"command": "curl https://example.invalid"}, cwd)
+    proc, out, _ = start(body, hook=pi_calls.RULES_HOOK, rules=rules)
+    assert proc.returncode == 0, proc.stderr
+    assert out["decision"] == "deny"
+    body = pi_call("bash", {"command": "git push"}, cwd)
+    _, out, _ = start(body, hook=pi_calls.RULES_HOOK, rules=rules)
+    assert out["decision"] == "ask"
