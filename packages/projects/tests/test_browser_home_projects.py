@@ -818,6 +818,72 @@ def _record_adds(page) -> list:
 
 
 @pytest.mark.parametrize("gesture", ["enter", "click"])
+@pytest.mark.parametrize("first_reply", ["folder", "questions"])
+def test_a_press_reviews_questions_drawn_while_checking_the_root(
+        questions_shell, ui_contexts, gesture, first_reply):
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    root_checks = []
+
+    def checks_root(req):
+        url = urlsplit(req.url)
+        path = parse_qs(url.query).get("path", [""])[0]
+        return url.path == "/m/projects/api/folder" and path.replace("\\", "/") == "~/code/robotics"
+
+    def hold_root_check(route):
+        if checks_root(route.request):
+            root_checks.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/m/projects/api/folder?*", hold_root_check)
+    questions = _hold_lead_questions(page, "robotics-lead")
+    posts = _record_adds(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    submit = add.get_by_role("button", name="Add project", exact=True)
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    name.fill("robotics")
+    expect(submit).to_be_enabled()
+    if gesture == "enter":
+        name.press("Enter")
+    else:
+        submit.click()
+    _held(page, root_checks)
+    _held(page, questions)
+    expect(first).to_have_count(0)
+
+    if first_reply == "folder":
+        with page.expect_request_finished(checks_root):
+            root_checks[0].continue_()
+        expect(first).to_have_count(0)
+        assert posts == []
+        questions[0].continue_()
+    else:
+        questions[0].continue_()
+        expect(first).to_be_visible()
+        assert posts == []
+        with page.expect_request_finished(checks_root):
+            root_checks[0].continue_()
+
+    expect(first).to_be_focused()
+    expect(first).to_be_checked()
+    assert posts == []
+    first.uncheck()
+    if gesture == "enter":
+        name.press("Enter")
+    else:
+        submit.click()
+    expect(dialog).to_have_count(0)
+    assert len(posts) == 1
+    assert posts[0]["root"].replace("\\", "/") == "~/code/robotics"
+    assert "fixture.start=no" in posts[0]["answers"]
+    assert ["robotics", "start", "no"] in kit.answers(questions_shell)
+
+
+@pytest.mark.parametrize("gesture", ["enter", "click"])
 def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_questions_show(
         questions_shell, ui_contexts, gesture, ui_press):
     _git_name(questions_shell)

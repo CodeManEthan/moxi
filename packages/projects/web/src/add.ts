@@ -458,7 +458,7 @@ export class ProjectsAdd extends LitElement {
       if (first !== null) this.#owedRoute = null;
       return;
     }
-    if (first === null) return;
+    if (first === null || this.#reviewing) return;
     this.#givingFocus = true;
     first.focus();
     this.#givingFocus = false;
@@ -890,10 +890,9 @@ export class ProjectsAdd extends LitElement {
   };
 
   /** Make it: marks the missing folder to be made, then presses Add project. */
-  #makeIt = async (): Promise<void> => {
+  #makeIt = (): void => {
     this.form = { ...this.form, made: this.form.folder };
-    await this.updateComplete;
-    await this.#press();
+    void this.#press();
   };
 
   #submit = (event: Event): void => {
@@ -919,29 +918,27 @@ export class ProjectsAdd extends LitElement {
       await this.#toMakeIt();
       return;
     }
+    const pressedRoute = this.#questionsRoute();
+    this.#preview.change(pressedRoute);
+    const atPress = this.#preview.snapshot();
+    if (pressedRoute !== null && atPress.answers === null) this.#owedRoute = pressedRoute;
     this.#reviewing = true;
     let press;
     try {
       await this.#rootLook.settled(this.#root());
       if (!this.isConnected || this.#held() || !this.#ready()) {
+        this.#owedRoute = null;
         await this.#toMakeIt();
         return;
       }
       const route = this.#questionsRoute();
-      const showsQuestions = route !== null && this.renderRoot.querySelector("[data-question]") === null;
-      if (showsQuestions) this.#owedRoute = route;
-      press = await this.#preview.press(route);
-      if (!this.isConnected) return;
-      if (this.#owedRoute === route && (press.action === "show" || press.action === "stale")) {
-        if (press.action === "show") await this.updateComplete;
-        if (!this.isConnected) return;
-        this.#giveOwed();
-      } else if (this.#owedRoute === route) {
-        this.#owedRoute = null;
-      }
+      press = await this.#preview.press(route, atPress);
+      if (press.action === "show" && this.#owedRoute === route) await this.updateComplete;
+      if (press.action === "send") this.#owedRoute = null;
       if (press.action !== "send" || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     } finally {
       this.#reviewing = false;
+      this.#giveOwed();
     }
     const kinds = this.#feed?.value ?? null;
     const body = addBody(this.form, { kinds, notes: installed("notes"), separator: this.#newDir?.separator ?? "/" });
