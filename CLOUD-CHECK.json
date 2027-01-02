@@ -1,0 +1,22 @@
+{
+  "tip": "f5c7e07ddd1a9de42a722c8c72c86bd26ee25ed5",
+  "base": "17ccc1637f860556d3724494cbd81007fcd1dea5",
+  "command": "uv run --locked moxi-dev check --base 17ccc1637f860556d3724494cbd81007fcd1dea5",
+  "exit": 1,
+  "packages": {
+    "loadout": "failed"
+  },
+  "failed_ids": [
+    "packages/loadout/tests/test_browser_use.py::test_a_count_that_comes_during_a_press_moves_no_row_and_loses_no_click[1280]"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 26
+  },
+  "duration_s": 490,
+  "failure_text": {
+    "packages/loadout/tests/test_browser_use.py::test_a_count_that_comes_during_a_press_moves_no_row_and_loses_no_click[1280]": "        held[0].continue_()\n        expect(panel.locator('[data-line=\"use-legend\"]')).to_be_attached()\n        expect(use_of(panel, \"tidy-notes\")).to_have_text(re.compile(r\"^\\s*2 loads in 30 days$\"))\n>       assert row.bounding_box()[\"y\"] == before[\"y\"]\nE       assert 457.5 == 441.5\n\ntests/test_browser_use.py:160: AssertionError"
+  },
+  "notes": "All static steps passed; loadout suite ran to its end: 1 failed, 3415 passed, 26 skipped. The failed browser test failed again when rerun alone (row moved 16px: 457.5 vs 441.5). git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248."
+}
