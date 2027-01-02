@@ -284,6 +284,15 @@ def _pi(row: takes.Takes, event: str, matcher: str, platform: str) -> Reach:
              if call.matching(own, means, windows=windows)]
     mcp = matchers.means_mcp(matcher)
     if not tools and not mcp:
+        # A name Pi's table doesn't know keeps its own name for the runner, and a
+        # pattern's reach over those names can't be proven here: neither reads off.
+        names = hook_calls.matcher_names(matcher)
+        known = {name for call in pi_calls.CALLS.values() for name in call.names}
+        known |= set(pi_calls.CALLS) | set(takes.CLAUDE_ONLY) | set(takes.CLAUDE_ALIASES)
+        if names is None or any(name not in known for name in names):
+            gaps.append("The runner judges Pi tools loadout's table doesn't know "
+                        "under their own names")
+            return Reach(partly=_reason(gaps, "Pi"))
         return Reach(off=f"No known Pi call matches {matcher}")
     gaps.extend(call.gap for _, call in tools if call.gap)
     if mcp:

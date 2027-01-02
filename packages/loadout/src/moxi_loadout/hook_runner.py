@@ -970,6 +970,69 @@ class PiInput:
                 out[reverse[key]] = value
         return out
 
+    def replacement(self, changed: dict, fulls: dict) -> dict:
+        """Pi's whole input built from the hooks' objects, not laid over the raw one.
+
+        A field the hook omitted is gone, except a field with no Claude equivalent
+        and a field the call cannot run without, which keep the raw values."""
+        call = self.call
+        if call is None:
+            return dict(fulls[None]) if None in fulls else dict(changed)
+        reverse = {claude: own for own, claude in call.fields.items()}
+        reverse.update({name: name for name in call.keep})
+        parts = self.raw.get(call.parts) if call.parts else None
+        if isinstance(parts, list):
+            part_reverse = {claude: own for own, claude in call.part_fields.items()}
+            out: dict = {}
+            for key, value in self.raw.items():
+                if key == call.parts:
+                    continue
+                if key in call.fields or key in call.keep:
+                    continue
+                out[key] = value
+            first = fulls.get(0, fulls.get(None, {}))
+            for own, claude in call.fields.items():
+                if claude in first:
+                    out[own] = first[claude]
+                elif own in self.raw:
+                    out[own] = self.raw[own]
+            new_parts = []
+            for position, part in enumerate(parts):
+                full = fulls.get(position)
+                if full is None:
+                    new_parts.append(dict(part))
+                    continue
+                if "file_path" in full and full["file_path"] != self.fields.get("file_path"):
+                    raise Refuse("The hook changed the file of one part of an edit")
+                built = {key: value for key, value in part.items()
+                         if key not in call.part_fields}
+                for key, value in full.items():
+                    if key == "file_path":
+                        continue
+                    if key not in part_reverse:
+                        raise Refuse(f"The hook changed {key}, which Pi's {self.own} "
+                                     "edit part has no field for")
+                    built[part_reverse[key]] = value
+                new_parts.append(built)
+            out[call.parts] = new_parts
+            return out
+        full = fulls.get(None, {})
+        out = {}
+        for key, value in full.items():
+            if key not in reverse:
+                raise Refuse(f"The hook changed {key}, which Pi's {self.own} has no "
+                             "field for")
+            out[reverse[key]] = value
+        for key, value in self.raw.items():
+            if key not in call.fields and key not in call.keep and key not in out:
+                out[key] = value
+        for claude, own in ((c, o) for o, c in call.fields.items()):
+            if claude not in full and own in self.raw:
+                out.setdefault(own, self.raw[own])
+        if "command" in call.keep and "command" not in full and "command" in self.raw:
+            out.setdefault("command", self.raw["command"])
+        return out
+
 
 def _pi_inputs(payload: dict, finders: list, cwd: str):
     """The calls a guard is asked about for one of Pi's calls: none when the matcher
@@ -979,10 +1042,9 @@ def _pi_inputs(payload: dict, finders: list, cwd: str):
     own, raw = payload.get("tool_name"), payload.get("tool_input")
     if not isinstance(own, str) or not isinstance(raw, dict):
         raise ValueError("expected a tool name and an input object")
-    if own.startswith("mcp__") or "__" in own:
-        name = own if own.startswith("mcp__") else f"mcp__{own}"
-        if any(finds(name) for finds in finders):
-            yield PiInput(name, raw, raw=raw, own=own)
+    if own.startswith("mcp__"):
+        if any(finds(own) for finds in finders):
+            yield PiInput(own, raw, raw=raw, own=own)
         return
     call = pi_calls.CALLS.get(own)
     if call is None:
@@ -1064,9 +1126,11 @@ def _pi_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
         inputs = [None]
     if not inputs:
         return {}
-    run_dir = cwd if os.path.isdir(cwd) else os.getcwd()
+    session_dir = payload.get("session_dir")
+    run_dir = next((place for place in (cwd, session_dir) if isinstance(place, str)
+                    and os.path.isdir(place)), os.getcwd())
     deadline = time.monotonic() + timeout_s
-    asked, contexts, changed, last = None, [], {}, {}
+    asked, contexts, changed, fulls, last = None, [], {}, {}, {}
     crash = None
     for tool in inputs:
         call = _pi_guard_payload(event, payload, cwd, tool)
@@ -1115,8 +1179,9 @@ def _pi_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
             new = specific["updatedInput"]
             if not isinstance(new, dict):
                 raise Refuse("The hook returned an updatedInput that is not an object")
-            if tool is not None and (moved := tool.changes(new)):
-                changed[tool.part] = moved
+            if tool is not None:
+                changed[tool.part] = tool.changes(new)
+                fulls[tool.part] = new
     if crash:
         if asked is not None or changed:
             raise Refuse(_LIMIT_THEN_FAILURE)
@@ -1131,20 +1196,13 @@ def _pi_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
     if contexts:
         specific["additionalContext"] = "\n".join(contexts)
     if changed:
-        specific["updatedInput"] = _pi_rewrite(inputs[0].raw, inputs[0].call, changed)
+        specific["updatedInput"] = _pi_rewrite(inputs[0], changed, fulls)
     return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
 
 
-def _pi_rewrite(raw: dict, call, changed: dict) -> dict:
-    """Pi's whole input with each change laid over the call's own fields."""
-    out = dict(raw)
-    for position, moved in sorted(changed.items(), key=lambda item: item[0] or 0):
-        if position is None:
-            out.update(moved)
-            continue
-        parts = [dict(part) for part in out[call.parts]]
-        parts[position].update(moved)
-        out[call.parts] = parts
+def _pi_rewrite(first, changed: dict, fulls: dict) -> dict:
+    """Pi's whole input built from the hooks' objects by `PiInput.replacement`."""
+    out = first.replacement(changed, fulls)
     try:
         json.dumps(out, ensure_ascii=False).encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -1218,6 +1276,8 @@ def _run_pi(table: str, hook: str, body: bytes) -> int:
         return 0
     line = data["pi"][hook]
     _, command, _, timeout_s = hook_values(line, pi_calls.EVENTS)
+    if line["event"] == "SessionEnd":
+        timeout_s = min(timeout_s, default_timeout_s("SessionEnd"))
     # An extension that started before an update still dispatches the event its
     # descriptor names; the table line's previous selectors keep that event working.
     event = payload.get("hook_event_name")

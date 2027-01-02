@@ -230,6 +230,42 @@ def test_readme_says_what_pis_runner_takes_from_its_tables():
             assert name in readme, name
 
 
+def test_a_replacement_drops_fields_the_hook_omitted(runner):
+    start, cwd = runner
+    answer = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                "updatedInput": {
+                                                    "file_path": str(cwd / "one.md")}}})
+    _, out, _ = start(pi_call("read", {"path": str(cwd / "one.md"), "offset": 7,
+                                       "limit": 3}, cwd), answer=answer)
+    assert out["updatedInput"] == {"path": str(cwd / "one.md")}
+    answer = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                "updatedInput": {"code": "y"}}})
+    _, out, _ = start(pi_call("codemode", {"code": "x", "optional": 1}, cwd),
+                      answer=answer)
+    assert out["updatedInput"] == {"code": "y"}
+
+
+def test_a_custom_tool_keeps_its_own_name(runner):
+    start, cwd = runner
+    proc, out, got = start(pi_call("custom__sample", {"a": 1}, cwd),
+                           matcher="custom__sample", code=2, stderr="no")
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"decision": "deny", "reason": "no"}
+    assert got[0]["tool_name"] == "custom__sample"
+    found = reach("pi", {"event": "PreToolUse", "matcher": "codemode"})
+    assert found.partly and not found.off
+
+
+def test_a_gone_call_dir_falls_back_to_the_session_dir(runner, tmp_path):
+    start, cwd = runner
+    gone = tmp_path / "gone"
+    body = pi_call("bash", {"command": "echo one"}, gone, session_dir=str(cwd))
+    proc, out, got = start(body, code=2, stderr="no")
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"decision": "deny", "reason": "no"}
+    assert got[0]["_dir"] == str(cwd)
+
+
 def test_an_old_event_still_refuses_after_the_hook_moves(runner):
     start, cwd = runner
     body = pi_call("bash", {"command": "echo one"}, cwd, hook_event_name="PreToolUse")

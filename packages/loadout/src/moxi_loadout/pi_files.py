@@ -53,7 +53,7 @@ def source_text() -> str:
 
 def descriptors(name: str, hook: dict, runner: str, table: str) -> list[dict]:
     """The data file's lines for one hook: one per Pi event it starts from."""
-    from moxi_loadout import hook_files, matchers, patterns
+    from moxi_loadout import hook_calls, matchers, patterns
 
     event = hook["event"]
     timeout_s = hook["timeout"]
@@ -65,7 +65,13 @@ def descriptors(name: str, hook: dict, runner: str, table: str) -> list[dict]:
                 means = matchers.meaning(matcher)
             except (patterns.Unreadable, patterns.Unsure):
                 means = None
-            if means is not None:
+            names = hook_calls.matcher_names(matcher)
+            known = {word for call in pi_calls.CALLS.values() for word in call.names}
+            known |= set(pi_calls.CALLS)
+            # Prefilter only where the named tools are proven complete: a pattern
+            # or a name the table doesn't know is left for the runner to judge.
+            if means is not None and names is not None and all(
+                    word in known for word in names):
                 tools = [own for own, call in pi_calls.CALLS.items()
                          if call.matching(own, means, windows=True)]
     return [{"event": event, "name": name, "pi_event": pi_event, "runner": runner,

@@ -4,6 +4,7 @@
 // hook table, and for each event the hooks and the Pi tools each is started for.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -56,14 +57,27 @@ export default function (pi: ExtensionAPI) {
   let stopActive = false;
   const pending = new Map<string, string[]>();
 
+  // Showing a line never throws: a limit already received is applied first and a
+  // fault in the dialog or console must not discard it or escape a handler.
   function warn(ctx: any, line: string) {
     if (warned) return;
     warned = true;
     show(ctx, line);
   }
   function show(ctx: any, line: string) {
-    if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(line, "warning");
-    else console.error(line);
+    try {
+      if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(line, "warning");
+      else console.error(line);
+    } catch { /* the answer already in hand stands */ }
+  }
+  const shownFaults = new Set<string>();
+  function showFault(ctx: any, line: string) {
+    if (shownFaults.has(line)) return;
+    shownFaults.add(line);
+    show(ctx, line);
+  }
+  function noteDataFault(ctx: any) {
+    if (dataFault) warn(ctx, `moxi-loadout: ${dataFault}; the call goes on`);
   }
   function hooksFor(piEvent: string, event: string, toolName?: string): Hook[] {
     if (!data?.hooks) return [];
@@ -78,6 +92,7 @@ export default function (pi: ExtensionAPI) {
       session_id: ctx?.sessionManager?.getSessionId?.() ?? null,
       transcript_path: ctx?.sessionManager?.getSessionFile?.() ?? null,
       cwd: ctx?.cwd ?? process.cwd(),
+      session_dir: ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd ?? process.cwd(),
       ...extra,
     };
   }
@@ -87,7 +102,7 @@ export default function (pi: ExtensionAPI) {
   // person sees one warning a session. Its own line on stderr is shown as it came.
   function runRunner(runner: string, table: string, name: string,
                      payload: Record<string, unknown>, timeoutS: number,
-                     ctx: any): Promise<Answer | null> {
+                     ctx: any, capMs?: number): Promise<Answer | null> {
     return new Promise((resolve) => {
       if (!runner || !table) {
         warn(ctx, `moxi-loadout: ${dataFault || "loadout's Pi data file is missing"}`);
@@ -108,6 +123,8 @@ export default function (pi: ExtensionAPI) {
       }
       let stdout = "";
       let stderr = "";
+      const outDecoder = new StringDecoder("utf8");
+      const errDecoder = new StringDecoder("utf8");
       let settled = false;
       const kill = () => {
         try {
@@ -126,19 +143,21 @@ export default function (pi: ExtensionAPI) {
         kill();
         warn(ctx, "moxi-loadout: the hook runner didn't answer in time; the call goes on");
         done(null);
-      }, (timeoutS + 2) * 1000);
+      }, capMs ?? (timeoutS + 2) * 1000);
       ctx?.signal?.addEventListener?.("abort", kill);
       child.stdin?.on("error", () => { /* the runner is gone; close settles it */ });
-      child.stdout?.on("data", (chunk) => { stdout += String(chunk); });
-      child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+      child.stdout?.on("data", (chunk) => { stdout += outDecoder.write(chunk); });
+      child.stderr?.on("data", (chunk) => { stderr += errDecoder.write(chunk); });
       child.on("error", (exc) => {
         warn(ctx, `moxi-loadout: the hook runner can't be started (${String(exc)})`);
         done(null);
       });
       child.on("close", (code) => {
+        stdout += outDecoder.end();
+        stderr += errDecoder.end();
         if (code === 1) {
           const line = stderr.trim().split("\n").filter(Boolean).pop();
-          if (line) show(ctx, line);
+          if (line) showFault(ctx, line);
           done(null);
           return;
         }
@@ -172,7 +191,8 @@ export default function (pi: ExtensionAPI) {
     const answers = await Promise.all(list.map((hook) =>
       runRunner(hook.runner, hook.table, hook.name,
                 { ...payload, hook_event_name: hook.event },
-                hook.timeout_s ?? 600, ctx)));
+                hook.timeout_s ?? 600, ctx,
+                event === "SessionEnd" ? 1400 : undefined)));
     for (const answer of answers) {
       if (!answer) continue;
       const unknown = Object.keys(answer).filter((key) => !known.includes(key));
@@ -195,6 +215,7 @@ export default function (pi: ExtensionAPI) {
     let conflict = false;
     const contexts: string[] = [];
     try {
+      noteDataFault(ctx);
       const payload = base(ctx, {
         tool_name: event.toolName, tool_input: event.input,
         tool_use_id: event.toolCallId,
@@ -255,10 +276,14 @@ export default function (pi: ExtensionAPI) {
                  reason: `${ask}. Nobody could be asked, so loadout refuses the call.` };
       }
       let ok = false;
-      try {
-        ok = await ctx.ui.confirm("Loadout asks",
-          `${event.toolName}${subject ? `: ${subject}` : ""}\n${ask}`);
-      } catch { ok = false; }
+      if (!ctx?.signal?.aborted) {
+        try {
+          ok = await ctx.ui.confirm("Loadout asks",
+            `${event.toolName}${subject ? `: ${subject}` : ""}\n${ask}`,
+            { signal: ctx?.signal });
+        } catch { ok = false; }
+      }
+      if (ctx?.signal?.aborted) ok = false;
       if (!ok) return { block: true, reason: ask, terminate: true };
     }
     if (contexts.length) pending.set(event.toolCallId, contexts);
@@ -267,6 +292,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_result", async (event: any, ctx: any) => {
     try {
+      noteDataFault(ctx);
       const claudeEvent = event.isError ? "PostToolUseFailure" : "PostToolUse";
       const answers = await runHooks(hooksFor("tool_result", claudeEvent, event.toolName),
         base(ctx, {
@@ -289,7 +315,8 @@ export default function (pi: ExtensionAPI) {
       const original = Array.isArray(event.content) ? event.content : [];
       const content = updated !== null
         ? [{ type: "text", text: updated },
-           ...original.filter((part: any) => part?.type !== "text")]
+           ...original.filter((part: any) => part?.type !== "text"),
+           ...texts.map((text) => ({ type: "text", text }))]
         : [...original, ...texts.map((text) => ({ type: "text", text }))];
       const patch: Record<string, unknown> = { content };
       if (event.structuredContent !== undefined) {
@@ -305,6 +332,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("input", async (event: any, ctx: any) => {
     if (event.source === "extension") return undefined;
     try {
+      noteDataFault(ctx);
       const answers = await runHooks(hooksFor("input", "UserPromptSubmit"),
         base(ctx, { text: event.text ?? "" }), ctx, "UserPromptSubmit");
       for (const answer of answers) {
@@ -378,6 +406,16 @@ export default function (pi: ExtensionAPI) {
       if (!reason && !texts.length) {
         stopActive = false;
         return undefined;
+      }
+      // Only a Stop limit asks Pi to continue; context alone is added and the
+      // turn settles, so it cannot start a continuation on every settle.
+      if (!reason) {
+        return {
+          entries: [...(event.entries ?? []), {
+            type: "custom_message", customType: CUSTOM_TYPE,
+            content: texts.join("\n"), display: false,
+          }],
+        };
       }
       stopActive = true;
       return {
