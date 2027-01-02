@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 
+from fake_app_server import FakeAppServer
 from fake_codex import calls, control_call, events, install
 from moxi import proc as moxi_proc
 from moxi_comms import codex_threads
@@ -278,3 +279,80 @@ def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
     finally:
         output = stop(second)
     assert second.returncode == 0, output
+
+
+#: A session-flag hook's command, as an app-server `-c` value the stand-in parses.
+_SESSION_HOOK = (
+    '[{hooks = [{type = "command", command = "ping", timeout = 600, async = false}]}]'
+)
+_WINDOWS_FLAG = "C:\\<session-flags>\\config.toml"
+_POSIX_FLAG = "/<session-flags>/config.toml"
+
+
+def _hook_argv(state: str | None = None) -> list[str]:
+    argv = ["codex", "app-server", "-c", f"hooks.SessionStart={_SESSION_HOOK}"]
+    if state is not None:
+        argv += ["-c", f"hooks.state={state}"]
+    return argv
+
+
+def _state_toml(key: str, trusted_hash: str) -> str:
+    return "{'" + key + "' = {trusted_hash = '" + trusted_hash + "'}}"
+
+
+def test_session_flag_hooks_are_listed_under_the_name_of_the_system_asked():
+    """The stand-in names a session-flag hook as Codex does on the system it is
+    asked for, and reads `hooks.state` at that same key.
+
+    Windows is `C:\\<session-flags>\\config.toml`. Linux and macOS are
+    `/<session-flags>/config.toml`. Left unnamed, the system is this one.
+    """
+    windows_key = f"{_WINDOWS_FLAG}:session_start:0:0"
+    posix_key = f"{_POSIX_FLAG}:session_start:0:0"
+    listed = FakeAppServer.hook_states_from_argv(_hook_argv(), windows=True)
+    assert list(listed) == [windows_key]
+    trust, current = listed[windows_key]
+    assert trust == "untrusted"
+    trusted = FakeAppServer.hook_states_from_argv(
+        _hook_argv(_state_toml(windows_key, current)), windows=True)
+    assert trusted[windows_key] == ("trusted", current)
+    other = FakeAppServer.hook_states_from_argv(
+        _hook_argv(_state_toml(windows_key, current)), windows=False)
+    assert list(other) == [posix_key]
+    assert other[posix_key][0] == "untrusted"
+    home = FakeAppServer.hook_states_from_argv(
+        _hook_argv(_state_toml(posix_key, current)))
+    if os.name == "nt":
+        assert list(home) == [windows_key]
+        assert home[windows_key][0] == "untrusted"
+    else:
+        assert list(home) == [posix_key]
+        assert home[posix_key] == ("trusted", current)
+
+
+def _windows_codex_socket(runtime: Path, short: Path, username: str) -> str:
+    """The app-server socket the host checks for a Windows account `username`.
+
+    The test's short directory there is
+    ``C:\\Users\\<name>\\AppData\\Local\\Temp\\mx-<6>\\<run>\\<test>``. The
+    socket is the runtime directory under it, then
+    ``turns\\v2\\codex-<12>\\codex-app.sock``.
+    """
+    relative = runtime.resolve().relative_to(Path(short).resolve())
+    head = ("C:\\Users\\" + username + "\\AppData\\Local\\Temp\\mx-" + ("x" * 6)
+            + "\\r\\" + Path(short).name)
+    parts = [head, *relative.parts, "turns", "v2", "codex-" + ("x" * 12),
+             "codex-app.sock"]
+    return "\\".join(parts)
+
+
+def test_the_host_socket_stays_under_108_bytes_for_a_windows_user_name_of_20_letters(
+        fence):
+    """The host's socket has to stay under 108 bytes when the Windows account
+    name is 20 letters, the longest a local account gets. The launches point it
+    at this suite's runtime directory."""
+    runtime = Path(os.environ["MOXI_COMMS_RUNTIME_DIR"])
+    assert os.environ["MOXI_TURNS_RUNTIME_DIR"] == str(runtime)
+    path = _windows_codex_socket(runtime, fence.short, "u" * 20)
+    # 62 bytes through the short directory, 2 for \r, 43 for the socket tail.
+    assert len(path.encode()) == 107, (len(path.encode()), path)

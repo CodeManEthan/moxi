@@ -71,6 +71,7 @@ part of a real app-server that costs tokens and time.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import uuid
@@ -87,6 +88,23 @@ LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
 
 def _uuid() -> str:
     return str(uuid.uuid4())
+
+
+#: The synthetic session-flags file Codex keys a hook on. It resolves the name
+#: against `/` on Linux and macOS, and uses the literal `C:\` on Windows,
+#: whatever the system drive is.
+_SESSION_FLAGS_POSIX = "/<session-flags>/config.toml"
+_SESSION_FLAGS_WINDOWS = "C:\\<session-flags>\\config.toml"
+
+
+def session_flags_file(*, windows: bool | None = None) -> str:
+    """The session-flags file Codex keys a hook on.
+
+    `windows` names the system. Left out, it is this one.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    return _SESSION_FLAGS_WINDOWS if windows else _SESSION_FLAGS_POSIX
 
 
 class _Conn:
@@ -459,13 +477,21 @@ class FakeAppServer:
             self._hook("SessionStart", thread, source=source)
 
     @staticmethod
-    def hook_states_from_argv(argv) -> dict:
+    def hook_states_from_argv(argv, *, windows: bool | None = None) -> dict:
         """What Codex 0.153 lists for the session-flag hooks on an app-server argv: each
-        `-c hooks.<Event>=[...]` handler under `/<session-flags>/config.toml:<label>:0:0`,
-        `trusted` when `-c hooks.state={...}` holds its hash, else `untrusted`."""
+        `-c hooks.<Event>=[...]` handler under the session-flags file plus
+        `:<label>:0:0`, `trusted` when `-c hooks.state={...}` holds its hash at
+        that same key, else `untrusted`.
+
+        The file comes from `session_flags_file` for the system `windows` names:
+        `C:\\<session-flags>\\config.toml` on Windows and
+        `/<session-flags>/config.toml` on Linux and macOS. Left unnamed, `windows`
+        is this system.
+        """
         import hashlib
         import re
         import tomllib
+        source = session_flags_file(windows=windows)
         values = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-c"]
         hooks, state = {}, {}
         for value in values:
@@ -484,7 +510,7 @@ class FakeAppServer:
                 ident["matcher"] = groups[0]["matcher"]
             blob = json.dumps(ident, sort_keys=True, separators=(",", ":"))
             current = "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
-            key = f"/<session-flags>/config.toml:{label}:0:0"
+            key = f"{source}:{label}:0:0"
             trusted = (state.get(key) or {}).get("trusted_hash") == current
             listed[key] = ("trusted" if trusted else "untrusted", current)
         return listed

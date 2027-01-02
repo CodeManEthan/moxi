@@ -208,8 +208,15 @@ def env(monkeypatch, profile, fence):
     see that comms wrote nothing there and the token store under it is inside the profile;
     the device and the runtime directory are set beside it.
     Both temp directories below are in the fence's short directory, which goes with it.
+    The runtime directory is one character under the short directory. The Codex
+    host's app-server socket adds ``turns/v2/codex-<12>/codex-app.sock`` (43
+    bytes) after that name. On Windows the short directory is
+    ``C:\\Users\\<name>\\AppData\\Local\\Temp\\mx-<6>\\<run>\\<test>``, 62 bytes
+    for a name of 20 letters, so the socket is 62 + 2 + 43 = 107 and stays
+    under the 108 the host refuses.
     """
-    runtime = Path(tempfile.mkdtemp(prefix="cmx", dir=fence.short))
+    runtime = fence.short / "r"
+    runtime.mkdir(mode=0o700)
     home = profile / "comms-home"
     monkeypatch.setenv("MOXI_COMMS_HOME", str(home))
     monkeypatch.setenv("MOXI_COMMS_DEVICE", "testbox")
