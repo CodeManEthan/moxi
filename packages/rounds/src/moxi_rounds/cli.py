@@ -641,22 +641,81 @@ def _declare_idea(verbs) -> None:
                         help="how far the talk got")
     parser.add_argument("--next", dest="next_", metavar="TEXT",
                         help="the next thing to settle")
+    parser.add_argument("--new", action="store_true",
+                        help="write a new idea past the double look when a standing "
+                             "entry shares most of its words")
+    parser.add_argument("--for", dest="for_round", metavar="ROUND",
+                        help="an open round this idea belongs inside: tells its lead "
+                             "once, and go makes that round the parent")
+    parser.add_argument("--taken-into", dest="taken_into", metavar="ROUND|IDEA",
+                        help="end this idea by taking it into an open round or another "
+                             "idea, which lists it as taken in (requires --record)")
+    parser.add_argument("--later", dest="later_until", metavar="DATE",
+                        help="put this idea off until DATE (2027-01-15, 3d, 12h); it "
+                             "comes back as an idea by itself on that date")
     _writes(parser)
 
 
 def _idea(args, out) -> int:
+    from moxi import times
+
     from . import ideas
+
+    if args.taken_into is not None:
+        conflict = [flag for flag, val in (
+            ("--later", args.later_until), ("--for", args.for_round),
+            ("--description", args.description), ("--new", args.new),
+            ("--asked", args.asked), ("--so-far", args.so_far),
+            ("--next", args.next_)) if val]
+        if conflict:
+            raise BadArgument(
+                f"--taken-into cannot be combined with {', '.join(conflict)}",
+                f"moxi rounds idea {args.round} --taken-into {args.taken_into} "
+                "--record PTR")
+        if args.record is None:
+            raise BadArgument(
+                "--taken-into requires --record PTR",
+                f"moxi rounds idea {args.round} --taken-into {args.taken_into} "
+                "--record PTR")
+        extra_words = (None if args.said is None else
+                       ideas.words(said=args.said, record=args.record,
+                                   again=f"moxi rounds idea {args.round}"))
+        taken = ideas.take_in(args.round, into=args.taken_into, record=args.record,
+                              by=_actor(args), words_=extra_words)
+        print(f"idea taken in: {taken.name} -> {taken.into}   "
+              f"record: {taken.event['record']}", file=out)
+        return codes.OK
 
     unmet = ideas.heard_unmet(args.round)
     if unmet is not None:
         raise Refused([unmet])
     words = _words_of(args, f"moxi rounds idea {args.round}")
+    if args.later_until is not None:
+        conflict = [flag for flag, val in (
+            ("--for", args.for_round), ("--description", args.description),
+            ("--new", args.new), ("--asked", args.asked), ("--so-far", args.so_far),
+            ("--next", args.next_)) if val]
+        if conflict:
+            raise BadArgument(
+                f"--later cannot be combined with {', '.join(conflict)}",
+                f"moxi rounds idea {args.round} --later {args.later_until} --said TEXT")
+        put = ideas.put_off(args.round, until=args.later_until, words_=words,
+                            by=_actor(args))
+        print(f"idea put off: {put.name}   until: {times.moment(put.until)}   "
+              f"record: {put.event['record']}", file=out)
+        return codes.OK
+
     noted = ideas.note(args.round, words_=words, by=_actor(args),
                        description=args.description, asked=args.asked,
-                       so_far=args.so_far, next_=args.next_)
+                       so_far=args.so_far, next_=args.next_, new=args.new,
+                       for_round=args.for_round)
     first = "idea written" if noted.opened else "note added"
     print(f"{first}: {noted.name}   record: {noted.event['record']}"
           f"{'   typed' if noted.event.get('typed') else ''}", file=out)
+    if args.for_round is not None:
+        told = ("the round's lead was told" if noted.untold is None
+                else f"the round's lead was not told: {noted.untold}")
+        print(told, file=out)
     if noted.opened:
         print(f"when the person says go: moxi rounds go {noted.name} --said TEXT",
               file=out)
@@ -5337,19 +5396,42 @@ def _list_questions(args, out) -> int:
     return codes.OK
 
 
-# -- search ------------------------------------------------------------------------------
+# -- search and find ---------------------------------------------------------------------
+
+def _declare_find(verbs) -> None:
+    said = ("Find ideas, open rounds, ended rounds, put-off items, waiting small fixes "
+            "and open questions together, in all projects or one. Matches any of the "
+            "words, best first, at most eight rows and a count, each with where it "
+            "stands. Reads rounds' index and writes no log.")
+    parser = verbs.add_parser("find", help=said, description=said)
+    parser.add_argument("words", metavar="WORDS", nargs="*",
+                        help="words to find across names, descriptions, notes, "
+                             "questions and rulings; left out, lists the newest ideas")
+    parser.add_argument("--project", metavar="KEY",
+                        help="keep the look to one project, by its key")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the matches as data")
+
+
+def _find(args, out) -> int:
+    from . import finding
+
+    found = finding.find(args.words, project=args.project)
+    out.write(finding.as_json(found) if args.as_json else finding.as_text(found))
+    return codes.OK
+
 
 def _declare_search(verbs) -> None:
-    said = ("Find the rulings of substance of a project, in its register and every "
-            "round of it, open, closed or dropped, by words, by tags, or the ones with "
-            "no tags. Each word starts a word of a ruling's sentence, its tags or the "
-            "sentence of the question it answers, case and accents folded, and a "
-            "ruling matches when every word does; --tags matches a ruling carrying any "
-            "of them, and given both, a ruling matching either is found. Only rulings "
-            "that stand are found: a replaced one as the ruling that stands in its "
-            "place, and one taken back not at all, unless --all. Hits are in log "
-            "order, the register first, then the rounds by when they opened, and "
-            "nothing is ranked. Nothing is recorded.")
+    said = ("rulings only: find the rulings of substance of a project, in its register "
+            "and every round of it, open, closed or dropped, by words, by tags, or the "
+            "ones with no tags. Each word starts a word of a ruling's sentence, its "
+            "tags or the sentence of the question it answers, case and accents folded, "
+            "and a ruling matches when every word does; --tags matches a ruling "
+            "carrying any of them, and given both, a ruling matching either is found. "
+            "Only rulings that stand are found: a replaced one as the ruling that "
+            "stands in its place, and one taken back not at all, unless --all. Hits "
+            "are in log order, the register first, then the rounds by when they "
+            "opened, and nothing is ranked. Nothing is recorded.")
     parser = verbs.add_parser("search", help=said, description=said)
     parser.add_argument("project", metavar="PROJECT", help="the project's key")
     parser.add_argument("words", metavar="WORDS", nargs="*",
@@ -5415,6 +5497,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_serve,
     _declare_show,
     _declare_list,
+    _declare_find,
     _declare_search,
 )
 
@@ -5430,6 +5513,7 @@ _VERBS: dict[str, Callable] = {
     "commission": _commission,
     "drive": _drive,
     "drop": _drop,
+    "find": _find,
     "finish": _finish,
     "finished": _finished,
     "fix": _fix,

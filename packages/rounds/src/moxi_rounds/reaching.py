@@ -251,13 +251,19 @@ def read(wait: str, *, settings=None, now_s: float | None = None,
             return Reach(wait, COME, f"{name} closed", log=path)
         if needed.status == states.DROPPED:
             return Reach(wait, NEVER, f"{name} was dropped", log=path)
+        if needed.status == states.IDEA:
+            return Reach(wait, WAITING, f"{name} is an idea, not begun", log=path,
+                         kept=True)
         return Reach(wait, WAITING, f"{name} is open", log=path, kept=True)
     stage_wait = wait[len(INSTALLED_PREFIX):] if kind == INSTALLED else wait
     stage = needs.split(stage_wait)[1]
     if stage not in needed.finished:
+        if needed.status == states.IDEA:
+            return Reach(wait, WAITING, f"{name} is an idea, not begun", log=path,
+                         kept=True)
         if stage in needed.left or stage not in needed.declared:
             return Reach(wait, NEVER, f"{stage} of {name} left its plan", log=path)
-        if needed.status != states.OPEN:
+        if states.ended(needed.status):
             return Reach(wait, NEVER, f"{name} ended without {stage}", log=path)
         try:
             folded = needs.round_state(path)
@@ -290,7 +296,7 @@ def _switch(wait: str, name: str, record: str, path: Path) -> Reach:
         return Reach(wait, NEVER, f"{wait} was ruled off", log=path)
     if one.state == switches.DONE:
         return Reach(wait, COME, f"{wait} was turned on", log=path)
-    if folded.status != states.OPEN:
+    if states.ended(folded.status):
         return Reach(wait, NEVER, f"{name} ended with {record} still off", log=path)
     return Reach(wait, WAITING, f"{wait} has not been turned on", log=path, kept=True)
 
@@ -323,7 +329,7 @@ def _question(wait: str, name: str, record: str, path: Path, settings) -> Reach:
             if one.state == questions.WITHDRAWN:
                 return Reach(wait, NEVER, f"{here} was withdrawn", log=first)
             if one.state != questions.MOVED:
-                if "/" in name and folded.status != states.OPEN:
+                if "/" in name and states.ended(folded.status):
                     return Reach(wait, NEVER, f"{name} ended without ruling {record}",
                                  log=first)
                 return Reach(wait, WAITING, f"{here} has not been ruled", log=first,

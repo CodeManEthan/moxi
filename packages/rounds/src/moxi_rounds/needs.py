@@ -393,7 +393,9 @@ def read(need: str, *, settings=None) -> str:
         return WAITING
     if stage in needed.finished:
         return FINISHED
-    if stage in needed.left or needed.status != states.OPEN:
+    if needed.status == states.IDEA:
+        return WAITING
+    if stage in needed.left or states.ended(needed.status):
         return GONE
     return WAITING
 

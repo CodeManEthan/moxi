@@ -150,8 +150,9 @@ class Left:
 
 
 def drop(name: str, *, by: str, record: str | None, run_by: str,
-         withdraw_questions: bool = False, settings=None,
-         wait_s: float = write.WAIT_S, at: str | None = None) -> Dropped:
+         withdraw_questions: bool = False, taken_into: str | None = None,
+         settings=None, wait_s: float = write.WAIT_S,
+         at: str | None = None) -> Dropped:
     """Drop the round `name`, `<project>/<slug>`, and return it as dropped.
 
     - `by`: `OPERATOR` or `LEAD`.
@@ -206,6 +207,8 @@ def drop(name: str, *, by: str, record: str | None, run_by: str,
     def is_the_leads_to_drop(view):
         if by != LEAD:
             return None
+        if taken_into is not None and view.state.status == states.IDEA:
+            return None
         held = operator_acts(view.state, view.project_state, name, settings=settings)
         if not held:
             return None
@@ -250,12 +253,14 @@ def drop(name: str, *, by: str, record: str | None, run_by: str,
         # One event is the whole of the drop in the round's log. It is stamped here,
         # so the round's time in its last step runs to the event's own time.
         when = log.stamp() if at is None else at
-        entries.append(write.Entry("round.dropped", {
+        drop_fields = {
             "by": by, "record": record,
             "tips": [_tip(one) for one in builds.builds(view.state) if one.ended is None],
             "questions": went, "numbers": counted.of(
-                view.state, ended_at=when, ratify=closing.ratify_of(settings, name))},
-            at=when))
+                view.state, ended_at=when, ratify=closing.ratify_of(settings, name))}
+        if taken_into is not None:
+            drop_fields["taken_into"] = taken_into
+        entries.append(write.Entry("round.dropped", drop_fields, at=when))
         return entries
 
     # The drop may leave the round ready: the project's first use of finished lines is

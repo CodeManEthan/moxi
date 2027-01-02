@@ -115,6 +115,8 @@ class Ended:
     questions: tuple[tuple[str, str], ...] = ()
     #: The round's numbers, as the event holds them; None for one that holds none.
     numbers: dict | None = None
+    #: The round or idea this idea was taken into when dropped, or None.
+    taken_into: str | None = None
 
 
 def _numbers(event: dict) -> dict | None:
@@ -554,8 +556,15 @@ class State:
     #: Whose idea the round was opened as, `person` or `agent`; None for a round not
     #: opened as an idea.
     idea: str | None = None
+    #: The open round an idea was opened for (`--for`), which becomes `parent` at go.
+    for_round: str | None = None
     #: Each `idea.noted` event of an idea, oldest first: the newest is what stands.
     notes: list[dict] = field(default_factory=list)
+    #: The newest `idea.later` event while the idea is put off, cleared by its go
+    #: or a new `idea.later`; None for an active idea or any other round.
+    later: dict | None = None
+    #: Each `idea.taken_in` event recorded on this round or idea, oldest first.
+    taken_in: list[dict] = field(default_factory=list)
     #: The go of a round opened as an idea, its `round.started` event, or None.
     started: dict | None = None
     #: How the round ended, or None while it has not.
@@ -621,13 +630,26 @@ def _round_opened(state: State, event: dict) -> None:
     if event.get("idea") is True:
         state.status = IDEA
         state.idea = event["whose"] if isinstance(event.get("whose"), str) else "person"
+        state.for_round = (event["for_round"]
+                           if isinstance(event.get("for_round"), str) else None)
     else:
         state.status = OPEN
 
 
 def _idea_noted(state: State, event: dict) -> None:
-    """One more note of the idea, kept as written."""
+    """One more note of the idea, kept as written; any put-off date stands."""
     state.notes.append(copy.deepcopy(event))
+
+
+def _idea_later(state: State, event: dict) -> None:
+    """The idea is put off until the date the event carries."""
+    if state.status == IDEA:
+        state.later = copy.deepcopy(event)
+
+
+def _idea_taken_in(state: State, event: dict) -> None:
+    """Another idea was taken into this round or idea."""
+    state.taken_in.append(copy.deepcopy(event))
 
 
 def _round_started(state: State, event: dict) -> None:
@@ -637,6 +659,9 @@ def _round_started(state: State, event: dict) -> None:
         return
     state.status = OPEN
     state.started = copy.deepcopy(event)
+    state.later = None
+    if isinstance(event.get("parent"), str):
+        state.parent = event["parent"]
     if isinstance(event.get("flow"), str) and isinstance(event.get("steps"), list):
         state.flow = event["flow"]
         state.steps = copy.deepcopy(event["steps"])
@@ -668,9 +693,11 @@ def _round_dropped(state: State, event: dict) -> None:
     went = tuple((key, where) for key, where in went.items()
                  if isinstance(where, str)) if isinstance(went, dict) else ()
     state.status = DROPPED
+    taken_into = (event["taken_into"]
+                  if isinstance(event.get("taken_into"), str) else None)
     state.ended = Ended(how=DROPPED, by=event.get("by"), record=event.get("record"),
                         actor=event["actor"], at=event["at"], questions=went,
-                        numbers=_numbers(event))
+                        numbers=_numbers(event), taken_into=taken_into)
     for question_id, where in went:
         change = ({"state": _WITHDRAWN} if where == _WITHDRAWN else
                   {"state": _MOVED, "moved_to": where})
@@ -1424,7 +1451,8 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "repair": _repair,
     "round.closed": _round_closed,
     "idea.noted": _idea_noted,
-    "idea.later": _kept,
+    "idea.later": _idea_later,
+    "idea.taken_in": _idea_taken_in,
     "round.started": _round_started,
     "go.tried": _kept,
     "go.told": _kept,

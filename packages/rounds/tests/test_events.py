@@ -54,7 +54,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "install.checked",
         "queue.join", "queue.urgent", "queue.left", "queue.batch", "queue.landed", "queue.ejected",
         "queue.requeued", "queue.held", "queue.released",
-        "idea.later", "idea.noted", "round.started", "go.told", "go.tried",
+        "idea.later", "idea.noted", "idea.taken_in", "round.started", "go.told", "go.tried",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
         "owned.branch",
         "repair",

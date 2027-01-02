@@ -113,7 +113,7 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                at: str | None = None, group: Sequence[str] | None = None,
                broken: str | None = None, proof: str | None = None,
                asked: str | None = None, comms=telling.LOAD,
-               idea: str | None = None,
+               idea: str | None = None, for_round: str | None = None,
                entries: Callable[[write.View], Iterable[write.Entry]] | None = None
                ) -> Opened:
     """Open the round `name`, `<project>/<slug>`, and return it as opened.
@@ -275,6 +275,8 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
             fields["marked"] = list(marked)
         if idea is not None:
             fields.update(idea=True, whose=idea)
+            if for_round is not None:
+                fields["for_round"] = for_round
         else:
             fields.update(small_fixes.opened_fields(settings=settings, group=group,
                                                     broken=broken, proof=proof,

@@ -233,6 +233,8 @@ class Round:
     idea: Mapping | None = None
     #: Its line, for an idea; None for any other round.
     description: str | None = None
+    #: Names of other ideas in the same project that the double look calls the same.
+    doubles: tuple[str, ...] = ()
     go_standing: tuple[str, ...] = ()
 
     def data(self) -> dict:
@@ -243,7 +245,8 @@ class Round:
             return {"name": self.name, "project": self.project,
                     "folder": self.round_dir, "status": self.status,
                     "lead": None if self.lead is None else dict(self.lead),
-                    "description": self.description, "idea": dict(self.idea)}
+                    "description": self.description, "idea": dict(self.idea),
+                    "doubles": list(self.doubles)}
         return {"name": self.name, "project": self.project, "folder": self.round_dir,
                 "status": self.status, "flow": self.flow,
                 "lead": None if self.lead is None else dict(self.lead),
@@ -349,13 +352,15 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
     for one in found:
         stalls_on = one.settings is None or bool(one.settings["notices.tell_stalls"])
         own_log = index.read(one.home.project, one.home.rounds_dir)
+        double_map = _idea_doubles(one) if ideas else {}
         for summary in one.rounds:
             if summary.unreadable is not None:
                 listed.append(Round(summary.name, summary.project, str(summary.log_dir),
                                     unreadable=summary.unreadable))
             elif summary.status == states.IDEA or ideas:
                 if summary.status == states.IDEA and ideas:
-                    listed.append(_idea(summary, one))
+                    listed.append(_idea(summary, one, now=now,
+                                        doubles=double_map.get(summary.name, ())))
             elif states.ended(summary.status) == ended:
                 on_hold = () if ended else parked.listed(summary, own_log)
                 level_rows = () if ended else _levels(summary)
@@ -400,6 +405,22 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                   unplaced=unplaced)
 
 
+def _idea_doubles(project: Project) -> dict[str, tuple[str, ...]]:
+    """Pairs of ideas in `project` that `finding.idea_doubles` calls the same."""
+    from . import finding
+
+    entries = []
+    for summary in project.rounds:
+        if summary.unreadable is None and summary.status == states.IDEA:
+            entry = next((item.body for item in summary.of(index.IDEA)), {})
+            desc = entry.get("description") or summary.description or ""
+            entries.append((summary.name, f"{summary.slug or ''} {desc}"))
+    if len(entries) < 2:
+        return {}
+    return finding.idea_doubles(project.home.project, entries, settings=project.settings,
+                                refresh=False)
+
+
 def _go_standing(summary: index.Summary, settings, now: str) -> tuple[str, ...]:
     state = _go_state(summary)
     if state is None:
@@ -419,21 +440,35 @@ def _go_state(summary: index.Summary):
     return state if standing.follows(state) else None
 
 
-def _idea(summary: index.Summary, project: Project) -> Round:
-    """The row of an idea, from its entry in the index."""
+def _idea(summary: index.Summary, project: Project, *, now: str | None = None,
+          doubles: tuple[str, ...] = ()) -> Round:
+    """The row of an idea, from its entry in the index. A put-off date that has passed
+    at `now` is cleared so the idea reads as active again by itself."""
     entry = next((dict(item.body) for item in summary.of(index.IDEA)), {})
+    until = entry.get("later_until")
+    if isinstance(until, str):
+        now_s = times.read_local(now) if now is not None else None
+        if now_s is not None and now_s >= times.read_local(until):
+            entry.pop("later_until", None)
+            entry.pop("later_said", None)
     description = entry.get("description")
     return Round(summary.name, summary.project, str(summary.log_dir),
                  status=summary.status, lead=leads.chosen(summary.lead,
                                                           project.home.lead),
-                 idea=entry, description=description)
+                 idea=entry, description=description, doubles=doubles)
 
 
 def idea_line(one: Round) -> str:
-    """An idea's line in the listing: its name, whose it is and its line, then the
-    person's newest words, how far it got and what's next."""
+    """An idea's line in the listing: its name, whose it is and its line, then any
+    put-off date or `--for` round, the person's newest words, how far it got and what's
+    next, and any double found."""
     entry = one.idea or {}
-    parts = [f"{one.name}   idea, {entry.get('whose') or 'person'}'s"]
+    until = entry.get("later_until")
+    label = (f"later until {times.moment(until)}"
+             if isinstance(until, str) else f"idea, {entry.get('whose') or 'person'}'s")
+    parts = [f"{one.name}   {label}"]
+    if entry.get("for_round"):
+        parts.append(f"for: {entry['for_round']}")
     if one.description:
         parts.append(one.description)
     said = entry.get("said")
@@ -443,6 +478,8 @@ def idea_line(one: Round) -> str:
         parts.append(f"so far: {entry['so_far']}")
     if entry.get("next"):
         parts.append(f"next: {entry['next']}")
+    if one.doubles:
+        parts.append(f"looks like: {', '.join(one.doubles)}")
     return "   ".join(parts)
 
 
