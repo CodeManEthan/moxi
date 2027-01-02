@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_loadout import hook_runner, pi_calls
+from moxi_loadout import hook_files, hook_runner, muse_calls, pi_calls, stores
 from moxi_loadout.hook_reach import reach
 
 TOOLS = {
@@ -305,6 +305,72 @@ def test_an_ask_wins_over_an_allow_in_either_order(runner):
                    {"allow": [["git", "push"]], "ask": [["git", "push"]]}):
         _, out, _ = start(body, hook=pi_calls.RULES_HOOK, rules={"guard": limits})
         assert out["decision"] == "ask"
+
+
+def _hook_program(tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    installed = Path(sysconfig.get_path("scripts"), "moxi-loadout-hook" + suffix)
+    return Path(shutil.copy2(installed, tmp_path / ("pi rünner" + suffix)))
+
+
+def _rules_table_without_pi_rules(entries):
+    """A rules table with no pi_rules key: empty hooks, muse rules under rules."""
+    table = {"hooks": {}}
+    table["rules"] = {
+        record["item"].removeprefix("permissions:"): record["runner_rules"]
+        for record in entries
+        if record.get("harness") == "muse" and record.get("runner_rules")}
+    table.setdefault("hooks", {})
+    table.setdefault("rules", {})
+    return (json.dumps(table, indent=2, sort_keys=True) + "\n").encode()
+
+
+def test_a_pi_session_that_outlives_the_last_pi_rule_ignores_muses_rules(tmp_path):
+    pytest.importorskip("moxi_turns")
+    muse = {"item": "permissions:other", "harness": "muse",
+            "runner_rules": {"deny": [["echo", "muse"]]}}
+    pi = {"item": "permissions:guard", "harness": "pi",
+          "runner_rules": {"deny": [["echo", "pi"]]}}
+    hook_files.write_table({"entries": [muse, pi]}, {"hooks"}, set(), wrote_rules=True)
+    hook_files.write_table({"entries": [muse]}, {"hooks"}, set(), wrote_rules=True)
+    table = stores.hooks_path()
+    data = json.loads(table.read_text(encoding="utf-8"))
+    assert "pi_rules" not in data and "muse" not in data
+    assert data["rules"] == {"other": {"deny": [["echo", "muse"]]}}
+    body = json.dumps(pi_call("bash", {"command": "echo muse"}, tmp_path)).encode()
+    proc = subprocess.run([_hook_program(tmp_path), "pi", str(table), pi_calls.RULES_HOOK],
+                          input=body, capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == b""
+
+
+def test_a_rules_table_without_pi_rules_serves_muse_and_not_pi(tmp_path):
+    pytest.importorskip("moxi_turns")
+    from test_muse_runner import muse_call
+
+    muse = {"item": "permissions:other", "harness": "muse",
+            "runner_rules": {"deny": [["echo", "muse"]]}}
+    table = tmp_path / "hooks.json"
+    table.write_bytes(_rules_table_without_pi_rules([muse]))
+    data = json.loads(table.read_text(encoding="utf-8"))
+    assert "pi_rules" not in data and data["hooks"] == {}
+    assert data["rules"] == {"other": {"deny": [["echo", "muse"]]}}
+    program = _hook_program(tmp_path)
+    platform = "win32" if os.name == "nt" else "posix"
+    tool = muse_calls.SHELLS[platform][0]
+    muse_body = json.dumps(muse_call(tool, {"command": "echo muse"}, tmp_path)).encode()
+    muse_proc = subprocess.run(
+        [program, "muse", str(table), muse_calls.RULES_HOOK],
+        input=muse_body, capture_output=True, timeout=60)
+    assert muse_proc.returncode == 0, muse_proc.stderr
+    answer = json.loads(muse_proc.stdout)["hookSpecificOutput"]
+    assert answer["permissionDecision"] == "deny"
+    assert "other" in answer["permissionDecisionReason"]
+    pi_body = json.dumps(pi_call("bash", {"command": "echo muse"}, tmp_path)).encode()
+    pi_proc = subprocess.run([program, "pi", str(table), pi_calls.RULES_HOOK],
+                             input=pi_body, capture_output=True, timeout=60)
+    assert pi_proc.returncode == 0, pi_proc.stderr
+    assert pi_proc.stdout.strip() == b""
 
 
 def test_pi_rules_deny_and_ask(runner, monkeypatch):

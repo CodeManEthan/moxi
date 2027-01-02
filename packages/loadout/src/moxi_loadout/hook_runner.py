@@ -1267,12 +1267,7 @@ def _run_pi(table: str, hook: str, body: bytes) -> int:
     if hook == pi_calls.RULES_HOOK:
         if payload.get("tool_name") not in pi_calls.SHELLS:
             return 0
-        # Pi's rules stand apart from Muse's in the shared table. A table written
-        # before the split, with no Muse hooks in it, holds Pi's under Muse's key.
-        rules = data.get("pi_rules")
-        if rules is None and not data.get("muse"):
-            rules = data.get("rules", {})
-        _write_answer(_pi_rule_answer(payload, rules or {}))
+        _write_answer(_pi_rule_answer(payload, data.get("pi_rules") or {}))
         return 0
     line = data["pi"][hook]
     _, command, _, timeout_s = hook_values(line, pi_calls.EVENTS)
