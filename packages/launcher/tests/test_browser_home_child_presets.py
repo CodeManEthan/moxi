@@ -329,7 +329,10 @@ def test_the_agent_card_copies_a_shipped_helper_with_its_defaults(ui_page, prese
     expect(sheet.locator(".ph b")).to_have_text(f"Copy of child preset {CHILD}")
     expect(sheet.get_by_label("Preset name")).to_have_value("")
     expect(sheet.get_by_label("Start from", exact=True)).to_have_value(CHILD)
-    expect(sheet.get_by_label("Lifetime", exact=True)).to_have_value("until-report")
+    expect(sheet.get_by_label("Lifetime", exact=True)).to_have_value("")
+    expect(sheet.get_by_label("Lifetime", exact=True).locator("option:checked")).to_have_text(
+        "unset (until-report)")
+    expect(sheet.locator('[data-source="lifetime"]')).to_have_text(f"from {CHILD}")
     expect(sheet.get_by_role("button", name="Create child preset")).to_be_visible()
 
 
