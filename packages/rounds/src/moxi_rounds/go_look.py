@@ -26,21 +26,49 @@ def _say(text: str) -> None:
     print(text, file=sys.stderr)
 
 
+def _recent(env, now_s: float) -> bool:
+    """Whether the last look started less than `EVERY_S` ago, read without writing."""
+    try:
+        elapsed_s = now_s - float(
+            (paths.state_dir(env) / "go-look.at").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return 0 <= elapsed_s < EVERY_S
+
+
+def _follows(settings, env) -> bool:
+    """Whether any round follows a go, read without making a folder or writing a file."""
+    homes, _ = folders.homes(settings)
+    for home in homes:
+        for row in index.glance(home.project, home.rounds_dir, whole=lambda _: False, env=env):
+            if row.status != states.OPEN:
+                continue
+            try:
+                state = states.fold(log.read_round(log.round_log(row.log_dir)))
+            except Locked:
+                continue
+            except (RoundsError, OSError, ValueError, KeyError):
+                continue
+            if standing.follows(state):
+                return True
+    return False
+
+
 def look(*, settings=None, env=None, say=None, now_s: float | None = None) -> None:
-    """Run at most once a minute, across all the callers that wake it."""
+    """Run at most once a minute, across all the callers that wake it. When no round
+    follows a go, it makes no folder and writes no file."""
     say = say or _say
     try:
+        settings = own.load() if settings is None else settings
+        now_s = time.time() if now_s is None else now_s
+        if _recent(env, now_s):
+            return
+        if not _follows(settings, env):
+            return
         with files.lock(paths.locks_dir(env) / "go-look.lock", timeout_s=0):
-            now_s = time.time() if now_s is None else now_s
-            last = paths.state_dir(env) / "go-look.at"
-            try:
-                elapsed_s = now_s - float(last.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                elapsed_s = EVERY_S
-            if 0 <= elapsed_s < EVERY_S:
+            if _recent(env, now_s):
                 return
-            files.atomic_write(last, str(now_s))
-            settings = own.load() if settings is None else settings
+            files.atomic_write(paths.state_dir(env) / "go-look.at", str(now_s))
             _pass(settings, env, say, log.stamp(now_s))
     except files.LockTimeout:
         return

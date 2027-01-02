@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -401,6 +403,19 @@ def test_a_held_job_is_held_by_hand_in_the_queue(work, reason):
     if reason is None:
         assert "Reason:" not in notice["message"]
         assert "no reason recorded" not in notice["message"]
+
+
+def test_ready_in_a_fresh_home_writes_nothing(write_config):
+    write_config("[sweep]\nat_start = false\narmed = false\n")
+    home = Path(os.environ["MOXI_ROUNDS_HOME"])
+
+    def snapshot():
+        return {str(path.relative_to(home)): (None if path.is_dir() else path.read_bytes())
+                for path in sorted(home.rglob("*"))}
+
+    before = snapshot()
+    listener.ready(object())
+    assert snapshot() == before
 
 
 def test_wakeups_run_the_look_with_the_driver_and_sweep_off(work, monkeypatch):

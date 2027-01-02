@@ -272,6 +272,8 @@ moxi rounds go proj-a/voice-package --said "yes, build it"
   times `go.look_minutes` after that sign, 30 minutes by default.
 - **The look follows a go.** The launcher queue's minute tick, the rounds notice
   timer, a session's start, and `go` and `show` can wake it, at most once a minute.
+  When no round follows a go, a session's start makes no folder and writes no file
+  for the look.
   It asks for a first design job when a draft lane becomes available. `show` and
   `list` show whether a job waits, is held by hand in the queue, or runs while the
   design still has no claim. A held job's line gives the reason the queue recorded,

@@ -10,7 +10,8 @@
   `go` or `show`. Ask for a first job when a draft lane becomes available and show
   where the queue job stands while it has yet to claim the design. A held job is
   held by hand in the queue. The line gives the reason the queue recorded, when it
-  recorded one, and `moxi launcher queue release JOB`.
+  recorded one, and `moxi launcher queue release JOB`. When no round follows a go,
+  a session's start makes no folder and writes no file for the look.
 
 - Show whether a design claim is live and when an unverified session last showed
   work. A quiet unverified claim expires after 30 minutes by default.
