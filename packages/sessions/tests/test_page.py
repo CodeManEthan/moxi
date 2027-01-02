@@ -1578,6 +1578,9 @@ def test_older_routes_read_the_transcript_and_kept_shells_without_changing_the_o
         body = read("/api/archived", "archived=1")
         assert body["count"] == 1 and body["rows"][0]["name"] == "A saved name"
         assert body["folders"][0]["state"] == "ready"
+        assert body["folders"][0]["count"] == 1
+        # A folder counts only the sessions the request's filters leave.
+        assert read("/api/archived", "archived=1&find=no-such-session")["folders"][0]["count"] == 0
         assert _older_tree(older) == before
 
         thread = read("/api/window", query + "&turns=1")
@@ -1720,6 +1723,27 @@ def test_archived_list_passes_shared_prompt_matches(older, monkeypatch):
     [row] = read("/api/archived", "archived=1&typed=1&find=prompt+only")["rows"]
     assert row["typed"] == {"at": 10.0, "text": "the prompt only"}
     assert read("/api/archived", "archived=1&find=prompt+only")["rows"] == []
+
+
+def test_a_late_projects_lookup_names_no_place_of_older_sessions(older, tmp_path, monkeypatch):
+    work = tmp_path / "work" / "atlas"
+    work.mkdir(parents=True)
+    key = archived.ArchiveKey("claude", str(older))
+    _save_index(key, (archived.FileRecord("p/old.jsonl", "old", 100, 1, work_dir=str(work),
+                                          work_dir_exists=True, complete=True),))
+    real = pagehandlers.archivepool.shared.read
+
+    async def late(cache_key, root, work, *, deadline):
+        if cache_key[0] == "filter projects":
+            raise pagehandlers.archivepool.Slow(root)
+        return await real(cache_key, root, work, deadline=deadline)
+
+    monkeypatch.setattr(pagehandlers.archivepool.shared, "read", late)
+    monkeypatch.setattr(pagehandlers.archivewalk, "start_due", lambda keys: None)
+    text = refused("/api/archived", "archived=1&project=atlas")
+    assert text == ("Moxi couldn't look up the projects of the older sessions in time. "
+                    "Try again in a moment.")
+    assert str(older) not in text
 
 
 def test_an_unreadable_archive_index_refuses_the_archive_list_only(older, monkeypatch):

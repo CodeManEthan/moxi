@@ -169,7 +169,7 @@ def test_prices_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pyt
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     _panel, tab = prices(page)
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route="prices")
+        ui_render(page, module="usage", route="prices", fixed_text=True)
         return
     read = _browser.read_clipped(page, module="usage", route="prices")
     assert len(read) == 16

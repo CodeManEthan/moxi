@@ -213,4 +213,4 @@ def test_a_box_and_the_agents_row_with_an_ask_a_name_a_wait_and_work_render_whol
         return screenshot(page, **kwargs)
 
     monkeypatch.setattr(Page, "screenshot", shoot_home)
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", fixed_text=True)

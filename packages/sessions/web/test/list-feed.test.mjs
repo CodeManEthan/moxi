@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseFolders, parseList, parseMore, parseSession, readWithTyped } from "../src/list-feed.ts";
+import { parseArchived, parseFolders, parseList, parseMore, parseSession, readWithTyped } from "../src/list-feed.ts";
 
 const ROW = {
   harness: "claude", session: "s1", path: "/root/s1.jsonl", changed: 1000, size: 10, subagents: 2,
@@ -171,4 +171,22 @@ test("a row's project is a key or nothing", () => {
   assert.notEqual(parseList(listOf({ project: null })), null);
   assert.notEqual(parseList(listOf({})), null);
   assert.equal(parseList(listOf({ project: 7 })), null);
+});
+
+const OLDER = {
+  count: 1, oldest: 500, before: null, compressed: 2, program: { count: 3 },
+  rows: [{ ...ROW, session: "old-1", held_in: "archive", not_downloaded: true, prompt: null, activity: null, recent: false }],
+  folders: [{ root: "/mnt/old", harness: "claude", state: "ready", reason: null, read: 10, at: 400, unreadable: 0, count: 4 }],
+};
+
+test("the older sessions' answer is read with each folder's count, and without one from an older server", () => {
+  assert.deepEqual(parseArchived(OLDER), OLDER);
+  const { count, ...uncounted } = OLDER.folders[0];
+  assert.equal(count, 4);
+  assert.deepEqual(parseArchived({ ...OLDER, folders: [uncounted] }).folders, [uncounted]);
+  assert.equal(parseArchived({ ...OLDER, oldest: undefined, before: undefined }).oldest, null);
+  assert.equal(parseArchived({ ...OLDER, folders: [{ ...uncounted, count: "4" }] }), null);
+  assert.equal(parseArchived({ ...OLDER, program: null }), null);
+  assert.equal(parseArchived({ ...OLDER, rows: [{ ...OLDER.rows[0], not_downloaded: "yes" }] }), null);
+  assert.equal(parseArchived({ ...OLDER, folders: undefined }), null);
 });

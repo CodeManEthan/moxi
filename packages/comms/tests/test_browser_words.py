@@ -65,7 +65,7 @@ def test_words_in_unread_messages_thread_and_reply(
     # The render fixture covers both widths, with one picture set per route.
     renders = width == 1280 and ui_times.clock == "12-hour"
     if renders:
-        ui_render(page, module="comms", route=f"agent/{P}")
+        ui_render(page, module="comms", route=f"agent/{P}", fixed_text=True)
 
     agent(root, P).get_by_role("button", name=f"All mail with {P}").click()
     thread = agent(root, P).locator('[data-part="thread"]')
@@ -74,7 +74,7 @@ def test_words_in_unread_messages_thread_and_reply(
         f"{body}\n{phrased}")
     expect(root.get_by_text("::words", exact=False)).to_have_count(0)
     if renders:
-        ui_render(page, module="comms", route=f"mail/{P}")
+        ui_render(page, module="comms", route=f"mail/{P}", fixed_text=True)
 
     ask_him(rig, R, stored)
     reply = agent(root, R).get_by_role("button", name="Reply", exact=True)

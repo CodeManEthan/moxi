@@ -1681,6 +1681,58 @@ def test_read_clipped_returns_what_check_clipped_raises_on(ui_page):
         check_clipped(ui_page, widths=(1280,), toggle_band=False)
 
 
+_FOCUS_ROW = """() => {
+  const row = document.createElement("li");
+  row.id = "focus-row";
+  row.tabIndex = -1;
+  const button = document.createElement("button");
+  button.id = "focus-button";
+  button.textContent = "Press";
+  row.append(button);
+  document.body.append(row);
+}"""
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_expect_focused_says_where_the_focus_is_when_it_never_comes(ui_page):
+    from moxi_ui.testing.browser import expect_focused
+
+    ui_page.evaluate(_FOCUS_ROW)
+    ui_page.locator("#focus-row").focus()
+    expect_focused(ui_page.locator("#focus-row"), wait_ms=500)
+    # The last look has the time to answer, for an element that is there and for one that
+    # never comes, and the failure names the element that holds the focus.
+    for locator in (ui_page.locator("#focus-button"), ui_page.locator("#never-there")):
+        with pytest.raises(AssertionError, match='never held the focus in 300 ms; it is on <li id="focus-row"'):
+            expect_focused(locator, wait_ms=300)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_expect_focused_after_a_press_holds_the_row_only_where_a_press_focuses_no_button(
+        ui_page, monkeypatch):
+    from moxi_ui.testing import browser
+
+    ui_page.evaluate(_FOCUS_ROW)
+    row, button = ui_page.locator("#focus-row"), ui_page.locator("#focus-button")
+    row.focus()
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: True)
+    browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    with pytest.raises(AssertionError, match="#focus-row.*it is on <button"):
+        button.focus()
+        browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: False)
+    browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    row.focus()
+    with pytest.raises(AssertionError, match="#focus-button.*it is on <li"):
+        browser.expect_focused(button, pressed_in=row, wait_ms=300)
+    # The changed control must be there, wherever the focus is.
+    monkeypatch.setattr(browser, "webkit_on_macos", lambda page: True)
+    with pytest.raises(AssertionError, match="#never-there'> is not attached"):
+        browser.expect_focused(ui_page.locator("#never-there"), pressed_in=row, wait_ms=300)
+
+
 class _FrameLatePage:
     """A page whose shell, like the real one, opens the band of pages for a wide width
     and closes it for a narrow one only at its next frame: a frame passes on a two-frame
@@ -1801,7 +1853,7 @@ def test_checks_and_shots_pass_the_desk_line_option_to_the_opener_only_on_reques
         monkeypatch.setattr(browser, "settled", Mock())
         monkeypatch.setattr(browser, "shoot_page", Mock(return_value=([], [])))
         kit._shoot(request, tmp_path_factory, object(), tmp_path, "fixture:kit", "fixture", "kit",
-                   allow_desk_line=allow_desk_line)
+                   allow_desk_line=allow_desk_line, fixed_text=False, clock_at=None)
     opened.assert_called_once_with(page, "fixture", "kit", **options)
 
 
@@ -2021,6 +2073,8 @@ def test_the_fixture_page(ui_page, ui_render, monkeypatch):
 
     def reading(page, **kwargs):
         assert kwargs["require_stable"] is True
+        # Asked for no fixed text, the page is shot as it draws.
+        assert kwargs["fixed_text"] is None
         seen.append((kwargs["theme"], page.evaluate(READ)))
         return shoot(page, **kwargs)
 
@@ -2107,6 +2161,74 @@ def test_ui_render_with_ui_shots_shoots_the_page_and_writes_its_record(
         # The dark scheme changes the page, so no dark shot is kept as a light one.
         assert shot["theme"] == "light" or "files" in shot, shot
     assert written == named | {"fixture.json"}
+
+
+#: An inner run's render test that draws a time of day and a length on the page before
+#: each shot and reads them back after it, with the page's clock; `ASKED` is what it hands
+#: `ui_render` beside the page.
+_FIXED_TEXT_TEST = """
+import calendar
+import time
+
+import pytest
+
+ASKED = {asked}
+WANT = {want!r}
+
+@pytest.mark.render
+def test_the_page(ui_page, ui_render, monkeypatch):
+    from moxi_ui.testing import browser
+
+    shoot, read = browser.shoot_page, []
+
+    def shooting(page, **kwargs):
+        page.evaluate("(text) => {{ const p = document.createElement('p'); p.id = 'stamp'; "
+                      "p.textContent = text; document.body.append(p); }}",
+                      "seen at 2:05 PM, took 14m")
+        taken = shoot(page, **kwargs)
+        read.append((page.locator("#stamp").text_content(), page.evaluate("Date.now()")))
+        return taken
+
+    monkeypatch.setattr(browser, "shoot_page", shooting)
+    record = ui_render(ui_page, module="fixture", **ASKED)
+    clock_ms = calendar.timegm(time.strptime(record["clock_at"], "%Y-%m-%dT%H:%M:%SZ")) * 1000
+    assert len(read) == 3, read
+    assert read == [(WANT, clock_ms)] * 3, read
+    if "clock_at" in ASKED:
+        assert clock_ms == ASKED["clock_at"] * 1000
+"""
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(("asked", "want"), [
+    ({}, "seen at 2:05 PM, took 14m"),
+    ({"fixed_text": True, "clock_at": 1767225600}, "seen at 00:00 AM, took 00m")],
+    ids=["as-it-draws", "fixed-text"])
+def test_ui_render_writes_fixed_text_only_when_asked_and_fixes_the_clock_at_clock_at(
+        tmp_path, ui_browser, fixture_site, asked, want):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "conftest.py").write_text(textwrap.dedent(f"""
+        import pytest
+
+        pytest_plugins = ["moxi_dev.testing"]
+
+        @pytest.fixture(scope="module")
+        def ui_shell_options():
+            return {{"site": [{str(fixture_site)!r}]}}
+    """))
+    (run_dir / "test_render.py").write_text(_FIXED_TEXT_TEST.format(asked=asked, want=want))
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--basetemp", str(tmp_path / "inner"),
+                           "--ui-browser", ui_browser.browser_type.name,
+                           "--ui-shots", str(tmp_path / "shots"),
+                           "--ui-shot-widths", "390,1280", "--ui-shot-dark-widths", "1280",
+                           str(run_dir)],
+                          cwd=run_dir, capture_output=True, text=True, timeout=150,
+                          env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    out = done.stdout + done.stderr
+    assert "1 passed" in out, out
 
 
 def test_a_page_whose_record_is_already_shot_moves_none_of_its_files_in(tmp_path):

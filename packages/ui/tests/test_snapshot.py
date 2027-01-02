@@ -26,7 +26,7 @@ from moxi_ui.loopback.api import call, read_runtime, write_runtime
 from moxi_ui import health, listen
 from moxi_ui.page import PAGE
 from moxi_ui.serve import Shell
-from moxi_ui.snapshot import ModuleSnapshot, check_components, modules_value
+from moxi_ui.snapshot import FIRST_WAIT, ModuleSnapshot, check_components, modules_value
 from test_starter import _module
 
 ASSETS = ["page.js", "today.js"]
@@ -467,10 +467,16 @@ def _serve(**kwargs):
     return shell, thread
 
 
+#: Seconds a request here waits for the shell's answer. A module's address can wait out
+#: the shell's own wait for its first listing (`FIRST_WAIT`) and then for the module's
+#: server to start, so a socket bound by `FIRST_WAIT` alone can close before the answer.
+ANSWER_WAIT_S = FIRST_WAIT + PROC_WAIT_S
+
+
 def _get(port, path, lines=()):
     head = "\r\n".join([f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{port}", *lines,
                         "Connection: close", "", ""])
-    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+    with socket.create_connection(("127.0.0.1", port), timeout=ANSWER_WAIT_S) as sock:
         sock.sendall(head.encode())
         data = b""
         while chunk := sock.recv(65536):
@@ -572,7 +578,7 @@ def _browser(shell):
 def _get_with_head(port, path, lines=()):
     head = "\r\n".join([f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{port}", *lines,
                         "Connection: close", "", ""])
-    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+    with socket.create_connection(("127.0.0.1", port), timeout=ANSWER_WAIT_S) as sock:
         sock.sendall(head.encode())
         data = b""
         while chunk := sock.recv(65536):

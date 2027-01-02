@@ -1071,6 +1071,7 @@ def day_of(lists: Iterable[Sequence[Mapping]], since: str, *,
 #: always words, never the event's name.
 ACT_WORDS: dict[str, str] = {
     "round.opened": "round opened", "flow.changed": "flow changed",
+    "round.broken": "marked a fix for something broken",
     "design.frozen": "design frozen", "verdict.recorded": "verdict recorded",
     "question.asked": "question asked", "question.changed": "question changed",
     "question.answered": "question marked answered",
@@ -1268,6 +1269,7 @@ def tenth_act(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> str | None:
 #: `event_step`, since their fields say.
 EVENT_STEPS: dict[str, str | None] = {
     "round.opened": steps.DESIGN, "flow.changed": None, "design.frozen": steps.DESIGN,
+    "round.broken": None,
     "thread.decided": steps.VERIFIES, "question.asked": steps.QUESTIONS,
     "question.changed": steps.QUESTIONS, "ruling.shown": steps.QUESTIONS,
     "question.answered": steps.QUESTIONS, "question.replied": steps.QUESTIONS,

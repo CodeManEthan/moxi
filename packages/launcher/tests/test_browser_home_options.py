@@ -154,7 +154,7 @@ def test_a_claude_slot_box_renders_the_relaunch_default_in_options(
 
         monkeypatch.setattr(_copying, "_open_page", open_with_options)
         monkeypatch.setattr(_copying, "_flip_band", flip_with_options)
-        ui_render(ui_page, module="ui", route="box/seat/relaunch-demo")
+        ui_render(ui_page, module="ui", route="box/seat/relaunch-demo", fixed_text=True)
     finally:
         if before is None:
             if file.exists():

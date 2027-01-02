@@ -3,8 +3,13 @@
 `turn_end` reads only Antigravity; for any other harness it returns None, since no
 turn-end rule is shown for one. It returns no text of any record.
 
-A session's turn has ended only when its own last record is a final answer and
-every subagent it spawned has ended too. The subagents are the ones
+A session's turn has ended only when its own last record is a final answer,
+its background commands have ended, and every subagent it spawned has ended too.
+A named background command stays open until a system message reports that task's
+end. Timer messages leave commands open. Older records without task names use
+the legacy completion message.
+
+The subagents are the ones
 `moxi_sessions.antigravity.tracking_links` names from the conversation's
 `.system_generated/subagents/` folder, listed fresh on this read with no cap; the
 folder is the matched conversation's own, and each child is looked for under the
@@ -21,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,6 +36,13 @@ from .claude import parse_timestamp
 from .source import HarnessRoot, roots
 
 ANTIGRAVITY = "antigravity"
+
+_BACKGROUND_TASK = re.compile(
+    r"(?:Created At: [^\r\n]+\r?\n)?Tool is running as a background task with task id: (\S+)"
+)
+_TASK_END = re.compile(
+    r'^\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=\S+ )?content=Task id "\1" '
+)
 
 
 @dataclass(frozen=True)
@@ -112,11 +125,19 @@ def _candidates(*, opening: str, since: float, root: Any) -> list[tuple[str, Pat
     return found
 
 
+def _finished_task(content: str) -> str | None:
+    if content.startswith("The following is a <SYSTEM_MESSAGE>"):
+        content = content.partition("\n<SYSTEM_MESSAGE>\n")[2]
+    match = _TASK_END.match(content)
+    return match[1] if match else None
+
+
 def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
     lines = _read_lines(path)
     if lines is None:
         return TurnEnd(session, ended=False, last=None, why="its record can't be read")
-    waiting = 0
+    running_tasks: set[str] = set()
+    unnamed_commands = 0
     last: tuple[int, float | None] | None = None
     last_entry: dict[str, Any] | None = None
     for number, data in enumerate(lines, start=1):
@@ -129,12 +150,25 @@ def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
         created = parse_timestamp(entry.get("created_at"))
         last = (number, created)
         last_entry = entry
-        if entry.get("type") == "GENERIC" and entry.get("status") == "RUNNING":
-            waiting += 1
-        elif entry.get("type") == "SYSTEM_MESSAGE":
-            waiting = max(0, waiting - 1)
+        kind = entry.get("type")
+        status = entry.get("status")
+        content = entry.get("content")
+        if kind == "GENERIC" and status == "RUNNING":
+            match = _BACKGROUND_TASK.match(content) if isinstance(content, str) else None
+            if match:
+                running_tasks.add(match[1])
+            else:
+                unnamed_commands += 1
+        elif kind == "SYSTEM_MESSAGE" and status == "DONE":
+            finished = _finished_task(content) if isinstance(content, str) else None
+            if finished is not None:
+                running_tasks.discard(finished)
+            elif (unnamed_commands and entry.get("source") == "SYSTEM"
+                  and (content == "it ended" or "content" not in entry)):
+                unnamed_commands -= 1
     if last_entry is None:
         return TurnEnd(session, ended=False, last=None, why="no record yet")
+    waiting = len(running_tasks) + unnamed_commands
     if waiting:
         return TurnEnd(session, ended=False, last=last,
                        why=f"{waiting} background command still to come back")

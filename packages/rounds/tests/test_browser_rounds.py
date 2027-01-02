@@ -849,7 +849,7 @@ def test_the_time_parts_cut_off_no_text_at_any_width(ui_shells, ui_shell_options
                   "usual", "usual/osprey"):
         if shots and selected and f"rounds:{route}" not in selected:
             continue
-        ui_render(page, module="rounds", route=route)
+        ui_render(page, module="rounds", route=route, fixed_text=True)
 
 
 # --- the kit's boxes, buttons and pickers -----------------------------------------------

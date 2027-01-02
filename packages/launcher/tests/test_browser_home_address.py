@@ -895,7 +895,28 @@ def test_run_again_renders_a_launch_whose_request_left_out_a_row(page, shell, wo
     expect(runs.locator("[data-preset]")).to_have_text("preset plain")
     expect(runs.locator("[data-ran]")).to_have_text("Ran in your terminal")
     expect(piece.get_by_role("button", name="Run again in slot 3")).to_be_enabled()
-    ui_render(page, module="ui", route=route)
+    ui_render(page, module="ui", route=route, fixed_text=True)
+
+
+#: The id the render test's earlier launch is given, so its page has one name in every run.
+EARLIER_LAUNCH = "earlier-launch"
+
+
+def with_fixed_id(shell, request_id: str, fixed: str) -> str:
+    """The launch `request_id` given the id `fixed` in each column of the launch log that
+    names a launch, so the page that shows it is named the same in every run; returns
+    `fixed`."""
+    with kit.launch_log(shell) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        tables = [row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")]
+        with conn:
+            for table in tables:
+                for column in [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]:
+                    if column.endswith("request_id") or column in ("relaunch_of", "resume_of"):
+                        conn.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE "{column}" = ?',
+                                     (fixed, request_id))
+    return fixed
 
 
 @pytest.mark.render
@@ -903,8 +924,10 @@ def test_run_again_renders_a_launch_whose_request_left_out_a_row(page, shell, wo
 def test_the_box_on_an_earlier_launch_and_on_a_gone_preset_renders_whole(
         shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
     first = ui_contexts(shell).pages[0]
-    request_id = headless_launch(first, shell, seat_picked(first, shell, "plain"), LONG_BRIEF, harm=True)
+    launched = headless_launch(first, shell, seat_picked(first, shell, "plain"), LONG_BRIEF, harm=True)
     first.close()
+    request_id = with_fixed_id(shell, launched, EARLIER_LAUNCH)
+    assert kit.launched(shell, request_id).brief == LONG_BRIEF
     shots: list[str] = []
 
     def shoot(page, state: str, width: int, scheme: str) -> None:
@@ -922,7 +945,7 @@ def test_the_box_on_an_earlier_launch_and_on_a_gone_preset_renders_whole(
                 "Permission mode bypassPermissions")
             shoot(page, "again", width, scheme)
             if scheme == "light" and width == 1280:
-                ui_render(page, module="ui", route=f"box/again/{request_id}")
+                ui_render(page, module="ui", route=f"box/again/{request_id}", fixed_text=True)
             piece = opened(page, "/m/ui/box/again/no-such-launch")
             expect(piece.locator("[data-again] [data-act]")).to_contain_text("Can't run again: ")
             shoot(page, "refused", width, scheme)

@@ -13,6 +13,7 @@ OPENED = {"description": "a placeholder round", "flow": "fix",
 def test_the_types_are_the_ones_a_log_holds():
     assert sorted(events.TYPES) == sorted([
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
+        "round.broken",
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
@@ -216,3 +217,12 @@ def test_a_record_of_an_owned_branch_needs_its_stage_act_name_and_entry():
             events.check("owned.branch", {k: v for k, v in fields.items() if k != key})
     with pytest.raises(ValueError, match="no field named remote"):
         events.check("owned.branch", {**fields, "remote": "origin"})
+
+
+def test_a_later_mark_of_a_fix_for_something_broken_needs_the_reason_and_the_proof():
+    events.check("round.broken", {"broken": "use", "proof": "comms:77"})
+    for fields in ({"broken": "use"}, {"proof": "comms:77"}):
+        with pytest.raises(ValueError):
+            events.check("round.broken", fields)
+    with pytest.raises(ValueError):
+        events.check("round.broken", {"broken": "use", "proof": "comms:77", "by": "x"})

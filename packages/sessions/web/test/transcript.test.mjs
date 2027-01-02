@@ -248,3 +248,8 @@ test("an OpenCode session launcher refuses gets no by-hand line", () => {
   assert.equal(startedLine(target, answer(row({ harness: "opencode", session: "ses_1", by_program: null })), true, UTC),
                null);
 });
+
+test("an older session's facts are read with the key", () => {
+  assert.equal(headPath(TARGET, true), `api/session?harness=claude&session=${ID}&archived=1`);
+  assert.equal(headPath({ ...TARGET, agent: "a1" }, true), null);
+});

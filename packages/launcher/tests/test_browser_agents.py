@@ -208,7 +208,7 @@ def test_all_agents_with_data_cuts_off_no_text_at_any_width(no_pins, ui_contexts
     expect(_agents(page).locator(".tile").first).to_have_attribute("data-agent", "planner")
     page.evaluate("location.hash = '#agents'")
     expect(_agents(page).get_by_role("region", name="All agents")).to_be_visible()
-    ui_render(page, module="ui", route="#agents")
+    ui_render(page, module="ui", route="#agents", fixed_text=True)
 
 
 def test_the_phone_launches_row_fits_the_name_beside_resume(desk, ui_contexts):
@@ -465,7 +465,7 @@ def test_new_agent_with_start_cost_and_instruction_files_renders_whole(
         fill(page)
 
     monkeypatch.setattr(_browser, "_open_page", open_new_agent)
-    ui_render(page, module="ui", route="#agents/new")
+    ui_render(page, module="ui", route="#agents/new", fixed_text=True)
 
 
 def test_its_own_place_makes_the_dir_and_the_tile_and_all_agents_say_so(desk, ui_contexts, set_agents_dir):
@@ -1658,4 +1658,4 @@ def test_all_agents_with_every_kind_of_row_and_helper_with_none_and_unread_cuts_
             expect(view.locator(f'tr[data-helper="{name}"]').get_by_role("link")).to_have_text(acts)
     else:
         expect(view.locator("[data-no-agents]" if state == "none" else "[data-agents-unread]")).to_be_visible()
-    ui_render(page, module="ui", route=STATES[state])
+    ui_render(page, module="ui", route=STATES[state], fixed_text=True)
