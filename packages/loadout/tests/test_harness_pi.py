@@ -209,7 +209,8 @@ harnesses = ["pi"]
     data = json.loads((ext / "moxi-loadout.json").read_text(encoding="utf-8"))
     assert data["hooks"]["guard"]["descriptors"][0]["pi_event"] == "tool_call"
     assert data["hooks"]["guard"]["descriptors"][0]["tools"] == ["bash", "powershell"]
-    assert data["rules"]["reads"]["runner"].endswith("moxi-loadout-hook")
+    assert Path(data["rules"]["reads"]["runner"]).name == (
+        "moxi-loadout-hook" + (".exe" if os.name == "nt" else ""))
     from moxi_loadout import stores
 
     table = json.loads(stores.hooks_path().read_text(encoding="utf-8"))

@@ -224,13 +224,14 @@ def test_an_ask_with_nobody_to_ask_refuses_and_says_so(extension):
     assert result["block"] is True and "Nobody could be asked" in result["reason"]
 
 
-def test_a_changed_input_replaces_the_whole_input(extension):
+def test_a_changed_input_replaces_the_whole_input(extension, tmp_path):
     answer = json.dumps({"hookSpecificOutput": {"updatedInput": {
-        "file_path": "/tmp/two.md", "offset": 1}}})
+        "file_path": str(tmp_path / "two.md"), "offset": 1}}})
     out = extension([hook("guard", "PreToolUse", _guard(answer=answer),
                           pi_event="tool_call")], scenario="changed")
     # The read hook is picked for every tool here; the changed input keeps Pi's names.
-    assert out["results"]["read_input"] == {"path": "/tmp/two.md", "offset": 1}
+    assert out["results"]["read_input"] == {"path": str(tmp_path / "two.md"), "offset": 1}
+    assert Path(out["results"]["read_input"]["path"]) == tmp_path / "two.md"
 
 
 def test_the_runner_is_told_the_event_the_descriptor_dispatches(extension, tmp_path):
@@ -274,9 +275,9 @@ def test_a_runner_that_is_gone_lets_the_call_go_on_with_one_warning(extension, t
 
 
 def test_a_runner_that_hangs_is_ended_and_the_call_goes_on(extension, tmp_path):
-    fake = tmp_path / "hanging runner"
-    fake.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
-    fake.chmod(0o755)
+    from moxi_dev.testing import console_script
+
+    fake = console_script(tmp_path, "hanging runner", "import time\ntime.sleep(30)\n")
     out = extension([hook("guard", "PreToolUse", _guard(), timeout=0)], runner=fake)
     assert out["results"]["tool_call"] is None
     assert any("didn't answer" in line for line in out["notices"])

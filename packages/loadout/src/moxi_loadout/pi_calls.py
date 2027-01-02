@@ -1,9 +1,10 @@
 """Pi's hook protocol beside Claude's: tool names and fields, events and values, and the
 fields the runner answers each event with, in loadout's own form for its Pi extension.
 
-Every name and field here is one Pi 1.10.0's shipped docs, source or a live run showed
-(`facts-pi.md`). A field Pi sends that means something else than Claude's of that name is
-left out of what a guard gets, and the row says so in the call's `gap`.
+Every name and field here is one Pi's shipped docs and source show (the extension
+and tool references Pi installs with the package). A field Pi sends that means
+something else than Claude's of that name is left out of what a guard gets, and
+the row says so in the call's `gap`.
 """
 
 from __future__ import annotations
