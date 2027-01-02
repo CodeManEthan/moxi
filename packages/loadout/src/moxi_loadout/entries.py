@@ -2485,7 +2485,9 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     try:
         pi_files.sync(data, {h for h in pi_expected if isinstance(h, str)},
                       force=run.pi_replace,
-                      standing=(any(a.entry is not None for a in pi_todo)
+                      standing=(any(isinstance(r, dict) and r.get("harness") == "pi"
+                                    and r.get("kind") == "pi-data"
+                                    for r in data.get("entries", ()))
                                 if pi_todo else None))
     except OSError as exc:
         run.lines.append(f"Loadout can't write Pi's extension ({exc}). Run moxi loadout "

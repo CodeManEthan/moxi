@@ -286,6 +286,25 @@ def test_pi_scoped_hook_run_changes_only_its_own_lines(loadout_dir, tmp_path, mo
     assert _states(install.status())[("hook", "other", "pi", "user")] == "partly"
 
 
+def test_pi_scoped_disable_keeps_the_extension_for_the_other_hook(
+        loadout_dir, tmp_path, monkeypatch):
+    from moxi_loadout import writes
+    from moxi_loadout.planner import Scope
+
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
+    _hooks_manifest(loadout_dir, "guard", "other")
+    assert install.install().code == 0
+    ext = agent_dir / "extensions" / "moxi-loadout"
+    assert (ext / "index.ts").is_file()
+    assert writes.disable("hook:guard@pi")
+    assert install.install(Scope(item=("hook", "guard"))).code == 0
+    assert (ext / "index.ts").is_file()
+    assert _states(install.status())[("hook", "other", "pi", "user")] == "partly"
+
+
 def test_pi_persons_file_keeps_the_extension_dir(loadout_dir, tmp_path, monkeypatch):
     loadout_dir = _configure(loadout_dir)
     agent_dir = tmp_path / "pi-agent"
