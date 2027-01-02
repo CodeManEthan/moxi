@@ -211,6 +211,20 @@ def test_a_changed_input_replaces_the_whole_input(extension):
     assert out["results"]["read_input"] == {"path": "/tmp/two.md", "offset": 1}
 
 
+def test_the_runner_is_told_the_event_the_descriptor_dispatches(extension, tmp_path):
+    record = _python("""
+import json, sys
+data = json.load(sys.stdin)
+with open("payload.json", "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(data) + "\\n")
+sys.exit(2)
+""")
+    out = extension([hook("guard", "PreToolUse", record)], scenario="no-ui")
+    assert out["results"]["tool_call"]["block"] is True
+    lines = (tmp_path / "payload.json").read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[0])["hook_event_name"] == "PreToolUse"
+
+
 def test_a_throw_inside_a_handler_lets_the_call_go_on(extension):
     out = extension([hook("guard", "PreToolUse", _guard(code=2, stderr="no"))],
                     scenario="throwing-ctx")

@@ -1213,7 +1213,11 @@ def _run_pi(table: str, hook: str, body: bytes) -> int:
         return 0
     line = data["pi"][hook]
     _, command, _, timeout_s = hook_values(line, pi_calls.EVENTS)
-    event = line["event"]
+    # An extension that started before an update still dispatches the event its
+    # descriptor names; the table line's previous selectors keep that event working.
+    event = payload.get("hook_event_name")
+    if event not in pi_calls.EVENTS:
+        event = line["event"]
     current, *previous = hook_selectors(line, pi_calls.EVENTS)
     matchers = [matcher for selected, matcher in (*previous, current) if selected == event]
     if not matchers:

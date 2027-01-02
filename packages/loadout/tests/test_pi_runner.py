@@ -67,9 +67,11 @@ def runner(tmp_path):
     seen = tmp_path / "seen.jsonl"
 
     def start(body, *, command=None, event="PreToolUse", matcher="", timeout_s=10,
-              answer="", code=0, stderr="", hook="guard", rules=None):
+              answer="", code=0, stderr="", hook="guard", rules=None, previous=None):
         entry = dict(event=event, command=command or guard(seen, answer, code, stderr),
                      matcher=matcher, timeout=timeout_s)
+        if previous is not None:
+            entry["previous"] = previous
         table.write_text(json.dumps({"hooks": {}, "pi": {hook: entry},
                                      "rules": rules or {}}), encoding="utf-8")
         if isinstance(body, dict):
@@ -224,6 +226,21 @@ def test_readme_says_what_pis_runner_takes_from_its_tables():
     for fields in pi_calls.ANSWER_FIELDS.values():
         for name in fields:
             assert name in readme, name
+
+
+def test_an_old_event_still_refuses_after_the_hook_moves(runner):
+    start, cwd = runner
+    body = pi_call("bash", {"command": "echo one"}, cwd, hook_event_name="PreToolUse")
+    proc, out, got = start(body, event="PostToolUse", code=2, stderr="no",
+                           previous=[["PreToolUse", ""]])
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"decision": "deny", "reason": "no"}
+    assert got and got[0]["hook_event_name"] == "PreToolUse"
+    # A call for the new event runs the guard as the new event, not the old one.
+    body = pi_call("bash", {"command": "echo one"}, cwd, hook_event_name="PostToolUse")
+    _, out, got = start(body, event="PostToolUse", code=2, stderr="no",
+                        previous=[["PreToolUse", ""]])
+    assert got and got[0]["hook_event_name"] == "PostToolUse"
 
 
 def test_pi_rules_deny_and_ask(runner, monkeypatch):

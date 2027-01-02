@@ -392,6 +392,12 @@ def write_table(data: dict, sections: set[str], removed_muse: set[str], *,
         if retired:
             refs = _REFERENCED.get(section, _referenced_hooks)()
             hooks.update({name: retired[name] for name in refs if name in retired})
+        if section == "pi":
+            # An extension running from before the write dispatches the old event;
+            # its selector stays in the line until no file names the hook.
+            for name, hook in hooks.items():
+                if name in installed:
+                    hooks[name] = _with_previous(hook, installed[name], section)
         if section == "hooks" or hooks:
             table[section] = hooks
         else:

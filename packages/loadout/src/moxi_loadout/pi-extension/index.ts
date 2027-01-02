@@ -169,7 +169,9 @@ export default function (pi: ExtensionAPI) {
     const known = ANSWER_FIELDS[event] ?? [];
     const out: Answer[] = [];
     const answers = await Promise.all(list.map((hook) =>
-      runRunner(hook.runner, hook.table, hook.name, payload, hook.timeout_s ?? 600, ctx)));
+      runRunner(hook.runner, hook.table, hook.name,
+                { ...payload, hook_event_name: hook.event },
+                hook.timeout_s ?? 600, ctx)));
     for (const answer of answers) {
       if (!answer) continue;
       const unknown = Object.keys(answer).filter((key) => !known.includes(key));
