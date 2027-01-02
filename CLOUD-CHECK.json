@@ -1,0 +1,23 @@
+{
+  "tip": "34948e7ad3257c8a812f252585e900a531fcddd1",
+  "base": "a6982d2f642ec26801b4afb5a87b2938eb75e62b",
+  "command": "uv run --locked moxi-dev check --base a6982d2f642ec26801b4afb5a87b2938eb75e62b",
+  "exit": 1,
+  "packages": {
+    "sessions": "not run",
+    "usage": "not run"
+  },
+  "failed_ids": [
+    "static: web packages/sessions/web/test/older.test.mjs:65 with two folders the heading counts them, and the closed line and the opened group name them",
+    "static: web packages/sessions/web/test/opened.test.mjs:362 an answer read from a folder kept for older sessions has no Resume even on a row the list called live"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "failure_text": {
+    "static: web packages/sessions/web/test/older.test.mjs:65 with two folders the heading counts them, and the closed line and the opened group name them": "Expected values to be strictly equal:\n+ actual - expected\n\n+ '2 sessions, back to Jun 3, in /mnt/old and E:/codex-old'\n- '2 sessions, back to Jun 3, in /mnt/old and E:\\\\codex-old'\n\ncode: 'ERR_ASSERTION'\nlocation: '/home/user/moxi/packages/sessions/web/test/older.test.mjs:65:1'",
+    "static: web packages/sessions/web/test/opened.test.mjs:362 an answer read from a folder kept for older sessions has no Resume even on a row the list called live": "Expected values to be strictly equal:\n+ actual - expected\n\n+ \"Kept in E:/codex-old. It can't be resumed from there.\"\n- \"Kept in E:\\\\codex-old. It can't be resumed from there.\"\n\ncode: 'ERR_ASSERTION'\nlocation: '/home/user/moxi/packages/sessions/web/test/opened.test.mjs:362:1'"
+  },
+  "duration_s": 317,
+  "notes": "web step failed (sessions web: 2 of its node tests; list.ts now draws Windows folders with '/', tests still expect 'E:\\\\codex-old'), so no suites ran: sessions and usage not run. git 2.43.0 (PPA blocked); Chromium 1243 linked as 1248 and starts."
+}
