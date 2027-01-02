@@ -757,8 +757,9 @@ each row says so.
 `bash` and `powershell` call, after any hook has changed it. Deny beats ask,
 and prefixes match whole words, inside compound commands too. An ask asks
 through the extension's dialog, and with nobody to ask the call is refused.
-An allow rule holds only as an exception to an ask, since Pi asks nobody by
-itself. Without turns the rows read `blocked` and say what to install.
+An allow rule does nothing in Pi: Pi asks nobody by itself, so an allow lifts
+no ask and no deny, and an ask wins over an allow. Without turns the rows read
+`blocked` and say what to install.
 
 Pi silently lets calls through if you remove Moxi by hand and the extension,
 the runner or the table is gone. Use `moxi loadout disable hook:NAME@pi` or

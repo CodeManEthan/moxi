@@ -297,6 +297,16 @@ def test_pi_rules_ignore_muses_rules(runner):
         assert out["decision"] == "deny"
 
 
+def test_an_ask_wins_over_an_allow_in_either_order(runner):
+    pytest.importorskip("moxi_turns")
+    start, cwd = runner
+    body = pi_call("bash", {"command": "git push"}, cwd)
+    for limits in ({"ask": [["git", "push"]], "allow": [["git", "push"]]},
+                   {"allow": [["git", "push"]], "ask": [["git", "push"]]}):
+        _, out, _ = start(body, hook=pi_calls.RULES_HOOK, rules={"guard": limits})
+        assert out["decision"] == "ask"
+
+
 def test_pi_rules_deny_and_ask(runner, monkeypatch):
     pytest.importorskip("moxi_turns")
     start, cwd = runner

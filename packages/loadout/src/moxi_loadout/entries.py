@@ -521,18 +521,21 @@ def _pi_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
     file = str(pi_files.data_file())
     limits = {action: [rule["shell"] for rule in table[action]]
               for action in ("ask", "deny") if table.get(action)}
+    allow_why = ("Pi asks nobody by itself, so an allow rule does nothing there: it "
+                 "lifts no ask and no deny, and an ask wins over an allow")
     if not limits:
-        partly = ("Pi asks nobody by itself, so an allow rule holds only as an exception "
-                  "to an ask") if table.get("allow") else ""
+        partly = allow_why if table.get("allow") else ""
         run.rows.append(Row(USER, "permissions", name, h, "partly" if partly else "off",
                             partly or "This item has no portable shell rules", file))
         return []
     if (runner := _pi_runner(run, "permissions", name, h, file)) is None:
         return []
     value = {"index": _pi_index_hash(), "runner": runner, "table": str(stores.hooks_path())}
+    partly = "No live run has shown Pi's permission rules through loadout's extension yet"
+    if table.get("allow"):
+        partly += f". {allow_why}"
     return [Entry(item, h, file, "pi-data", ["rules", name], value, runner_rules=limits,
-                  partly="No live run has shown Pi's permission rules through loadout's "
-                         "extension yet")]
+                  partly=partly)]
 
 
 def _antigravity_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:

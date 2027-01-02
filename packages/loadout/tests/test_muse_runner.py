@@ -807,6 +807,23 @@ def test_shell_rules_without_turns_use_whole_words(monkeypatch):
     assert shell_rules.decision("git-deploy", "sh", RULES, typed=False) is None
 
 
+def test_a_muse_ask_wins_over_an_allow_in_either_order(tmp_path):
+    platform = "win32" if os.name == "nt" else "posix"
+    tool = muse_calls.SHELLS[platform][0]
+    program = Path(sysconfig.get_path("scripts"), hook_files.SCRIPT
+                   + (".exe" if os.name == "nt" else ""))
+    for limits in ({"ask": [["git", "push"]], "allow": [["git", "push"]]},
+                   {"allow": [["git", "push"]], "ask": [["git", "push"]]}):
+        table = tmp_path / "rules.json"
+        table.write_text(json.dumps({"rules": {"guard": limits}}), encoding="utf-8")
+        body = json.dumps(muse_call(tool, {"command": "git push"}, tmp_path)).encode()
+        result = subprocess.run([program, "muse", str(table), muse_calls.RULES_HOOK],
+                                input=body, capture_output=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        answer = json.loads(result.stdout)["hookSpecificOutput"]
+        assert answer["permissionDecision"] == "ask"
+
+
 def test_muse_rules_ignore_pis_rules(tmp_path):
     table = tmp_path / "rules.json"
     table.write_text(json.dumps({"rules": {}, "pi_rules": RULES}), encoding="utf-8")
